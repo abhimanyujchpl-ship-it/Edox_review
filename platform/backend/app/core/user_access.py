@@ -15,6 +15,7 @@ ASSIGNMENT_STATUS_REMOVED = "removed"
 ASSIGNMENT_ACTIVE_STATUSES = {ASSIGNMENT_STATUS_PENDING, ASSIGNMENT_STATUS_INVITED, ASSIGNMENT_STATUS_ACTIVE}
 LICENSE_READ_ONLY_ALLOWED_STATUS = {"expired"}
 MODULE_KEY_ALIASES = {
+    "gst_returns": "gst",
     "gstn": "gst",
 }
 
@@ -329,7 +330,10 @@ def _derive_assignment_access(module_keys_raw: Any, module_entities_raw: Any, li
     for module_key in modules:
         allowed_entities = [_normalize_module_or_entity_key(item) for item in (license_entities.get(module_key) or []) if _normalize_module_or_entity_key(item)]
         selected_entities = requested_module_entities.get(module_key, [])
-        scoped_entities = [item for item in selected_entities if item in allowed_entities]
+        if selected_entities:
+            scoped_entities = [item for item in selected_entities if item in allowed_entities]
+        else:
+            scoped_entities = list(allowed_entities)
 
         if scoped_entities:
             entities[module_key] = scoped_entities

@@ -2,6 +2,9 @@ import axios, { type AxiosInstance, type AxiosRequestConfig, type AxiosResponse 
 import { AUTH_TOKEN_KEY, SELECTED_LICENSE_KEY } from "./authStorage";
 
 const SELECTED_COMPANY_KEY = "selected_company_id";
+const SELECTED_ENTITY_GSTIN_KEY = "selected_entity_gstin_id";
+const SELECTED_ENTITY_GSTIN_COMPANY_KEY = "selected_entity_gstin_company_id";
+const SELECTED_ENTITY_GSTIN_VALIDATION_KEY = "selected_entity_gstin_validated";
 const SELECTED_WORKSPACE_KEY = "selected_workspace_id";
 const GST_AUTOMATION_TIMEOUT_MS = 25 * 60 * 1000;
 const DEFAULT_EDOX_API_BASE_URL = "/api";
@@ -35,6 +38,39 @@ function getSelectedCompanyId(): number | null {
   if (!raw) return null;
   const parsed = Number(raw);
   return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
+}
+
+function parsePositiveStorageValue(raw: string | null): number | null {
+  if (!raw) return null;
+  const parsed = Number(raw);
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
+}
+
+function entityGstinScopedKey(companyId: number) {
+  return `${SELECTED_ENTITY_GSTIN_KEY}:${companyId}`;
+}
+
+function entityGstinValidationValue(companyId: number, gstinId: number) {
+  return `${companyId}:${gstinId}`;
+}
+
+function getSelectedEntityGstinId(companyId: number | null): number | null {
+  if (!companyId) return null;
+  const validationValue = String(localStorage.getItem(SELECTED_ENTITY_GSTIN_VALIDATION_KEY) || "").trim();
+  const selectedCompanyId = parsePositiveStorageValue(localStorage.getItem(SELECTED_ENTITY_GSTIN_COMPANY_KEY));
+  const selectedGstinId = parsePositiveStorageValue(localStorage.getItem(SELECTED_ENTITY_GSTIN_KEY));
+  if (
+    selectedCompanyId === companyId &&
+    selectedGstinId &&
+    validationValue === entityGstinValidationValue(companyId, selectedGstinId)
+  ) {
+    return selectedGstinId;
+  }
+  const scopedGstinId = parsePositiveStorageValue(localStorage.getItem(entityGstinScopedKey(companyId)));
+  if (scopedGstinId && validationValue === entityGstinValidationValue(companyId, scopedGstinId)) {
+    return scopedGstinId;
+  }
+  return null;
 }
 
 function getSelectedLicenseId(): number | null {
@@ -84,6 +120,11 @@ function shouldAttachCompany(url: string): boolean {
     clean.startsWith("compliance/gst/") ||
     clean.startsWith("compliance/tds/")
   );
+}
+
+function shouldAttachEntityGstin(url: string): boolean {
+  const clean = url.replace(/^\//, "");
+  return clean.startsWith("gst-portal/") || clean.startsWith("compliance/gst/");
 }
 
 function routeGstPortalApiUrl(url: string): string {
@@ -158,6 +199,7 @@ function sharedGetKey(url: string, config?: AxiosRequestConfig): string {
     `license=${getSelectedLicenseId() ?? ""}`,
     `workspace=${getSelectedWorkspaceId() ?? ""}`,
     `company=${getSelectedCompanyId() ?? ""}`,
+    `entity_gstin=${getSelectedEntityGstinId(getSelectedCompanyId()) ?? ""}`,
   ].join("|");
 }
 
@@ -171,6 +213,51 @@ function clearSharedGetCache(url?: string) {
     sharedGetCache.clear();
     sharedGetInflight.clear();
   }
+}
+
+function formatBlockedParty(party: unknown): string | null {
+  if (!party || typeof party !== "object") return null;
+  const item = party as Record<string, unknown>;
+  const name =
+    typeof item.legal_name === "string" && item.legal_name.trim()
+      ? item.legal_name.trim()
+      : typeof item.gstin === "string" && item.gstin.trim()
+        ? item.gstin.trim()
+        : typeof item.pan === "string" && item.pan.trim()
+          ? item.pan.trim()
+          : null;
+  if (!name) return null;
+  const status = typeof item.status === "string" && item.status.trim() ? item.status.trim() : "blocked";
+  return `${name} (${status})`;
+}
+
+function stringifyApiDetail(detail: unknown): string | null {
+  if (!detail) return null;
+  if (typeof detail === "string") return detail;
+  if (Array.isArray(detail)) return detail.length ? "Request validation failed." : null;
+  if (typeof detail !== "object") return String(detail);
+
+  const data = detail as Record<string, unknown>;
+  const message = typeof data.message === "string" ? data.message.trim() : "";
+  const blockedParties = Array.isArray(data.blocked_parties) ? data.blocked_parties : [];
+  const reviewLinks = Array.isArray(data.review_links) ? data.review_links : [];
+  const firstReviewLink = reviewLinks.find((item) => {
+    if (!item || typeof item !== "object") return false;
+    const link = item as Record<string, unknown>;
+    return typeof link.label === "string" && typeof link.url === "string";
+  }) as Record<string, unknown> | undefined;
+  const uniquePartyNames = Array.from(new Set(blockedParties.map(formatBlockedParty).filter((name): name is string => Boolean(name))));
+  const partyNames = uniquePartyNames.slice(0, 5);
+  const blockedCount = typeof data.blocked_count === "number" ? data.blocked_count : uniquePartyNames.length;
+  const remainingCount = Math.max(blockedCount - partyNames.length, 0);
+  const suffix = partyNames.length
+    ? ` Review in KYC: ${partyNames.join(", ")}${remainingCount ? `, +${remainingCount} more` : ""}.`
+    : "";
+  const reviewSuffix = firstReviewLink
+    ? ` Open ${String(firstReviewLink.label)}: ${String(firstReviewLink.url)}`
+    : "";
+  if (message || suffix || reviewSuffix) return `${message || "Request is blocked."}${suffix}${reviewSuffix}`;
+  return "Request failed.";
 }
 
 function resolveApiBaseUrl(): string {
@@ -220,15 +307,16 @@ const rawGet = api.get.bind(api);
 
 api.interceptors.request.use((config) => {
   const authToken = getAuthToken();
+  const selectedLicenseId = getSelectedLicenseId();
   if (authToken) {
     setRequestHeader(config, "Authorization", `Bearer ${authToken}`);
-    const selectedLicenseId = getSelectedLicenseId();
     if (selectedLicenseId) {
       setRequestHeader(config, "x-license-id", String(selectedLicenseId));
     }
   }
 
   const selectedCompanyId = getSelectedCompanyId();
+  const selectedEntityGstinId = getSelectedEntityGstinId(selectedCompanyId);
   const selectedWorkspaceId = getSelectedWorkspaceId();
   const url = routeGstPortalApiUrl(config.url || "");
   config.url = url;
@@ -252,6 +340,14 @@ api.interceptors.request.use((config) => {
       company_id: (config.params as Record<string, unknown> | undefined)?.company_id ?? selectedCompanyId
     };
 
+    if (selectedEntityGstinId && shouldAttachEntityGstin(url)) {
+      config.params = {
+        ...(config.params || {}),
+        entity_gstin_id: (config.params as Record<string, unknown> | undefined)?.entity_gstin_id ?? selectedEntityGstinId
+      };
+      setRequestHeader(config, "x-selected-entity-gstin-id", String(selectedEntityGstinId));
+    }
+
     if (clean === "sync/trigger" && config.data && typeof config.data === "object" && !Array.isArray(config.data)) {
       config.data = {
         ...(config.data as Record<string, unknown>),
@@ -260,10 +356,11 @@ api.interceptors.request.use((config) => {
     }
   }
 
-  if (selectedWorkspaceId && clean.startsWith("companies")) {
+  const selectedCompaniesWorkspaceId = selectedLicenseId || selectedWorkspaceId;
+  if (selectedCompaniesWorkspaceId && clean.startsWith("companies")) {
     config.params = {
       ...(config.params || {}),
-      workspace_id: (config.params as Record<string, unknown> | undefined)?.workspace_id ?? selectedWorkspaceId
+      workspace_id: (config.params as Record<string, unknown> | undefined)?.workspace_id ?? selectedCompaniesWorkspaceId
     };
   }
 
@@ -282,6 +379,15 @@ api.interceptors.response.use(
     const method = (error?.config?.method || "get").toLowerCase();
     if (method !== "get") {
       clearSharedGetCache(error?.config?.url || "");
+    }
+    const data = error?.response?.data;
+    if (data && typeof data === "object" && "detail" in data) {
+      const detail = (data as Record<string, unknown>).detail;
+      const readableDetail = stringifyApiDetail(detail);
+      if (readableDetail) {
+        (data as Record<string, unknown>).raw_detail = detail;
+        (data as Record<string, unknown>).detail = readableDetail;
+      }
     }
     return Promise.reject(error);
   },

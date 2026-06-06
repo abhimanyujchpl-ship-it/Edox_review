@@ -3,10 +3,11 @@ from pathlib import Path
 
 from fastapi import APIRouter, Depends
 
-from app.api import admin, auth, automation_agent, companies, external_connectors, master_admin, me, reports, sync_api
+from app.api import admin, auth, automation_agent, companies, external_connectors, kyc, master_admin, me, reports, sync_api
 from app.core.permissions import require_route_permission
 from app.modules.compliance.api import form26as_proxy, gst_proxy as compliance_gst_proxy, tds_bridge, traces_session_proxy
 from app.modules.gst_portal.api import gst_proxy as gst_portal_proxy
+from app.modules.books_closure import api as books_closure_api
 from app.modules.finance_reporting.api import (
     adjustments,
     analytics_api,
@@ -55,8 +56,10 @@ api_router.include_router(external_connectors_module_router, dependencies=protec
 api_router.include_router(sync_api.router, dependencies=protected)
 api_router.include_router(automation_agent.router, dependencies=protected)
 api_router.include_router(reports.router, dependencies=protected)
+api_router.include_router(kyc.router, dependencies=protected)
 api_router.include_router(financials.router, dependencies=protected)
 api_router.include_router(books_review.router, dependencies=protected)
+api_router.include_router(books_closure_api.router, dependencies=protected)
 api_router.include_router(trial_balance_api.router, dependencies=protected)
 api_router.include_router(adjustments.router, dependencies=protected)
 api_router.include_router(mapping_api.router, dependencies=protected)

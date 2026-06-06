@@ -80,6 +80,8 @@ type AgentStatus = {
     sync_run_id: number;
     status: string;
     agent_id: string | null;
+    target_agent_id?: string | null;
+    requested_by_user_id?: number | null;
     date_from: string | null;
     date_to: string | null;
     assigned_at: string | null;
@@ -473,12 +475,12 @@ export default function SyncPage() {
     try {
       const response = await api.post<PairCompleteResult>("/sync/collector/pair/complete", {
         pair_code: normalizedCode,
-        company_id: selectedCompanyId || null
+        company_id: null
       });
       const data = response.data;
       setPairingMessage({
         kind: "success",
-        text: `Collector ${data.agent_id} paired to this license successfully.`
+        text: `Collector ${data.agent_id} paired to your user in this license successfully.`
       });
       setPairCode("");
       await loadHistory(true);
@@ -525,7 +527,7 @@ export default function SyncPage() {
       const data = response.data;
       setPairingMessage({
         kind: "success",
-        text: `License pairing reset complete. Revoked ${data.revoked_registration_count} registration(s), expired ${data.expired_pairing_count} pairing record(s).`
+        text: `Your collector pairing reset complete. Revoked ${data.revoked_registration_count} registration(s), expired ${data.expired_pairing_count} pairing record(s).`
       });
       await loadHistory(true);
     } catch (err: unknown) {
@@ -791,7 +793,7 @@ export default function SyncPage() {
           {strategy === "offline_only" && (
             <div className="text-[10px] text-blue-700 bg-blue-50 border border-blue-200 rounded px-2 py-2 space-y-2">
               <div className="flex items-center gap-2">
-                <span>Use Collector app for local Tally extraction. Pairing applies to this license.</span>
+                <span>Use Collector app for local Tally extraction. Pairing applies to your user in this license.</span>
                 <button
                   type="button"
                   onClick={() => downloadCollectorApp("legacy")}
@@ -832,7 +834,7 @@ export default function SyncPage() {
                   disabled={pairResetBusy}
                   className="h-8 px-3 rounded border border-amber-300 text-xs font-medium bg-white hover:bg-amber-100 transition disabled:opacity-50"
                 >
-                  {pairResetBusy ? "Resetting..." : "Reset License Pairing"}
+                  {pairResetBusy ? "Resetting..." : "Reset My Pairing"}
                 </button>
               </div>
               {pairingMessage && (
@@ -935,7 +937,7 @@ export default function SyncPage() {
 
       {selectedCompanyId && agentStatus?.has_agent_job && agentStatus.job && (
         <div className="bg-white rounded-xl border border-slate-200 p-4">
-          <h3 className="text-sm font-semibold text-slate-800 mb-2">Collector Agent Status</h3>
+          <h3 className="text-sm font-semibold text-slate-800 mb-2">Your Collector Job Status</h3>
           <div className="grid grid-cols-1 md:grid-cols-4 gap-2 text-xs">
             <div className="p-2 rounded border border-slate-200 bg-slate-50">
               <div className="text-slate-500">Job</div>
@@ -945,7 +947,9 @@ export default function SyncPage() {
             </div>
             <div className="p-2 rounded border border-slate-200 bg-slate-50">
               <div className="text-slate-500">Agent</div>
-              <div className="font-semibold text-slate-800">{agentStatus.job.agent_id || "-"}</div>
+              <div className="font-semibold text-slate-800">
+                {agentStatus.job.agent_id || agentStatus.job.target_agent_id || "-"}
+              </div>
             </div>
             <div className="p-2 rounded border border-slate-200 bg-slate-50">
               <div className="text-slate-500">Heartbeat</div>
@@ -1157,7 +1161,7 @@ export default function SyncPage() {
       <ConfirmDialog
         open={showResetConfirm}
         title="Reset Collector Pairing"
-        message="Reset collector pairing for this company? Active collector token will be revoked."
+        message="Reset your collector pairing for this license? Active collector token will be revoked."
         confirmLabel="Reset Pairing"
         destructive
         busy={pairResetBusy}

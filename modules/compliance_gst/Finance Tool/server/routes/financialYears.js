@@ -89,24 +89,18 @@ router.get('/client/:clientId', async (req, res) => {
       [clientId]
     );
 
-    // Auto-initialize if no years exist (batch insert for performance)
+    // Auto-initialize if no years exist (batch insert for performance).
+    // New clients should start with no active/default FY until the user
+    // explicitly enables the applicable year.
     if (years.rows.length === 0) {
-      // Determine current FY to activate by default
-      const now = new Date();
-      const currentMonth = now.getMonth() + 1;
-      const currentYear = now.getFullYear();
-      const currentFYStart = currentMonth >= 4 ? currentYear : currentYear - 1;
-      const currentFYName = `${currentFYStart}-${String(currentFYStart + 1).slice(-2)}`;
-
       // Batch insert all years in a single query for performance
       const values = PREDEFINED_FINANCIAL_YEARS.map((fy, i) => {
-        const isActive = fy.name === currentFYName;
         const offset = i * 5;
         return `($${offset + 1}, $${offset + 2}, $${offset + 3}, $${offset + 4}, $${offset + 5})`;
       }).join(', ');
       
       const params = PREDEFINED_FINANCIAL_YEARS.flatMap(fy => [
-        clientId, fy.year_start, fy.year_end, fy.name, fy.name === currentFYName
+        clientId, fy.year_start, fy.year_end, fy.name, false
       ]);
       
       await pool.query(

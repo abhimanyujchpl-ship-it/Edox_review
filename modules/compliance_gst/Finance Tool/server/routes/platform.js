@@ -53,9 +53,11 @@ router.get('/context', async (req, res) => {
     const platformCtx = req.platformContext || null;
     const workspaceId = platformCtx?.workspaceId || null;
     const clientId = platformCtx?.clientId || null;
+    const selectedGstin = String(platformCtx?.selectedGstin || '').trim().toUpperCase();
 
     let workspace = null;
     let client = null;
+    let selectedGstinRow = null;
     let financialYears = [];
 
     if (workspaceId) {
@@ -74,6 +76,13 @@ router.get('/context', async (req, res) => {
       client = clientResult.rows[0] || null;
 
       if (client) {
+        if (selectedGstin) {
+          const gstinResult = await pool.query(
+            `SELECT id, gstin FROM client_gstins WHERE client_id = $1 AND gstin = $2 LIMIT 1`,
+            [client.id, selectedGstin]
+          );
+          selectedGstinRow = gstinResult.rows[0] || null;
+        }
         await ensureFinancialYears(client.id);
         const fyResult = await pool.query(
           `
@@ -98,8 +107,22 @@ router.get('/context', async (req, res) => {
         user: req.user || null,
         workspaceId,
         clientId,
+        entityGstinId: selectedGstinRow?.id || null,
+        entity_gstin_id: selectedGstinRow?.id || null,
+        entityGstin: selectedGstin,
+        entity_gstin: selectedGstin,
+        selectedGstin: selectedGstin || client?.gstin || '',
+        selected_gstin: selectedGstin || client?.gstin || '',
         workspace,
-        client,
+        client: client
+          ? {
+              ...client,
+              gstin: selectedGstin || client.gstin,
+              entity_gstin_id: selectedGstinRow?.id || null,
+              entity_gstin: selectedGstin,
+              selected_gstin: selectedGstin || client.gstin,
+            }
+          : null,
         financialYears,
         activeFinancialYearId: activeFinancialYear?.id || null,
       },

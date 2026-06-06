@@ -6,6 +6,7 @@ from typing import Any
 
 
 KEY_ALIASES = {
+    "gst_returns": "gst",
     "gstn": "gst",
 }
 
@@ -59,7 +60,7 @@ FEATURE_CATALOG: list[dict[str, Any]] = [
         "entities": [
             {"key": "tds", "label": "TDS", "description": "TDS compliance, returns, and related workflows"},
             {"key": "26as", "label": "26AS", "description": "Form 26AS view, reconciliation, and related workflows"},
-            {"key": "gst_returns", "label": "GST Returns", "description": "GST return workflows"},
+            {"key": "gst", "label": "GST", "description": "GST workflows"},
             {"key": "notices", "label": "Notices", "description": "Notice handling workflows"},
             {"key": "reconciliations", "label": "Reconciliations", "description": "Compliance reconciliations"},
         ],
@@ -104,6 +105,18 @@ FEATURE_CATALOG: list[dict[str, Any]] = [
             },
             {"key": "provisions", "label": "Provisions", "description": "Provision workflows"},
             {"key": "approvals", "label": "Approvals", "description": "Close-cycle approvals"},
+        ],
+    },
+    {
+        "key": "kyc",
+        "label": "KYC",
+        "description": "Entity registrations, vendors, customers, contacts, and team access",
+        "entities": [
+            {"key": "registrations", "label": "Registrations", "description": "Statutory registration KYC records"},
+            {"key": "vendors", "label": "Vendors", "description": "Vendor KYC and usage blocking"},
+            {"key": "customers", "label": "Customers", "description": "Customer KYC and usage blocking"},
+            {"key": "contacts", "label": "Contacts", "description": "Vendor, customer, internal, and other contacts"},
+            {"key": "team", "label": "Team", "description": "Entity access team view"},
         ],
     },
     {

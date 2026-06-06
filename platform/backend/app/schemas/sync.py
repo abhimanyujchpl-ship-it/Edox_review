@@ -65,6 +65,9 @@ class AgentJobOut(BaseModel):
     workspace_id: Optional[int] = None
     module: Optional[str] = None
     status: str
+    agent_id: Optional[str] = None
+    target_agent_id: Optional[str] = None
+    requested_by_user_id: Optional[int] = None
     date_from: Optional[str] = None
     date_to: Optional[str] = None
     tally_company_name: Optional[str] = None
@@ -157,6 +160,7 @@ class AgentPollStatusOut(BaseModel):
     queued_job_count: int = 0
     compatible_job_count: int = 0
     skipped_workspace_count: int = 0
+    skipped_target_count: int = 0
     skipped_capability_count: int = 0
     skipped_cancelled_count: int = 0
     detail: str

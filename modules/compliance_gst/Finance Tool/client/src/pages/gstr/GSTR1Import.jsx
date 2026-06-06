@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useRef, useCallback } from 'react';
+import { Fragment, useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import {
   Box,
   Paper,
@@ -35,9 +35,11 @@ import {
   Download as DownloadIcon,
   Receipt as ReceiptIcon,
   History as HistoryIcon,
+  CloudDownload as PortalImportIcon,
   ExpandMore as ExpandMoreIcon,
   ExpandLess as ExpandLessIcon,
   Refresh as RefreshIcon,
+  Close as CloseIcon,
 } from '@mui/icons-material';
 import toast from 'react-hot-toast';
 import { gstr1API } from '../../services/api';
@@ -46,6 +48,7 @@ import FinancialYearSelector from '../../components/common/FinancialYearSelector
 import ClientSelector from '../../components/common/ClientSelector';
 import ColumnVisibilityMenu from '../../components/common/ColumnVisibilityMenu';
 import UploadsDrawer from '../../components/common/UploadsDrawer';
+import PortalImportDialog from '../../components/modals/PortalImportDialog';
 import { PageSkeleton } from '../../components/common/Skeletons';
 import { getReturnPeriodRangeParams } from '../../utils/returnPeriodRange';
 import { formatDisplayDate } from '../../utils/formatDate';
@@ -89,6 +92,7 @@ const GSTR1Import = () => {
   const [uploading, setUploading] = useState(false);
   const [activeTab, setActiveTab] = useState(0);
   const [uploadsDrawerOpen, setUploadsDrawerOpen] = useState(false);
+  const [portalImportOpen, setPortalImportOpen] = useState(false);
   const [scorecardCollapsed, toggleScorecardCollapse] = useScorecardCollapse('gstr1');
   
   // Bulk selection for table rows
@@ -104,6 +108,9 @@ const GSTR1Import = () => {
   });
   const [viewDialogOpen, setViewDialogOpen] = useState(false);
   const [selectedRecord, setSelectedRecord] = useState(null);
+  const [gstr1ViewOpen, setGstr1ViewOpen] = useState(false);
+  const [selectedGstr1ViewSection, setSelectedGstr1ViewSection] = useState('b2b');
+  const [expandedViewGroup, setExpandedViewGroup] = useState(null);
 
   // Pagination state
   const [page, setPage] = useState(0);
@@ -247,6 +254,54 @@ const GSTR1Import = () => {
   };
 
   const formatDate = (value) => formatDisplayDate(value);
+  const hasAmendmentHistory = (row) => Boolean(
+    row?.is_amended ||
+    Number(row?.amendment_count || 0) > 0 ||
+    (Array.isArray(row?.amendment_history) && row.amendment_history.length > 0)
+  );
+
+  const openAmendmentHistory = (row) => {
+    setSelectedRecord(row);
+    setViewDialogOpen(true);
+  };
+
+  const renderAmendmentAction = (row) => {
+    if (!hasAmendmentHistory(row)) return null;
+    return (
+      <Tooltip title="View amendment history">
+        <IconButton size="small" color="warning" onClick={() => openAmendmentHistory(row)}>
+          <HistoryIcon fontSize="small" />
+        </IconButton>
+      </Tooltip>
+    );
+  };
+
+  const renderTransactionSummary = (record, label, key = '') => {
+    if (!record) return null;
+    return (
+      <Paper key={key || `${label}-${record.id || record.invoice_number || ''}`} variant="outlined" sx={{ p: 1, borderRadius: 1, mb: 1 }}>
+        <Typography variant="caption" fontWeight={700} color="text.secondary">{label}</Typography>
+        <Grid container spacing={1} sx={{ mt: 0.25 }}>
+          <Grid item xs={6}>
+            <Typography variant="caption" color="text.secondary">Invoice / Note No</Typography>
+            <Typography variant="body2" fontWeight={700} sx={{ fontFamily: 'monospace' }}>{record.invoice_number || '-'}</Typography>
+          </Grid>
+          <Grid item xs={6}>
+            <Typography variant="caption" color="text.secondary">Date</Typography>
+            <Typography variant="body2">{record.invoice_date ? formatDate(record.invoice_date) : '-'}</Typography>
+          </Grid>
+          <Grid item xs={6}>
+            <Typography variant="caption" color="text.secondary">Return Period</Typography>
+            <Typography variant="body2">{record.return_period || '-'}</Typography>
+          </Grid>
+          <Grid item xs={6}>
+            <Typography variant="caption" color="text.secondary">Taxable</Typography>
+            <Typography variant="body2" fontWeight={700}>{formatCurrency(record.taxable_value)}</Typography>
+          </Grid>
+        </Grid>
+      </Paper>
+    );
+  };
 
   const normType = useCallback(
     (t) => (t || '').toString().toUpperCase().replace(/\s+/g, ' ').trim(),
@@ -256,23 +311,28 @@ const GSTR1Import = () => {
   const normGstin = (g) => (g || '').toString().trim().toUpperCase();
   const hasGstin = (row) => Boolean(normGstin(row.receiver_gstin || row.party_gstin));
   const normNoteType = (n) => normType(n || '');
-  const isNoteRow = (row) => {
+  const isNoteRow = useCallback((row) => {
     const t = normType(row.invoice_type);
     return t.includes('CDNR') || t.includes('CDNUR') ||
       normNoteType(row.note_type).includes('CREDIT') ||
       normNoteType(row.note_type).includes('DEBIT');
-  };
+  }, [normType]);
 
   // Filter data by invoice type for tabs
   const b2bData = data.filter(
     (d) => normType(d.invoice_type).startsWith('B2B') && !isNoteRow(d)
   );
+  const b2clData = data.filter((d) => normType(d.invoice_type).startsWith('B2CL') && !isNoteRow(d));
+  const b2csData = data.filter((d) => {
+    const t = normType(d.invoice_type);
+    return (t === 'B2C' || t.startsWith('B2CS')) && !isNoteRow(d);
+  });
   const b2cData = data.filter(
     (d) => ['B2C', 'B2CS', 'B2CL'].includes(normType(d.invoice_type)) && !isNoteRow(d)
   );
   const cdnrData = data.filter((d) => isNoteRow(d) && hasGstin(d));
   const cdnurData = data.filter((d) => isNoteRow(d) && !hasGstin(d));
-  const expGenericData = data.filter((d) => normType(d.invoice_type) === 'EXP');
+  const expGenericData = data.filter((d) => ['EXP', 'EXP-A', 'EXPA'].includes(normType(d.invoice_type)));
   const expIgstData = data.filter((d) => {
     const t = normType(d.invoice_type);
     return t.includes('EXPORT') && t.includes('WITH IGST');
@@ -290,13 +350,126 @@ const GSTR1Import = () => {
     const t = normType(d.invoice_type);
     return t === 'SEZWOP' || t.includes('SEZ') && t.includes('WITHOUT PAYMENT');
   });
-  const exemptedData = data.filter((d) => normType(d.invoice_type) === 'EXEMPTED');
+  const exemptedData = data.filter((d) => ['EXEMPTED', 'EXEMPT', 'EXEMP'].includes(normType(d.invoice_type)));
   const nilData = data.filter((d) => {
     const t = normType(d.invoice_type);
     return t === 'NIL' || t === 'NIL RATED';
   });
   const atData = data.filter((d) => ['AT', 'ATADJ'].includes(normType(d.invoice_type)));
   const hsnData = data.filter((d) => normType(d.invoice_type) === 'HSN');
+
+  const toNumber = (value) => {
+    const parsed = parseFloat(value || 0);
+    return Number.isFinite(parsed) ? parsed : 0;
+  };
+
+  const buildRowSummary = (rows = []) => rows.reduce(
+    (acc, row) => ({
+      count: acc.count + 1,
+      taxable: acc.taxable + toNumber(row.taxable_value),
+      igst: acc.igst + toNumber(row.igst),
+      cgst: acc.cgst + toNumber(row.cgst),
+      sgst: acc.sgst + toNumber(row.sgst),
+      cess: acc.cess + toNumber(row.cess),
+      value: acc.value + toNumber(row.invoice_value || row.taxable_value),
+    }),
+    { count: 0, taxable: 0, igst: 0, cgst: 0, sgst: 0, cess: 0, value: 0 }
+  );
+
+  const getRowGstin = (row) => normGstin(row.receiver_gstin || row.party_gstin || row.customer_gstin);
+  const getRowPartyName = (row) =>
+    row.receiver_name || row.receiver_name_fallback || row.customer_name || row.party_name || getRowGstin(row) || 'Unregistered';
+
+  const buildDocumentSummaryRows = (rows = []) => {
+    const noteRows = rows.filter(isNoteRow);
+    const invoiceRows = rows.filter((row) => {
+      const t = normType(row.invoice_type);
+      return !isNoteRow(row) && !['HSN', 'NIL', 'NIL RATED', 'EXEMPTED', 'EXEMPT', 'EXEMP', 'AT', 'ATADJ'].includes(t);
+    });
+    const makeDocRow = (label, docRows) => {
+      const numbers = docRows.map((row) => row.invoice_number).filter(Boolean).sort();
+      if (!numbers.length) return null;
+      return {
+        doc_type: label,
+        from: numbers[0],
+        to: numbers[numbers.length - 1],
+        total: numbers.length,
+        cancelled: 0,
+      };
+    };
+    return [
+      makeDocRow('Invoices', invoiceRows),
+      makeDocRow('Credit/Debit Notes', noteRows),
+    ].filter(Boolean);
+  };
+
+  const documentSummaryRows = buildDocumentSummaryRows(data);
+  const sezData = [...sezWithPaymentData, ...sezWithoutPaymentData];
+  const nilExemptData = [...nilData, ...exemptedData];
+  const totalTax = summary.totalIgst + summary.totalCgst + summary.totalSgst + summary.totalCess;
+
+  const gstr1ViewSections = [
+    { key: 'b2b', code: 'B2B', title: '4A, 4B, 4C, 6B, 6C', rows: b2bData, groupByGstin: true },
+    { key: 'b2cl', code: 'B2CL', title: 'Large B2C invoices', rows: b2clData, groupByGstin: true },
+    { key: 'b2cs', code: 'B2CS', title: 'Small B2C supplies', rows: b2csData, groupByGstin: true },
+    { key: 'cdnr', code: 'CDNR', title: 'Registered credit/debit notes', rows: cdnrData, groupByGstin: true },
+    { key: 'cdnur', code: 'CDNUR', title: 'Unregistered credit/debit notes', rows: cdnurData, groupByGstin: true },
+    { key: 'exp', code: 'EXP', title: 'Exports', rows: expData, groupByGstin: true },
+    { key: 'sez', code: 'SEZ', title: 'SEZ with/without payment', rows: sezData, groupByGstin: true },
+    { key: 'at', code: 'AT / TXPD', title: 'Advances and adjustments', rows: atData, groupByGstin: true },
+    { key: 'nil', code: 'NIL', title: 'Nil, exempt, non-GST', rows: nilExemptData, groupByGstin: true },
+    { key: 'hsn', code: 'HSN', title: 'HSN summary', rows: hsnData, type: 'hsn' },
+    { key: 'docs', code: 'DOCS', title: 'Document summary', rows: documentSummaryRows, type: 'docs' },
+  ].map((section) => ({
+    ...section,
+    summary: section.type === 'docs'
+      ? { count: section.rows.reduce((sum, row) => sum + toNumber(row.total), 0), taxable: 0, igst: 0, cgst: 0, sgst: 0, cess: 0, value: 0 }
+      : buildRowSummary(section.rows),
+  }));
+
+  const activeGstr1ViewSection =
+    gstr1ViewSections.find((section) => section.key === selectedGstr1ViewSection) || gstr1ViewSections[0];
+  const gstr1ViewPeriodLabel = hasRange
+    ? `${selectedReturnPeriodRange?.from || '-'} - ${selectedReturnPeriodRange?.to || '-'}`
+    : (selectedReturnPeriod || '-');
+
+  const handleSelectGstr1ViewSection = (sectionKey) => {
+    setSelectedGstr1ViewSection(sectionKey);
+    setExpandedViewGroup(null);
+  };
+
+  const handleOpenGstr1View = () => {
+    const firstPopulatedSection = gstr1ViewSections.find((section) => section.summary.count > 0) || gstr1ViewSections[0];
+    setSelectedGstr1ViewSection(firstPopulatedSection.key);
+    setExpandedViewGroup(null);
+    setGstr1ViewOpen(true);
+  };
+
+  const buildViewGroups = (rows = []) => {
+    const groups = new Map();
+    rows.forEach((row) => {
+      const gstin = getRowGstin(row);
+      const place = row.place_of_supply || 'Unregistered';
+      const key = gstin || `UNREGISTERED-${place}`;
+      if (!groups.has(key)) {
+        groups.set(key, {
+          key,
+          gstin: gstin || 'Unregistered',
+          partyName: gstin ? getRowPartyName(row) : place,
+          rows: [],
+          summary: { count: 0, taxable: 0, igst: 0, cgst: 0, sgst: 0, cess: 0, value: 0 },
+        });
+      }
+      const group = groups.get(key);
+      group.rows.push(row);
+      group.summary = buildRowSummary(group.rows);
+    });
+    return Array.from(groups.values()).sort((a, b) => {
+      if (a.gstin === 'Unregistered' && b.gstin !== 'Unregistered') return 1;
+      if (a.gstin !== 'Unregistered' && b.gstin === 'Unregistered') return -1;
+      return a.gstin.localeCompare(b.gstin);
+    });
+  };
 
   const tabTableConfigs = useMemo(() => ([
     {
@@ -631,6 +804,7 @@ const GSTR1Import = () => {
     'ctrl+h': () => setUploadsDrawerOpen(true),
     'escape': () => {
       setViewDialogOpen(false);
+      setGstr1ViewOpen(false);
       setUploadsDrawerOpen(false);
       bulkSelection.deselectAll();
     },
@@ -649,6 +823,243 @@ const GSTR1Import = () => {
     } catch (error) {
       toast.error('Failed to delete some records');
     }
+  };
+
+  const renderGstr1ViewTransactionTable = (rows = []) => (
+    <TableContainer sx={{ maxHeight: 360 }}>
+      <Table size="small" stickyHeader sx={compactTableSx}>
+        <TableHead>
+          <TableRow>
+            <TableCell>Type</TableCell>
+            <TableCell>GSTIN</TableCell>
+            <TableCell>Party</TableCell>
+            <TableCell>Invoice / Note No</TableCell>
+            <TableCell>Date</TableCell>
+            <TableCell>POS</TableCell>
+            <TableCell align="right">Taxable</TableCell>
+            <TableCell align="right">IGST</TableCell>
+            <TableCell align="right">CGST</TableCell>
+            <TableCell align="right">SGST</TableCell>
+            <TableCell align="right">CESS</TableCell>
+          </TableRow>
+        </TableHead>
+        <TableBody>
+          {rows.length === 0 ? (
+            <TableRow>
+              <TableCell colSpan={11} align="center" sx={{ py: 4 }}>
+                <Typography color="text.secondary">No transactions found</Typography>
+              </TableCell>
+            </TableRow>
+          ) : (
+            rows.map((row, index) => (
+              <TableRow key={row.id || `${row.invoice_number}-${index}`} hover>
+                <TableCell>{row.invoice_type || '-'}</TableCell>
+                <TableCell sx={{ fontFamily: 'monospace' }}>{getRowGstin(row) || '-'}</TableCell>
+                <TableCell>{getRowPartyName(row)}</TableCell>
+                <TableCell sx={{ fontFamily: 'monospace' }}>{row.invoice_number || '-'}</TableCell>
+                <TableCell>{row.invoice_date ? formatDate(row.invoice_date) : '-'}</TableCell>
+                <TableCell>{row.place_of_supply || '-'}</TableCell>
+                <TableCell align="right">{formatCurrency(row.taxable_value)}</TableCell>
+                <TableCell align="right">{formatCurrency(row.igst)}</TableCell>
+                <TableCell align="right">{formatCurrency(row.cgst)}</TableCell>
+                <TableCell align="right">{formatCurrency(row.sgst)}</TableCell>
+                <TableCell align="right">{formatCurrency(row.cess)}</TableCell>
+              </TableRow>
+            ))
+          )}
+        </TableBody>
+      </Table>
+    </TableContainer>
+  );
+
+  const renderGstr1ViewGroups = (section) => {
+    const groups = buildViewGroups(section.rows);
+    return (
+      <TableContainer sx={{ maxHeight: 460 }}>
+        <Table size="small" stickyHeader sx={compactTableSx}>
+          <TableHead>
+            <TableRow>
+              <TableCell width={48}></TableCell>
+              <TableCell>GSTIN / Group</TableCell>
+              <TableCell>Name / POS</TableCell>
+              <TableCell align="right">Transactions</TableCell>
+              <TableCell align="right">Taxable</TableCell>
+              <TableCell align="right">IGST</TableCell>
+              <TableCell align="right">CGST</TableCell>
+              <TableCell align="right">SGST</TableCell>
+              <TableCell align="right">CESS</TableCell>
+            </TableRow>
+          </TableHead>
+          <TableBody>
+            {groups.length === 0 ? (
+              <TableRow>
+                <TableCell colSpan={9} align="center" sx={{ py: 4 }}>
+                  <Typography color="text.secondary">No records found</Typography>
+                </TableCell>
+              </TableRow>
+            ) : (
+              groups.map((group) => (
+                <Fragment key={group.key}>
+                  <TableRow
+                    hover
+                    sx={{ cursor: 'pointer' }}
+                    onClick={() => setExpandedViewGroup(expandedViewGroup === group.key ? null : group.key)}
+                  >
+                    <TableCell>
+                      <IconButton size="small">
+                        {expandedViewGroup === group.key ? <ExpandLessIcon /> : <ExpandMoreIcon />}
+                      </IconButton>
+                    </TableCell>
+                    <TableCell>
+                      <Chip
+                        label={group.gstin}
+                        size="small"
+                        variant="outlined"
+                        sx={{ fontFamily: group.gstin === 'Unregistered' ? 'inherit' : 'monospace' }}
+                      />
+                    </TableCell>
+                    <TableCell>{group.partyName || '-'}</TableCell>
+                    <TableCell align="right">{group.summary.count}</TableCell>
+                    <TableCell align="right">{formatCurrency(group.summary.taxable)}</TableCell>
+                    <TableCell align="right">{formatCurrency(group.summary.igst)}</TableCell>
+                    <TableCell align="right">{formatCurrency(group.summary.cgst)}</TableCell>
+                    <TableCell align="right">{formatCurrency(group.summary.sgst)}</TableCell>
+                    <TableCell align="right">{formatCurrency(group.summary.cess)}</TableCell>
+                  </TableRow>
+                  {expandedViewGroup === group.key && (
+                    <TableRow>
+                      <TableCell colSpan={9} sx={{ p: 0, bgcolor: '#fafafa' }}>
+                        <Box sx={{ p: 1.5 }}>
+                          {renderGstr1ViewTransactionTable(group.rows)}
+                        </Box>
+                      </TableCell>
+                    </TableRow>
+                  )}
+                </Fragment>
+              ))
+            )}
+          </TableBody>
+        </Table>
+      </TableContainer>
+    );
+  };
+
+  const renderHsnViewTable = (rows = []) => (
+    <TableContainer sx={{ maxHeight: 420 }}>
+      <Table size="small" stickyHeader sx={compactTableSx}>
+        <TableHead>
+          <TableRow>
+            <TableCell>HSN Code</TableCell>
+            <TableCell>Description</TableCell>
+            <TableCell>UQC</TableCell>
+            <TableCell align="right">Qty</TableCell>
+            <TableCell align="right">Rate</TableCell>
+            <TableCell align="right">Taxable</TableCell>
+            <TableCell align="right">IGST</TableCell>
+            <TableCell align="right">CGST</TableCell>
+            <TableCell align="right">SGST</TableCell>
+            <TableCell align="right">CESS</TableCell>
+          </TableRow>
+        </TableHead>
+        <TableBody>
+          {rows.length === 0 ? (
+            <TableRow>
+              <TableCell colSpan={10} align="center" sx={{ py: 4 }}>
+                <Typography color="text.secondary">No HSN records found</Typography>
+              </TableCell>
+            </TableRow>
+          ) : (
+            rows.map((row, index) => (
+              <TableRow key={row.id || `${row.hsn_code}-${index}`} hover>
+                <TableCell>{row.hsn_code || '-'}</TableCell>
+                <TableCell>{row.description || '-'}</TableCell>
+                <TableCell>{row.uqc || '-'}</TableCell>
+                <TableCell align="right">{row.quantity || '-'}</TableCell>
+                <TableCell align="right">{row.rate || row.tax_rate || '-'}</TableCell>
+                <TableCell align="right">{formatCurrency(row.taxable_value)}</TableCell>
+                <TableCell align="right">{formatCurrency(row.igst)}</TableCell>
+                <TableCell align="right">{formatCurrency(row.cgst)}</TableCell>
+                <TableCell align="right">{formatCurrency(row.sgst)}</TableCell>
+                <TableCell align="right">{formatCurrency(row.cess)}</TableCell>
+              </TableRow>
+            ))
+          )}
+        </TableBody>
+      </Table>
+    </TableContainer>
+  );
+
+  const renderDocumentSummaryViewTable = (rows = []) => (
+    <TableContainer sx={{ maxHeight: 320 }}>
+      <Table size="small" stickyHeader sx={compactTableSx}>
+        <TableHead>
+          <TableRow>
+            <TableCell>Document Type</TableCell>
+            <TableCell>From</TableCell>
+            <TableCell>To</TableCell>
+            <TableCell align="right">Total</TableCell>
+            <TableCell align="right">Cancelled</TableCell>
+          </TableRow>
+        </TableHead>
+        <TableBody>
+          {rows.length === 0 ? (
+            <TableRow>
+              <TableCell colSpan={5} align="center" sx={{ py: 4 }}>
+                <Typography color="text.secondary">No document summary found</Typography>
+              </TableCell>
+            </TableRow>
+          ) : (
+            rows.map((row, index) => (
+              <TableRow key={`${row.doc_type}-${index}`} hover>
+                <TableCell>{row.doc_type}</TableCell>
+                <TableCell sx={{ fontFamily: 'monospace' }}>{row.from}</TableCell>
+                <TableCell sx={{ fontFamily: 'monospace' }}>{row.to}</TableCell>
+                <TableCell align="right">{row.total}</TableCell>
+                <TableCell align="right">{row.cancelled}</TableCell>
+              </TableRow>
+            ))
+          )}
+        </TableBody>
+      </Table>
+    </TableContainer>
+  );
+
+  const renderGstr1ViewDetail = () => {
+    if (!activeGstr1ViewSection) return null;
+    const section = activeGstr1ViewSection;
+    return (
+      <Paper variant="outlined" sx={{ borderRadius: 1, overflow: 'hidden' }}>
+        <Box
+          sx={{
+            p: 1.5,
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            gap: 2,
+            bgcolor: '#f8fafc',
+            borderBottom: '1px solid',
+            borderColor: 'divider',
+          }}
+        >
+          <Box>
+            <Typography variant="subtitle1" fontWeight={800}>{section.code}</Typography>
+            <Typography variant="caption" color="text.secondary">{section.title}</Typography>
+          </Box>
+          <Box sx={{ display: 'flex', gap: 2, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+            <Typography variant="body2"><strong>{section.summary.count}</strong> records</Typography>
+            <Typography variant="body2"><strong>{formatCurrency(section.summary.taxable)}</strong> taxable</Typography>
+            <Typography variant="body2"><strong>{formatCurrency(section.summary.igst + section.summary.cgst + section.summary.sgst + section.summary.cess)}</strong> tax</Typography>
+          </Box>
+        </Box>
+        <Box sx={{ p: 1.5 }}>
+          {section.type === 'hsn'
+            ? renderHsnViewTable(section.rows)
+            : section.type === 'docs'
+              ? renderDocumentSummaryViewTable(section.rows)
+              : renderGstr1ViewGroups(section)}
+        </Box>
+      </Paper>
+    );
   };
 
   // Show skeleton while initial loading
@@ -707,6 +1118,27 @@ const GSTR1Import = () => {
               <HistoryIcon />
             </IconButton>
           </Tooltip>
+          <Tooltip title="Import from GST Portal downloads" arrow>
+            <span>
+              <IconButton
+                onClick={() => setPortalImportOpen(true)}
+                disabled={!selectedFinancialYear?.id}
+                sx={{ border: '1px solid', borderColor: 'divider' }}
+              >
+                <PortalImportIcon />
+              </IconButton>
+            </span>
+          </Tooltip>
+          <Button
+            variant="outlined"
+            size="small"
+            startIcon={<ViewIcon />}
+            onClick={handleOpenGstr1View}
+            disabled={!selectedFinancialYear?.id}
+            sx={{ textTransform: 'none', borderRadius: 1, minHeight: 36, fontWeight: 700 }}
+          >
+            GSTR 1 View
+          </Button>
           <Tooltip title="Export CSV" arrow>
             <span>
               <IconButton
@@ -898,6 +1330,7 @@ const GSTR1Import = () => {
                           <TableCell align="right">{formatCurrency(row.cgst)}</TableCell>
                           <TableCell align="right">{formatCurrency(row.sgst)}</TableCell>
                           <TableCell align="center">
+                            {renderAmendmentAction(row)}
                             <Tooltip title="View">
                               <IconButton size="small" onClick={() => { setSelectedRecord(row); setViewDialogOpen(true); }}>
                                 <ViewIcon />
@@ -957,6 +1390,7 @@ const GSTR1Import = () => {
                           <TableCell align="right">{formatCurrency(row.cgst)}</TableCell>
                           <TableCell align="right">{formatCurrency(row.sgst)}</TableCell>
                           <TableCell align="center">
+                            {renderAmendmentAction(row)}
                             <Tooltip title="View">
                               <IconButton size="small" onClick={() => { setSelectedRecord(row); setViewDialogOpen(true); }}>
                                 <ViewIcon />
@@ -1020,6 +1454,7 @@ const GSTR1Import = () => {
                           <TableCell align="right">{formatCurrency(row.cgst)}</TableCell>
                           <TableCell align="right">{formatCurrency(row.sgst)}</TableCell>
                           <TableCell align="center">
+                            {renderAmendmentAction(row)}
                             <Tooltip title="View">
                               <IconButton size="small" onClick={() => { setSelectedRecord(row); setViewDialogOpen(true); }}>
                                 <ViewIcon />
@@ -1083,6 +1518,7 @@ const GSTR1Import = () => {
                           <TableCell align="right">{formatCurrency(row.cgst)}</TableCell>
                           <TableCell align="right">{formatCurrency(row.sgst)}</TableCell>
                           <TableCell align="center">
+                            {renderAmendmentAction(row)}
                             <Tooltip title="View">
                               <IconButton size="small" onClick={() => { setSelectedRecord(row); setViewDialogOpen(true); }}>
                                 <ViewIcon />
@@ -1142,6 +1578,7 @@ const GSTR1Import = () => {
                           <TableCell align="right">{formatCurrency(row.taxable_value)}</TableCell>
                           <TableCell align="right">{formatCurrency(row.igst)}</TableCell>
                           <TableCell align="center">
+                            {renderAmendmentAction(row)}
                             <Tooltip title="View">
                               <IconButton size="small" onClick={() => { setSelectedRecord(row); setViewDialogOpen(true); }}>
                                 <ViewIcon />
@@ -1598,6 +2035,113 @@ const GSTR1Import = () => {
         )}
       </Paper>
 
+      {/* GSTR-1 View Dialog */}
+      <Dialog
+        open={gstr1ViewOpen}
+        onClose={() => setGstr1ViewOpen(false)}
+        maxWidth="xl"
+        fullWidth
+        PaperProps={{ sx: { borderRadius: 1, height: { xs: '92vh', md: '88vh' } } }}
+      >
+        <DialogTitle
+          sx={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 2,
+            borderBottom: '1px solid',
+            borderColor: 'divider',
+            bgcolor: '#f8fafc',
+          }}
+        >
+          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.25, minWidth: 0 }}>
+            <ViewIcon color="primary" />
+            <Box sx={{ minWidth: 0 }}>
+              <Typography fontWeight={800}>GSTR 1 View</Typography>
+              <Typography variant="caption" color="text.secondary" noWrap>
+                {selectedClient?.name || '-'} | {gstr1ViewPeriodLabel}
+              </Typography>
+            </Box>
+          </Box>
+          <IconButton onClick={() => setGstr1ViewOpen(false)} size="small">
+            <CloseIcon fontSize="small" />
+          </IconButton>
+        </DialogTitle>
+        <DialogContent sx={{ p: 2, bgcolor: '#ffffff' }}>
+          <Grid container spacing={1.5} sx={{ mb: 2 }}>
+            {[
+              { label: 'Records', value: summary.totalInvoices },
+              { label: 'Taxable Value', value: formatCurrency(summary.totalTaxableValue) },
+              { label: 'Total Tax', value: formatCurrency(totalTax) },
+              { label: 'Active Sections', value: gstr1ViewSections.filter((section) => section.summary.count > 0).length },
+            ].map((item) => (
+              <Grid item xs={12} sm={6} md={3} key={item.label}>
+                <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 1, height: '100%' }}>
+                  <Typography variant="caption" color="text.secondary" fontWeight={700}>{item.label}</Typography>
+                  <Typography variant="h6" fontWeight={800} sx={{ mt: 0.25 }}>{item.value}</Typography>
+                </Paper>
+              </Grid>
+            ))}
+          </Grid>
+
+          <Grid container spacing={1.5} sx={{ mb: 2 }}>
+            {gstr1ViewSections.map((section) => {
+              const selected = activeGstr1ViewSection?.key === section.key;
+              const sectionTax = section.summary.igst + section.summary.cgst + section.summary.sgst + section.summary.cess;
+              return (
+                <Grid item xs={12} sm={6} md={4} lg={3} key={section.key}>
+                  <Box
+                    component="button"
+                    type="button"
+                    onClick={() => handleSelectGstr1ViewSection(section.key)}
+                    sx={{
+                      width: '100%',
+                      minHeight: 126,
+                      p: 1.5,
+                      textAlign: 'left',
+                      borderRadius: 1,
+                      border: '1px solid',
+                      borderColor: selected ? 'primary.main' : 'divider',
+                      bgcolor: selected ? 'rgba(25, 118, 210, 0.06)' : 'background.paper',
+                      cursor: 'pointer',
+                      font: 'inherit',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      justifyContent: 'space-between',
+                      '&:hover': {
+                        borderColor: 'primary.main',
+                        bgcolor: selected ? 'rgba(25, 118, 210, 0.08)' : '#f8fafc',
+                      },
+                    }}
+                  >
+                    <Box>
+                      <Typography variant="subtitle2" fontWeight={900}>{section.code}</Typography>
+                      <Typography variant="caption" color="text.secondary">{section.title}</Typography>
+                    </Box>
+                    <Box sx={{ mt: 1 }}>
+                      <Typography variant="h6" fontWeight={900}>{section.summary.count}</Typography>
+                      <Typography variant="caption" color="text.secondary">
+                        {formatCurrency(section.summary.taxable)} taxable
+                      </Typography>
+                      <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>
+                        {formatCurrency(sectionTax)} tax
+                      </Typography>
+                    </Box>
+                  </Box>
+                </Grid>
+              );
+            })}
+          </Grid>
+
+          {renderGstr1ViewDetail()}
+        </DialogContent>
+        <DialogActions sx={{ borderTop: '1px solid', borderColor: 'divider', p: 1.5 }}>
+          <Button onClick={() => setGstr1ViewOpen(false)} sx={{ textTransform: 'none', borderRadius: 1 }}>
+            Close
+          </Button>
+        </DialogActions>
+      </Dialog>
+
       {/* View Record Dialog */}
       <Dialog open={viewDialogOpen} onClose={() => setViewDialogOpen(false)} maxWidth="sm" fullWidth
         PaperProps={{ sx: { borderRadius: 3 } }}>
@@ -1669,6 +2213,25 @@ const GSTR1Import = () => {
                   </Grid>
                 </Grid>
               </Paper>
+              {hasAmendmentHistory(selectedRecord) && (
+                <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 2 }}>
+                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 1 }}>
+                    <HistoryIcon color="warning" fontSize="small" />
+                    <Typography variant="caption" fontWeight={700} color="text.secondary">
+                      AMENDMENT HISTORY
+                    </Typography>
+                  </Box>
+                  {renderTransactionSummary(selectedRecord.original_transaction, 'First transaction')}
+                  {(selectedRecord.amendment_history || [])
+                    .filter((record) => record.version_type === 'amendment')
+                    .map((record, index) => renderTransactionSummary(record, `Amendment ${index + 1}`, `amendment-${record.id || index}`))}
+                  {!selectedRecord.original_transaction && (
+                    <Typography variant="caption" color="text.secondary">
+                      Original transaction is not available in the selected data. Showing amendment record from the imported GSTR-1.
+                    </Typography>
+                  )}
+                </Paper>
+              )}
             </Box>
           )}
         </DialogContent>
@@ -1676,6 +2239,13 @@ const GSTR1Import = () => {
           <Button onClick={() => setViewDialogOpen(false)} sx={{ textTransform: 'none', borderRadius: 2 }}>Close</Button>
         </DialogActions>
       </Dialog>
+
+      <PortalImportDialog
+        open={portalImportOpen}
+        onClose={() => setPortalImportOpen(false)}
+        returnType="GSTR1"
+        onSuccess={fetchData}
+      />
 
       {/* Uploads History Drawer */}
       <UploadsDrawer

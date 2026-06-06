@@ -1,4 +1,5 @@
 export const MASTER_ADMIN_PAGE_SIZE = 200;
+const FETCH_ALL_PAGE_BATCH_SIZE = 4;
 
 type ListFallbackKey = "data" | "licenses" | "users" | "workspaces";
 
@@ -51,10 +52,20 @@ export const fetchAllPaged = async <T,>(
   const items = [...firstPage.items];
   const totalPages = Math.ceil(firstPage.total / firstPage.pageSize);
 
-  for (let page = 2; page <= totalPages; page += 1) {
-    const nextPage = normalizePagedList<T>(await loadPage(page, pageSize), fallbackKeys);
-    if (!nextPage.items.length) break;
-    items.push(...nextPage.items);
+  for (let page = 2; page <= totalPages; page += FETCH_ALL_PAGE_BATCH_SIZE) {
+    const pageNumbers = Array.from(
+      { length: Math.min(FETCH_ALL_PAGE_BATCH_SIZE, totalPages - page + 1) },
+      (_, index) => page + index,
+    );
+    const pages = await Promise.all(
+      pageNumbers.map((pageNumber) =>
+        loadPage(pageNumber, firstPage.pageSize).then((data) => normalizePagedList<T>(data, fallbackKeys)),
+      ),
+    );
+    for (const nextPage of pages) {
+      if (!nextPage.items.length) return items;
+      items.push(...nextPage.items);
+    }
   }
 
   return items;

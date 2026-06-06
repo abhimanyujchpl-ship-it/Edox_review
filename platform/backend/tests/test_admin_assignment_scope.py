@@ -147,7 +147,17 @@ class AdminAssignmentScopeTests(unittest.TestCase):
             license_entities={"external_connectors": ["gst"]},
         )
         self.assertEqual(modules, ["external_connectors"])
-        self.assertEqual(entities, {})
+        self.assertEqual(entities, {"external_connectors": ["gst"]})
+
+    def test_validate_module_level_selection_expands_to_license_entities(self):
+        modules, entities = _validate_assignment_scope_against_license(
+            module_keys=["compliance"],
+            module_entities={},
+            license_modules=["compliance"],
+            license_entities={"compliance": ["tds", "gst"]},
+        )
+        self.assertEqual(modules, ["compliance"])
+        self.assertEqual(entities, {"compliance": ["tds", "gst"]})
 
     def test_license_state_details_active(self):
         row = SimpleNamespace(

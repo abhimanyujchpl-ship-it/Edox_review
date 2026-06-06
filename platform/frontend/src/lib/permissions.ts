@@ -8,6 +8,7 @@ export const MODULE_PERMISSION_MAP: Record<string, string> = {
   "gst-portal": "gst_portal.open",
   "finance-reporting": "finance_reporting.open",
   "books-closure": "books_closure.open",
+  kyc: "kyc.open",
   tracker: "tracker.open",
   books: "books.open",
   "builder-to-portal": "builder_to_portal.open",
@@ -17,8 +18,14 @@ export function normalizePermission(value: string): string {
   return (value || "").trim().toLowerCase();
 }
 
+const KEY_ALIASES: Record<string, string> = {
+  gst_returns: "gst",
+  gstn: "gst",
+};
+
 function normalizeModuleKey(value: string): string {
-  return normalizePermission(value).replace("-", "_");
+  const key = normalizePermission(value).replace(/-/g, "_");
+  return KEY_ALIASES[key] || key;
 }
 
 export function hasPermission(user: AuthUser | null, permission: string): boolean {

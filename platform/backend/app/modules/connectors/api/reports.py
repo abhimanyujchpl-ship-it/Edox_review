@@ -45,6 +45,7 @@ from app.modules.connectors.services.stock_valuation_adjusted import (
     update_stock_value_adjustment_allocation,
 )
 from app.modules.connectors.services.stock_movement_cache import rebuild_daily_stock_movements_for_range
+from app.services.kyc_party import assert_kyc_parties_usable, seed_kyc_party
 from datetime import date
 from decimal import Decimal, InvalidOperation
 from app.schemas.sync import (
@@ -1726,6 +1727,47 @@ def _inventory_base_amount(inventory_lines: list[VoucherInventoryLine]) -> float
     return sum(abs(_to_float(line.amount)) for line in inventory_lines if _to_float(line.amount) != 0)
 
 
+def _voucher_base_sign(voucher_type: Optional[str]) -> float:
+    sign = -1.0 if _voucher_tax_side(voucher_type) == "output" else 1.0
+    return sign * _voucher_report_sign(voucher_type)
+
+
+def _taxable_base_amount_from_tax_lines(tax_lines: list[VoucherTaxLine]) -> float:
+    taxable_by_component: dict[str, float] = {}
+    for line in tax_lines:
+        component = _tax_component(getattr(line, "tax_type", None))
+        taxable_amount = abs(_to_float(getattr(line, "taxable_amount", None)))
+        if not component or taxable_amount < 0.005:
+            continue
+        taxable_by_component[component] = taxable_by_component.get(component, 0.0) + taxable_amount
+    if not taxable_by_component:
+        return 0.0
+    if taxable_by_component.get("igst", 0.0) > 0:
+        return taxable_by_component["igst"]
+    cgst_base = taxable_by_component.get("cgst", 0.0)
+    sgst_base = taxable_by_component.get("sgst", 0.0)
+    if cgst_base > 0 or sgst_base > 0:
+        return max(cgst_base, sgst_base)
+    return max(taxable_by_component.values())
+
+
+def _inventory_base_names(inventory_lines: list[VoucherInventoryLine]) -> str:
+    names: list[str] = []
+    seen: set[str] = set()
+    for line in inventory_lines:
+        name = str(getattr(line, "item_name", "") or "").strip()
+        if not name:
+            continue
+        key = name.lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        names.append(name)
+        if len(names) >= 5:
+            break
+    return ", ".join(names) or "Inventory Items"
+
+
 def _ledger_base_amount(ctx: dict[str, Any], voucher: VoucherHeader, ledger_lines: list[VoucherLedgerLine]) -> tuple[float, str]:
     base_total = 0.0
     categories: set[str] = set()
@@ -1775,6 +1817,8 @@ def _gst_base_amount(ctx: dict[str, Any], voucher: VoucherHeader, ledger_lines: 
     credit_total = 0.0
     categories: set[str] = set()
     base_lines: list[VoucherLedgerLine] = []
+    inventory_lines = ctx.get("inventory_lines_by_voucher", {}).get(int(voucher.id), [])
+    tax_lines = ctx.get("tax_lines_by_voucher", {}).get(int(voucher.id), [])
     excluded_groups = {
         "duties & taxes",
         "sundry debtors",
@@ -1793,6 +1837,8 @@ def _gst_base_amount(ctx: dict[str, Any], voucher: VoucherHeader, ledger_lines: 
         "purchase accounts": "Purchase",
         "direct expenses": "Expense",
         "indirect expenses": "Expense",
+        "direct incomes": "Income",
+        "indirect incomes": "Income",
         "fixed assets": "Asset",
         "fixed asset": "Asset",
     }
@@ -1823,6 +1869,26 @@ def _gst_base_amount(ctx: dict[str, Any], voucher: VoucherHeader, ledger_lines: 
         base_total += _ledger_signed_amount(line)
         debit_total += _ledger_debit_amount(line)
         credit_total += _ledger_credit_amount(line)
+
+    if abs(base_total) < 0.005 and not base_lines:
+        fallback_total = _inventory_base_amount(inventory_lines)
+        fallback_names = ""
+        if fallback_total > 0.005:
+            categories.add("Inventory")
+            fallback_names = _inventory_base_names(inventory_lines)
+        else:
+            fallback_total = _taxable_base_amount_from_tax_lines(tax_lines)
+            if fallback_total > 0.005:
+                categories.add("Taxable")
+                fallback_names = "GST Taxable Amount"
+        if fallback_total > 0.005:
+            base_total = _money(_voucher_base_sign(voucher.voucher_type) * fallback_total)
+            return (
+                base_total,
+                ", ".join(sorted(categories)),
+                fallback_names,
+                _signed_values_dr_cr_label([base_total]),
+            )
 
     return (
         _money(base_total),
@@ -2673,6 +2739,48 @@ def _aggregate_tds(rows: list[dict[str, Any]], key_fields: list[str]) -> list[di
     ]
 
 
+def _seed_and_assert_tds_kyc_parties(
+    db: Session,
+    *,
+    company_id: int,
+    rows: list[dict[str, Any]],
+) -> None:
+    company = db.query(Company).filter(Company.id == company_id).first()
+    if not company or not getattr(company, "workspace_id", None):
+        return
+    seeded = []
+    seen: set[tuple[str, str, str]] = set()
+    for row in rows:
+        name = str(row.get("party_name") or "").strip()
+        pan = str(row.get("pan") or "").strip()
+        gstin = str(row.get("gstn") or "").strip()
+        if not any((name, pan, gstin)):
+            continue
+        key = (name.lower(), pan.upper(), gstin.upper())
+        if key in seen:
+            continue
+        seen.add(key)
+        seeded_row = seed_kyc_party(
+            db,
+            workspace_id=int(company.workspace_id),
+            entity_id=int(company.id),
+            party_type="vendor",
+            legal_name=name or pan or gstin,
+            gstin=gstin,
+            pan=pan,
+            source="tally_connector",
+            source_reference=f"tds:{row.get('voucher_reference') or row.get('voucher_number') or row.get('voucher_id') or ''}"[:255],
+            extra_details={
+                "source_module": "tds_compliance",
+                "tds_section": row.get("tds_section"),
+            },
+        )
+        if seeded_row is not None:
+            seeded.append(seeded_row)
+    db.commit()
+    assert_kyc_parties_usable(db, usage_label="TDS compliance usage", parties=seeded)
+
+
 @router.get("/tds-compliance")
 def tds_compliance_report(
     company_id: int,
@@ -2712,6 +2820,7 @@ def tds_compliance_report(
     if tds_section:
         needle = tds_section.strip().upper()
         voucher_rows = [row for row in voucher_rows if str(row.get("tds_section") or "").upper() == needle]
+    _seed_and_assert_tds_kyc_parties(db, company_id=company_id, rows=voucher_rows)
 
     summary = {
         "voucher_count": len(voucher_rows),
@@ -3589,6 +3698,11 @@ def _stock_valuation_detail_xlsx_response(
         if isinstance(export.get("item_summary_rows"), list)
         else []
     )
+    allocated_reference_rows = (
+        export.get("allocated_reference_rows")
+        if isinstance(export.get("allocated_reference_rows"), list)
+        else []
+    )
     meta = export.get("meta") if isinstance(export.get("meta"), dict) else {}
     totals = export.get("report_totals") if isinstance(export.get("report_totals"), dict) else {}
     selected_method_totals = (
@@ -3601,6 +3715,8 @@ def _stock_valuation_detail_xlsx_response(
     adjusted = bool(meta.get("adjusted"))
     with_godowns = bool(meta.get("with_godowns"))
     weighted_method = method.startswith("weighted_rolling")
+    weighted_annual_method = method == "weighted_rolling_annual"
+    adjusted_fifo_method = method == "fifo" and adjusted
     method_outward = (
         selected_method_totals.get("outward")
         if isinstance(selected_method_totals.get("outward"), dict)
@@ -3625,7 +3741,45 @@ def _stock_valuation_detail_xlsx_response(
         "Particulars",
         "Direction",
     ]
-    if weighted_method:
+    if weighted_annual_method:
+        detail_columns = [
+            "Reference",
+            "Item",
+            "Godown",
+            "Method",
+            "Valuation Scope",
+            "Vch Date",
+            "Vch Type",
+            "Vch Ref",
+            "Particulars",
+            "Qty",
+            "Rate",
+            "Value",
+        ]
+    elif adjusted_fifo_method:
+        detail_columns = [
+            "Reference",
+            "Item",
+            "Godown",
+            "Method",
+            "Valuation Scope",
+            "Vch Date",
+            "Vch Type",
+            "Vch Ref",
+            "Particulars",
+            "Qty (before adj)",
+            "Rate (before adj)",
+            "Value (before adj)",
+            "Allocated Value",
+            "Allocated Reference",
+            "Qty (after adj)",
+            "Rate (after adj)",
+            "Value (after adj)",
+            "Comp. Qty",
+            "Comp. Rate",
+            "Comp. Value",
+        ]
+    elif weighted_method:
         detail_columns = [
             *common_detail_columns,
             "Qty",
@@ -3683,7 +3837,18 @@ def _stock_valuation_detail_xlsx_response(
             "Exclusion Note",
             "Valuation Residual",
         ]
-    if weighted_method:
+    if weighted_annual_method or adjusted_fifo_method:
+        item_summary_columns = [
+            "Reference",
+            "Item",
+            "Godown",
+            "Method",
+            "Valuation Scope",
+            "Closing Qty",
+            "Closing Rate",
+            "Closing Value",
+        ]
+    elif weighted_method:
         item_summary_columns = [
             "Item",
             "Godown",
@@ -3734,12 +3899,25 @@ def _stock_valuation_detail_xlsx_response(
             "Valuation Residual",
         ]
 
+    allocated_reference_columns = [
+        "Allocated Ref",
+        "Vch Date",
+        "Vch Type",
+        "Vch Ref",
+        "Particulars",
+        "Value",
+        "Allocated value",
+    ]
+
     wb = openpyxl.Workbook(write_only=True)
     summary_ws = wb.create_sheet("Summary")
     details_ws = wb.create_sheet("Details")
+    allocated_ws = wb.create_sheet("Allocated reference") if adjusted_fifo_method else None
 
     header_fill = PatternFill(start_color="E2E8F0", end_color="E2E8F0", fill_type="solid")
+    closing_fill = PatternFill(start_color="FEF3C7", end_color="FEF3C7", fill_type="solid")
     header_font = Font(bold=True, color="0F172A")
+    closing_font = Font(bold=True, color="78350F")
     title_font = Font(bold=True, size=13)
 
     header_cells = []
@@ -3753,18 +3931,61 @@ def _stock_valuation_detail_xlsx_response(
 
     for row in rows:
         data = row if isinstance(row, dict) else {}
-        details_ws.append([data.get(header) for header in detail_columns])
+        if data.get("_row_style") == "closing_stock":
+            cells = []
+            for header in detail_columns:
+                cell = WriteOnlyCell(details_ws, value=data.get(header))
+                cell.font = closing_font
+                cell.fill = closing_fill
+                if header in {
+                    "Qty",
+                    "Rate",
+                    "Value",
+                    "Qty (after adj)",
+                    "Rate (after adj)",
+                    "Value (after adj)",
+                }:
+                    cell.alignment = Alignment(horizontal="right", vertical="center")
+                cells.append(cell)
+            details_ws.append(cells)
+        else:
+            details_ws.append([data.get(header) for header in detail_columns])
 
     details_ws.freeze_panes = "A2"
     if rows:
         details_ws.auto_filter.ref = f"A1:{get_column_letter(len(detail_columns))}{len(rows) + 1}"
     for col_idx, header in enumerate(detail_columns, start=1):
         width = min(max(len(header) + 2, 12), 42)
-        if header in {"Item", "Particulars", "Exclusion Note"}:
+        if header in {"Reference", "Item", "Particulars", "Exclusion Note"}:
             width = 34
         elif header in {"Method", "Valuation Scope", "Vch Type"}:
             width = 22
         details_ws.column_dimensions[get_column_letter(col_idx)].width = width
+
+    if allocated_ws is not None:
+        allocated_header_cells = []
+        for header in allocated_reference_columns:
+            cell = WriteOnlyCell(allocated_ws, value=header)
+            cell.font = header_font
+            cell.fill = header_fill
+            cell.alignment = Alignment(horizontal="center", vertical="center")
+            allocated_header_cells.append(cell)
+        allocated_ws.append(allocated_header_cells)
+        for row in allocated_reference_rows:
+            data = row if isinstance(row, dict) else {}
+            allocated_ws.append([data.get(header) for header in allocated_reference_columns])
+        allocated_ws.freeze_panes = "A2"
+        if allocated_reference_rows:
+            allocated_ws.auto_filter.ref = (
+                f"A1:{get_column_letter(len(allocated_reference_columns))}{len(allocated_reference_rows) + 1}"
+            )
+        for col_idx, header in enumerate(allocated_reference_columns, start=1):
+            width = min(max(len(header) + 2, 12), 34)
+            if header == "Particulars":
+                width = 34
+            elif header in {"Allocated Ref", "Vch Type"}:
+                width = 22
+            allocated_ws.column_dimensions[get_column_letter(col_idx)].width = width
 
     item_header_cells = []
     for header in item_summary_columns:
@@ -3784,7 +4005,7 @@ def _stock_valuation_detail_xlsx_response(
         )
     for col_idx, header in enumerate(item_summary_columns, start=1):
         width = min(max(len(header) + 2, 12), 36)
-        if header == "Item":
+        if header in {"Reference", "Item"}:
             width = 34
         elif header in {"Method", "Valuation Scope"}:
             width = 22

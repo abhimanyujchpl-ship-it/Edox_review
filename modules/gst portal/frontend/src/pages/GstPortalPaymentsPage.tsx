@@ -52,6 +52,7 @@ type FormState = {
 
 const SELECTED_COMPANY_KEY = "selected_company_id";
 const SELECTED_COMPANY_EVENT = "selected-company-id-change";
+const SELECTED_ENTITY_GSTIN_EVENT = "selected-entity-gstin-id-change";
 
 function asText(value: unknown, fallback = ""): string {
   if (typeof value === "string") return value;
@@ -297,6 +298,7 @@ export default function GstPortalPaymentsPage() {
   const toast = useToast();
   const [tab, setTab] = useState<TabKey>("add-request");
   const [companyId, setCompanyId] = useState<number | null>(() => getCompanyId());
+  const [scopeRevision, setScopeRevision] = useState(0);
   const [bootstrap, setBootstrap] = useState<BootstrapResponse | null>(null);
   const [settingsDraft, setSettingsDraft] = useState<Dict>({});
   const [form, setForm] = useState<FormState>(() => emptyForm(getCompanyId() || 0));
@@ -641,10 +643,23 @@ export default function GstPortalPaymentsPage() {
     window.addEventListener(SELECTED_COMPANY_EVENT, onChange as EventListener);
     window.addEventListener("storage", sync);
     window.addEventListener("focus", sync);
+    const onGstinChange = () => {
+      setSelected(null);
+      setPreview(null);
+      setApprovalDetail(null);
+      setClosingDetail(null);
+      setReports(null);
+      setRows([]);
+      setApprovalData({ total: 0, summary: {}, rows: [] });
+      setClosingData({ total: 0, summary: {}, rows: [] });
+      setScopeRevision((current) => current + 1);
+    };
+    window.addEventListener(SELECTED_ENTITY_GSTIN_EVENT, onGstinChange);
     return () => {
       window.removeEventListener(SELECTED_COMPANY_EVENT, onChange as EventListener);
       window.removeEventListener("storage", sync);
       window.removeEventListener("focus", sync);
+      window.removeEventListener(SELECTED_ENTITY_GSTIN_EVENT, onGstinChange);
     };
   }, []);
 
@@ -675,7 +690,7 @@ export default function GstPortalPaymentsPage() {
   useEffect(() => {
     void loadBootstrap();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [companyId]);
+  }, [companyId, scopeRevision]);
 
   async function loadWorkspaceEntities() {
     if (!companyId) {
@@ -789,7 +804,7 @@ export default function GstPortalPaymentsPage() {
     if (tab === "approval") void loadApprovalRows();
     if (tab === "closing") void loadClosingRows();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [companyId, tab, bootstrap, approvalFilters, closingFilters]);
+  }, [companyId, scopeRevision, tab, bootstrap, approvalFilters, closingFilters]);
 
   useEffect(() => {
     if (!entityOptions.length) {

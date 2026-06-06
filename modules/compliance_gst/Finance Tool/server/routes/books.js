@@ -8,7 +8,12 @@ const authMiddleware = require('../middleware/auth');
 const { enforceClientAccess, userHasClientAccess, gatewayHasClientAccess } = require('../middleware/clientAccess');
 const { createFingerprint, safeUnlink, withDbTransaction } = require('../utils/importUtils');
 const { createUploadRecord, finalizeUpload, recordValidationErrors } = require('../utils/uploadTracking');
-const { loadFinancialYearById, isReturnPeriodInFinancialYear } = require('../utils/financialYearPeriod');
+const {
+  normalizeReturnPeriod,
+  buildFinancialYearReturnPeriods,
+  loadFinancialYearById,
+  isReturnPeriodInFinancialYear,
+} = require('../utils/financialYearPeriod');
 
 const router = express.Router();
 router.use(authMiddleware);
@@ -546,7 +551,7 @@ async function resolveGstr1ExportGstin(clientId, requestedGstinId, rows) {
   let profileResult;
   if (targetGstinId) {
     profileResult = await pool.query(
-      `SELECT id, gstin, state_code, trade_name, legal_name
+      `SELECT id, gstin, state_code, trade_name, NULL::text AS legal_name
        FROM client_gstins
        WHERE client_id = $1 AND id = $2
        LIMIT 1`,
@@ -554,7 +559,7 @@ async function resolveGstr1ExportGstin(clientId, requestedGstinId, rows) {
     );
   } else {
     profileResult = await pool.query(
-      `SELECT id, gstin, state_code, trade_name, legal_name
+      `SELECT id, gstin, state_code, trade_name, NULL::text AS legal_name
        FROM client_gstins
        WHERE client_id = $1
        ORDER BY is_primary DESC, created_at
@@ -566,7 +571,7 @@ async function resolveGstr1ExportGstin(clientId, requestedGstinId, rows) {
   let profile = profileResult.rows[0] || null;
   if (!profile) {
     const fallback = await pool.query(
-      `SELECT NULL::int AS id, gstin, state_code, trade_name, legal_name
+      `SELECT NULL::int AS id, gstin, state_code, trade_name, NULL::text AS legal_name
        FROM clients
        WHERE id = $1
        LIMIT 1`,
@@ -1244,7 +1249,678 @@ async function loadBooksDataset({
   };
 }
 
+const MONTH_SHORT_LABELS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const MONTH_FULL_LABELS = [
+  'January',
+  'February',
+  'March',
+  'April',
+  'May',
+  'June',
+  'July',
+  'August',
+  'September',
+  'October',
+  'November',
+  'December',
+];
+
+function periodSortValue(period) {
+  const normalized = normalizeReturnPeriod(period);
+  if (!normalized) return Number.MAX_SAFE_INTEGER;
+  const month = Number(normalized.slice(0, 2));
+  const year = Number(normalized.slice(2));
+  return year * 12 + month;
+}
+
+function formatReturnPeriodLabel(period) {
+  const normalized = normalizeReturnPeriod(period);
+  if (!normalized) return String(period || '');
+  const month = Number(normalized.slice(0, 2));
+  const year = normalized.slice(2);
+  return `${MONTH_SHORT_LABELS[month - 1]} ${year}`;
+}
+
+function normalizeFilingStatusValue(value) {
+  const normalized = String(value || '')
+    .trim()
+    .toUpperCase()
+    .replace(/[\s-]+/g, '_')
+    .replace(/[^A-Z_]/g, '');
+  if (!normalized) return 'NOT_FILED';
+  if (['FILED', 'SUBMITTED', 'DONE', 'YES'].includes(normalized)) return 'FILED';
+  if (['NIL', 'NILRETURN', 'NIL_FILED'].includes(normalized)) return 'NIL_FILED';
+  if (['NOTAPPLICABLE', 'NOT_APPLICABLE', 'NA'].includes(normalized)) return 'NOT_APPLICABLE';
+  if (['PENDING', 'IN_PROGRESS', 'DUE', 'OVERDUE'].includes(normalized)) return 'PENDING';
+  return 'NOT_FILED';
+}
+
+function filingStatusIsFiled(value) {
+  const normalized = normalizeFilingStatusValue(value);
+  return normalized === 'FILED' || normalized === 'NIL_FILED';
+}
+
+function periodToMonthName(period) {
+  const normalized = normalizeReturnPeriod(period);
+  if (!normalized) return '';
+  const month = Number(normalized.slice(0, 2));
+  return MONTH_FULL_LABELS[month - 1] || '';
+}
+
+function returnPeriodToMonthDate(returnPeriod) {
+  const normalized = normalizeReturnPeriod(returnPeriod);
+  if (!normalized) return null;
+  const month = Number(normalized.slice(0, 2));
+  const year = Number(normalized.slice(2));
+  if (!Number.isInteger(month) || month < 1 || month > 12 || !Number.isInteger(year)) return null;
+  return `${year}-${String(month).padStart(2, '0')}-01`;
+}
+
+async function findClientFinancialYearByDate(clientId, dateValue) {
+  const normalizedDate = normalizeDate(dateValue);
+  if (!normalizedDate) return null;
+  const result = await pool.query(
+    `SELECT id, client_id, year_start, year_end, name, is_active
+     FROM financial_years
+     WHERE client_id = $1
+       AND $2::date BETWEEN year_start::date AND year_end::date
+     ORDER BY is_active DESC, year_start DESC, id DESC
+     LIMIT 1`,
+    [clientId, normalizedDate]
+  );
+  return result.rows[0] || null;
+}
+
+async function findClientFinancialYearByRange(clientId, yearStart, yearEnd) {
+  if (!yearStart || !yearEnd) return null;
+  const result = await pool.query(
+    `SELECT id, client_id, year_start, year_end, name, is_active
+     FROM financial_years
+     WHERE client_id = $1
+       AND year_start::date = $2::date
+       AND year_end::date = $3::date
+     LIMIT 1`,
+    [clientId, yearStart, yearEnd]
+  );
+  return result.rows[0] || null;
+}
+
+async function findActiveClientFinancialYear(clientId) {
+  const result = await pool.query(
+    `SELECT id, client_id, year_start, year_end, name, is_active
+     FROM financial_years
+     WHERE client_id = $1
+     ORDER BY is_active DESC, year_start DESC, id DESC
+     LIMIT 1`,
+    [clientId]
+  );
+  return result.rows[0] || null;
+}
+
+async function resolveFileGstr1FinancialYear(clientId, requestedFinancialYearId, returnPeriod = null) {
+  const requestedId = toPositiveInt(requestedFinancialYearId);
+  if (!clientId || !requestedId) return null;
+
+  const directResult = await pool.query(
+    `SELECT id, client_id, year_start, year_end, name, is_active
+     FROM financial_years
+     WHERE id = $1 AND client_id = $2
+     LIMIT 1`,
+    [requestedId, clientId]
+  );
+  if (directResult.rows[0]) {
+    return { financialYear: directResult.rows[0], requestedFinancialYearId: requestedId, wasRemapped: false, reason: 'direct' };
+  }
+
+  const byPeriodDate = await findClientFinancialYearByDate(clientId, returnPeriodToMonthDate(returnPeriod));
+  if (byPeriodDate) {
+    return { financialYear: byPeriodDate, requestedFinancialYearId: requestedId, wasRemapped: true, reason: 'return_period' };
+  }
+
+  const requestedYear = await loadFinancialYearById(pool, requestedId);
+  if (requestedYear) {
+    const byRange = await findClientFinancialYearByRange(clientId, requestedYear.year_start, requestedYear.year_end);
+    if (byRange) {
+      return { financialYear: byRange, requestedFinancialYearId: requestedId, wasRemapped: true, reason: 'matching_year_range' };
+    }
+  }
+
+  const activeYear = await findActiveClientFinancialYear(clientId);
+  if (activeYear) {
+    return { financialYear: activeYear, requestedFinancialYearId: requestedId, wasRemapped: true, reason: 'client_active_fallback' };
+  }
+  return null;
+}
+
+async function resolveEffectiveGstinId(req, clientId, requestedGstinId) {
+  const selectedGstin = normalizeGstin(
+    req.body?.selectedGstin ||
+    req.body?.selected_gstin ||
+    req.query?.selectedGstin ||
+    req.query?.selected_gstin ||
+    req.platformContext?.selectedGstin ||
+    req.headers['x-selected-gstin'] ||
+    req.headers['x-company-gstin']
+  );
+  const direct = toPositiveInt(requestedGstinId);
+  if (direct) {
+    const result = await pool.query(
+      `SELECT id, gstin, trade_name, NULL::text AS legal_name, state_code
+       FROM client_gstins
+       WHERE client_id = $1 AND id = $2
+       LIMIT 1`,
+      [clientId, direct]
+    );
+    if (result.rows[0]) return result.rows[0];
+    if (!selectedGstin) throw createHttpError('Selected GSTIN does not belong to selected client.');
+  }
+
+  if (selectedGstin) {
+    const result = await pool.query(
+      `SELECT id, gstin, trade_name, NULL::text AS legal_name, state_code
+       FROM client_gstins
+       WHERE client_id = $1 AND UPPER(gstin) = $2
+       LIMIT 1`,
+      [clientId, selectedGstin]
+    );
+    if (result.rows[0]) return result.rows[0];
+  }
+
+  const fallback = await pool.query(
+    `SELECT id, gstin, trade_name, NULL::text AS legal_name, state_code
+     FROM client_gstins
+     WHERE client_id = $1 AND is_active = true
+     ORDER BY is_primary DESC, created_at, id
+     LIMIT 1`,
+    [clientId]
+  );
+  return fallback.rows[0] || null;
+}
+
+async function loadGstr1FilingStatusMap(clientId, financialYearId, periods) {
+  if (!Array.isArray(periods) || periods.length === 0) return new Map();
+  const [summaryResult, importedResult] = await Promise.all([
+    pool.query(
+      `SELECT return_period, filing_status, filed_date, arn, source, synced_at, updated_at
+       FROM gst_filing_summary
+       WHERE client_id = $1
+         AND financial_year_id = $2
+         AND return_period = ANY($3)
+         AND UPPER(REPLACE(COALESCE(return_type, ''), '-', '')) = 'GSTR1'`,
+      [clientId, financialYearId, periods]
+    ),
+    pool.query(
+      `SELECT
+         return_period,
+         MAX(filing_date) AS filing_date,
+         MAX(arn) AS arn,
+         BOOL_OR(
+           filing_date IS NOT NULL
+           OR NULLIF(TRIM(COALESCE(arn, '')), '') IS NOT NULL
+         ) AS is_filed
+       FROM gstr1_data
+       WHERE client_id = $1
+         AND financial_year_id = $2
+         AND return_period = ANY($3)
+       GROUP BY return_period`,
+      [clientId, financialYearId, periods]
+    ),
+  ]);
+
+  const importedMap = new Map((importedResult.rows || []).map((row) => [row.return_period, row]));
+  const map = new Map();
+  for (const period of periods) {
+    const summary = (summaryResult.rows || []).find((row) => row.return_period === period) || null;
+    const imported = importedMap.get(period) || null;
+    const summaryHasFiledEvidence = Boolean(
+      summary?.filed_date || String(summary?.arn || '').trim()
+    );
+    const status = summary
+      ? summaryHasFiledEvidence
+        ? 'FILED'
+        : normalizeFilingStatusValue(summary.filing_status)
+      : imported?.is_filed
+        ? 'FILED'
+        : 'NOT_FILED';
+    map.set(period, {
+      returnPeriod: period,
+      label: formatReturnPeriodLabel(period),
+      filingStatus: status,
+      filed: filingStatusIsFiled(status),
+      filedDate: summary?.filed_date || imported?.filing_date || null,
+      arn: summary?.arn || imported?.arn || null,
+      source: summary?.source || (imported?.is_filed ? 'DERIVED_DATA' : 'NONE'),
+      syncedAt: summary?.synced_at || null,
+      updatedAt: summary?.updated_at || null,
+    });
+  }
+  return map;
+}
+
+function buildEligibleGstr1Periods(financialYear, filingMap) {
+  const periods = Array.from(buildFinancialYearReturnPeriods(financialYear)).sort((a, b) => periodSortValue(a) - periodSortValue(b));
+  const firstOpen = periods.find((period) => !filingMap.get(period)?.filed);
+  if (!firstOpen) return [];
+  const row = filingMap.get(firstOpen) || { returnPeriod: firstOpen, filingStatus: 'NOT_FILED', filed: false };
+  return [{
+    returnPeriod: firstOpen,
+    label: formatReturnPeriodLabel(firstOpen),
+    filingStatus: row.filingStatus || 'NOT_FILED',
+    filed: false,
+  }];
+}
+
+function buildGstr1FileFilters(financialYearId, returnPeriod, gstinId) {
+  return {
+    financialYearId,
+    returnPeriod,
+    startDate: null,
+    endDate: null,
+    search: null,
+    invoiceNumber: null,
+    partyName: null,
+    gstin: null,
+    voucherType: null,
+    minTaxable: null,
+    maxTaxable: null,
+    gstinId: toPositiveInt(gstinId),
+    itcEligible: null,
+    sortBy: 'book_date',
+    sortDir: 'asc',
+  };
+}
+
+function rowIssue(row, code, message, severity = 'error') {
+  return {
+    code,
+    severity,
+    message,
+    rowId: row?.id || null,
+    invoiceNumber: row?.invoice_number || null,
+    party: row?.customer_name || null,
+  };
+}
+
+function buildGstr1FileIssues(rows) {
+  const issues = [];
+  for (const row of rows || []) {
+    const invoiceNumber = String(row.invoice_number || '').trim();
+    const invoiceDate = formatGstrDate(row.invoice_date || row.book_date);
+    if (!invoiceNumber || !invoiceDate) {
+      issues.push(rowIssue(row, 'MISSING_INVOICE_FIELDS', 'Invoice number and invoice/book date are required.'));
+    }
+    if (row.invalid_gstin) {
+      issues.push(rowIssue(row, 'INVALID_CUSTOMER_GSTIN', 'Customer GSTIN is invalid.'));
+    }
+    if (row.out_of_period) {
+      issues.push(rowIssue(row, 'OUT_OF_PERIOD', 'Invoice/book date does not match the return period.', 'warning'));
+    }
+    if (row.amount_mismatch) {
+      issues.push(rowIssue(row, 'AMOUNT_MISMATCH', 'Invoice value is lower than taxable value plus tax.', 'warning'));
+    }
+    if (Number(row.duplicate_count || 0) > 1) {
+      issues.push(rowIssue(row, 'DUPLICATE_INVOICE', 'Possible duplicate invoice for the same customer GSTIN.', 'warning'));
+    }
+    if (/export|exp/i.test(String(row.invoice_type || ''))) {
+      issues.push(rowIssue(row, 'EXPORT_NOT_SUPPORTED', 'Export invoice JSON is not enabled yet.'));
+    }
+  }
+  return issues;
+}
+
+function summarizeIssueCounts(issues) {
+  return {
+    errors: issues.filter((issue) => issue.severity === 'error').length,
+    warnings: issues.filter((issue) => issue.severity !== 'error').length,
+  };
+}
+
+function normalizeSelectedIds(value) {
+  if (Array.isArray(value)) {
+    return Array.from(new Set(value.map((id) => toPositiveInt(id)).filter(Boolean)));
+  }
+  const text = String(value || '').trim();
+  if (!text) return [];
+  return Array.from(new Set(text.split(',').map((id) => toPositiveInt(id)).filter(Boolean)));
+}
+
+async function generateGstr1FileFromBooks({ req, clientId, financialYearId, returnPeriod, gstinId, selectedIds }) {
+  const filters = buildGstr1FileFilters(financialYearId, returnPeriod, gstinId);
+  const ids = normalizeSelectedIds(selectedIds);
+  const dataset = await loadBooksDataset({
+    moduleKey: 'sales',
+    clientId,
+    filters,
+    page: 1,
+    limit: 0,
+    ids,
+  });
+
+  if (!dataset.records.length) {
+    throw createHttpError('No Books Sales transactions found for selected GSTR-1 period.');
+  }
+  if (ids.length > 0 && dataset.records.length !== ids.length) {
+    throw createHttpError('Some selected Books Sales rows are outside the selected client, FY, period, or GSTIN scope.');
+  }
+
+  const supplierProfile = await resolveGstr1ExportGstin(clientId, filters.gstinId, dataset.records);
+  const issues = buildGstr1FileIssues(dataset.records);
+  const issueCounts = summarizeIssueCounts(issues);
+  if (issueCounts.errors > 0) {
+    throw createHttpError(`Resolve ${issueCounts.errors} blocking issue(s) before generating GSTR-1 JSON.`);
+  }
+
+  const payload = buildGstr1JsonFromBooksSales(dataset.records, supplierProfile);
+  const filename = `gstr1_books_${payload.gstin}_${payload.fp}_${ids.length ? 'selected' : 'period'}.json`;
+  const generatedFile = await saveGeneratedGstr1DownloadFile({
+    clientId,
+    financialYearId,
+    filename,
+    payload,
+  });
+  const activityId = await logGstActivity({
+    clientId,
+    financialYearId,
+    moduleKey: 'gstr1',
+    actionType: 'gstr1_json_generated',
+    severity: 'info',
+    entityType: 'books_sales',
+    entityIds: { booksSalesIds: dataset.records.map((row) => row.id) },
+    details: {
+      source: ids.length ? 'file_gstr1_selected' : 'file_gstr1_period',
+      format: 'json',
+      version: payload.version,
+      gstin: payload.gstin,
+      returnPeriod: payload.fp,
+      selectedCount: dataset.records.length,
+      filename,
+      generatedFile,
+      sections: generatedGstr1SectionSummary(payload),
+      totals: booksSalesTotalsForDownload(dataset.records),
+      issueCounts,
+    },
+    createdBy: req.user?.id || null,
+  });
+
+  return {
+    payload,
+    filename,
+    generatedFile,
+    downloadId: activityId,
+    recordCount: dataset.records.length,
+    sectionSummary: generatedGstr1SectionSummary(payload),
+    totals: booksSalesTotalsForDownload(dataset.records),
+    issueCounts,
+  };
+}
+
 // ============= SALES ROUTES =============
+
+router.get('/sales/client/:clientId/file-gstr1/options', async (req, res) => {
+  try {
+    const clientId = toPositiveInt(req.params.clientId);
+    const requestedFinancialYearId = toPositiveInt(req.query.financialYearId);
+    if (!clientId) return res.status(400).json({ success: false, message: 'Valid clientId is required.' });
+    if (!requestedFinancialYearId) return res.status(400).json({ success: false, message: 'financialYearId is required.' });
+
+    const financialYearResolution = await resolveFileGstr1FinancialYear(clientId, requestedFinancialYearId);
+    if (!financialYearResolution) return res.status(404).json({ success: false, message: 'Financial year not found for selected client.' });
+    const financialYear = financialYearResolution.financialYear;
+    const financialYearId = financialYear.id;
+
+    const periods = Array.from(buildFinancialYearReturnPeriods(financialYear)).sort((a, b) => periodSortValue(a) - periodSortValue(b));
+    const filingMap = await loadGstr1FilingStatusMap(clientId, financialYearId, periods);
+    const eligiblePeriods = buildEligibleGstr1Periods(financialYear, filingMap);
+    const gstin = await resolveEffectiveGstinId(req, clientId, req.query.gstin_id || req.query.gstinId);
+
+    res.json({
+      success: true,
+      data: {
+        financialYear,
+        financialYearId,
+        requestedFinancialYearId,
+        financialYearRemapped: financialYearResolution.wasRemapped,
+        financialYearResolutionReason: financialYearResolution.reason,
+        gstin,
+        eligiblePeriods,
+        periods: periods.map((period) => filingMap.get(period) || {
+          returnPeriod: period,
+          label: formatReturnPeriodLabel(period),
+          filingStatus: 'NOT_FILED',
+          filed: false,
+        }),
+      },
+    });
+  } catch (error) {
+    if (error.status) return res.status(error.status).json({ success: false, message: error.message });
+    console.error('File GSTR-1 options error:', error);
+    return res.status(500).json({ success: false, message: 'Failed to load File GSTR-1 options.' });
+  }
+});
+
+router.get('/sales/client/:clientId/file-gstr1/preview', async (req, res) => {
+  try {
+    const clientId = toPositiveInt(req.params.clientId);
+    const requestedFinancialYearId = toPositiveInt(req.query.financialYearId);
+    const returnPeriod = normalizeReturnPeriod(req.query.returnPeriod);
+    const page = Math.max(1, Number.parseInt(String(req.query.page || '1'), 10) || 1);
+    const limit = Math.min(500, Math.max(1, Number.parseInt(String(req.query.limit || '50'), 10) || 50));
+
+    if (!clientId) return res.status(400).json({ success: false, message: 'Valid clientId is required.' });
+    if (!requestedFinancialYearId) return res.status(400).json({ success: false, message: 'financialYearId is required.' });
+    if (!returnPeriod) return res.status(400).json({ success: false, message: 'Valid returnPeriod is required.' });
+    const gstin = await resolveEffectiveGstinId(req, clientId, req.query.gstin_id || req.query.gstinId);
+
+    const financialYearResolution = await resolveFileGstr1FinancialYear(clientId, requestedFinancialYearId, returnPeriod);
+    if (!financialYearResolution) {
+      return res.status(404).json({ success: false, message: 'Financial year not found for selected client.' });
+    }
+    const financialYear = financialYearResolution.financialYear;
+    const financialYearId = financialYear.id;
+    if (!isReturnPeriodInFinancialYear(returnPeriod, financialYear)) {
+      return res.status(400).json({ success: false, message: 'Return period is outside the selected financial year.' });
+    }
+
+    const filters = buildGstr1FileFilters(financialYearId, returnPeriod, gstin?.id || null);
+    const [dataset, allDataset] = await Promise.all([
+      loadBooksDataset({ moduleKey: 'sales', clientId, filters, page, limit }),
+      loadBooksDataset({ moduleKey: 'sales', clientId, filters, page: 1, limit: 0 }),
+    ]);
+    const issues = buildGstr1FileIssues(allDataset.records);
+    const issueCounts = summarizeIssueCounts(issues);
+    let jsonPreview = null;
+    let canGenerate = allDataset.records.length > 0 && issueCounts.errors === 0;
+    if (canGenerate) {
+      try {
+        const supplierProfile = await resolveGstr1ExportGstin(clientId, filters.gstinId, allDataset.records);
+        const payload = buildGstr1JsonFromBooksSales(allDataset.records, supplierProfile);
+        jsonPreview = {
+          gstin: payload.gstin,
+          returnPeriod: payload.fp,
+          sections: generatedGstr1SectionSummary(payload),
+          totals: booksSalesTotalsForDownload(allDataset.records),
+        };
+      } catch (error) {
+        canGenerate = false;
+        issues.unshift({
+          code: 'JSON_BUILD_ERROR',
+          severity: 'error',
+          message: error.message || 'Unable to build GSTR-1 JSON for selected rows.',
+          rowId: null,
+          invoiceNumber: null,
+          party: null,
+        });
+      }
+    }
+
+    res.json({
+      success: true,
+      data: {
+        gstin,
+        financialYearId,
+        requestedFinancialYearId,
+        financialYearRemapped: financialYearResolution.wasRemapped,
+        returnPeriod,
+        label: formatReturnPeriodLabel(returnPeriod),
+        month: periodToMonthName(returnPeriod),
+        records: dataset.records,
+        summary: dataset.summary,
+        total: allDataset.totalRecords,
+        pagination: dataset.pagination,
+        issues,
+        issueCounts: summarizeIssueCounts(issues),
+        canGenerate,
+        noTransactions: allDataset.totalRecords === 0,
+        jsonPreview,
+      },
+    });
+  } catch (error) {
+    if (error.status) return res.status(error.status).json({ success: false, message: error.message });
+    console.error('File GSTR-1 preview error:', error);
+    return res.status(500).json({ success: false, message: 'Failed to preview File GSTR-1 period.' });
+  }
+});
+
+router.post('/sales/client/:clientId/file-gstr1/generate', async (req, res) => {
+  try {
+    const clientId = toPositiveInt(req.params.clientId);
+    const requestedFinancialYearId = toPositiveInt(req.body?.financialYearId || req.query.financialYearId);
+    const returnPeriod = normalizeReturnPeriod(req.body?.returnPeriod || req.query.returnPeriod);
+    if (!clientId) return res.status(400).json({ success: false, message: 'Valid clientId is required.' });
+    if (!requestedFinancialYearId) return res.status(400).json({ success: false, message: 'financialYearId is required.' });
+    if (!returnPeriod) return res.status(400).json({ success: false, message: 'Valid returnPeriod is required.' });
+    const gstin = await resolveEffectiveGstinId(req, clientId, req.body?.gstinId || req.body?.gstin_id || req.query.gstin_id || req.query.gstinId);
+
+    const financialYearResolution = await resolveFileGstr1FinancialYear(clientId, requestedFinancialYearId, returnPeriod);
+    if (!financialYearResolution) {
+      return res.status(404).json({ success: false, message: 'Financial year not found for selected client.' });
+    }
+    const financialYear = financialYearResolution.financialYear;
+    const financialYearId = financialYear.id;
+    if (!isReturnPeriodInFinancialYear(returnPeriod, financialYear)) {
+      return res.status(400).json({ success: false, message: 'Return period is outside the selected financial year.' });
+    }
+
+    const generated = await generateGstr1FileFromBooks({
+      req,
+      clientId,
+      financialYearId,
+      returnPeriod,
+      gstinId: gstin?.id || null,
+      selectedIds: req.body?.selectedIds || req.body?.ids || req.query.ids,
+    });
+
+    return res.json({
+      success: true,
+      message: 'GSTR-1 JSON generated.',
+      data: {
+        downloadId: generated.downloadId,
+        financialYearId,
+        requestedFinancialYearId,
+        financialYearRemapped: financialYearResolution.wasRemapped,
+        filename: generated.filename,
+        generatedFile: generated.generatedFile,
+        recordCount: generated.recordCount,
+        sectionSummary: generated.sectionSummary,
+        totals: generated.totals,
+        issueCounts: generated.issueCounts,
+        payload: generated.payload,
+      },
+    });
+  } catch (error) {
+    if (error.status) return res.status(error.status).json({ success: false, message: error.message });
+    console.error('File GSTR-1 generate error:', error);
+    return res.status(500).json({ success: false, message: 'Failed to generate File GSTR-1 JSON.' });
+  }
+});
+
+router.post('/sales/client/:clientId/file-gstr1/mark-filed', async (req, res) => {
+  try {
+    const clientId = toPositiveInt(req.params.clientId);
+    const requestedFinancialYearId = toPositiveInt(req.body?.financialYearId);
+    const returnPeriod = normalizeReturnPeriod(req.body?.returnPeriod);
+    const filedDate = normalizeDate(req.body?.filedDate || req.body?.filed_date || new Date().toISOString().slice(0, 10));
+    const arn = String(req.body?.arn || '').trim().slice(0, 64) || null;
+    if (!clientId) return res.status(400).json({ success: false, message: 'Valid clientId is required.' });
+    if (!requestedFinancialYearId) return res.status(400).json({ success: false, message: 'financialYearId is required.' });
+    if (!returnPeriod) return res.status(400).json({ success: false, message: 'Valid returnPeriod is required.' });
+    if (!filedDate) return res.status(400).json({ success: false, message: 'Valid filedDate is required.' });
+
+    const financialYearResolution = await resolveFileGstr1FinancialYear(clientId, requestedFinancialYearId, returnPeriod);
+    if (!financialYearResolution) {
+      return res.status(404).json({ success: false, message: 'Financial year not found for selected client.' });
+    }
+    const financialYearId = financialYearResolution.financialYear.id;
+
+    await pool.query(
+      `INSERT INTO gst_filing_summary (
+         client_id,
+         financial_year_id,
+         return_period,
+         return_type,
+         filing_status,
+         filed_date,
+         arn,
+         source,
+         raw_data,
+         synced_at,
+         created_by,
+         updated_at
+       )
+       VALUES ($1, $2, $3, 'GSTR1', 'FILED', $4::date, $5, 'MANUAL_FILE_GSTR1', $6::jsonb, CURRENT_TIMESTAMP, $7, CURRENT_TIMESTAMP)
+       ON CONFLICT (client_id, financial_year_id, return_period, return_type)
+       DO UPDATE SET
+         filing_status = 'FILED',
+         filed_date = EXCLUDED.filed_date,
+         arn = EXCLUDED.arn,
+         source = EXCLUDED.source,
+         raw_data = EXCLUDED.raw_data,
+         synced_at = CURRENT_TIMESTAMP,
+         created_by = EXCLUDED.created_by,
+         updated_at = CURRENT_TIMESTAMP`,
+      [
+        clientId,
+        financialYearId,
+        returnPeriod,
+        filedDate,
+        arn,
+        JSON.stringify({ updatedFrom: 'file_gstr1', filedDate, arn }),
+        req.user?.id || null,
+      ]
+    );
+
+    await pool.query(
+      `UPDATE gstr1_data
+       SET filing_date = COALESCE($4::date, filing_date),
+           arn = COALESCE($5, arn)
+       WHERE client_id = $1
+         AND financial_year_id = $2
+         AND return_period = $3`,
+      [clientId, financialYearId, returnPeriod, filedDate, arn]
+    );
+
+    await logGstActivity({
+      clientId,
+      financialYearId,
+      moduleKey: 'gstr1',
+      actionType: 'gstr1_return_marked_filed',
+      severity: 'info',
+      entityType: 'gst_filing_summary',
+      entityIds: { returnPeriod },
+      details: { returnPeriod, filedDate, arn },
+      createdBy: req.user?.id || null,
+    });
+
+    return res.json({
+      success: true,
+      message: `GSTR-1 marked filed for ${formatReturnPeriodLabel(returnPeriod)}.`,
+      data: { returnPeriod, filedDate, arn, filingStatus: 'FILED' },
+    });
+  } catch (error) {
+    console.error('File GSTR-1 mark filed error:', error);
+    return res.status(500).json({ success: false, message: 'Failed to update GSTR-1 filed status.' });
+  }
+});
 
 // Get sales data
 router.get('/sales/client/:clientId', async (req, res) => {

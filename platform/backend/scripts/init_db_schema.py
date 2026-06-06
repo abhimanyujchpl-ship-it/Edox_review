@@ -17,6 +17,7 @@ from app.models import (  # noqa: F401
     document,
     external_connectors as external_connectors_models,
     financial,
+    kyc,
     mapping,
     masters,
     permissions,

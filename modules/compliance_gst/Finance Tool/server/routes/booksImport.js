@@ -78,9 +78,10 @@ async function getBatchWithScope({
   }
 
   const query = `
-    SELECT b.*, c.workspace_id
+    SELECT b.*, c.workspace_id, u.name AS user_name, u.email AS user_email
     FROM books_import_batches b
     LEFT JOIN clients c ON c.id = b.client_id
+    LEFT JOIN users u ON u.id = b.user_id
     WHERE b.id = $1
     ${forUpdate ? 'FOR UPDATE OF b' : ''}`;
   const result = await db.query(query, [parsedBatchId]);
@@ -99,6 +100,541 @@ async function getBatchWithScope({
   }
 
   return batch;
+}
+
+const TABLE_SEARCH_COLUMN_CACHE = new Map();
+
+async function getTableSearchFields(db, tableName) {
+  const cacheKey = String(tableName || '').trim();
+  if (!cacheKey) return [];
+  if (TABLE_SEARCH_COLUMN_CACHE.has(cacheKey)) {
+    return TABLE_SEARCH_COLUMN_CACHE.get(cacheKey);
+  }
+  const columnsQuery = await db.query(
+    `SELECT column_name
+       FROM information_schema.columns
+      WHERE table_schema = 'public'
+        AND table_name = $1
+      ORDER BY ordinal_position`,
+    [cacheKey]
+  );
+  const fields = columnsQuery.rows
+    .map((row) => String(row?.column_name || '').trim())
+    .filter(Boolean);
+  TABLE_SEARCH_COLUMN_CACHE.set(cacheKey, fields);
+  return fields;
+}
+
+function appendSearchClause({ query, params, alias, fields, search, extraExpressions = [] }) {
+  const text = String(search || '').trim();
+  if (!text) return query;
+
+  params.push(`%${text}%`);
+  const placeholder = `$${params.length}`;
+  const clauses = [
+    ...fields.map((field) => `COALESCE(${alias}.${field}::text, '') ILIKE ${placeholder}`),
+    ...extraExpressions.map((expression) => `COALESCE(${expression}::text, '') ILIKE ${placeholder}`),
+  ];
+  return `${query} AND (${clauses.join(' OR ')})`;
+}
+
+const BATCH_RESULT_STATUS_VALUES = new Set(['all', 'imported', 'updated', 'ignored', 'flagged', 'pending']);
+
+function parseJsonObject(value) {
+  if (value && typeof value === 'object' && !Array.isArray(value)) return value;
+  if (typeof value !== 'string' || !value.trim()) return {};
+  try {
+    const parsed = JSON.parse(value);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function getBatchSourceInfo(batch) {
+  const details = parseJsonObject(batch?.error_details);
+  const sourceType = String(details.sourceType || details.source_type || '').trim()
+    || (String(batch?.stored_filename || '').startsWith('tally_connector:') ? 'tally_connector' : 'file');
+  const sourceLabel = String(details.sourceLabel || details.source_label || batch?.original_filename || '').trim();
+  const normalizedSource = sourceType === 'tally_connector' ? 'tally_connector' : sourceType || 'file';
+  return {
+    source_type: normalizedSource,
+    source_label: sourceLabel || (normalizedSource === 'tally_connector' ? 'Tally Connector' : 'Excel / CSV Upload'),
+    how_imported: normalizedSource === 'tally_connector' ? 'Tally Connector' : 'Excel / CSV Upload',
+  };
+}
+
+function batchResultBaseCte(batch) {
+  const module = batch.module;
+  const stagingTable = module === 'sales' ? 'books_import_staging_sales' : 'books_import_staging_purchases';
+  const booksTable = module === 'sales' ? 'books_sales' : 'books_purchases';
+  return `
+    WITH result_rows AS (
+      SELECT
+        'staged'::text AS record_scope,
+        COALESCE(s.final_status, 'pending')::text AS result_status,
+        COALESCE(s.row_number, s.id) AS result_sort,
+        s.id AS result_id,
+        to_jsonb(s)
+          || jsonb_build_object(
+            'record_scope', 'staged',
+            'final_status', COALESCE(s.final_status, 'pending'),
+            'result_status', COALESCE(s.final_status, 'pending'),
+            'decision_by_name', COALESCE(u.name, u.email),
+            'existing_record', CASE WHEN s.matched_existing_id IS NOT NULL THEN to_jsonb(e) ELSE NULL END
+          ) AS payload
+      FROM ${stagingTable} s
+      LEFT JOIN ${booksTable} e ON e.id = s.matched_existing_id
+      LEFT JOIN users u ON u.id = s.decision_by
+      WHERE s.batch_id = $1
+
+      UNION ALL
+
+      SELECT
+        'missing_in_upload'::text AS record_scope,
+        COALESCE(
+          m.final_status,
+          CASE
+            WHEN COALESCE(m.decision, 'pending') IN ('pending', 'keep') THEN 'ignored'
+            ELSE 'flagged'
+          END
+        )::text AS result_status,
+        COALESCE(m.id, 0) + 100000000 AS result_sort,
+        m.id AS result_id,
+        to_jsonb(m)
+          || jsonb_build_object(
+            'record_scope', 'missing_in_upload',
+            'match_category', 'missing_in_upload',
+            'final_status', COALESCE(
+              m.final_status,
+              CASE
+                WHEN COALESCE(m.decision, 'pending') IN ('pending', 'keep') THEN 'ignored'
+                ELSE 'flagged'
+              END
+            ),
+            'result_status', COALESCE(
+              m.final_status,
+              CASE
+                WHEN COALESCE(m.decision, 'pending') IN ('pending', 'keep') THEN 'ignored'
+                ELSE 'flagged'
+              END
+            ),
+            'decision_by_name', COALESCE(u.name, u.email),
+            'existing_record', NULL
+          ) AS payload
+      FROM books_import_missing_items m
+      LEFT JOIN users u ON u.id = m.decision_by
+      WHERE m.batch_id = $1
+
+      UNION ALL
+
+      SELECT
+        'transfer'::text AS record_scope,
+        COALESCE(t.final_status, 'pending')::text AS result_status,
+        COALESCE(t.row_number, t.id) + 200000000 AS result_sort,
+        t.id AS result_id,
+        to_jsonb(t)
+          || jsonb_build_object(
+            'record_scope', 'transfer',
+            'match_category', 'transfer',
+            'final_status', COALESCE(t.final_status, 'pending'),
+            'result_status', COALESCE(t.final_status, 'pending'),
+            'decision_by_name', COALESCE(u.name, u.email),
+            'existing_record', NULL
+          ) AS payload
+      FROM books_import_transfer_items t
+      LEFT JOIN users u ON u.id = t.decision_by
+      WHERE t.batch_id = $1
+    )
+  `;
+}
+
+function buildBatchResultWhere({ params, status, search }) {
+  const clauses = [];
+  const normalizedStatus = String(status || 'all').trim().toLowerCase();
+  if (normalizedStatus !== 'all') {
+    params.push(normalizedStatus);
+    clauses.push(`result_status = $${params.length}`);
+  }
+  const searchText = String(search || '').trim();
+  if (searchText) {
+    params.push(`%${searchText}%`);
+    clauses.push(`payload::text ILIKE $${params.length}`);
+  }
+  return clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
+}
+
+async function getBatchResultSummary(db, batch) {
+  const result = await db.query(
+    `${batchResultBaseCte(batch)}
+     SELECT result_status, COUNT(*)::int AS count
+     FROM result_rows
+     GROUP BY result_status`,
+    [batch.id]
+  );
+  return result.rows.reduce((acc, row) => {
+    acc[row.result_status] = row.count;
+    acc.all += row.count;
+    return acc;
+  }, { all: 0, imported: 0, updated: 0, ignored: 0, flagged: 0, pending: 0 });
+}
+
+async function getBatchResultRows(db, batch, { status = 'all', search = '', page = 1, limit = 50, includePagination = true } = {}) {
+  const normalizedStatus = String(status || 'all').trim().toLowerCase();
+  const finalStatus = BATCH_RESULT_STATUS_VALUES.has(normalizedStatus) ? normalizedStatus : 'all';
+  const params = [batch.id];
+  const whereSql = buildBatchResultWhere({ params, status: finalStatus, search });
+  const cte = batchResultBaseCte(batch);
+  const sourceInfo = getBatchSourceInfo(batch);
+
+  let total = null;
+  if (includePagination) {
+    const countResult = await db.query(
+      `${cte}
+       SELECT COUNT(*)::int AS total
+       FROM result_rows
+       ${whereSql}`,
+      params
+    );
+    total = countResult.rows[0]?.total || 0;
+  }
+
+  const dataParams = [...params];
+  let paginationSql = '';
+  if (includePagination) {
+    const safePage = Math.max(1, Number.parseInt(String(page || '1'), 10) || 1);
+    const safeLimit = Math.min(500, Math.max(1, Number.parseInt(String(limit || '50'), 10) || 50));
+    const offset = (safePage - 1) * safeLimit;
+    dataParams.push(safeLimit);
+    const limitPosition = dataParams.length;
+    dataParams.push(offset);
+    const offsetPosition = dataParams.length;
+    paginationSql = `LIMIT $${limitPosition} OFFSET $${offsetPosition}`;
+  }
+
+  const rowsResult = await db.query(
+    `${cte}
+     SELECT payload
+     FROM result_rows
+     ${whereSql}
+     ORDER BY result_sort NULLS LAST, record_scope, result_id
+     ${paginationSql}`,
+    dataParams
+  );
+
+  const fallbackDecisionBy = batch.user_name || batch.user_email || (batch.user_id ? `User #${batch.user_id}` : null);
+  const fallbackDecisionAt = batch.completed_at || batch.applied_at || batch.reviewed_at || batch.staged_at || batch.created_at || null;
+  const records = rowsResult.rows.map((row) => {
+    const payload = row.payload || {};
+    const resolvedStatus = payload.final_status || payload.result_status || null;
+    return {
+      ...payload,
+      decision_by_name: payload.decision_by_name || payload.decision_by || fallbackDecisionBy,
+      decision_at: payload.decision_at || (resolvedStatus && resolvedStatus !== 'pending' ? fallbackDecisionAt : null),
+      ...sourceInfo,
+      batch_code: batch.batch_code,
+      module: batch.module,
+    };
+  });
+
+  return { records, total, sourceInfo };
+}
+
+const REVIEW_WORKBOOK_DECISIONS = ['Import', 'Ignore', 'Transfer entry'];
+
+function reviewWorkbookCellText(cell) {
+  if (!cell) return '';
+  const value = cell.value;
+  if (value === null || value === undefined) return '';
+  if (value instanceof Date) return value.toISOString().slice(0, 10);
+  if (typeof value === 'object') {
+    if (value.text !== undefined) return String(value.text || '').trim();
+    if (value.result !== undefined) return String(value.result || '').trim();
+    if (Array.isArray(value.richText)) {
+      return value.richText.map((part) => String(part?.text || '')).join('').trim();
+    }
+  }
+  return String(value).trim();
+}
+
+function reviewWorkbookHeaderKey(value) {
+  return String(value || '').trim().toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+}
+
+function normalizeReviewWorkbookDecision(value) {
+  const normalized = String(value || '').trim().toLowerCase().replace(/[_-]+/g, ' ');
+  if (!normalized) return '';
+  if (['import', 'imported', 'accept uploaded', 'replace'].includes(normalized)) return 'Import';
+  if (['ignore', 'skip', 'skip ignore', 'skip/ignore', 'ignored', 'keep', 'keep existing', 'no action'].includes(normalized)) return 'Ignore';
+  if (['transfer', 'transfer entry', 'confirm transfer', 'confirm as transfer'].includes(normalized)) return 'Transfer entry';
+  return '';
+}
+
+function reviewDecisionFromInternal(scope, row) {
+  const recordScope = String(scope || '').trim().toLowerCase();
+  const category = String(row?.match_category || '').trim().toLowerCase();
+  const decision = String(row?.decision || 'pending').trim().toLowerCase();
+
+  if (recordScope === 'transfer') {
+    if (decision === 'confirm_transfer') return 'Transfer entry';
+    if (decision === 'not_transfer') return 'Ignore';
+    return row?.classification_status === 'balanced' ? 'Transfer entry' : '';
+  }
+  if (recordScope === 'missing') {
+    if (['pending', 'keep'].includes(decision)) return 'Ignore';
+    return '';
+  }
+  if (category === 'new') {
+    if (decision === 'skip') return 'Ignore';
+    if (decision === 'hold') return '';
+    return 'Import';
+  }
+  if (category === 'matched') {
+    return 'Ignore';
+  }
+  if (category === 'conflict') {
+    if (decision === 'accept_uploaded') return 'Import';
+    if (['keep_existing', 'skip', 'reject', 'mark_duplicate'].includes(decision)) return 'Ignore';
+    return '';
+  }
+  return '';
+}
+
+function reviewWorkbookDecisionToInternal({ scope, matchCategory, decision }) {
+  const recordScope = String(scope || '').trim().toLowerCase();
+  const category = String(matchCategory || '').trim().toLowerCase();
+  const label = normalizeReviewWorkbookDecision(decision);
+  if (!label) {
+    return { decision: null, tableType: null, error: 'Decision must be Import, Ignore, or Transfer entry.' };
+  }
+
+  if (recordScope === 'transfer') {
+    if (label === 'Transfer entry') return { decision: 'confirm_transfer', tableType: 'transfer' };
+    if (label === 'Ignore') return { decision: 'not_transfer', tableType: 'transfer' };
+    return { decision: null, tableType: 'transfer', error: 'Import is not valid for transfer records.' };
+  }
+
+  if (recordScope === 'missing') {
+    if (label === 'Ignore') return { decision: 'keep', tableType: 'missing' };
+    return { decision: null, tableType: 'missing', error: `${label} is not valid for records missing from connector/upload.` };
+  }
+
+  if (recordScope !== 'entry' && recordScope !== 'staged') {
+    return { decision: null, tableType: null, error: 'Record Scope must be Entry, Missing, or Transfer.' };
+  }
+
+  if (label === 'Transfer entry') {
+    return { decision: null, tableType: 'staged', error: 'Transfer entry is valid only for transfer records.' };
+  }
+  if (category === 'new') {
+    return { decision: label === 'Import' ? 'import' : 'skip', tableType: 'staged' };
+  }
+  if (category === 'conflict') {
+    return { decision: label === 'Import' ? 'accept_uploaded' : 'keep_existing', tableType: 'staged' };
+  }
+  if (category === 'matched') {
+    if (label === 'Ignore') return { decision: 'pending', tableType: 'staged' };
+    return { decision: null, tableType: 'staged', error: 'Import is not valid for already matched records.' };
+  }
+  return { decision: null, tableType: 'staged', error: `Unsupported match category: ${matchCategory || '-'}.` };
+}
+
+function reviewWorkbookExportValue(row, keys) {
+  for (const key of keys) {
+    const value = row?.[key];
+    if (value !== null && value !== undefined && value !== '') return value;
+  }
+  return '';
+}
+
+function formatReviewWorkbookJson(value) {
+  if (value === null || value === undefined || value === '') return '';
+  if (typeof value === 'string') return value;
+  try {
+    return JSON.stringify(value);
+  } catch {
+    return String(value);
+  }
+}
+
+function parseReviewWorkbookValue(value) {
+  if (value === null || value === undefined || value === '') return null;
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!trimmed) return null;
+    try {
+      return JSON.parse(trimmed);
+    } catch {
+      return trimmed;
+    }
+  }
+  return value;
+}
+
+function reviewWorkbookIssueText(issue) {
+  const parsed = parseReviewWorkbookValue(issue);
+  if (parsed === null || parsed === undefined || parsed === '') return '';
+  if (typeof parsed !== 'object') return String(parsed);
+
+  const details = parseReviewWorkbookValue(parsed.details) || {};
+  const nestedExceptions = Array.isArray(details.exceptions)
+    ? details.exceptions
+    : Array.isArray(parsed.exceptions)
+      ? parsed.exceptions
+      : [];
+  if (nestedExceptions.length) {
+    return nestedExceptions.map(reviewWorkbookIssueText).filter(Boolean).join('; ');
+  }
+
+  const message = parsed.message || parsed.why || parsed.issue || parsed.error || parsed.reason;
+  const field = parsed.field || parsed.column || parsed.key;
+  const severity = parsed.severity;
+  const parts = [];
+  if (field) parts.push(String(field));
+  if (message) parts.push(String(message));
+  if (severity && message !== severity) parts.push(`Severity: ${severity}`);
+  if (parts.length) return parts.join(' - ');
+  return formatReviewWorkbookJson(parsed);
+}
+
+function formatReviewWorkbookIssueList(value) {
+  const parsed = parseReviewWorkbookValue(value);
+  if (parsed === null || parsed === undefined || parsed === '') return '';
+  const items = Array.isArray(parsed) ? parsed : [parsed];
+  return items.map(reviewWorkbookIssueText).filter(Boolean).join('; ');
+}
+
+function reviewWorkbookSourceDetails(row) {
+  return parseJsonObject(row?.source_details);
+}
+
+function reviewWorkbookSourceDetailValue(row, keys) {
+  const details = reviewWorkbookSourceDetails(row);
+  for (const key of keys) {
+    const value = details?.[key];
+    if (value !== null && value !== undefined && value !== '') return value;
+  }
+  return '';
+}
+
+function reviewWorkbookVoucherNumber(row) {
+  return (
+    reviewWorkbookExportValue(row, ['voucher_number', 'book_voucher_number', 'voucher_reference', 'reference_number', 'invoice_number'])
+    || reviewWorkbookSourceDetailValue(row, ['voucher_number', 'voucherNumber', 'voucherNo', 'number'])
+  );
+}
+
+function reviewWorkbookVoucherDate(row) {
+  return (
+    reviewWorkbookExportValue(row, ['voucher_date', 'book_voucher_date', 'book_date', 'invoice_date'])
+    || reviewWorkbookSourceDetailValue(row, ['voucher_date', 'voucherDate', 'date'])
+  );
+}
+
+function reviewWorkbookDebitTotal(batch, scope, row) {
+  const direct = reviewWorkbookExportValue(row, ['debit_total']);
+  if (direct !== '') return direct;
+  if (scope === 'transfer') return '';
+  return batch.module === 'purchases' ? reviewWorkbookExportValue(row, ['invoice_value']) : '';
+}
+
+function reviewWorkbookCreditTotal(batch, scope, row) {
+  const direct = reviewWorkbookExportValue(row, ['credit_total']);
+  if (direct !== '') return direct;
+  if (scope === 'transfer') return '';
+  return ['sales', 'purchases'].includes(batch.module) ? reviewWorkbookExportValue(row, ['invoice_value']) : '';
+}
+
+function toReviewWorkbookRow({ batch, sourceInfo, scope, row }) {
+  const recordScope = scope === 'missing' ? 'Missing' : scope === 'transfer' ? 'Transfer' : 'Entry';
+  const matchCategory = scope === 'missing' ? 'missing_in_upload' : scope === 'transfer' ? 'transfer' : (row.match_category || '');
+  const fallbackDecisionBy = batch.user_name || batch.user_email || (batch.user_id ? `User #${batch.user_id}` : '');
+  const fallbackDecisionAt = batch.reviewed_at || batch.staged_at || batch.created_at || '';
+  return {
+    'Batch ID': batch.id,
+    'Batch Code': batch.batch_code || '',
+    Module: batch.module || '',
+    'How Imported': sourceInfo.how_imported,
+    'Record Scope': recordScope,
+    'Record ID': row.id || '',
+    'Row Number': row.row_number || '',
+    'Match Category': matchCategory,
+    'Decision': reviewDecisionFromInternal(scope, row),
+    'Reason': row.decision_reason || '',
+    'Current Internal Decision': row.decision || '',
+    'Updated By': row.decision_by_name || row.decision_by || fallbackDecisionBy,
+    'Updated At': row.decision_at || fallbackDecisionAt,
+    'Invoice Number': reviewWorkbookExportValue(row, ['invoice_number']),
+    'Invoice Date': reviewWorkbookExportValue(row, ['invoice_date']),
+    'Book Date': reviewWorkbookExportValue(row, ['book_date', 'book_voucher_date']),
+    'Voucher Number': reviewWorkbookVoucherNumber(row),
+    'Voucher Date': reviewWorkbookVoucherDate(row),
+    'Voucher Type': reviewWorkbookExportValue(row, ['vch_type', 'voucher_type']),
+    Reference: reviewWorkbookExportValue(row, ['voucher_reference', 'reference_number', 'book_voucher_number']),
+    'Party Name': reviewWorkbookExportValue(row, ['customer_name', 'supplier_name', 'party_name']),
+    'Party GSTIN': reviewWorkbookExportValue(row, ['customer_gstin', 'supplier_gstin', 'party_gstin']),
+    'Place of Supply': row.place_of_supply || '',
+    'Invoice Type': row.invoice_type || '',
+    'Note Type': row.note_type || '',
+    'Invoice Value': reviewWorkbookExportValue(row, ['invoice_value']),
+    'Taxable Value': reviewWorkbookExportValue(row, ['taxable_value']),
+    IGST: reviewWorkbookExportValue(row, ['igst']),
+    CGST: reviewWorkbookExportValue(row, ['cgst']),
+    SGST: reviewWorkbookExportValue(row, ['sgst']),
+    Cess: reviewWorkbookExportValue(row, ['cess']),
+    'Debit Total': reviewWorkbookDebitTotal(batch, scope, row),
+    'Credit Total': reviewWorkbookCreditTotal(batch, scope, row),
+    Difference: reviewWorkbookExportValue(row, ['difference', 'variance_total']),
+    'Transfer Status': row.classification_status || '',
+    'Transfer Reason': row.transfer_reason || '',
+    'Needs Ledger Mapping': row.needs_ledger_mapping === null || row.needs_ledger_mapping === undefined ? '' : row.needs_ledger_mapping,
+    'Unknown Ledgers': formatReviewWorkbookJson(row.unknown_ledgers || ''),
+    Valid: row.is_valid === null || row.is_valid === undefined ? '' : row.is_valid,
+    'Validation Errors': formatReviewWorkbookIssueList(row.validation_errors || []),
+    'Validation Warnings': formatReviewWorkbookIssueList(row.validation_warnings || []),
+    Differences: formatReviewWorkbookIssueList(row.differences || []),
+  };
+}
+
+async function getReviewWorkbookRows(db, batch) {
+  const module = batch.module;
+  const stagingTable = module === 'sales' ? 'books_import_staging_sales' : 'books_import_staging_purchases';
+  const booksTable = module === 'sales' ? 'books_sales' : 'books_purchases';
+  const sourceInfo = getBatchSourceInfo(batch);
+  const [staged, missing, transfers] = await Promise.all([
+    db.query(
+      `SELECT s.*, COALESCE(u.name, u.email) AS decision_by_name,
+              CASE WHEN s.matched_existing_id IS NOT NULL THEN row_to_json(e.*) ELSE NULL END AS existing_record
+         FROM ${stagingTable} s
+         LEFT JOIN ${booksTable} e ON e.id = s.matched_existing_id
+         LEFT JOIN users u ON u.id = s.decision_by
+        WHERE s.batch_id = $1
+        ORDER BY s.row_number ASC, s.id ASC`,
+      [batch.id]
+    ),
+    db.query(
+      `SELECT m.*, COALESCE(u.name, u.email) AS decision_by_name
+         FROM books_import_missing_items m
+         LEFT JOIN users u ON u.id = m.decision_by
+        WHERE m.batch_id = $1
+        ORDER BY m.invoice_date ASC NULLS LAST, m.id ASC`,
+      [batch.id]
+    ),
+    db.query(
+      `SELECT t.*, COALESCE(u.name, u.email) AS decision_by_name
+         FROM books_import_transfer_items t
+         LEFT JOIN users u ON u.id = t.decision_by
+        WHERE t.batch_id = $1
+        ORDER BY t.classification_status ASC, t.voucher_date ASC NULLS LAST, t.row_number ASC, t.id ASC`,
+      [batch.id]
+    ),
+  ]);
+
+  return [
+    ...staged.rows.map((row) => toReviewWorkbookRow({ batch, sourceInfo, scope: 'entry', row })),
+    ...missing.rows.map((row) => toReviewWorkbookRow({ batch, sourceInfo, scope: 'missing', row })),
+    ...transfers.rows.map((row) => toReviewWorkbookRow({ batch, sourceInfo, scope: 'transfer', row })),
+  ];
 }
 
 // Configure multer for file uploads
@@ -834,7 +1370,7 @@ const calculateMatchConfidence = (uploaded, existing, module = 'sales') => {
 /**
  * Run matching engine for staged data
  */
-const runMatchingEngine = async (batchId, module, clientId, financialYearId, periodFilter) => {
+const runMatchingEngine = async (batchId, module, clientId, financialYearId, periodFilter = {}) => {
   const stagingTable = module === 'sales' ? 'books_import_staging_sales' : 'books_import_staging_purchases';
   const booksTable = module === 'sales' ? 'books_sales' : 'books_purchases';
   const gstinField = module === 'sales' ? 'customer_gstin' : 'supplier_gstin';
@@ -856,6 +1392,12 @@ const runMatchingEngine = async (batchId, module, clientId, financialYearId, per
   } else if (periodFilter.startDate && periodFilter.endDate) {
     existingParams.push(periodFilter.startDate, periodFilter.endDate);
     existingQuery += ` AND ${dateField} >= $${existingParams.length - 1} AND ${dateField} <= $${existingParams.length}`;
+  }
+
+  const scopedGstinId = toPositiveInt(periodFilter.gstinId);
+  if (scopedGstinId) {
+    existingParams.push(scopedGstinId);
+    existingQuery += ` AND (gstin_id = $${existingParams.length} OR gstin_id IS NULL)`;
   }
   
   const existing = await pool.query(existingQuery, existingParams);
@@ -1060,6 +1602,515 @@ const runMatchingEngine = async (batchId, module, clientId, financialYearId, per
   }
   
   return { ...results, missing: missingItems.length };
+};
+
+const SALES_IDENTITY_MAPPING = Object.fromEntries(Object.keys(SALES_COLUMN_ALIASES).map((field) => [field, field]));
+const PURCHASE_IDENTITY_MAPPING = Object.fromEntries(Object.keys(PURCHASE_COLUMN_ALIASES).map((field) => [field, field]));
+
+const resolveScopedGstinId = async ({ clientId, gstinId, gstinNumber }) => {
+  const parsedGstinId = toPositiveInt(gstinId);
+  if (parsedGstinId) {
+    const direct = await pool.query(
+      `SELECT id FROM client_gstins WHERE id = $1 AND client_id = $2 LIMIT 1`,
+      [parsedGstinId, clientId]
+    );
+    if (direct.rows.length) return parsedGstinId;
+  }
+
+  const normalizedGstin = normalizeGstin(gstinNumber);
+  if (!normalizedGstin) return null;
+  const byNumber = await pool.query(
+    `SELECT id
+       FROM client_gstins
+      WHERE client_id = $1
+        AND UPPER(REGEXP_REPLACE(gstin, '[^A-Za-z0-9]', '', 'g')) = $2
+      ORDER BY is_primary DESC, id ASC
+      LIMIT 1`,
+    [clientId, normalizedGstin]
+  );
+  return byNumber.rows[0]?.id || null;
+};
+
+const sourceWarningsFromRow = (row) => {
+  const direct = Array.isArray(row?.sourceWarnings) ? row.sourceWarnings : [];
+  const legacy = Array.isArray(row?._sourceWarnings) ? row._sourceWarnings : [];
+  return [...direct, ...legacy]
+    .filter((item) => item !== null && item !== undefined)
+    .map((item) => {
+      if (typeof item === 'string') return { field: 'connector_source', message: item };
+      if (typeof item === 'object') return item;
+      return { field: 'connector_source', message: String(item) };
+    });
+};
+
+const truthyImportFlag = (value) => {
+  if (value === true) return true;
+  if (value === false || value === null || value === undefined) return false;
+  if (typeof value === 'number') return value !== 0;
+  const normalized = String(value || '').trim().toLowerCase().replace(/[^a-z0-9]+/g, '');
+  return ['1', 'true', 'yes', 'y', 'nongst', 'nonregistered', 'unregistered'].includes(normalized);
+};
+
+const normalizeStagingDecision = (value) => {
+  const normalized = String(value || '').trim().toLowerCase().replace(/[_-]+/g, ' ');
+  if (!normalized) return null;
+  if (['skip', 'ignore', 'ignored', 'skip ignore', 'skip/ignore'].includes(normalized)) return 'skip';
+  if (['import', 'imported', 'accept uploaded', 'replace'].includes(normalized)) return 'import';
+  if (['hold', 'review', 'needs review'].includes(normalized)) return 'hold';
+  return null;
+};
+
+const getDecisionReasonFromRow = (row, fallback = null) => {
+  const direct = row?.decisionReason ?? row?.decision_reason ?? row?.defaultDecisionReason ?? row?.default_decision_reason;
+  const reason = direct !== null && direct !== undefined ? String(direct).trim() : '';
+  return reason || fallback;
+};
+
+const NON_GST_FLAG_HEADERS = new Set([
+  'is_non_gst',
+  'non_gst',
+  'nongst',
+  'party_non_gst',
+  'party_is_non_gst',
+  'customer_non_gst',
+  'customer_is_non_gst',
+  'supplier_non_gst',
+  'supplier_is_non_gst',
+]);
+
+const isNonGstPartyRow = (rawRow, normalized, module) => {
+  const directFlags = [
+    rawRow?.is_non_gst,
+    rawRow?.isNonGst,
+    rawRow?.non_gst,
+    rawRow?.nonGst,
+    rawRow?.party_is_non_gst,
+    rawRow?.partyIsNonGst,
+    rawRow?.customer_is_non_gst,
+    rawRow?.customerIsNonGst,
+    rawRow?.supplier_is_non_gst,
+    rawRow?.supplierIsNonGst,
+  ];
+  if (directFlags.some(truthyImportFlag)) return true;
+
+  for (const [key, value] of Object.entries(rawRow || {})) {
+    if (NON_GST_FLAG_HEADERS.has(normalizeHeader(key)) && truthyImportFlag(value)) {
+      return true;
+    }
+  }
+
+  const partyName = module === 'sales' ? normalized?.customer_name : normalized?.supplier_name;
+  const partyToken = String(partyName || '').trim().toLowerCase().replace(/[^a-z0-9]+/g, '');
+  return partyToken === 'nongst';
+};
+
+const getStagingDefaultDecision = (rawRow, normalized, module) => {
+  const explicit = normalizeStagingDecision(rawRow?.defaultDecision ?? rawRow?.default_decision);
+  if (explicit) {
+    return {
+      decision: explicit,
+      reason: getDecisionReasonFromRow(rawRow),
+      nonGst: isNonGstPartyRow(rawRow, normalized, module),
+    };
+  }
+  if (isNonGstPartyRow(rawRow, normalized, module)) {
+    return {
+      decision: 'skip',
+      reason: getDecisionReasonFromRow(rawRow, 'Party marked Non GST in KYC.'),
+      nonGst: true,
+    };
+  }
+  return { decision: 'pending', reason: null, nonGst: false };
+};
+
+const jsonArrayValue = (value) => (Array.isArray(value) ? value : []);
+const jsonObjectValue = (value) => (
+  value && typeof value === 'object' && !Array.isArray(value) ? value : {}
+);
+
+const normalizeTransferRow = (row, rowNumber, module, transferTolerance) => {
+  const debitTotal = parseNumber(row?.debit_total);
+  const creditTotal = parseNumber(row?.credit_total);
+  const computedDifference = Math.abs(debitTotal - creditTotal);
+  const parsedDifference = parseNumber(row?.difference, NaN);
+  const parsedTolerance = parseNumber(row?.tolerance, NaN);
+  const difference = Number.isFinite(parsedDifference) ? parsedDifference : computedDifference;
+  const tolerance = Number.isFinite(parsedTolerance) ? parsedTolerance : parseNumber(transferTolerance, 0.01);
+  const rawStatus = String(row?.classification_status || row?.classificationStatus || '').trim().toLowerCase();
+  const classificationStatus = rawStatus || (difference <= tolerance ? 'balanced' : 'needs_review');
+  const unknownLedgers = jsonArrayValue(row?.unknown_ledgers || row?.unknownLedgers);
+  const warnings = sourceWarningsFromRow(row);
+  if (unknownLedgers.length > 0) {
+    warnings.push({
+      field: 'ledger_tax_map',
+      message: 'Complete Ledger Tax Map for GST-looking ledgers before confirming this transfer.',
+      ledgers: unknownLedgers,
+    });
+  }
+  if (difference > tolerance) {
+    warnings.push({
+      field: 'balance',
+      message: `Debit and credit totals differ by ${difference.toFixed(2)}, above tolerance ${tolerance.toFixed(2)}.`,
+    });
+  }
+  return {
+    module,
+    row_number: rowNumber,
+    voucher_id: toPositiveInt(row?.voucher_id || row?.voucherId),
+    voucher_number: String(row?.voucher_number || row?.voucherNumber || '').trim(),
+    voucher_date: parseDateValue(row?.voucher_date || row?.voucherDate || ''),
+    effective_date: parseDateValue(row?.effective_date || row?.effectiveDate || ''),
+    voucher_type: String(row?.voucher_type || row?.voucherType || '').trim(),
+    reference_number: String(row?.reference_number || row?.referenceNumber || '').trim(),
+    party_name: String(row?.party_name || row?.partyName || '').trim(),
+    debit_total: debitTotal,
+    credit_total: creditTotal,
+    difference,
+    tolerance,
+    classification_status: classificationStatus === 'balanced' ? 'balanced' : 'needs_review',
+    transfer_reason: String(row?.transfer_reason || row?.transferReason || '').trim(),
+    needs_ledger_mapping: Boolean(row?.needs_ledger_mapping || row?.needsLedgerMapping || unknownLedgers.length > 0),
+    unknown_ledgers: unknownLedgers,
+    debit_ledgers: jsonArrayValue(row?.debit_ledgers || row?.debitLedgers),
+    credit_ledgers: jsonArrayValue(row?.credit_ledgers || row?.creditLedgers),
+    ledger_lines: jsonArrayValue(row?.ledger_lines || row?.ledgerLines),
+    source_details: jsonObjectValue(row?.sourceDetails || row?.source_details),
+    validation_warnings: warnings,
+    decision: 'pending',
+  };
+};
+
+const stageJsonRows = async ({
+  req,
+  clientId,
+  financialYearId,
+  module,
+  importMode,
+  periodType,
+  returnPeriod,
+  startDate,
+  endDate,
+  gstinId,
+  gstinNumber,
+  sourceType,
+  sourceLabel,
+  rows,
+  transferRows = [],
+  transferTolerance = 0.01,
+  onBatchCreated,
+}) => {
+  const normalizedImportMode = String(importMode || 'strict').trim().toLowerCase() === 'relaxed'
+    ? 'flexible'
+    : String(importMode || 'strict').trim().toLowerCase();
+  if (!clientId || !financialYearId || !module) {
+    const error = new Error('Client, financial year, and module are required');
+    error.status = 400;
+    throw error;
+  }
+  if (!['sales', 'purchases'].includes(module)) {
+    const error = new Error('Module must be sales or purchases');
+    error.status = 400;
+    throw error;
+  }
+  if (!['strict', 'flexible'].includes(normalizedImportMode)) {
+    const error = new Error("Import mode must be 'strict' or 'flexible'");
+    error.status = 400;
+    throw error;
+  }
+  const normalizedRowsInput = Array.isArray(rows) ? rows : [];
+  const normalizedTransferRowsInput = Array.isArray(transferRows) ? transferRows : [];
+  if (normalizedRowsInput.length === 0 && normalizedTransferRowsInput.length === 0) {
+    const error = new Error('No connector rows were available for the selected scope.');
+    error.status = 400;
+    throw error;
+  }
+
+  const resolvedGstinId = await resolveScopedGstinId({ clientId, gstinId, gstinNumber });
+  const batchCode = generateBatchCode();
+  const descriptor = String(sourceLabel || sourceType || 'JSON source').slice(0, 180);
+  const storedDescriptor = `${String(sourceType || 'json').slice(0, 60)}:${Date.now()}`;
+
+  const batchResult = await pool.query(
+    `INSERT INTO books_import_batches (
+      client_id, financial_year_id, gstin_id, user_id, batch_code, module, import_mode,
+      period_type, return_period, start_date, end_date,
+      original_filename, stored_filename, file_size, status
+    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, 'processing')
+    RETURNING *`,
+    [
+      clientId,
+      financialYearId,
+      resolvedGstinId,
+      req.user?.id,
+      batchCode,
+      module,
+      normalizedImportMode,
+      periodType || 'month',
+      returnPeriod || null,
+      startDate || null,
+      endDate || null,
+      descriptor,
+      storedDescriptor,
+      Buffer.byteLength(JSON.stringify({ rows: normalizedRowsInput, transferRows: normalizedTransferRowsInput }), 'utf8'),
+    ]
+  );
+  const batch = batchResult.rows[0];
+  if (typeof onBatchCreated === 'function') {
+    onBatchCreated(batch.id);
+  }
+
+  const normalizeRowFn = module === 'sales' ? normalizeSalesRow : normalizePurchaseRow;
+  const identityMapping = module === 'sales' ? SALES_IDENTITY_MAPPING : PURCHASE_IDENTITY_MAPPING;
+  const salesRows = [];
+  const purchaseRows = [];
+  const validationIssues = [];
+  let totalTaxable = 0;
+  let totalIgst = 0;
+  let totalCgst = 0;
+  let totalSgst = 0;
+  let totalCess = 0;
+
+  for (let i = 0; i < normalizedRowsInput.length; i += 1) {
+    const rawRow = normalizedRowsInput[i] && typeof normalizedRowsInput[i] === 'object' ? normalizedRowsInput[i] : {};
+    const normalized = normalizeRowFn(rawRow, identityMapping);
+    const rowNumber = i + 1;
+    const effectiveDate = normalized.book_date || normalized.invoice_date || normalized.book_voucher_date;
+    const computedReturnPeriod = getReturnPeriodFromDate(effectiveDate);
+    const errors = [];
+    const warnings = sourceWarningsFromRow(rawRow);
+    const defaultDecision = getStagingDefaultDecision(rawRow, normalized, module);
+    let isValid = true;
+    let isOutOfPeriod = false;
+
+    if (defaultDecision.nonGst && !warnings.some((item) => item?.field === 'party_non_gst')) {
+      warnings.push({
+        field: 'party_non_gst',
+        message: 'Party is marked Non GST; default decision is Ignore.',
+      });
+    }
+
+    if (!effectiveDate) {
+      errors.push({ field: 'date', message: 'Book/Invoice date is required' });
+      isValid = false;
+    }
+
+    if (normalizedImportMode === 'strict' && effectiveDate) {
+      if (periodType === 'month' && returnPeriod) {
+        if (computedReturnPeriod !== returnPeriod) {
+          isOutOfPeriod = true;
+          warnings.push({
+            field: 'date',
+            message: `Invoice date falls in ${computedReturnPeriod}, not selected period ${returnPeriod}`,
+          });
+        }
+      } else if (periodType === 'range' && startDate && endDate) {
+        const d = new Date(effectiveDate);
+        const start = new Date(startDate);
+        const end = new Date(endDate);
+        if (d < start || d > end) {
+          isOutOfPeriod = true;
+          warnings.push({
+            field: 'date',
+            message: `Invoice date ${effectiveDate} is outside selected range`,
+          });
+        }
+      }
+    }
+
+    if (errors.length > 0) {
+      validationIssues.push({ row: rowNumber, errors });
+    }
+
+    totalTaxable += parseNumber(normalized.taxable_value);
+    totalIgst += parseNumber(normalized.igst);
+    totalCgst += parseNumber(normalized.cgst);
+    totalSgst += parseNumber(normalized.sgst);
+    totalCess += parseNumber(normalized.cess);
+
+    if (module === 'sales') {
+      salesRows.push([
+        batch.id, rowNumber, normalized.invoice_number, normalized.invoice_date, normalized.book_date,
+        normalized.customer_name, normalized.customer_gstin, normalized.place_of_supply, normalized.reverse_charge,
+        normalized.applicable_tax_rate_pct, normalized.invoice_type, normalized.note_type, normalized.ecommerce_gstin,
+        normalized.other_amount, normalized.sales_ledger_name, normalized.vch_type, normalized.voucher_reference,
+        normalized.invoice_value, normalized.taxable_value, normalized.igst, normalized.cgst, normalized.sgst,
+        normalized.cess, normalized.rate, normalized.hsn_code, normalized.description, computedReturnPeriod,
+        JSON.stringify(errors), JSON.stringify(warnings), isValid, isOutOfPeriod,
+        defaultDecision.decision, defaultDecision.reason
+      ]);
+    } else {
+      purchaseRows.push([
+        batch.id, rowNumber, normalized.invoice_number, normalized.invoice_date, normalized.supplier_name, normalized.supplier_gstin,
+        normalized.book_voucher_number, normalized.book_voucher_date, normalized.voucher_type, normalized.ledger_name, normalized.expense_category,
+        normalized.place_of_supply, normalized.reverse_charge, normalized.applicable_tax_rate_pct, normalized.note_type, normalized.other_amount,
+        normalized.boe_date, normalized.boe_number, normalized.invoice_value, normalized.taxable_value, normalized.igst, normalized.cgst,
+        normalized.sgst, normalized.cess, normalized.rate, normalized.hsn_code, normalized.description, normalized.itc_eligible,
+        computedReturnPeriod, JSON.stringify(errors), JSON.stringify(warnings), isValid, isOutOfPeriod,
+        defaultDecision.decision, defaultDecision.reason
+      ]);
+    }
+  }
+
+  const transferItems = normalizedTransferRowsInput.map((row, index) => (
+    normalizeTransferRow(
+      row && typeof row === 'object' ? row : {},
+      index + 1,
+      module,
+      transferTolerance
+    )
+  ));
+
+  const BATCH_SIZE = 100;
+  if (module === 'sales' && salesRows.length > 0) {
+    for (let i = 0; i < salesRows.length; i += BATCH_SIZE) {
+      const batchRows = salesRows.slice(i, i + BATCH_SIZE);
+      const placeholders = batchRows.map((_, idx) => {
+        const offset = idx * 33;
+        return `(${Array.from({ length: 33 }, (_, j) => `$${offset + j + 1}`).join(', ')})`;
+      }).join(', ');
+      await pool.query(
+        `INSERT INTO books_import_staging_sales (
+          batch_id, row_number, invoice_number, invoice_date, book_date,
+          customer_name, customer_gstin, place_of_supply, reverse_charge,
+          applicable_tax_rate_pct, invoice_type, note_type, ecommerce_gstin,
+          other_amount, sales_ledger_name, vch_type, voucher_reference,
+          invoice_value, taxable_value, igst, cgst, sgst, cess, rate,
+          hsn_code, description, computed_return_period,
+          validation_errors, validation_warnings, is_valid, is_out_of_period,
+          decision, decision_reason
+        ) VALUES ${placeholders}`,
+        batchRows.flat()
+      );
+    }
+  } else if (module === 'purchases' && purchaseRows.length > 0) {
+    for (let i = 0; i < purchaseRows.length; i += BATCH_SIZE) {
+      const batchRows = purchaseRows.slice(i, i + BATCH_SIZE);
+      const placeholders = batchRows.map((_, idx) => {
+        const offset = idx * 35;
+        return `(${Array.from({ length: 35 }, (_, j) => `$${offset + j + 1}`).join(', ')})`;
+      }).join(', ');
+      await pool.query(
+        `INSERT INTO books_import_staging_purchases (
+          batch_id, row_number, invoice_number, invoice_date, supplier_name, supplier_gstin,
+          book_voucher_number, book_voucher_date, voucher_type, ledger_name, expense_category,
+          place_of_supply, reverse_charge, applicable_tax_rate_pct, note_type, other_amount,
+          boe_date, boe_number, invoice_value, taxable_value, igst, cgst, sgst, cess, rate,
+          hsn_code, description, itc_eligible, computed_return_period,
+          validation_errors, validation_warnings, is_valid, is_out_of_period,
+          decision, decision_reason
+        ) VALUES ${placeholders}`,
+        batchRows.flat()
+      );
+    }
+  }
+
+  if (transferItems.length > 0) {
+    for (let i = 0; i < transferItems.length; i += BATCH_SIZE) {
+      const batchRows = transferItems.slice(i, i + BATCH_SIZE);
+      const placeholders = batchRows.map((_, idx) => {
+        const offset = idx * 25;
+        return `(${Array.from({ length: 25 }, (_, j) => `$${offset + j + 1}`).join(', ')})`;
+      }).join(', ');
+      await pool.query(
+        `INSERT INTO books_import_transfer_items (
+          batch_id, module, row_number, voucher_id, voucher_number, voucher_date, effective_date,
+          voucher_type, reference_number, party_name, debit_total, credit_total, difference,
+          tolerance, classification_status, transfer_reason, needs_ledger_mapping, unknown_ledgers,
+          debit_ledgers, credit_ledgers, ledger_lines, source_details, validation_warnings, decision, created_at
+        ) VALUES ${placeholders}`,
+        batchRows.flatMap((row) => [
+          batch.id,
+          row.module,
+          row.row_number,
+          row.voucher_id,
+          row.voucher_number,
+          row.voucher_date,
+          row.effective_date,
+          row.voucher_type,
+          row.reference_number,
+          row.party_name,
+          row.debit_total,
+          row.credit_total,
+          row.difference,
+          row.tolerance,
+          row.classification_status,
+          row.transfer_reason,
+          row.needs_ledger_mapping,
+          JSON.stringify(row.unknown_ledgers),
+          JSON.stringify(row.debit_ledgers),
+          JSON.stringify(row.credit_ledgers),
+          JSON.stringify(row.ledger_lines),
+          JSON.stringify(row.source_details),
+          JSON.stringify(row.validation_warnings),
+          row.decision,
+          new Date(),
+        ])
+      );
+    }
+  }
+
+  const matchResults = await runMatchingEngine(
+    batch.id,
+    module,
+    clientId,
+    financialYearId,
+    { returnPeriod, startDate, endDate, gstinId: resolvedGstinId }
+  );
+
+  const entryRows = module === 'sales' ? salesRows.length : purchaseRows.length;
+  const transferNeedsReview = transferItems.filter((row) => row.classification_status === 'needs_review').length;
+  const totalRows = entryRows + transferItems.length;
+  await pool.query(
+    `UPDATE books_import_batches SET
+      status = 'staged',
+      staged_at = NOW(),
+      total_rows = $1,
+      matched_count = $2,
+      conflict_count = $3,
+      missing_count = $4,
+      new_count = $5,
+      total_taxable_value = $6,
+      total_igst = $7,
+      total_cgst = $8,
+      total_sgst = $9,
+      total_cess = $10,
+      error_details = $11::jsonb
+    WHERE id = $12`,
+    [
+      totalRows,
+      matchResults.matched,
+      matchResults.conflict,
+      matchResults.missing,
+      matchResults.new,
+      totalTaxable,
+      totalIgst,
+      totalCgst,
+      totalSgst,
+      totalCess,
+      JSON.stringify({ sourceType: sourceType || 'json', sourceLabel: descriptor }),
+      batch.id,
+    ]
+  );
+
+  return {
+    batch,
+    totalRows,
+    matchResults,
+    validationIssues,
+    transferSummary: {
+      count: transferItems.length,
+      balanced: transferItems.length - transferNeedsReview,
+      needsReview: transferNeedsReview,
+      tolerance: parseNumber(transferTolerance, 0.01),
+    },
+    totals: {
+      taxable: totalTaxable,
+      igst: totalIgst,
+      cgst: totalCgst,
+      sgst: totalSgst,
+      cess: totalCess,
+    },
+  };
 };
 
 // ======== API ROUTES ========
@@ -1302,8 +2353,16 @@ router.post('/upload', upload.single('file'), async (req, res) => {
       // Validate
       const errors = [];
       const warnings = [];
+      const defaultDecision = getStagingDefaultDecision(rawRow, normalized, module);
       let isValid = true;
       let isOutOfPeriod = false;
+
+      if (defaultDecision.nonGst) {
+        warnings.push({
+          field: 'party_non_gst',
+          message: 'Party is marked Non GST; default decision is Ignore.',
+        });
+      }
       
       // Required field checks
       if (!effectiveDate) {
@@ -1355,7 +2414,8 @@ router.post('/upload', upload.single('file'), async (req, res) => {
           normalized.other_amount, normalized.sales_ledger_name, normalized.vch_type, normalized.voucher_reference,
           normalized.invoice_value, normalized.taxable_value, normalized.igst, normalized.cgst, normalized.sgst,
           normalized.cess, normalized.rate, normalized.hsn_code, normalized.description, computedReturnPeriod,
-          JSON.stringify(errors), JSON.stringify(warnings), isValid, isOutOfPeriod
+          JSON.stringify(errors), JSON.stringify(warnings), isValid, isOutOfPeriod,
+          defaultDecision.decision, defaultDecision.reason
         ]);
       } else {
         purchaseRows.push([
@@ -1364,7 +2424,8 @@ router.post('/upload', upload.single('file'), async (req, res) => {
           normalized.place_of_supply, normalized.reverse_charge, normalized.applicable_tax_rate_pct, normalized.note_type, normalized.other_amount,
           normalized.boe_date, normalized.boe_number, normalized.invoice_value, normalized.taxable_value, normalized.igst, normalized.cgst,
           normalized.sgst, normalized.cess, normalized.rate, normalized.hsn_code, normalized.description, normalized.itc_eligible,
-          computedReturnPeriod, JSON.stringify(errors), JSON.stringify(warnings), isValid, isOutOfPeriod
+          computedReturnPeriod, JSON.stringify(errors), JSON.stringify(warnings), isValid, isOutOfPeriod,
+          defaultDecision.decision, defaultDecision.reason
         ]);
       }
     }
@@ -1376,8 +2437,8 @@ router.post('/upload', upload.single('file'), async (req, res) => {
       for (let i = 0; i < salesRows.length; i += BATCH_SIZE) {
         const batchRows = salesRows.slice(i, i + BATCH_SIZE);
         const placeholders = batchRows.map((_, idx) => {
-          const offset = idx * 31;
-          return `(${Array.from({ length: 31 }, (_, j) => `$${offset + j + 1}`).join(', ')})`;
+          const offset = idx * 33;
+          return `(${Array.from({ length: 33 }, (_, j) => `$${offset + j + 1}`).join(', ')})`;
         }).join(', ');
         
         await pool.query(
@@ -1388,7 +2449,8 @@ router.post('/upload', upload.single('file'), async (req, res) => {
             other_amount, sales_ledger_name, vch_type, voucher_reference,
             invoice_value, taxable_value, igst, cgst, sgst, cess, rate,
             hsn_code, description, computed_return_period,
-            validation_errors, validation_warnings, is_valid, is_out_of_period
+            validation_errors, validation_warnings, is_valid, is_out_of_period,
+            decision, decision_reason
           ) VALUES ${placeholders}`,
           batchRows.flat()
         );
@@ -1397,8 +2459,8 @@ router.post('/upload', upload.single('file'), async (req, res) => {
       for (let i = 0; i < purchaseRows.length; i += BATCH_SIZE) {
         const batchRows = purchaseRows.slice(i, i + BATCH_SIZE);
         const placeholders = batchRows.map((_, idx) => {
-          const offset = idx * 33;
-          return `(${Array.from({ length: 33 }, (_, j) => `$${offset + j + 1}`).join(', ')})`;
+          const offset = idx * 35;
+          return `(${Array.from({ length: 35 }, (_, j) => `$${offset + j + 1}`).join(', ')})`;
         }).join(', ');
         
         await pool.query(
@@ -1408,7 +2470,8 @@ router.post('/upload', upload.single('file'), async (req, res) => {
             place_of_supply, reverse_charge, applicable_tax_rate_pct, note_type, other_amount,
             boe_date, boe_number, invoice_value, taxable_value, igst, cgst, sgst, cess, rate,
             hsn_code, description, itc_eligible, computed_return_period,
-            validation_errors, validation_warnings, is_valid, is_out_of_period
+            validation_errors, validation_warnings, is_valid, is_out_of_period,
+            decision, decision_reason
           ) VALUES ${placeholders}`,
           batchRows.flat()
         );
@@ -1421,7 +2484,7 @@ router.post('/upload', upload.single('file'), async (req, res) => {
       module,
       clientId,
       financialYearId,
-      { returnPeriod, startDate, endDate }
+      { returnPeriod, startDate, endDate, gstinId }
     );
     
     // Update batch with results
@@ -1534,6 +2597,99 @@ router.post('/upload', upload.single('file'), async (req, res) => {
 });
 
 /**
+ * POST /api/books-import/stage-json
+ * Stage already-normalized rows from an upstream source such as Tally Connector.
+ */
+router.post('/stage-json', async (req, res) => {
+  let batchId = null;
+  try {
+    const {
+      clientId,
+      financialYearId,
+      module,
+      importMode,
+      periodType,
+      returnPeriod,
+      startDate,
+      endDate,
+      gstinId,
+      gstinNumber,
+      sourceType,
+      sourceLabel,
+      rows,
+      transferRows,
+      transferTolerance,
+    } = req.body || {};
+
+    const allowed = await assertClientScopeForRequest({ req, clientId: toPositiveInt(clientId) });
+    if (!allowed) {
+      return res.status(403).json({ success: false, message: 'Access denied for client scope.' });
+    }
+
+    const staged = await stageJsonRows({
+      req,
+      clientId,
+      financialYearId,
+      module,
+      importMode,
+      periodType,
+      returnPeriod,
+      startDate,
+      endDate,
+      gstinId,
+      gstinNumber,
+      sourceType,
+      sourceLabel,
+      rows,
+      transferRows,
+      transferTolerance,
+      onBatchCreated: (id) => {
+        batchId = id;
+      },
+    });
+
+    res.json({
+      success: true,
+      message: `${sourceLabel || 'Source data'} staged successfully`,
+      data: {
+        batchId: staged.batch.id,
+        batchCode: staged.batch.batch_code,
+        totalRows: staged.totalRows,
+        matched: staged.matchResults.matched,
+        conflicts: staged.matchResults.conflict,
+        missingInUpload: staged.matchResults.missing,
+        newRecords: staged.matchResults.new,
+        transferCount: staged.transferSummary.count,
+        transferBalanced: staged.transferSummary.balanced,
+        transferNeedsReview: staged.transferSummary.needsReview,
+        transferTolerance: staged.transferSummary.tolerance,
+        duplicatesInUpload: staged.matchResults.duplicatesInUpload,
+        validationIssues: staged.validationIssues.slice(0, 10),
+        totals: staged.totals,
+        sourceType: sourceType || 'json',
+      },
+    });
+  } catch (error) {
+    console.error('Stage JSON error:', error);
+    if (batchId) {
+      try {
+        await pool.query(
+          `UPDATE books_import_batches SET status = 'error', error_message = $1 WHERE id = $2`,
+          [error.message, batchId]
+        );
+      } catch (batchUpdateError) {
+        console.error('books-import JSON batch finalize failed:', batchUpdateError);
+      }
+    }
+    res.status(error.status || 500).json({
+      success: false,
+      message: error.status ? error.message : 'Failed to stage source data',
+      error: error.message,
+    });
+  }
+});
+
+/**
  * GET /api/books-import/batch/:batchId
  * Get batch details and summary
  */
@@ -1547,10 +2703,22 @@ router.get('/batch/:batchId', async (req, res) => {
        WHERE b.id = $1`,
       [batch.id]
     );
+    const transferSummary = await pool.query(
+      `SELECT
+          COUNT(*)::int AS transfer_count,
+          COUNT(*) FILTER (WHERE classification_status = 'balanced')::int AS transfer_balanced,
+          COUNT(*) FILTER (WHERE classification_status = 'needs_review')::int AS transfer_needs_review,
+          COUNT(*) FILTER (WHERE decision = 'confirm_transfer')::int AS transfer_confirmed
+       FROM books_import_transfer_items
+       WHERE batch_id = $1`,
+      [batch.id]
+    );
+    const payload = decorated.rows[0] || batch;
+    Object.assign(payload, transferSummary.rows[0] || {});
     
     res.json({
       success: true,
-      data: decorated.rows[0] || batch
+      data: payload
     });
     
   } catch (error) {
@@ -1589,12 +2757,14 @@ router.get('/batch/:batchId/staged', async (req, res) => {
       query += ` AND s.match_category = $${params.length}`;
     }
     
-    if (search) {
-      params.push(`%${search}%`);
-      query += ` AND (s.invoice_number ILIKE $${params.length} OR 
-                      s.${module === 'sales' ? 'customer_name' : 'supplier_name'} ILIKE $${params.length} OR
-                      s.${module === 'sales' ? 'customer_gstin' : 'supplier_gstin'} ILIKE $${params.length})`;
-    }
+    query = appendSearchClause({
+      query,
+      params,
+      alias: 's',
+      fields: await getTableSearchFields(pool, stagingTable),
+      search,
+      extraExpressions: ['u.name'],
+    });
     
     if (showOnlyIssues === 'true') {
       query += ` AND (s.is_valid = false OR s.is_out_of_period = true OR s.is_duplicate_in_upload = true OR jsonb_array_length(s.validation_warnings) > 0)`;
@@ -1669,7 +2839,7 @@ router.get('/batch/:batchId/staged/ids', async (req, res) => {
     const module = batch.module;
     const stagingTable = module === 'sales' ? 'books_import_staging_sales' : 'books_import_staging_purchases';
 
-    let query = `SELECT s.id FROM ${stagingTable} s WHERE s.batch_id = $1`;
+    let query = `SELECT s.id FROM ${stagingTable} s LEFT JOIN users u ON u.id = s.decision_by WHERE s.batch_id = $1`;
     const params = [batch.id];
 
     if (category && category !== 'all') {
@@ -1677,12 +2847,14 @@ router.get('/batch/:batchId/staged/ids', async (req, res) => {
       query += ` AND s.match_category = $${params.length}`;
     }
 
-    if (search) {
-      params.push(`%${search}%`);
-      query += ` AND (s.invoice_number ILIKE $${params.length} OR 
-                      s.${module === 'sales' ? 'customer_name' : 'supplier_name'} ILIKE $${params.length} OR
-                      s.${module === 'sales' ? 'customer_gstin' : 'supplier_gstin'} ILIKE $${params.length})`;
-    }
+    query = appendSearchClause({
+      query,
+      params,
+      alias: 's',
+      fields: await getTableSearchFields(pool, stagingTable),
+      search,
+      extraExpressions: ['u.name'],
+    });
 
     if (showOnlyIssues === 'true') {
       query += ` AND (s.is_valid = false OR s.is_out_of_period = true OR s.is_duplicate_in_upload = true OR jsonb_array_length(s.validation_warnings) > 0)`;
@@ -1716,10 +2888,14 @@ router.get('/batch/:batchId/missing', async (req, res) => {
                  WHERE m.batch_id = $1`;
     const params = [batch.id];
     
-    if (search) {
-      params.push(`%${search}%`);
-      query += ` AND (m.invoice_number ILIKE $${params.length} OR m.party_name ILIKE $${params.length} OR m.party_gstin ILIKE $${params.length})`;
-    }
+    query = appendSearchClause({
+      query,
+      params,
+      alias: 'm',
+      fields: await getTableSearchFields(pool, 'books_import_missing_items'),
+      search,
+      extraExpressions: ['u.name'],
+    });
     
     const countResult = await pool.query(`SELECT COUNT(*) FROM (${query}) sq`, params);
     const total = parseInt(countResult.rows[0].count);
@@ -1766,15 +2942,19 @@ router.get('/batch/:batchId/missing/ids', async (req, res) => {
 
     const missingTable = 'books_import_missing_items';
 
-    let query = `SELECT id FROM ${missingTable} WHERE batch_id = $1`;
+    let query = `SELECT m.id FROM ${missingTable} m LEFT JOIN users u ON u.id = m.decision_by WHERE m.batch_id = $1`;
     const params = [batch.id];
 
-    if (search) {
-      params.push(`%${search}%`);
-      query += ` AND (invoice_number ILIKE $${params.length} OR party_name ILIKE $${params.length} OR party_gstin ILIKE $${params.length})`;
-    }
+    query = appendSearchClause({
+      query,
+      params,
+      alias: 'm',
+      fields: await getTableSearchFields(pool, missingTable),
+      search,
+      extraExpressions: ['u.name'],
+    });
 
-    query += ' ORDER BY id';
+    query += ' ORDER BY m.id';
 
     const idsResult = await pool.query(query, params);
     res.json({ success: true, data: { ids: idsResult.rows.map(r => r.id) } });
@@ -1788,21 +2968,129 @@ router.get('/batch/:batchId/missing/ids', async (req, res) => {
 });
 
 /**
+ * GET /api/books-import/batch/:batchId/transfers
+ * Get GST transfer voucher candidates with filtering.
+ */
+router.get('/batch/:batchId/transfers', async (req, res) => {
+  try {
+    const batch = await getBatchWithScope({ req, batchId: req.params.batchId });
+    const { status = 'all', page = 1, limit = 50, search } = req.query;
+    const transferTable = 'books_import_transfer_items';
+
+    let query = `SELECT t.*, 'transfer'::text AS match_category, u.name AS decision_by_name
+                 FROM ${transferTable} t
+                 LEFT JOIN users u ON u.id = t.decision_by
+                 WHERE t.batch_id = $1`;
+    const params = [batch.id];
+    const normalizedStatus = String(status || 'all').trim().toLowerCase();
+    if (normalizedStatus !== 'all') {
+      params.push(normalizedStatus);
+      query += ` AND t.classification_status = $${params.length}`;
+    }
+
+    query = appendSearchClause({
+      query,
+      params,
+      alias: 't',
+      fields: await getTableSearchFields(pool, transferTable),
+      search,
+      extraExpressions: ['u.name'],
+    });
+
+    const countResult = await pool.query(`SELECT COUNT(*) FROM (${query}) sq`, params);
+    const total = parseInt(countResult.rows[0].count);
+    const offset = (parseInt(page) - 1) * parseInt(limit);
+    query += ` ORDER BY t.classification_status ASC, t.voucher_date ASC NULLS LAST, t.row_number ASC LIMIT $${params.length + 1} OFFSET $${params.length + 2}`;
+    params.push(parseInt(limit), offset);
+
+    const records = await pool.query(query, params);
+    const summary = await pool.query(
+      `SELECT
+          COUNT(*)::int AS total,
+          COUNT(*) FILTER (WHERE classification_status = 'balanced')::int AS balanced,
+          COUNT(*) FILTER (WHERE classification_status = 'needs_review')::int AS needs_review,
+          COUNT(*) FILTER (WHERE decision = 'confirm_transfer')::int AS confirmed,
+          COUNT(*) FILTER (WHERE decision = 'not_transfer')::int AS not_transfer
+       FROM ${transferTable}
+       WHERE batch_id = $1`,
+      [batch.id]
+    );
+
+    res.json({
+      success: true,
+      data: {
+        records: records.rows,
+        total,
+        page: parseInt(page),
+        limit: parseInt(limit),
+        totalPages: Math.ceil(total / parseInt(limit)),
+        summary: summary.rows[0] || {},
+      },
+    });
+  } catch (error) {
+    if (error.status) {
+      return res.status(error.status).json({ success: false, message: error.message });
+    }
+    console.error('Get transfer items error:', error);
+    res.status(500).json({ success: false, message: 'Failed to get transfer records' });
+  }
+});
+
+// IDs only for transfer records (for bulk selection)
+router.get('/batch/:batchId/transfers/ids', async (req, res) => {
+  try {
+    const batch = await getBatchWithScope({ req, batchId: req.params.batchId });
+    const { status = 'all', search } = req.query;
+    const transferTable = 'books_import_transfer_items';
+
+    let query = `SELECT t.id FROM ${transferTable} t LEFT JOIN users u ON u.id = t.decision_by WHERE t.batch_id = $1`;
+    const params = [batch.id];
+    const normalizedStatus = String(status || 'all').trim().toLowerCase();
+    if (normalizedStatus !== 'all') {
+      params.push(normalizedStatus);
+      query += ` AND t.classification_status = $${params.length}`;
+    }
+
+    query = appendSearchClause({
+      query,
+      params,
+      alias: 't',
+      fields: await getTableSearchFields(pool, transferTable),
+      search,
+      extraExpressions: ['u.name'],
+    });
+
+    query += ' ORDER BY t.classification_status ASC, t.voucher_date ASC NULLS LAST, t.row_number ASC';
+
+    const idsResult = await pool.query(query, params);
+    res.json({ success: true, data: { ids: idsResult.rows.map(r => r.id) } });
+  } catch (error) {
+    if (error.status) {
+      return res.status(error.status).json({ success: false, message: error.message });
+    }
+    console.error('Get transfer ids error:', error);
+    res.status(500).json({ success: false, message: 'Failed to get transfer ids' });
+  }
+});
+
+/**
  * PUT /api/books-import/batch/:batchId/decision
  * Update decision for staged records
  */
 router.put('/batch/:batchId/decision', async (req, res) => {
   try {
     const batch = await getBatchWithScope({ req, batchId: req.params.batchId });
-    const { recordIds, decision, reason, isMissing } = req.body;
+    const { recordIds, decision, reason, isMissing, isTransfer } = req.body;
     
     if (!recordIds || !Array.isArray(recordIds) || recordIds.length === 0) {
       return res.status(400).json({ success: false, message: 'Record IDs are required' });
     }
     
-    const table = isMissing 
-      ? 'books_import_missing_items' 
-      : (batch.module === 'sales' ? 'books_import_staging_sales' : 'books_import_staging_purchases');
+    const table = isTransfer
+      ? 'books_import_transfer_items'
+      : isMissing
+        ? 'books_import_missing_items'
+        : (batch.module === 'sales' ? 'books_import_staging_sales' : 'books_import_staging_purchases');
     
     await pool.query(
       `UPDATE ${table} SET
@@ -1846,6 +3134,268 @@ router.put('/batch/:batchId/decision', async (req, res) => {
 });
 
 /**
+ * GET /api/books-import/batch/:batchId/export-review-workbook
+ * Download the full pre-apply review workbook with editable Decision/Reason columns.
+ */
+router.get('/batch/:batchId/export-review-workbook', async (req, res) => {
+  try {
+    const batch = await getBatchWithScope({ req, batchId: req.params.batchId });
+    if (String(batch.status || '').toLowerCase() === 'completed') {
+      return res.status(400).json({ success: false, message: 'Review workbook is available only before applying the batch.' });
+    }
+
+    const records = await getReviewWorkbookRows(pool, batch);
+    const workbook = new ExcelJS.Workbook();
+    workbook.creator = 'GST Reco Tool';
+    workbook.created = new Date();
+
+    const listsSheet = workbook.addWorksheet('_Lists');
+    listsSheet.state = 'veryHidden';
+    REVIEW_WORKBOOK_DECISIONS.forEach((item, index) => {
+      listsSheet.getCell(index + 1, 1).value = item;
+    });
+
+    const summarySheet = workbook.addWorksheet('Summary');
+    summarySheet.columns = [
+      { header: 'Metric', key: 'metric', width: 28 },
+      { header: 'Value', key: 'value', width: 40 },
+    ];
+    summarySheet.addRows([
+      { metric: 'Batch ID', value: batch.id },
+      { metric: 'Batch Code', value: batch.batch_code || '' },
+      { metric: 'Module', value: batch.module || '' },
+      { metric: 'Status', value: batch.status || '' },
+      { metric: 'Total Review Rows', value: records.length },
+      { metric: 'Editable Columns', value: 'Decision, Reason' },
+      { metric: 'Allowed Decisions', value: REVIEW_WORKBOOK_DECISIONS.join(', ') },
+    ]);
+    summarySheet.getRow(1).font = { bold: true };
+
+    const reviewSheet = workbook.addWorksheet('Review Decisions');
+    const headers = records.length
+      ? Object.keys(records[0])
+      : [
+          'Batch ID', 'Batch Code', 'Module', 'How Imported', 'Record Scope', 'Record ID', 'Row Number',
+          'Match Category', 'Decision', 'Reason', 'Current Internal Decision', 'Updated By', 'Updated At',
+        ];
+    reviewSheet.columns = headers.map((header) => ({
+      header,
+      key: header,
+      width: header === 'Decision' || header === 'Reason' ? 22 : Math.min(Math.max(header.length + 4, 14), 34),
+    }));
+    reviewSheet.addRows(records);
+    reviewSheet.views = [{ state: 'frozen', ySplit: 1 }];
+    reviewSheet.autoFilter = {
+      from: { row: 1, column: 1 },
+      to: { row: Math.max(records.length + 1, 1), column: headers.length },
+    };
+
+    const headerRow = reviewSheet.getRow(1);
+    headers.forEach((header, index) => {
+      const cell = headerRow.getCell(index + 1);
+      const editable = header === 'Decision' || header === 'Reason';
+      cell.font = { bold: true, color: { argb: 'FFFFFFFF' }, size: 10 };
+      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: editable ? 'FF00695C' : 'FF37474F' } };
+      cell.alignment = { horizontal: 'center', vertical: 'middle' };
+    });
+    headerRow.height = 24;
+
+    const decisionColumnIndex = headers.indexOf('Decision') + 1;
+    if (decisionColumnIndex > 0 && records.length > 0) {
+      const decisionLetter = colToLetter(decisionColumnIndex);
+      reviewSheet.dataValidations.add(`${decisionLetter}2:${decisionLetter}${records.length + 1}`, {
+        type: 'list',
+        allowBlank: true,
+        formulae: [`=_Lists!$A$1:$A$${REVIEW_WORKBOOK_DECISIONS.length}`],
+        showErrorMessage: true,
+        errorStyle: 'information',
+        errorTitle: 'Select a valid decision',
+        error: `Use one of: ${REVIEW_WORKBOOK_DECISIONS.join(', ')}`,
+      });
+    }
+
+    const buffer = await workbook.xlsx.writeBuffer();
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', `attachment; filename=review_workbook_${batch.batch_code || batch.id}.xlsx`);
+    res.setHeader('Content-Length', buffer.length);
+    res.status(200).send(Buffer.from(buffer));
+  } catch (error) {
+    if (error.status) {
+      return res.status(error.status).json({ success: false, message: error.message });
+    }
+    console.error('Export review workbook error:', error);
+    res.status(500).json({ success: false, message: 'Failed to export review workbook' });
+  }
+});
+
+/**
+ * POST /api/books-import/batch/:batchId/import-review-workbook
+ * Read an uploaded review workbook and update only staged decisions/reasons.
+ */
+router.post('/batch/:batchId/import-review-workbook', upload.single('file'), async (req, res) => {
+  const client = await pool.connect();
+  try {
+    if (!req.file?.path) {
+      return res.status(400).json({ success: false, message: 'Review workbook file is required.' });
+    }
+    if (path.extname(req.file.originalname || '').toLowerCase() !== '.xlsx') {
+      return res.status(400).json({ success: false, message: 'Upload the .xlsx review workbook downloaded from this batch.' });
+    }
+
+    const workbook = new ExcelJS.Workbook();
+    await workbook.xlsx.readFile(req.file.path);
+    const sheet = workbook.getWorksheet('Review Decisions') || workbook.worksheets[0];
+    if (!sheet) {
+      return res.status(400).json({ success: false, message: 'Review workbook does not contain a worksheet.' });
+    }
+
+    await client.query('BEGIN');
+    const batch = await getBatchWithScope({ db: client, req, batchId: req.params.batchId, forUpdate: true });
+    if (String(batch.status || '').toLowerCase() === 'completed') {
+      await client.query('ROLLBACK');
+      return res.status(400).json({ success: false, message: 'Review workbook can be uploaded only before applying the batch.' });
+    }
+
+    const headerRow = sheet.getRow(1);
+    const headerMap = new Map();
+    headerRow.eachCell((cell, columnNumber) => {
+      const key = reviewWorkbookHeaderKey(reviewWorkbookCellText(cell));
+      if (key) headerMap.set(key, columnNumber);
+    });
+
+    const requiredHeaders = ['batch_id', 'record_scope', 'record_id', 'match_category', 'decision'];
+    const missingHeaders = requiredHeaders.filter((key) => !headerMap.has(key));
+    if (missingHeaders.length) {
+      await client.query('ROLLBACK');
+      return res.status(400).json({
+        success: false,
+        message: `Review workbook is missing required column(s): ${missingHeaders.join(', ')}`,
+      });
+    }
+
+    const getCell = (row, key) => {
+      const column = headerMap.get(key);
+      return column ? reviewWorkbookCellText(row.getCell(column)) : '';
+    };
+    const tableByType = {
+      staged: batch.module === 'sales' ? 'books_import_staging_sales' : 'books_import_staging_purchases',
+      missing: 'books_import_missing_items',
+      transfer: 'books_import_transfer_items',
+    };
+
+    let updated = 0;
+    let skipped = 0;
+    let invalid = 0;
+    const errors = [];
+    const byDecision = { Import: 0, Ignore: 0, 'Transfer entry': 0 };
+
+    for (let rowNumber = 2; rowNumber <= sheet.rowCount; rowNumber += 1) {
+      const row = sheet.getRow(rowNumber);
+      const recordId = toPositiveInt(getCell(row, 'record_id'));
+      const batchIdFromRow = toPositiveInt(getCell(row, 'batch_id'));
+      const rawScope = getCell(row, 'record_scope');
+      const normalizedScope = rawScope.trim().toLowerCase();
+      const scope = normalizedScope === 'missing in upload' || normalizedScope === 'missing_in_upload'
+        ? 'missing'
+        : normalizedScope;
+      const matchCategory = getCell(row, 'match_category');
+      const uploadedDecision = normalizeReviewWorkbookDecision(getCell(row, 'decision'));
+      const reason = getCell(row, 'reason') || null;
+
+      if (!recordId && !rawScope && !uploadedDecision) {
+        skipped += 1;
+        continue;
+      }
+      if (!uploadedDecision) {
+        skipped += 1;
+        continue;
+      }
+      if (batchIdFromRow !== Number(batch.id)) {
+        invalid += 1;
+        if (errors.length < 20) errors.push({ row: rowNumber, message: 'Batch ID does not match this batch.' });
+        continue;
+      }
+      if (!recordId) {
+        invalid += 1;
+        if (errors.length < 20) errors.push({ row: rowNumber, message: 'Record ID is required.' });
+        continue;
+      }
+
+      const mapped = reviewWorkbookDecisionToInternal({ scope, matchCategory, decision: uploadedDecision });
+      if (!mapped.decision || !mapped.tableType) {
+        invalid += 1;
+        if (errors.length < 20) errors.push({ row: rowNumber, recordId, message: mapped.error || 'Decision is invalid.' });
+        continue;
+      }
+
+      const table = tableByType[mapped.tableType];
+      const updateResult = await client.query(
+        `UPDATE ${table} SET
+           decision = $1,
+           decision_reason = $2,
+           decision_by = $3,
+           decision_at = NOW()
+         WHERE id = $4 AND batch_id = $5`,
+        [mapped.decision, reason, req.user?.id || batch.user_id || null, recordId, batch.id]
+      );
+      if (updateResult.rowCount === 0) {
+        invalid += 1;
+        if (errors.length < 20) errors.push({ row: rowNumber, recordId, message: 'Record was not found in this batch.' });
+        continue;
+      }
+
+      byDecision[uploadedDecision] = (byDecision[uploadedDecision] || 0) + 1;
+      updated += 1;
+      await client.query(
+        `INSERT INTO books_import_audit_log (batch_id, user_id, client_id, workspace_id, action, entity_type, entity_id, new_values)
+         VALUES ($1, $2, $3, $4, 'review_workbook_decision_update', $5, $6, $7)`,
+        [
+          batch.id,
+          req.user?.id || null,
+          batch.client_id || null,
+          batch.workspace_id || null,
+          table,
+          recordId,
+          JSON.stringify({ decision: mapped.decision, reviewDecision: uploadedDecision, reason }),
+        ]
+      );
+    }
+
+    if (invalid > 0) {
+      await client.query('ROLLBACK');
+      return res.status(400).json({
+        success: false,
+        message: `Review workbook has ${invalid} invalid row(s). No decisions were updated.`,
+        data: { updated: 0, skipped, invalid, byDecision: { Import: 0, Ignore: 0, 'Transfer entry': 0 }, errors },
+      });
+    }
+
+    await client.query('COMMIT');
+    res.json({
+      success: true,
+      message: `Review workbook processed. Updated ${updated} row(s).`,
+      data: { updated, skipped, invalid, byDecision, errors },
+    });
+  } catch (error) {
+    try {
+      await client.query('ROLLBACK');
+    } catch {
+      // ignore rollback failures
+    }
+    if (error.status) {
+      return res.status(error.status).json({ success: false, message: error.message });
+    }
+    console.error('Import review workbook error:', error);
+    res.status(500).json({ success: false, message: 'Failed to import review workbook decisions' });
+  } finally {
+    client.release();
+    if (req.file?.path) {
+      fs.promises.unlink(req.file.path).catch(() => null);
+    }
+  }
+});
+
+/**
  * GET /api/books-import/batch/:batchId/dry-run
  * Preview what will happen when applying
  */
@@ -1878,6 +3428,17 @@ router.get('/batch/:batchId/dry-run', async (req, res) => {
       WHERE batch_id = $1
       GROUP BY decision
     `, [batch.id]);
+
+    const transferCounts = await pool.query(`
+      SELECT
+        decision,
+        classification_status,
+        COUNT(*) as count,
+        SUM(debit_total) as debit_total
+      FROM books_import_transfer_items
+      WHERE batch_id = $1
+      GROUP BY decision, classification_status
+    `, [batch.id]);
     
     // Calculate what will happen
     let willInsert = 0, willUpdate = 0, willIgnore = 0, willFlag = 0;
@@ -1904,6 +3465,26 @@ router.get('/batch/:batchId/dry-run', async (req, res) => {
         }
       }
     }
+
+    for (const row of missingCounts.rows) {
+      const count = parseInt(row.count);
+      const taxable = parseFloat(row.taxable || 0);
+      if (['pending', 'keep'].includes(row.decision || 'pending')) {
+        willIgnore += count;
+        ignoreTaxable += taxable;
+      } else {
+        willFlag += count;
+      }
+    }
+
+    for (const row of transferCounts.rows) {
+      const count = parseInt(row.count);
+      if (row.decision === 'confirm_transfer') {
+        willIgnore += count;
+      } else {
+        willFlag += count;
+      }
+    }
     
     res.json({
       success: true,
@@ -1920,7 +3501,8 @@ router.get('/batch/:batchId/dry-run', async (req, res) => {
           }
         },
         stagedBreakdown: stagedCounts.rows,
-        missingBreakdown: missingCounts.rows
+        missingBreakdown: missingCounts.rows,
+        transferBreakdown: transferCounts.rows
       }
     });
     
@@ -1950,6 +3532,7 @@ router.post('/batch/:batchId/apply', async (req, res) => {
     });
     const batchId = batchData.id;
     const workspaceId = batchData.workspace_id || null;
+    const actingUserId = req.user?.id || batchData.user_id || null;
 
     if (batchData.status === 'completed') {
       await client.query('ROLLBACK');
@@ -2023,8 +3606,13 @@ router.post('/batch/:batchId/apply', async (req, res) => {
       }
       
       await client.query(
-        `UPDATE ${stagingTable} SET final_status = 'imported', final_result_id = $1 WHERE id = $2`,
-        [insertResult.rows[0].id, row.id]
+        `UPDATE ${stagingTable} SET
+          final_status = 'imported',
+          final_result_id = $1,
+          decision_by = COALESCE(decision_by, $2),
+          decision_at = COALESCE(decision_at, NOW())
+         WHERE id = $3`,
+        [insertResult.rows[0].id, actingUserId, row.id]
       );
       
       insertedCount++;
@@ -2115,8 +3703,13 @@ router.post('/batch/:batchId/apply', async (req, res) => {
       }
       
       await client.query(
-        `UPDATE ${stagingTable} SET final_status = 'updated', final_result_id = $1 WHERE id = $2`,
-        [row.matched_existing_id, row.id]
+        `UPDATE ${stagingTable} SET
+          final_status = 'updated',
+          final_result_id = $1,
+          decision_by = COALESCE(decision_by, $2),
+          decision_at = COALESCE(decision_at, NOW())
+         WHERE id = $3`,
+        [row.matched_existing_id, actingUserId, row.id]
       );
       
       updatedCount++;
@@ -2124,28 +3717,83 @@ router.post('/batch/:batchId/apply', async (req, res) => {
     
     // Mark ignored/rejected/matched
     const toIgnore = await client.query(
-      `UPDATE ${stagingTable} SET final_status = 'ignored'
+      `UPDATE ${stagingTable} SET
+         final_status = 'ignored',
+         decision_by = COALESCE(decision_by, $2),
+         decision_at = COALESCE(decision_at, NOW())
        WHERE batch_id = $1 AND decision IN ('skip', 'keep_existing', 'reject', 'mark_duplicate')
        RETURNING id`,
-      [batchId]
+      [batchId, actingUserId]
     );
     ignoredCount += toIgnore.rowCount;
     
     // Matched records stay as-is
-    await client.query(
-      `UPDATE ${stagingTable} SET final_status = 'ignored'
-       WHERE batch_id = $1 AND match_category = 'matched' AND decision = 'pending'`,
-      [batchId]
+    const matchedIgnored = await client.query(
+      `UPDATE ${stagingTable} SET
+         final_status = 'ignored',
+         decision_by = COALESCE(decision_by, $2),
+         decision_at = COALESCE(decision_at, NOW())
+       WHERE batch_id = $1 AND match_category = 'matched' AND COALESCE(decision, 'pending') = 'pending'
+       RETURNING id`,
+      [batchId, actingUserId]
     );
+    ignoredCount += matchedIgnored.rowCount;
     
     // Flagged
     const toFlag = await client.query(
-      `UPDATE ${stagingTable} SET final_status = 'flagged'
+      `UPDATE ${stagingTable} SET
+         final_status = 'flagged',
+         decision_by = COALESCE(decision_by, $2),
+         decision_at = COALESCE(decision_at, NOW())
        WHERE batch_id = $1 AND decision = 'hold'
        RETURNING id`,
-      [batchId]
+      [batchId, actingUserId]
     );
     flaggedCount += toFlag.rowCount;
+
+    const missingIgnored = await client.query(
+      `UPDATE books_import_missing_items SET
+         final_status = 'ignored',
+         decision_by = COALESCE(decision_by, $2),
+         decision_at = COALESCE(decision_at, NOW())
+       WHERE batch_id = $1 AND COALESCE(decision, 'pending') IN ('pending', 'keep')
+       RETURNING id`,
+      [batchId, actingUserId]
+    );
+    ignoredCount += missingIgnored.rowCount;
+
+    const missingFlagged = await client.query(
+      `UPDATE books_import_missing_items SET
+         final_status = 'flagged',
+         decision_by = COALESCE(decision_by, $2),
+         decision_at = COALESCE(decision_at, NOW())
+       WHERE batch_id = $1 AND COALESCE(decision, 'pending') NOT IN ('pending', 'keep')
+       RETURNING id`,
+      [batchId, actingUserId]
+    );
+    flaggedCount += missingFlagged.rowCount;
+
+    const confirmedTransfers = await client.query(
+      `UPDATE books_import_transfer_items SET
+         final_status = 'ignored',
+         decision_by = COALESCE(decision_by, $2),
+         decision_at = COALESCE(decision_at, NOW())
+       WHERE batch_id = $1 AND decision = 'confirm_transfer'
+       RETURNING id`,
+      [batchId, actingUserId]
+    );
+    ignoredCount += confirmedTransfers.rowCount;
+
+    const unconfirmedTransfers = await client.query(
+      `UPDATE books_import_transfer_items SET
+         final_status = 'flagged',
+         decision_by = COALESCE(decision_by, $2),
+         decision_at = COALESCE(decision_at, NOW())
+       WHERE batch_id = $1 AND COALESCE(decision, 'pending') <> 'confirm_transfer'
+       RETURNING id`,
+      [batchId, actingUserId]
+    );
+    flaggedCount += unconfirmedTransfers.rowCount;
     
     // Update batch status
     await client.query(
@@ -2166,7 +3814,7 @@ router.post('/batch/:batchId/apply', async (req, res) => {
        VALUES ($1, $2, $3, $4, 'batch_applied', $5)`,
       [
         batchId,
-        req.user?.id,
+        actingUserId,
         batchData.client_id || null,
         workspaceId,
         JSON.stringify({ insertedCount, updatedCount, ignoredCount, flaggedCount }),
@@ -2376,7 +4024,14 @@ router.get('/batches', async (req, res) => {
     }
     if (search) {
       params.push(`%${String(search).trim()}%`);
-      query += ` AND (b.batch_code ILIKE $${params.length} OR COALESCE(b.error_message, '') ILIKE $${params.length})`;
+      query += ` AND (
+        b.batch_code ILIKE $${params.length}
+        OR COALESCE(b.error_message, '') ILIKE $${params.length}
+        OR COALESCE(b.original_filename, '') ILIKE $${params.length}
+        OR COALESCE(b.stored_filename, '') ILIKE $${params.length}
+        OR COALESCE(u.name, '') ILIKE $${params.length}
+        OR COALESCE(u.email, '') ILIKE $${params.length}
+      )`;
     }
 
     const countResult = await pool.query(`SELECT COUNT(*)::int AS total FROM (${query}) sq`, params);
@@ -2412,6 +4067,165 @@ router.get('/batches', async (req, res) => {
     }
     console.error('List batches error:', error);
     res.status(500).json({ success: false, message: 'Failed to list batches' });
+  }
+});
+
+/**
+ * GET /api/books-import/batch/:batchId/results
+ * View final batch outcomes for history review.
+ */
+router.get('/batch/:batchId/results', async (req, res) => {
+  try {
+    const batch = await getBatchWithScope({ req, batchId: req.params.batchId });
+    const page = Math.max(1, Number.parseInt(String(req.query.page || '1'), 10) || 1);
+    const limit = Math.min(500, Math.max(1, Number.parseInt(String(req.query.limit || '50'), 10) || 50));
+    const status = String(req.query.status || 'all').trim().toLowerCase();
+    const normalizedStatus = BATCH_RESULT_STATUS_VALUES.has(status) ? status : 'all';
+    const search = String(req.query.search || '').trim();
+
+    const summary = await getBatchResultSummary(pool, batch);
+    const result = await getBatchResultRows(pool, batch, {
+      status: normalizedStatus,
+      search,
+      page,
+      limit,
+      includePagination: true,
+    });
+
+    res.json({
+      success: true,
+      data: {
+        batch: {
+          ...batch,
+          ...result.sourceInfo,
+        },
+        records: result.records,
+        summary,
+        total: result.total || 0,
+        page,
+        limit,
+        totalPages: Math.max(1, Math.ceil((result.total || 0) / limit)),
+      },
+    });
+  } catch (error) {
+    if (error.status) {
+      return res.status(error.status).json({ success: false, message: error.message });
+    }
+    console.error('Batch results error:', error);
+    res.status(500).json({ success: false, message: 'Failed to load batch import results' });
+  }
+});
+
+function formatExportJson(value) {
+  if (value === null || value === undefined) return '';
+  if (typeof value === 'string') return value;
+  try {
+    return JSON.stringify(value);
+  } catch {
+    return String(value);
+  }
+}
+
+function exportRowValue(row, keys) {
+  for (const key of keys) {
+    if (row[key] !== null && row[key] !== undefined && row[key] !== '') return row[key];
+  }
+  return '';
+}
+
+function toBatchResultExportRow(row) {
+  return {
+    'Batch Code': row.batch_code || '',
+    Module: row.module || '',
+    'How Imported': row.how_imported || '',
+    'Source Details': row.source_label || '',
+    'Record Scope': row.record_scope || '',
+    'Final Status': row.final_status || row.result_status || '',
+    'Row Number': row.row_number || '',
+    'Staging ID': row.id || '',
+    'Books Result ID': row.final_result_id || row.existing_record_id || '',
+    'Invoice Number': row.invoice_number || '',
+    'Invoice Date': row.invoice_date || '',
+    'Book Date': exportRowValue(row, ['book_date', 'book_voucher_date']),
+    'Party Name': exportRowValue(row, ['customer_name', 'supplier_name', 'party_name']),
+    'Party GSTIN': exportRowValue(row, ['customer_gstin', 'supplier_gstin', 'party_gstin']),
+    'Place of Supply': row.place_of_supply || '',
+    'Invoice Type': row.invoice_type || '',
+    'Note Type': row.note_type || '',
+    'Voucher Type': exportRowValue(row, ['vch_type', 'voucher_type']),
+    Reference: exportRowValue(row, ['voucher_reference', 'book_voucher_number']),
+    'Return Period': row.computed_return_period || '',
+    'Invoice Value': row.invoice_value || '',
+    'Taxable Value': row.taxable_value || '',
+    IGST: row.igst || '',
+    CGST: row.cgst || '',
+    SGST: row.sgst || '',
+    Cess: row.cess || '',
+    'Match Category': row.match_category || '',
+    'Match Confidence': row.match_confidence || '',
+    Decision: row.decision || '',
+    Reason: row.decision_reason || '',
+    'Updated By': row.decision_by_name || row.decision_by || '',
+    'Updated At': row.decision_at || '',
+    Valid: row.is_valid === null || row.is_valid === undefined ? '' : row.is_valid,
+    'Out of Period': row.is_out_of_period === null || row.is_out_of_period === undefined ? '' : row.is_out_of_period,
+    'Duplicate in Upload': row.is_duplicate_in_upload === null || row.is_duplicate_in_upload === undefined ? '' : row.is_duplicate_in_upload,
+    'Validation Errors': formatExportJson(row.validation_errors || []),
+    'Validation Warnings': formatExportJson(row.validation_warnings || []),
+    Differences: formatExportJson(row.differences || []),
+    'Existing Record': formatExportJson(row.existing_record || null),
+  };
+}
+
+/**
+ * GET /api/books-import/batch/:batchId/export-results
+ * Download imported/updated/ignored/flagged rows from a batch.
+ */
+router.get('/batch/:batchId/export-results', async (req, res) => {
+  try {
+    const batch = await getBatchWithScope({ req, batchId: req.params.batchId });
+    const status = String(req.query.status || 'all').trim().toLowerCase();
+    const normalizedStatus = BATCH_RESULT_STATUS_VALUES.has(status) ? status : 'all';
+    const search = String(req.query.search || '').trim();
+    const summary = await getBatchResultSummary(pool, batch);
+    const result = await getBatchResultRows(pool, batch, {
+      status: normalizedStatus,
+      search,
+      includePagination: false,
+    });
+
+    const wb = xlsx.utils.book_new();
+    const summaryRows = [
+      { Metric: 'Batch Code', Value: batch.batch_code },
+      { Metric: 'Module', Value: batch.module },
+      { Metric: 'How Imported', Value: result.sourceInfo.how_imported },
+      { Metric: 'Source Details', Value: result.sourceInfo.source_label },
+      { Metric: 'Status Filter', Value: normalizedStatus },
+      { Metric: 'All Rows', Value: summary.all },
+      { Metric: 'Imported', Value: summary.imported },
+      { Metric: 'Updated', Value: summary.updated },
+      { Metric: 'Ignored', Value: summary.ignored },
+      { Metric: 'Flagged', Value: summary.flagged },
+      { Metric: 'Pending', Value: summary.pending },
+    ];
+    xlsx.utils.book_append_sheet(wb, xlsx.utils.json_to_sheet(summaryRows), 'Summary');
+    xlsx.utils.book_append_sheet(
+      wb,
+      xlsx.utils.json_to_sheet(result.records.map(toBatchResultExportRow)),
+      'Batch Results'
+    );
+    const buffer = xlsx.write(wb, { type: 'buffer', bookType: 'xlsx' });
+    const suffix = normalizedStatus === 'all' ? 'all' : normalizedStatus;
+
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', `attachment; filename=batch_results_${batch.batch_code}_${suffix}.xlsx`);
+    res.send(buffer);
+  } catch (error) {
+    if (error.status) {
+      return res.status(error.status).json({ success: false, message: error.message });
+    }
+    console.error('Export batch results error:', error);
+    res.status(500).json({ success: false, message: 'Failed to export batch import results' });
   }
 });
 

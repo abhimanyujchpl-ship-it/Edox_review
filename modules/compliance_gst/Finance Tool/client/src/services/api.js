@@ -678,6 +678,13 @@ export const booksImportAPI = {
   downloadTemplate: (module) => api.get(`/books-import/template/${module}`, { responseType: 'blob' }),
 };
 
+// GST Portal bridge APIs - import already downloaded portal files into GST module
+export const portalImportAPI = {
+  listFiles: (params) => api.get('/portal-import/files', { params }),
+  preview: (data) => api.post('/portal-import/preview', data),
+  apply: (data) => api.post('/portal-import/apply', data),
+};
+
 // Uploads API - File upload history and status
 export const uploadsAPI = {
   // Get uploads for a client

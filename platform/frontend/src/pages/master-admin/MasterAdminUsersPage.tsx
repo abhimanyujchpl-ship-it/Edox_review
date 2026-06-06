@@ -11,6 +11,8 @@ type UserItem = {
   is_active: boolean;
   permissions: string[];
   modules?: string[];
+  effective_permissions?: string[];
+  effective_modules?: string[];
 };
 
 type UserDetails = {
@@ -23,6 +25,8 @@ type UserDetails = {
   is_active: boolean;
   permissions: string[];
   modules: string[];
+  effective_permissions?: string[];
+  effective_modules?: string[];
 };
 
 type PermissionItem = {
@@ -339,7 +343,7 @@ export default function MasterAdminUsersPage() {
                   <td className="py-2">{user.full_name}</td>
                   <td className="py-2">{user.email}</td>
                   <td className="py-2">{user.is_active ? "Active" : "Disabled"}</td>
-                  <td className="py-2">{toModuleSummary(user.permissions)}</td>
+                  <td className="py-2">{toModuleSummary(user.effective_permissions?.length ? user.effective_permissions : user.permissions)}</td>
                   <td className="py-2">
                     <div className="flex flex-wrap gap-3 text-sm">
                       <button onClick={() => setSelectedUserId(user.id)} className="text-blue-700">View/Edit</button>

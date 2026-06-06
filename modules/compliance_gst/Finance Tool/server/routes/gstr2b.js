@@ -1082,3 +1082,9 @@ router.get('/client/:clientId/supplier-summary', async (req, res) => {
 });
 
 module.exports = router;
+module.exports._internals = {
+  parseGSTR2BJson,
+  parseExcelGSTR2B,
+  buildGstr2bFingerprint,
+  resolveGstinId,
+};

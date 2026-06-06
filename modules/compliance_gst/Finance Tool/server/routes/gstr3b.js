@@ -1798,3 +1798,6 @@ router.get('/export/monthly/:clientId', async (req, res) => {
 });
 
 module.exports = router;
+module.exports._internals = {
+  parseGSTR3BPDF,
+};

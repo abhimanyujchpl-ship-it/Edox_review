@@ -66,22 +66,23 @@ const Dashboard = () => {
 
   const fetchFinancialYears = async () => {
     try {
+      setActiveYear(null);
+      setData(null);
+      setComplianceReport(null);
       const response = await financialYearAPI.getByClient(client.id);
       const years = response.data?.data?.financialYears || response.data?.financialYears || [];
-      setFinancialYears(years);
-      if (years.length > 0) {
-        // Restore from localStorage or pick first
-        const saved = localStorage.getItem('selectedFinancialYear');
+      const activeYears = years.filter((fy) => fy.is_active !== false);
+      setFinancialYears(activeYears);
+
+      if (activeYears.length > 0) {
+        const saved = localStorage.getItem(`selectedFinancialYear:${client.id}`);
         if (saved) {
           try {
             const parsed = JSON.parse(saved);
-            const found = years.find(f => f.id === parsed.id);
+            const found = activeYears.find(f => f.id === parsed.id);
             if (found) { setActiveYear(found); return; }
           } catch (e) { /* ignore */ }
         }
-        setActiveYear(years[0]);
-      } else {
-        setActiveYear(null); setData(null);
       }
     } catch (error) {
       console.error('Failed to fetch financial years:', error);
@@ -130,7 +131,10 @@ const Dashboard = () => {
 
   const handleYearClick = (fy) => {
     setActiveYear(fy);
-    localStorage.setItem('selectedFinancialYear', JSON.stringify(fy));
+    if (client?.id) {
+      localStorage.setItem(`selectedFinancialYear:${client.id}`, JSON.stringify(fy));
+      localStorage.removeItem('selectedFinancialYear');
+    }
   };
 
   // --- Overall tab data ---
@@ -362,7 +366,14 @@ const Dashboard = () => {
               </Paper>
             )}
             {financialYears.length === 0 && (
-              <Alert severity="warning" sx={{ mb: 2, borderRadius: 3 }}>No financial years found. Create one from any data import page or Settings.</Alert>
+              <Alert severity="warning" sx={{ mb: 2, borderRadius: 3 }}>
+                No active financial year selected. Activate a financial year from GST Financial Year settings, then select it here.
+              </Alert>
+            )}
+            {financialYears.length > 0 && !activeYear && !loading && (
+              <Alert severity="info" sx={{ mb: 2, borderRadius: 3 }}>
+                Select a financial year to view GST dashboard data.
+              </Alert>
             )}
             {loading && <Box sx={{ display: 'flex', justifyContent: 'center', p: 4 }}><CircularProgress size={36} sx={{ color: '#6366f1' }} /></Box>}
             {data && !loading && (

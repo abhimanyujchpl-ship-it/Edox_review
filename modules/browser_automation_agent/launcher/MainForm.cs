@@ -13,6 +13,7 @@ internal sealed class MainForm : Form
     private readonly Label _lastEventValue = new();
     private readonly Label _messageValue = new();
     private readonly TextBox _apiBaseBox = new();
+    private readonly TextBox _agentIdBox = new();
     private readonly TextBox _tokenBox = new();
     private readonly TextBox _pairingBox = new();
     private readonly Button _startButton = new();
@@ -130,29 +131,30 @@ internal sealed class MainForm : Form
     private Control BuildSettingsPanel()
     {
         var panel = CardPanel();
-        panel.Height = 132;
+        panel.Height = 164;
         panel.Padding = new Padding(18, 14, 18, 14);
         panel.Margin = new Padding(0, 14, 0, 0);
 
         AddField(panel, "API Base URL", _apiBaseBox, 18, 32, 500);
-        AddField(panel, "Agent Token", _tokenBox, 540, 32, 260);
-        AddField(panel, "Pairing Code", _pairingBox, 815, 32, 140);
+        AddField(panel, "Agent ID", _agentIdBox, 540, 32, 415);
+        AddField(panel, "Agent Token", _tokenBox, 18, 92, 500);
+        AddField(panel, "Pairing Code", _pairingBox, 540, 92, 180);
 
         _saveButton.Text = "Save";
         _saveButton.Size = new Size(90, 34);
-        _saveButton.Location = new Point(18, 82);
+        _saveButton.Location = new Point(730, 91);
         _saveButton.Click += (_, _) => SaveSettingsOnly();
         panel.Controls.Add(_saveButton);
 
         _startButton.Text = "Start";
         _startButton.Size = new Size(90, 34);
-        _startButton.Location = new Point(118, 82);
+        _startButton.Location = new Point(820, 91);
         _startButton.Click += (_, _) => StartAgent();
         panel.Controls.Add(_startButton);
 
         _stopButton.Text = "Stop";
         _stopButton.Size = new Size(90, 34);
-        _stopButton.Location = new Point(218, 82);
+        _stopButton.Location = new Point(910, 91);
         _stopButton.Click += (_, _) => _service.Stop();
         panel.Controls.Add(_stopButton);
 
@@ -320,6 +322,7 @@ internal sealed class MainForm : Form
     {
         var config = _service.Config;
         _apiBaseBox.Text = config.ApiBaseUrl;
+        _agentIdBox.Text = config.AgentId;
         _tokenBox.Text = config.AgentToken;
         _pairingBox.Text = config.PairingCode;
     }
@@ -328,6 +331,7 @@ internal sealed class MainForm : Form
     {
         return new AgentConfig
         {
+            AgentId = _agentIdBox.Text,
             ApiBaseUrl = _apiBaseBox.Text,
             AgentToken = _tokenBox.Text,
             PairingCode = _pairingBox.Text,
@@ -343,6 +347,18 @@ internal sealed class MainForm : Form
     private void StartAgent()
     {
         _service.Start(ReadConfigFromFields());
+    }
+
+    private bool ShouldAutoStart()
+    {
+        var apiBase = (_apiBaseBox.Text ?? string.Empty).Trim().ToLowerInvariant();
+        var token = (_tokenBox.Text ?? string.Empty).Trim();
+        if (string.IsNullOrWhiteSpace(token) && (apiBase.Contains("127.0.0.1") || apiBase.Contains("localhost")))
+        {
+            _messageValue.Text = "Enter the Edox backend /api URL, then click Start. Localhost only works on the backend machine.";
+            return false;
+        }
+        return true;
     }
 
     private void HandleStateChanged()
@@ -370,10 +386,15 @@ internal sealed class MainForm : Form
         _errorsValue.Text = $"{state.Errors:N0}";
         _lastEventValue.Text = state.LastEventAt ?? "-";
         _messageValue.Text = state.Message ?? "-";
+        if (!string.IsNullOrWhiteSpace(state.PairCode) && !string.Equals(_pairingBox.Text, state.PairCode, StringComparison.OrdinalIgnoreCase))
+        {
+            _pairingBox.Text = state.PairCode;
+        }
         _stopButton.Enabled = state.IsRunning;
         _startButton.Enabled = !state.IsRunning;
         _saveButton.Enabled = !state.IsRunning;
         _apiBaseBox.Enabled = !state.IsRunning;
+        _agentIdBox.Enabled = !state.IsRunning;
         _tokenBox.Enabled = !state.IsRunning;
         _pairingBox.Enabled = !state.IsRunning;
 
@@ -424,7 +445,10 @@ internal sealed class MainForm : Form
         WindowState = FormWindowState.Normal;
         ShowInTaskbar = true;
         Activate();
-        BeginInvoke(new Action(StartAgent));
+        if (ShouldAutoStart())
+        {
+            BeginInvoke(new Action(StartAgent));
+        }
     }
 
     private void OnFormClosing(object? sender, FormClosingEventArgs e)

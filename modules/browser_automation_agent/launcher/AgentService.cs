@@ -160,6 +160,12 @@ internal sealed class AgentService : IDisposable
     {
         Log("Starting browser automation worker...");
         var psi = BuildProcessStartInfo(tools.NodePath, ["src/index.js"], AgentConfigStore.RuntimeDir, redirect: true);
+        psi.Environment["EDOX_AGENT_ID"] = Config.AgentId;
+        psi.Environment["EDOX_AGENT_API_BASE"] = Config.ApiBaseUrl;
+        psi.Environment["EDOX_AGENT_TOKEN"] = Config.AgentToken;
+        psi.Environment["EDOX_AGENT_PAIRING_CODE"] = Config.PairingCode;
+        psi.Environment["EDOX_AGENT_WORK_DIR"] = AgentConfigStore.RootDir;
+        psi.Environment["EDOX_AGENT_BROWSER_CHANNEL"] = Config.BrowserChannel;
 
         var process = new Process { StartInfo = psi, EnableRaisingEvents = true };
         process.OutputDataReceived += (_, e) => HandleWorkerLine(e.Data);
@@ -172,6 +178,16 @@ internal sealed class AgentService : IDisposable
                 return;
             }
             Log($"Worker stopped with exit code {code}.");
+            if (string.Equals(State.Status, "Setup Error", StringComparison.OrdinalIgnoreCase))
+            {
+                UpdateState(
+                    status: "Setup Error",
+                    message: State.Message,
+                    errorsDelta: code == 0 ? 0 : 1,
+                    isRunning: false
+                );
+                return;
+            }
             UpdateState(
                 status: code == 0 ? "Stopped" : "Error",
                 message: code == 0 ? "Agent stopped." : $"Agent stopped with exit code {code}.",
@@ -214,6 +230,13 @@ internal sealed class AgentService : IDisposable
             status = "Running";
             message = "Job completed. Waiting for jobs...";
         }
+        else if (line.Contains("AGENT_SETUP_ERROR", StringComparison.OrdinalIgnoreCase)
+            || line.Contains("pairing endpoint was not found", StringComparison.OrdinalIgnoreCase))
+        {
+            status = "Setup Error";
+            message = "Set API Base URL to the Edox backend /api address, then click Start.";
+            errorsDelta = 1;
+        }
         else if (line.Contains("Job failed", StringComparison.OrdinalIgnoreCase) || line.Contains("ERROR", StringComparison.OrdinalIgnoreCase))
         {
             status = "Error";
@@ -233,7 +256,14 @@ internal sealed class AgentService : IDisposable
             message = "Connected. Waiting for browser automation jobs...";
         }
 
-        UpdateState(status: status, message: message, jobsDelta: jobsDelta, errorsDelta: errorsDelta, isRunning: true);
+        var pairCode = ExtractPairCode(line);
+        if (!string.IsNullOrWhiteSpace(pairCode))
+        {
+            status = "Pairing";
+            message = $"Enter browser agent pair code {pairCode} in the Edox web app.";
+        }
+
+        UpdateState(status: status, message: message, pairCode: pairCode, jobsDelta: jobsDelta, errorsDelta: errorsDelta, isRunning: true);
     }
 
     private static string? ExtractJsonMessage(string line)
@@ -244,6 +274,12 @@ internal sealed class AgentService : IDisposable
             return match.Groups["message"].Value.Trim();
         }
         return null;
+    }
+
+    private static string? ExtractPairCode(string line)
+    {
+        var match = Regex.Match(line, @"pair[_\s-]*code["":\s]+(?<code>[2-9A-HJ-NP-Z]{8})", RegexOptions.IgnoreCase);
+        return match.Success ? match.Groups["code"].Value.ToUpperInvariant() : null;
     }
 
     private void PrepareRuntime()
@@ -301,6 +337,12 @@ internal sealed class AgentService : IDisposable
 
     private int EnsurePlaywright(ToolPaths tools)
     {
+        if (!string.IsNullOrWhiteSpace(Config.BrowserChannel))
+        {
+            Log($"Using installed browser channel '{Config.BrowserChannel}'; skipping Playwright Chromium download.");
+            return 0;
+        }
+
         Log("Ensuring Playwright Chromium is installed...");
         var playwrightCli = Path.Combine(AgentConfigStore.RuntimeDir, "node_modules", "playwright", "cli.js");
         if (!File.Exists(playwrightCli))
@@ -478,6 +520,7 @@ internal sealed class AgentService : IDisposable
         string? status = null,
         string? message = null,
         string? apiBaseUrl = null,
+        string? pairCode = null,
         int jobsDelta = 0,
         int errorsDelta = 0,
         bool? isRunning = null)
@@ -485,10 +528,11 @@ internal sealed class AgentService : IDisposable
         if (status != null) State.Status = status;
         if (message != null) State.Message = message;
         if (apiBaseUrl != null) State.ApiBaseUrl = apiBaseUrl;
+        if (pairCode != null) State.PairCode = pairCode;
         if (jobsDelta != 0) State.JobsSeen += jobsDelta;
         if (errorsDelta != 0) State.Errors += errorsDelta;
         if (isRunning.HasValue) State.IsRunning = isRunning.Value;
-        State.AgentId = $"{Environment.MachineName}-browser-agent";
+        State.AgentId = Config.AgentId;
         State.LastEventAt = DateTime.Now.ToString("HH:mm:ss");
         StateChanged?.Invoke();
     }

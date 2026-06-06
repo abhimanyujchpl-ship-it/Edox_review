@@ -26,6 +26,8 @@ ACTION_KEYS = [
     "close_period",
 ]
 
+MODULE_GRANT_ACTION_KEYS = ["view", "open"]
+
 
 def sync_user_platform_permissions(db: Session, user_id: int, feature_keys: list[str] | dict | None) -> list[str]:
     selected = set(safe_normalize_feature_keys(feature_keys or []))
@@ -37,12 +39,13 @@ def sync_user_platform_permissions(db: Session, user_id: int, feature_keys: list
     )
     by_code: dict[str, Permission] = {row.code: row for row in controlled_rows}
 
-    # Ensure permissions exist and are active for selected modules.
+    # Module assignment is only a navigation/read grant. Workflow actions are
+    # controlled by workspace roles, explicit direct grants, and assignments.
     created_rows: list[Permission] = []
     for module in sorted(selected):
         if module not in PLATFORM_PERMISSION_FEATURES:
             continue
-        for action in ACTION_KEYS:
+        for action in MODULE_GRANT_ACTION_KEYS:
             code = f"{module}.{action}"
             row = by_code.get(code)
             if row is None:
@@ -68,7 +71,7 @@ def sync_user_platform_permissions(db: Session, user_id: int, feature_keys: list
     for module in PLATFORM_PERMISSION_FEATURES:
         if module not in selected:
             continue
-        for action in ACTION_KEYS:
+        for action in MODULE_GRANT_ACTION_KEYS:
             code = f"{module}.{action}"
             row = by_code.get(code)
             if row is None or row.id is None:

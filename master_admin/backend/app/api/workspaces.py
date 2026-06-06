@@ -8,7 +8,8 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import AdminIdentity, require_admin
 from app.core.database import get_db
-from app.core.features import safe_normalize_feature_keys
+from app.core.features import calculate_effective_access, safe_normalize_feature_keys
+from app.core.platform_permissions import sync_user_platform_permissions
 from app.models.master_admin import License, WorkspaceUserLink
 from app.models.tenancy import WorkspaceLicense, WorkspaceUserAccess
 from app.models.user import GlobalUser
@@ -42,6 +43,31 @@ def _deactivate_workspace_access(db: Session, user_id: int, workspace_id: int) -
     if access:
         access.is_active = False
         db.add(access)
+
+
+def _recalculate_user_platform_access(db: Session, user_id: int) -> None:
+    from app.api.users import (
+        _get_license_allowed_access,
+        _get_user_allowed_access,
+        _get_user_direct_features,
+        _is_empty_access,
+        _primary_license_for_user,
+        _set_user_access_state,
+    )
+
+    user_features = _get_user_direct_features(db, user_id)
+    user_allowed_access = _get_user_allowed_access(db, user_id, fallback_features=user_features)
+    target_license = _primary_license_for_user(db, user_id)
+    if target_license:
+        license_allowed_access = _get_license_allowed_access(db, target_license)
+        if _is_empty_access(user_allowed_access):
+            user_allowed_access = license_allowed_access
+        effective_access = calculate_effective_access(user_allowed_access, license_allowed_access)
+    else:
+        effective_access = {"modules": [], "entities": {}}
+
+    _set_user_access_state(db, user_id, user_allowed_access, effective_access)
+    sync_user_platform_permissions(db, user_id, list(effective_access.get("modules") or []))
 
 
 @router.get("")
@@ -338,5 +364,6 @@ def remove_workspace_user(workspace_id: int, user_id: int, db: Session = Depends
         raise HTTPException(status_code=404, detail="Workspace user link not found")
     db.delete(link)
     _deactivate_workspace_access(db, user_id, workspace_id)
+    _recalculate_user_platform_access(db, user_id)
     db.commit()
     return {"message": "User removed from workspace successfully"}

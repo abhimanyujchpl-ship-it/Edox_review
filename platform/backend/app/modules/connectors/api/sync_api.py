@@ -179,10 +179,82 @@ def _required_agent_capabilities(module_name: str | None) -> set[str]:
     return {"masters", "vouchers"}
 
 
+def _find_user_collector_registration(
+    db: Session,
+    *,
+    workspace_id: int,
+    user_id: int,
+    company_id: int | None,
+) -> SyncAgentRegistration | None:
+    q = (
+        db.query(SyncAgentRegistration)
+        .filter(SyncAgentRegistration.workspace_id == workspace_id)
+        .filter(SyncAgentRegistration.paired_by_user_id == user_id)
+        .filter(SyncAgentRegistration.status == "active")
+    )
+    if company_id is not None:
+        q = q.filter(or_(SyncAgentRegistration.company_id == company_id, SyncAgentRegistration.company_id.is_(None)))
+        q = q.order_by((SyncAgentRegistration.company_id == company_id).desc())
+    else:
+        q = q.filter(SyncAgentRegistration.company_id.is_(None))
+
+    return (
+        q.order_by(
+            SyncAgentRegistration.last_seen_at.desc(),
+            SyncAgentRegistration.paired_at.desc(),
+            SyncAgentRegistration.id.desc(),
+        )
+        .first()
+    )
+
+
+def _ensure_user_collector_registration(
+    db: Session,
+    *,
+    workspace_id: int,
+    user_id: int,
+    company_id: int | None,
+) -> SyncAgentRegistration:
+    registration = _find_user_collector_registration(
+        db,
+        workspace_id=workspace_id,
+        user_id=user_id,
+        company_id=company_id,
+    )
+    if registration:
+        return registration
+
+    scoped_registration = (
+        db.query(SyncAgentRegistration)
+        .filter(SyncAgentRegistration.workspace_id == workspace_id)
+        .filter(SyncAgentRegistration.paired_by_user_id == user_id)
+        .filter(SyncAgentRegistration.status == "active")
+        .order_by(SyncAgentRegistration.last_seen_at.desc(), SyncAgentRegistration.id.desc())
+        .first()
+    )
+    if scoped_registration and scoped_registration.company_id:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "Your Collector V2 is paired to a different company scope. "
+                "Reset and pair the collector again for this license, then retry."
+            ),
+        )
+
+    raise HTTPException(
+        status_code=409,
+        detail=(
+            "No paired Collector V2 found for your user in this license. "
+            "Open Collector V2 on the Tally computer, pair it from Sync, then retry."
+        ),
+    )
+
+
 def _select_queued_agent_job(
     db: Session,
     registration: SyncAgentRegistration | None,
     requested_caps: set[str],
+    agent_id: str | None = None,
 ) -> tuple[SyncAgentJob | None, SyncRun | None, AgentPollStatusOut]:
     paired_workspace_id = _agent_registration_workspace_id(db, registration)
     queued_rows = (
@@ -193,6 +265,7 @@ def _select_queued_agent_job(
     )
     queued_count = len(queued_rows)
     skipped_workspace = 0
+    skipped_target = 0
     skipped_capability = 0
     skipped_cancelled = 0
     compatible_count = 0
@@ -212,6 +285,11 @@ def _select_queued_agent_job(
                 skipped_workspace += 1
                 continue
 
+        target_agent_id = getattr(candidate, "target_agent_id", None)
+        if target_agent_id and agent_id != target_agent_id:
+            skipped_target += 1
+            continue
+
         required_caps = _required_agent_capabilities(candidate_run.module)
         if not required_caps.issubset(requested_caps):
             skipped_capability += 1
@@ -228,6 +306,8 @@ def _select_queued_agent_job(
         detail = "No queued sync jobs."
     elif skipped_workspace > 0:
         detail = "Queued jobs exist, but none are in this collector's paired license."
+    elif skipped_target > 0:
+        detail = "Queued jobs exist, but they are assigned to another collector/user."
     elif skipped_capability > 0:
         detail = "Queued jobs exist, but this collector does not support the required job type."
     elif skipped_cancelled > 0:
@@ -240,6 +320,7 @@ def _select_queued_agent_job(
         queued_job_count=queued_count,
         compatible_job_count=compatible_count,
         skipped_workspace_count=skipped_workspace,
+        skipped_target_count=skipped_target,
         skipped_capability_count=skipped_capability,
         skipped_cancelled_count=skipped_cancelled,
         detail=detail,
@@ -264,6 +345,10 @@ def _assert_agent_can_access_job(
     registration: SyncAgentRegistration | None,
     job: SyncAgentJob,
 ) -> None:
+    target_agent_id = getattr(job, "target_agent_id", None)
+    if target_agent_id:
+        if not registration or registration.agent_id != target_agent_id:
+            raise HTTPException(status_code=403, detail="Job is assigned to another collector")
     _assert_agent_can_access_company(db, registration, job.company_id)
 
 
@@ -523,12 +608,22 @@ def _extract_resume_from_checkpoint(run: SyncRun) -> str | None:
     return None
 
 
-def _enqueue_offline_agent_job(db: Session, run: SyncRun, company: Company) -> None:
+def _enqueue_offline_agent_job(
+    db: Session,
+    run: SyncRun,
+    company: Company,
+    *,
+    target_registration: SyncAgentRegistration | None = None,
+    requested_by_user_id: int | None = None,
+) -> None:
+    target_agent_id = target_registration.agent_id if target_registration else None
     job = SyncAgentJob(
         sync_run_id=run.id,
         company_id=run.company_id,
         entity_book_id=run.entity_book_id,
         status="queued",
+        target_agent_id=target_agent_id,
+        requested_by_user_id=requested_by_user_id,
         date_from=run.date_from,
         date_to=run.date_to,
         payload=_build_agent_job_payload(run, company),
@@ -537,7 +632,10 @@ def _enqueue_offline_agent_job(db: Session, run: SyncRun, company: Company) -> N
     run.stage = "offline_import"
     run.stage_status = "queued"
     module_label = (run.module or "all").replace("_", " ")
-    run.progress_note = f"Waiting for local collector agent to pick {module_label} job"
+    if target_agent_id:
+        run.progress_note = f"Waiting for your Collector V2 ({target_agent_id}) to pick {module_label} job"
+    else:
+        run.progress_note = f"Waiting for local collector agent to pick {module_label} job"
     run.last_activity_at = datetime.now(timezone.utc)
     db.add(job)
 
@@ -919,21 +1017,24 @@ def collector_pair_reset(
         )
         if not company:
             raise HTTPException(status_code=404, detail="Company not found in selected license")
+        company_ids_query = company_ids_query.filter(Company.id == payload.company_id)
     company_ids = [row[0] for row in company_ids_query.all()]
 
     now_utc = datetime.now(timezone.utc)
-    registration_scope = SyncAgentRegistration.workspace_id == workspace.id
-    if company_ids:
-        registration_scope = or_(
-            registration_scope,
-            SyncAgentRegistration.company_id.in_(company_ids),
-        )
-    registrations = (
+    registrations_query = (
         db.query(SyncAgentRegistration)
-        .filter(registration_scope)
+        .filter(SyncAgentRegistration.workspace_id == workspace.id)
+        .filter(SyncAgentRegistration.paired_by_user_id == current_user.id)
         .filter(SyncAgentRegistration.status == "active")
-        .all()
     )
+    if payload.company_id:
+        registrations_query = registrations_query.filter(
+            or_(
+                SyncAgentRegistration.company_id == payload.company_id,
+                SyncAgentRegistration.company_id.is_(None),
+            )
+        )
+    registrations = registrations_query.all()
     revoked_registration_count = 0
     revoked_agent_ids: list[str] = []
     for reg in registrations:
@@ -946,15 +1047,13 @@ def collector_pair_reset(
     pairings_query = db.query(SyncCollectorPairing).filter(
         SyncCollectorPairing.status.in_(["pending", "completed", "claimed"]),
     )
-    pairing_scope = SyncCollectorPairing.workspace_id == workspace.id
-    if company_ids:
-        pairing_scope = or_(
-            pairing_scope,
-            SyncCollectorPairing.company_id.in_(company_ids),
-        )
+    pairing_scope = SyncCollectorPairing.completed_by_user_id == current_user.id
     if revoked_agent_ids:
         pairing_scope = or_(pairing_scope, SyncCollectorPairing.agent_id.in_(revoked_agent_ids))
     pairings_query = pairings_query.filter(pairing_scope)
+    pairings_query = pairings_query.filter(
+        or_(SyncCollectorPairing.workspace_id == workspace.id, SyncCollectorPairing.agent_id.in_(revoked_agent_ids))
+    )
     pairings = pairings_query.all()
     expired_pairing_count = 0
     for pairing in pairings:
@@ -972,10 +1071,22 @@ def collector_pair_reset(
 
 
 @router.post("/trigger", response_model=SyncRunOut)
-def trigger_sync(req: SyncTrigger, background_tasks: BackgroundTasks, db: Session = Depends(get_db)):
-    company = db.query(Company).filter(Company.id == req.company_id).first()
+def trigger_sync(
+    req: SyncTrigger,
+    background_tasks: BackgroundTasks,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: LocalAuthUser = Depends(get_current_user),
+):
+    workspace = resolve_user_workspace(db=db, user_id=current_user.id, request=request)
+    company = (
+        db.query(Company)
+        .filter(Company.id == req.company_id)
+        .filter(Company.workspace_id == workspace.id)
+        .first()
+    )
     if not company:
-        raise HTTPException(status_code=404, detail="Company not found")
+        raise HTTPException(status_code=404, detail="Company not found in selected license")
     selected_book_id: int | None = None
     selected_book: EntityBook | None = None
     if req.entity_book_id is not None:
@@ -1007,6 +1118,14 @@ def trigger_sync(req: SyncTrigger, background_tasks: BackgroundTasks, db: Sessio
     # Backend-enforced mode: always run in full extraction mode.
     load_mode = "full"
     offline_source_id = req.offline_source_id if module == "vouchers" else None
+    target_registration: SyncAgentRegistration | None = None
+    if module in ("vouchers", "masters", "all") and strategy == "offline_only" and not offline_source_id:
+        target_registration = _ensure_user_collector_registration(
+            db,
+            workspace_id=workspace.id,
+            user_id=current_user.id,
+            company_id=req.company_id,
+        )
 
     # Idempotency guard for rapid re-clicks: if an equivalent queued/running run
     # already exists, reuse it instead of creating a duplicate run id.
@@ -1033,6 +1152,13 @@ def trigger_sync(req: SyncTrigger, background_tasks: BackgroundTasks, db: Sessio
         duplicate_q = duplicate_q.filter(SyncRun.offline_source_id == offline_source_id)
     else:
         duplicate_q = duplicate_q.filter(SyncRun.offline_source_id.is_(None))
+    if target_registration:
+        duplicate_job_q = (
+            db.query(SyncAgentJob.sync_run_id)
+            .filter(SyncAgentJob.requested_by_user_id == current_user.id)
+            .filter(SyncAgentJob.target_agent_id == target_registration.agent_id)
+        )
+        duplicate_q = duplicate_q.filter(SyncRun.id.in_(duplicate_job_q))
 
     duplicate_run = duplicate_q.order_by(SyncRun.id.desc()).first()
     if duplicate_run:
@@ -1044,7 +1170,7 @@ def trigger_sync(req: SyncTrigger, background_tasks: BackgroundTasks, db: Sessio
         sync_type=req.sync_type,
         module=module,
         status="queued",
-        triggered_by="manual",
+        triggered_by=current_user.username or "manual",
         date_from=req.date_from,
         date_to=req.date_to,
         strategy=strategy,
@@ -1058,7 +1184,13 @@ def trigger_sync(req: SyncTrigger, background_tasks: BackgroundTasks, db: Sessio
     db.refresh(run)
 
     if module in ("vouchers", "masters", "all") and strategy == "offline_only" and not offline_source_id:
-        _enqueue_offline_agent_job(db, run, company)
+        _enqueue_offline_agent_job(
+            db,
+            run,
+            company,
+            target_registration=target_registration,
+            requested_by_user_id=current_user.id,
+        )
         db.commit()
         db.refresh(run)
         return SyncRunOut.model_validate(run)
@@ -1142,7 +1274,7 @@ def pull_agent_job(
     registration = _verify_agent_token(db, x_agent_token, agent_id=agent_id)
     _expire_stale_jobs(db)
     requested_caps = _requested_agent_capabilities(capabilities)
-    job, run, _poll_status = _select_queued_agent_job(db, registration, requested_caps)
+    job, run, _poll_status = _select_queued_agent_job(db, registration, requested_caps, agent_id=agent_id)
 
     if not job:
         db.commit()
@@ -1152,6 +1284,7 @@ def pull_agent_job(
         db.commit()
         return None
 
+    _assert_agent_can_access_job(db, registration, job)
     job.status = "running"
     job.agent_id = agent_id
     job.assigned_at = datetime.now(timezone.utc)
@@ -1187,6 +1320,9 @@ def pull_agent_job(
         workspace_id=company.workspace_id,
         module=run.module or "all",
         status=job.status,
+        agent_id=job.agent_id,
+        target_agent_id=getattr(job, "target_agent_id", None),
+        requested_by_user_id=getattr(job, "requested_by_user_id", None),
         date_from=job.date_from,
         date_to=job.date_to,
         tally_company_name=resolved_tally_company_name,
@@ -1206,7 +1342,7 @@ def agent_job_poll_status(
     registration = _verify_agent_token(db, x_agent_token, agent_id=agent_id)
     _expire_stale_jobs(db)
     requested_caps = _requested_agent_capabilities(capabilities)
-    _job, _run, poll_status = _select_queued_agent_job(db, registration, requested_caps)
+    _job, _run, poll_status = _select_queued_agent_job(db, registration, requested_caps, agent_id=agent_id)
     db.commit()
     return poll_status
 
@@ -1632,7 +1768,14 @@ def accept_partial_sync_run(run_id: int, db: Session = Depends(get_db)):
 
 
 @router.post("/history/{run_id}/resume", response_model=SyncRunOut)
-def resume_sync_run(run_id: int, req: SyncResumeIn, background_tasks: BackgroundTasks, db: Session = Depends(get_db)):
+def resume_sync_run(
+    run_id: int,
+    req: SyncResumeIn,
+    background_tasks: BackgroundTasks,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: LocalAuthUser = Depends(get_current_user),
+):
     source_run = db.query(SyncRun).filter(SyncRun.id == run_id).with_for_update().first()
     if not source_run:
         raise HTTPException(status_code=404, detail="Sync run not found")
@@ -1641,24 +1784,44 @@ def resume_sync_run(run_id: int, req: SyncResumeIn, background_tasks: Background
     if (source_run.module or "all").strip().lower() != "vouchers":
         raise HTTPException(status_code=400, detail="Resume is currently supported only for voucher runs")
     reuse_current_run = bool(getattr(req, "reuse_current_run", True))
+    workspace = resolve_user_workspace(db=db, user_id=current_user.id, request=request)
+    company = (
+        db.query(Company)
+        .filter(Company.id == source_run.company_id)
+        .filter(Company.workspace_id == workspace.id)
+        .first()
+    )
+    if not company:
+        raise HTTPException(status_code=404, detail="Company not found in selected license")
+
+    target_registration: SyncAgentRegistration | None = None
+    if not source_run.offline_source_id:
+        target_registration = _ensure_user_collector_registration(
+            db,
+            workspace_id=workspace.id,
+            user_id=current_user.id,
+            company_id=source_run.company_id,
+        )
 
     # Idempotency guard: do not create parallel resume runs from the same source run.
     if not reuse_current_run:
-        existing_resume = (
+        existing_resume_q = (
             db.query(SyncRun)
             .filter(SyncRun.company_id == source_run.company_id)
             .filter(SyncRun.module == "vouchers")
             .filter(SyncRun.triggered_by == f"resume:{source_run.id}")
             .filter(SyncRun.status.in_(["queued", "running"]))
-            .order_by(SyncRun.id.desc())
-            .first()
         )
+        if target_registration:
+            existing_job_q = (
+                db.query(SyncAgentJob.sync_run_id)
+                .filter(SyncAgentJob.requested_by_user_id == current_user.id)
+                .filter(SyncAgentJob.target_agent_id == target_registration.agent_id)
+            )
+            existing_resume_q = existing_resume_q.filter(SyncRun.id.in_(existing_job_q))
+        existing_resume = existing_resume_q.order_by(SyncRun.id.desc()).first()
         if existing_resume:
             return SyncRunOut.model_validate(existing_resume)
-
-    company = db.query(Company).filter(Company.id == source_run.company_id).first()
-    if not company:
-        raise HTTPException(status_code=404, detail="Company not found")
 
     suggested_from = _extract_resume_from_checkpoint(source_run)
     date_from_raw = (req.date_from or suggested_from or source_run.date_from or "").strip()
@@ -1704,7 +1867,13 @@ def resume_sync_run(run_id: int, req: SyncResumeIn, background_tasks: Background
         db.refresh(source_run)
 
         if strategy == "offline_only" and not source_run.offline_source_id:
-            _enqueue_offline_agent_job(db, source_run, company)
+            _enqueue_offline_agent_job(
+                db,
+                source_run,
+                company,
+                target_registration=target_registration,
+                requested_by_user_id=current_user.id,
+            )
             db.commit()
             db.refresh(source_run)
         else:
@@ -1734,7 +1903,13 @@ def resume_sync_run(run_id: int, req: SyncResumeIn, background_tasks: Background
     db.refresh(resumed_run)
 
     if strategy == "offline_only" and not resumed_run.offline_source_id:
-        _enqueue_offline_agent_job(db, resumed_run, company)
+        _enqueue_offline_agent_job(
+            db,
+            resumed_run,
+            company,
+            target_registration=target_registration,
+            requested_by_user_id=current_user.id,
+        )
         db.commit()
         db.refresh(resumed_run)
     else:
@@ -1811,65 +1986,81 @@ def company_sync_stats(company_id: int, db: Session = Depends(get_db)):
     }
 
 
+def _agent_status_job_payload(job: SyncAgentJob | None) -> dict | None:
+    if not job:
+        return None
+    return {
+        "id": job.id,
+        "sync_run_id": job.sync_run_id,
+        "status": job.status,
+        "agent_id": job.agent_id,
+        "target_agent_id": getattr(job, "target_agent_id", None),
+        "requested_by_user_id": getattr(job, "requested_by_user_id", None),
+        "date_from": job.date_from,
+        "date_to": job.date_to,
+        "assigned_at": job.assigned_at,
+        "heartbeat_at": job.heartbeat_at,
+        "completed_at": job.completed_at,
+        "error_summary": job.error_summary,
+    }
+
+
 @router.get("/agent/status/{company_id}")
-def agent_status(company_id: int, db: Session = Depends(get_db)):
+def agent_status(
+    company_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: LocalAuthUser = Depends(get_current_user),
+):
+    workspace = resolve_user_workspace(db=db, user_id=current_user.id, request=request)
+    company = (
+        db.query(Company)
+        .filter(Company.id == company_id)
+        .filter(Company.workspace_id == workspace.id)
+        .first()
+    )
+    if not company:
+        raise HTTPException(status_code=404, detail="Company not found in selected license")
+
+    user_job_scope = or_(
+        SyncAgentJob.requested_by_user_id == current_user.id,
+        SyncAgentJob.requested_by_user_id.is_(None),
+    )
     job = (
         db.query(SyncAgentJob)
         .filter(
             SyncAgentJob.company_id == company_id,
             SyncAgentJob.status.in_(["queued", "running"]),
         )
+        .filter(user_job_scope)
         .order_by(SyncAgentJob.id.desc())
         .first()
     )
     latest_job = (
         db.query(SyncAgentJob)
         .filter(SyncAgentJob.company_id == company_id)
+        .filter(user_job_scope)
         .order_by(SyncAgentJob.id.desc())
         .first()
     )
+    timeout_minutes = max(1, int(settings.AGENT_HEARTBEAT_TIMEOUT_MINUTES or 10))
     if not job:
-        latest_job_payload = None
-        if latest_job:
-            latest_job_payload = {
-                "id": latest_job.id,
-                "sync_run_id": latest_job.sync_run_id,
-                "status": latest_job.status,
-                "agent_id": latest_job.agent_id,
-                "date_from": latest_job.date_from,
-                "date_to": latest_job.date_to,
-                "assigned_at": latest_job.assigned_at,
-                "heartbeat_at": latest_job.heartbeat_at,
-                "completed_at": latest_job.completed_at,
-                "error_summary": latest_job.error_summary,
-            }
         return {
             "has_agent_job": False,
             "job": None,
             "is_stale": False,
-            "heartbeat_timeout_minutes": int(settings.AGENT_HEARTBEAT_TIMEOUT_MINUTES or 10),
-            "latest_job": latest_job_payload,
+            "heartbeat_timeout_minutes": timeout_minutes,
+            "latest_job": _agent_status_job_payload(latest_job),
         }
     now = datetime.now(timezone.utc)
-    timeout_minutes = max(1, int(settings.AGENT_HEARTBEAT_TIMEOUT_MINUTES or 10))
     is_stale = False
     if job.status == "running" and job.heartbeat_at:
         is_stale = (now - job.heartbeat_at).total_seconds() > timeout_minutes * 60
     return {
         "has_agent_job": True,
-        "job": {
-            "id": job.id,
-            "sync_run_id": job.sync_run_id,
-            "status": job.status,
-            "agent_id": job.agent_id,
-            "date_from": job.date_from,
-            "date_to": job.date_to,
-            "assigned_at": job.assigned_at,
-            "heartbeat_at": job.heartbeat_at,
-            "completed_at": job.completed_at,
-            "error_summary": job.error_summary,
-        },
+        "job": _agent_status_job_payload(job),
         "is_stale": is_stale,
         "heartbeat_timeout_minutes": timeout_minutes,
+        "latest_job": _agent_status_job_payload(latest_job),
     }
 

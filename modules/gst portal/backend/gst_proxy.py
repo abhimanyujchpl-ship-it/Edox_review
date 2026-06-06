@@ -68,6 +68,7 @@ FORWARDED_RESPONSE_HEADERS = {
     "etag",
     "last-modified",
 }
+PORTAL_DB_FILE_PREFIX = "portal-db:"
 
 SCOPE_CACHE_TTL_SECONDS = 15.0
 SCOPE_CACHE_MAX_ITEMS = 1024
@@ -78,6 +79,17 @@ GST_PORTAL_LOGIN_URL = "https://services.gst.gov.in/services/login"
 GST_PORTAL_WELCOME_URL = "https://services.gst.gov.in/services/auth/fowelcome"
 GST_PORTAL_WELCOME_URL_FRAGMENT = "services/auth/fowelcome"
 GST_PORTAL_SERVICES_DASHBOARD_URL = "https://services.gst.gov.in/services/auth/dashboard"
+GST_VISIBLE_BROWSER_SLOW_MO_MS = 0
+GST_BROWSER_ARGS = [
+    "--start-maximized",
+    "--disable-blink-features=AutomationControlled",
+    "--no-first-run",
+    "--no-default-browser-check",
+    "--disable-extensions",
+    "--disable-background-networking",
+    "--disable-sync",
+    "--disable-component-update",
+]
 GST_PORTAL_NOTICES_URL = "https://services.gst.gov.in/services/auth/notices"
 GST_PORTAL_CHALLAN_HISTORY_URL = "https://payment.gst.gov.in/payment/challanhistory"
 GST_PORTAL_CHALLAN_UPDATE_UTR_URL_FRAGMENT = "payment/challan/updateutr"
@@ -86,7 +98,7 @@ GST_PORTAL_LIABILITY_PART1_URL = "https://return.gst.gov.in/returns/auth/ledger/
 GST_PORTAL_VIEW_FILED_RETURNS_URL = "https://return.gst.gov.in/returns/auth/efiledreturns"
 AUTOMATION_HISTORY_MAX_ITEMS = 2000
 GST_AUTOMATION_ENGINE_VERSION = "2026-05-15-credit-ledger-detailed-click-fix-30__gst-returns-fresh-session-retry-fix-33__gst-platform-context-local-fix-34__gst-view-filed-select-fix-35__gst-einvoice-quarterly-automation-36__app-month-exact-select-fix-37__gstr1-view-filed-json-fix-38__gstr1-exact-label-search-fix-39__gstr1-view-download-fix-40__gstr3b-summary-close-fix-41__gstr1-page-download-fix-42__gstr1-view-row-click-fix-43__einvoice-stable-flow-44__einvoice-runtime-flow-45__gstr1-immediate-download-close-fix-46__gstr1-dashboard-json-zip-fix-47__gstr1-generate-poll-download-fix-48__gst-services-menu-click-fix-49__gst-dashboard-ready-wait-fix-50__gst-dashboard-gstr-page-false-positive-fix-51__gst-returns-dashboard-filter-fill-fix-52__gst-gstr1-card-download-fix-53__einvoice-view-filed-restore-fix-54__gstr2-json-excel-sequence-fix-55__gstr2-dashboard-card-flow-fix-56__gstr2-fast-offline-download-fix-57__gstr2a-long-generate-wait-fix-58__gstr2b-card-context-return-fix-59__returns-dashboard-final-filter-verify-fix-60__gstr2a-generate-reclick-fix-61__filesystem-history-fallback-fix-62__gstr2a-excel-after-json-click-fix-63__gstr2a-generate-both-before-poll-fix-64__gstr2a-click-generated-link-fix-65__gstr2a-strict-generate-click-fix-66__gstr2a-json-complete-before-excel-fix-67__gstr2a-generate-once-only-fix-68__gstr2a-gstr1-style-link-first-fix-69__gstr2a-excel-zip-classification-fix-70__gstr2a-ignore-json-zip-during-excel-fix-71__gstr2a-link-first-5sec-poll-fix-72__q4-period-verify-retry-fix-73__post-login-speed-utils-74__gstr2a-download-recheck-after-generate-75__gstr2a-excel-row-context-link-fix-76__gstr2a-generated-status-refresh-fix-77__notices-menu-hover-page-detect-fix-78__notices-navigation-hidden-menu-fix-79__notices-table-sync-fix-80__notices-login-detection-fix-81__notices-login-hard-stop-fix-82__notices-visible-browser-fix-83__notices-frontend-portal-popup-fix-84__notices-controlled-visible-captcha-flow-85__notices-focus-window-fix-86__notices-controlled-browser-only-fix-87__notices-returns-style-browser-fix-88__notices-start-waits-browser-fix-89__notices-read-existing-table-no-date-search-fix-90__notices-view-download-document-fix-91__notices-blank-page-action-fallback-92__notices-row-view-dom-click-fix-93__notices-cache-all-row-reports-fix-94__notices-click-all-view-buttons-fix-95__notices-real-mouse-view-click-fix-96__notices-action-cell-locator-click-fix-97__liability-quicklinks-strict-transition-fix-101__liability-access-denied-recovery-fix-102__liability-click-only-navigation-fix-103__liability-part1-href-force-open-fix-104__liability-part1-direct-open-diagnostics-fix-105__liability-taxdetailedledger-enforce-fix-106__liability-part1-page-handle-recovery-fix-107__liability-part1-taxledger-wait-and-click-fix-108__liability-period-go-click-fix-109__liability-period-text-cleanup-fix-110__liability-balance-columns-fix-111__gst-login-angular-home-handoff-fix-112__einvoice-action-validation-exempt-fix-113"
-GST_AUTOMATION_ENGINE_VERSION = f"{GST_AUTOMATION_ENGINE_VERSION}__no-results-skip-next-month-fix-129__view-filed-force-month-select-fix-130__strict-month-number-match-fix-131__no-record-hard-skip-fix-132__no-record-no-retry-fix-133__efiled-current-month-index-fix-134__view-filed-angular-month-repair-fix-135__selected-months-only-fix-136__portal-close-finalizer-fix-137__gstr2a-sequential-generate-next-month-fix-138__ledger-session-detection-fix-139__notices-original-document-fix-140__ledger-pdf-excel-buttons-fix-141__liability-single-go-table-fix-142__notices-original-report-download-fix-143__liability-registration-month-retry-fix-144__notices-view-no-400-fix-145__notices-lut-rfd11-render-fix-146__notices-portal-report-cache-fix-147__notices-view-original-html-fix-148__gstr1-search-system-error-retry-fix-149__einvoice-generation-status-fix-150__generation-progress-no-repeat-fix-151__notices-row-once-close-fix-152__notices-view-download-cache-fix-153"
+GST_AUTOMATION_ENGINE_VERSION = f"{GST_AUTOMATION_ENGINE_VERSION}__no-results-skip-next-month-fix-129__view-filed-force-month-select-fix-130__strict-month-number-match-fix-131__no-record-hard-skip-fix-132__no-record-no-retry-fix-133__efiled-current-month-index-fix-134__view-filed-angular-month-repair-fix-135__selected-months-only-fix-136__portal-close-finalizer-fix-137__gstr2a-sequential-generate-next-month-fix-138__ledger-session-detection-fix-139__notices-original-document-fix-140__ledger-pdf-excel-buttons-fix-141__liability-single-go-table-fix-142__notices-original-report-download-fix-143__liability-registration-month-retry-fix-144__notices-view-no-400-fix-145__notices-lut-rfd11-render-fix-146__notices-portal-report-cache-fix-147__notices-view-original-html-fix-148__gstr1-search-system-error-retry-fix-149__einvoice-generation-status-fix-150__generation-progress-no-repeat-fix-151__notices-row-once-close-fix-152__notices-view-download-cache-fix-153__gstr1-json-upload-fix-154"
 ALL_GSTR_RETURN_TYPES: tuple[str, ...] = ("GSTR1", "GSTR2A", "GSTR2B", "GSTR3B")
 DOWNLOAD_FORMATS: dict[str, tuple[str, ...]] = {
     "GSTR1": ("JSON", "Excel", "PDF"),
@@ -375,10 +387,11 @@ class GstCaptchaSessionSubmitRequest(BaseModel):
     sessionId: str = Field(min_length=1)
     clientId: str | int | None = None
     gstin: str | None = None
-    captcha: str = Field(min_length=1)
+    captcha: str = Field(default="")
     workflow: Literal["returns", "ledgers", "notices", "payments"] | None = None
     subWorkflow: str | None = None
     payload: dict[str, Any] = Field(default_factory=dict)
+    keepSession: bool = False
 
 
 class GstCaptchaSessionCancelRequest(BaseModel):
@@ -658,18 +671,6 @@ def _resolve_company_and_gstin_for_automation(
     gstin_candidates: list[str] = []
     if scope.entity_gstin:
         gstin_candidates.append(scope.entity_gstin)
-    if company and company.gstin:
-        gstin_candidates.append(company.gstin)
-
-    preferred_gstin = (
-        db.query(EntityGstin)
-        .filter(EntityGstin.entity_id == scope.company_id)
-        .filter(EntityGstin.is_active.is_(True))
-        .order_by(EntityGstin.id.asc())
-        .first()
-    )
-    if preferred_gstin and preferred_gstin.gstin:
-        gstin_candidates.insert(0, preferred_gstin.gstin)
 
     if scope.entity_gstin_id and not scope.entity_gstin:
         selected_gstin = (
@@ -679,7 +680,20 @@ def _resolve_company_and_gstin_for_automation(
             .first()
         )
         if selected_gstin and selected_gstin.gstin:
-            gstin_candidates.insert(0, selected_gstin.gstin)
+            gstin_candidates.append(selected_gstin.gstin)
+
+    preferred_gstin = (
+        db.query(EntityGstin)
+        .filter(EntityGstin.entity_id == scope.company_id)
+        .filter(EntityGstin.is_active.is_(True))
+        .order_by(EntityGstin.id.asc())
+        .first()
+    )
+    if preferred_gstin and preferred_gstin.gstin:
+        gstin_candidates.append(preferred_gstin.gstin)
+
+    if company and company.gstin:
+        gstin_candidates.append(company.gstin)
 
     raw_fallback = (
         db.query(EntityGstin)
@@ -883,6 +897,37 @@ def _portal_financial_year_label(value: str | None) -> str:
         return (value or "").strip()
     start, _, end_short = parts
     return f"{start}-{end_short}"
+
+
+def _normalize_return_period_value(value: str | None) -> str:
+    raw = re.sub(r"\D+", "", str(value or "").strip())
+    if not re.fullmatch(r"\d{6}", raw):
+        return ""
+    month = int(raw[:2])
+    return raw if 1 <= month <= 12 else ""
+
+
+def _month_label_from_return_period(return_period: str | None) -> str:
+    normalized = _normalize_return_period_value(return_period)
+    if not normalized:
+        return ""
+    month_index = int(normalized[:2]) - 1
+    calendar_months = list(calendar.month_name)[1:]
+    if 0 <= month_index < len(calendar_months):
+        return calendar_months[month_index]
+    return ""
+
+
+def _return_period_in_financial_year(return_period: str, financial_year: str | None) -> bool:
+    normalized = _normalize_return_period_value(return_period)
+    parts = _financial_year_parts(financial_year)
+    if not normalized or not parts:
+        return False
+    start_year, end_year, _ = parts
+    month = int(normalized[:2])
+    year = normalized[2:]
+    expected_year = start_year if month >= 4 else end_year
+    return year == expected_year
 
 
 def _admin_financial_year_label(row: AdminFinancialYear) -> str:
@@ -1629,12 +1674,13 @@ def _download_path_return_type(parts: list[str]) -> str:
 def _filesystem_download_history_runs(
     *,
     company_name: str,
+    selected_gstin: str = "",
     created_by: str,
     existing_file_paths: set[str] | None = None,
 ) -> list[dict]:
     # Keep legacy filesystem fallback bounded so history tab stays responsive.
-    max_scan_seconds = 4.0
-    max_scanned_files = 4000
+    max_scan_seconds = 1.0
+    max_scanned_files = 1000
     scan_started = time.monotonic()
     scanned_files = 0
 
@@ -1652,7 +1698,8 @@ def _filesystem_download_history_runs(
         if candidate.exists() and candidate.is_dir() and candidate not in company_roots:
             company_roots.append(candidate)
 
-    grouped: dict[tuple[str, str], dict[str, Any]] = {}
+    grouped: dict[tuple[str, str, str], dict[str, Any]] = {}
+    normalized_selected_gstin = _normalize_scope_gstin(selected_gstin)
     for company_root in company_roots:
         try:
             files_iter = company_root.rglob("*")
@@ -1670,6 +1717,11 @@ def _filesystem_download_history_runs(
             if resolved_path in existing_file_paths:
                 continue
             relative_parts = list(file_path.relative_to(company_root).parts)
+            if normalized_selected_gstin and not any(
+                _extract_gstin_from_text(part) == normalized_selected_gstin
+                for part in [*relative_parts, file_path.name]
+            ):
+                continue
             financial_year = _download_path_financial_year_label(relative_parts)
             month = _download_path_month_label(relative_parts)
             return_type = _download_path_return_type(relative_parts)
@@ -1690,11 +1742,14 @@ def _filesystem_download_history_runs(
                 "file_exists": True,
                 "download_date": modified_at,
                 "message": "Imported from local GSTDownloads storage.",
+                "gstin": normalized_selected_gstin,
+                "selected_gstin": normalized_selected_gstin,
             }
-            key = (financial_year, return_type)
+            key = (normalized_selected_gstin, financial_year, return_type)
             bucket = grouped.setdefault(
                 key,
                 {
+                    "gstin": normalized_selected_gstin,
                     "financial_year": financial_year,
                     "return_type": return_type,
                     "records": [],
@@ -1713,7 +1768,7 @@ def _filesystem_download_history_runs(
             break
 
     runs: list[dict] = []
-    for (financial_year, return_type), bucket in grouped.items():
+    for (bucket_gstin, financial_year, return_type), bucket in grouped.items():
         records = sorted(
             bucket["records"],
             key=lambda item: str(item.get("download_date") or ""),
@@ -1721,7 +1776,8 @@ def _filesystem_download_history_runs(
         )
         downloaded_files = list(dict.fromkeys(bucket["downloaded_files"]))
         safe_company = re.sub(r"[^a-z0-9]+", "-", _safe_path_segment(company_name).lower()).strip("-")
-        run_id = f"filesystem-{safe_company or 'company'}-{financial_year}-{return_type}"
+        safe_gstin = re.sub(r"[^a-z0-9]+", "-", _safe_path_segment(bucket_gstin or "gstin").lower()).strip("-")
+        run_id = f"filesystem-{safe_company or 'company'}-{safe_gstin or 'gstin'}-{financial_year}-{return_type}"
         runs.append(
             {
                 "id": run_id,
@@ -1745,6 +1801,9 @@ def _filesystem_download_history_runs(
                 },
                 "error": "",
                 "company_name": company_name,
+                "gstin": bucket_gstin,
+                "selected_gstin": bucket_gstin,
+                "entity_gstin": bucket_gstin,
                 "financial_year": financial_year,
                 "return_type": return_type,
                 "return_types": [return_type],
@@ -1854,6 +1913,8 @@ def _credentials_scope_key(scope: ScopeSnapshot) -> str:
 
 def _credentials_fallback_keys(scope: ScopeSnapshot) -> list[str]:
     keys = [_credentials_scope_key(scope)]
+    if scope.entity_gstin_id:
+        return keys
     company_key = f"{scope.workspace_id}:{scope.company_id}:0"
     workspace_key = f"{scope.workspace_id}:0:0"
     for key in (company_key, workspace_key):
@@ -2097,6 +2158,35 @@ def _normalize_scope_gstin(value: Any) -> str:
     return re.sub(r"[^0-9A-Za-z]+", "", str(value or "").strip()).upper()
 
 
+def _extract_gstin_from_text(value: Any) -> str:
+    normalized = _normalize_scope_gstin(value)
+    match = re.search(r"[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]", normalized)
+    return match.group(0) if match else ""
+
+
+def _run_download_records_gstin(run: dict) -> str:
+    values: list[Any] = []
+    values.extend(run.get("downloaded_files") or [])
+    for record in run.get("download_records") or []:
+        if not isinstance(record, dict):
+            continue
+        values.extend(
+            [
+                record.get("gstin"),
+                record.get("selected_gstin"),
+                record.get("file_path"),
+                record.get("local_file_path"),
+                record.get("cloud_file_path"),
+                record.get("file_name"),
+            ]
+        )
+    for value in values:
+        gstin = _extract_gstin_from_text(value)
+        if gstin:
+            return gstin
+    return ""
+
+
 def _scope_metadata(scope: ScopeSnapshot) -> dict[str, Any]:
     selected_gstin = _normalize_scope_gstin(scope.entity_gstin or scope.company_gstin)
     return {
@@ -2143,7 +2233,11 @@ def _run_matches_scope(run: dict, scope: ScopeSnapshot) -> bool:
     run_gstin = _normalize_scope_gstin(
         run.get("entity_gstin") or run.get("selected_gstin") or run.get("gstin") or run.get("company_gstin")
     )
-    if scope_gstin and run_gstin:
+    if not run_gstin:
+        run_gstin = _run_download_records_gstin(run)
+    if scope_gstin:
+        if not run_gstin:
+            return False
         if run_gstin != scope_gstin:
             return False
 
@@ -2191,6 +2285,68 @@ def _create_automation_run(payload: GstAutomationFetchRequest, user: LocalAuthUs
         "created_by": user.username,
         "created_at": now,
         "updated_at": now,
+    }
+    with _automation_lock:
+        _automation_runs[run_id] = run
+        _automation_history.insert(0, run_id)
+        del _automation_history[AUTOMATION_HISTORY_MAX_ITEMS:]
+        _persist_automation_store_locked()
+    return _run_snapshot(run_id)
+
+
+def _create_gstr1_upload_automation_run(
+    payload: GstAutomationFetchRequest,
+    user: LocalAuthUser,
+    *,
+    file_path: Path,
+    file_name: str,
+    return_period: str,
+) -> dict:
+    _load_automation_store()
+    now = datetime.utcnow().isoformat()
+    run_id = uuid4().hex
+    month = _normalize_month_label(payload.month or "") or (_raw_month_values(payload.months)[0] if _raw_month_values(payload.months) else "")
+    quarter = payload.quarter or (_quarter_for_month(month) if month else "")
+    run = {
+        "id": run_id,
+        "status": "queued",
+        "progress": 0,
+        "messages": ["Opening GST Portal for GSTR-1 JSON upload..."],
+        "log_entries": [{"at": now, "message": "Opening GST Portal for GSTR-1 JSON upload..."}],
+        "downloaded_files": [],
+        "download_records": [],
+        "upload_records": [],
+        "tracker": {
+            "current_quarter": quarter,
+            "current_month": month,
+            "current_return_type": "GSTR1",
+            "downloaded_files_count": 0,
+            "failed_downloads_count": 0,
+            "uploaded_files_count": 0,
+            "failed_uploads_count": 0,
+        },
+        "error": "",
+        "company_name": payload.company_name,
+        "financial_year": payload.financial_year,
+        "return_type": "GSTR1",
+        "return_types": ["GSTR1"],
+        "selected_periods": [month] if month else [],
+        "action": "upload",
+        "automation_kind": "gstr1_json_upload",
+        "active_return_tab": "GSTR1",
+        "process_mode": "single_period",
+        "quarter": quarter,
+        "month": month,
+        "months": [month] if month else [],
+        "selectedMonths": [month] if month else [],
+        "selected_months": [month] if month else [],
+        "return_period": return_period,
+        "upload_file_path": str(file_path),
+        "upload_file_name": file_name,
+        "created_by": user.username,
+        "created_at": now,
+        "updated_at": now,
+        "engine": GST_AUTOMATION_ENGINE_VERSION,
     }
     with _automation_lock:
         _automation_runs[run_id] = run
@@ -2510,6 +2666,18 @@ def _append_download_record(
     with _automation_lock:
         run_for_cloud = dict(_automation_runs.get(run_id) or {})
 
+    record_gstin = _normalize_scope_gstin(
+        run_for_cloud.get("entity_gstin")
+        or run_for_cloud.get("selected_gstin")
+        or run_for_cloud.get("gstin")
+        or run_for_cloud.get("company_gstin")
+    )
+    if not record_gstin:
+        record_gstin = _extract_gstin_from_text(file_path) or _extract_gstin_from_text(file_name)
+    if record_gstin:
+        record["gstin"] = record_gstin
+        record["selected_gstin"] = record_gstin
+
     if status == "downloaded" and file_path:
         cloud_fields = _store_portal_download_file_in_compliance_db(run_id, run_for_cloud, record)
         record.update(cloud_fields)
@@ -2526,6 +2694,44 @@ def _append_download_record(
                 run.setdefault("downloaded_files", []).append(file_path)
         elif status in {"failed", "missing", "error"}:
             tracker["failed_downloads_count"] = int(tracker.get("failed_downloads_count", 0) or 0) + 1
+        run["updated_at"] = now
+        _persist_automation_store_locked()
+
+
+def _append_upload_record(
+    run_id: str,
+    *,
+    quarter: str,
+    month: str,
+    return_type: str,
+    file_format: str,
+    status: str,
+    file_path: str = "",
+    file_name: str = "",
+    message: str = "",
+) -> None:
+    now = datetime.utcnow().isoformat()
+    record = {
+        "quarter": quarter,
+        "month": month,
+        "return_type": return_type,
+        "format": file_format,
+        "status": status,
+        "file_path": file_path,
+        "file_name": file_name or (Path(file_path).name if file_path else ""),
+        "uploaded_at": now,
+        "message": message,
+    }
+    with _automation_lock:
+        run = _automation_runs.get(run_id)
+        if not run:
+            return
+        run.setdefault("upload_records", []).append(record)
+        tracker = run.setdefault("tracker", {})
+        if status in {"uploaded", "completed", "success"}:
+            tracker["uploaded_files_count"] = int(tracker.get("uploaded_files_count", 0) or 0) + 1
+        elif status in {"failed", "missing", "error"}:
+            tracker["failed_uploads_count"] = int(tracker.get("failed_uploads_count", 0) or 0) + 1
         run["updated_at"] = now
         _persist_automation_store_locked()
 
@@ -2605,13 +2811,17 @@ def _format_ledger_portal_date(value: str) -> str:
     return dt.strftime("%d/%m/%Y")
 
 
+def _gst_download_scope_dir(company_name: str, gstin: str) -> Path:
+    return Path(_safe_path_segment(company_name or "Unknown")) / _safe_path_segment(_normalize_gstin(gstin) or "GSTIN")
+
+
 def _ledger_download_dir(payload: GstLedgerAutomationRequest, run_id: str) -> Path:
     stamp = datetime.utcnow().strftime("%Y%m%d_%H%M%S")
     return (
         _repo_root()
         / "GSTDownloads"
         / "_ledger_automation"
-        / _safe_path_segment(payload.company_name or payload.gstin or "workspace")
+        / _gst_download_scope_dir(payload.company_name or "workspace", payload.gstin)
         / _safe_path_segment(payload.ledger_type)
         / f"{stamp}_{_safe_path_segment(run_id[:8])}"
     )
@@ -5693,8 +5903,8 @@ async def _run_gst_ledger_automation_async(run_id: str, payload: GstLedgerAutoma
         async with async_playwright() as playwright:
             browser = await playwright.chromium.launch(
                 headless=False,
-                slow_mo=150,
-                args=["--start-maximized", "--disable-blink-features=AutomationControlled"],
+                slow_mo=GST_VISIBLE_BROWSER_SLOW_MO_MS,
+                args=GST_BROWSER_ARGS,
             )
             context = await browser.new_context(
                 accept_downloads=True,
@@ -5759,7 +5969,7 @@ def _download_dir(payload: GstAutomationFetchRequest, quarter: str, month: str, 
     return (
         _repo_root()
         / "GSTDownloads"
-        / _safe_path_segment(payload.company_name)
+        / _gst_download_scope_dir(payload.company_name, payload.gstin)
         / _safe_path_segment(_format_financial_year(payload.financial_year))
         / _safe_path_segment(quarter)
         / _safe_path_segment(month)
@@ -5771,7 +5981,7 @@ def _gstr3b_download_dir(payload: GstAutomationFetchRequest, month: str) -> Path
     return (
         _repo_root()
         / "GSTDownloads"
-        / _safe_path_segment(payload.company_name)
+        / _gst_download_scope_dir(payload.company_name, payload.gstin)
         / _safe_path_segment(_format_financial_year(payload.financial_year))
         / "GSTR3B"
         / _safe_path_segment(month)
@@ -5822,6 +6032,112 @@ def _download_file_candidates(file_path: str, downloads_root: Path) -> list[Path
     return candidates
 
 
+def _parse_portal_db_file_id(file_path: str) -> int | None:
+    raw = str(file_path or "").strip()
+    match = re.fullmatch(rf"{re.escape(PORTAL_DB_FILE_PREFIX)}(\d+)", raw, flags=re.IGNORECASE)
+    if not match:
+        return None
+    try:
+        parsed = int(match.group(1))
+    except ValueError:
+        return None
+    return parsed if parsed > 0 else None
+
+
+def _safe_download_file_name(value: str, fallback: str) -> str:
+    normalized = str(value or "").strip().replace("\\", "/")
+    name = normalized.rsplit("/", 1)[-1].strip() or fallback
+    name = re.sub(r'[<>:"/\\|?*\x00-\x1F]+', "_", name).strip().strip(".")
+    return name or fallback
+
+
+def _file_name_from_content_disposition(value: str) -> str:
+    header = str(value or "")
+    extended = re.search(r"filename\*\s*=\s*UTF-8''([^;]+)", header, flags=re.IGNORECASE)
+    if extended:
+        return unquote(extended.group(1).strip().strip('"'))
+    match = re.search(r'filename\s*=\s*"([^"]+)"', header, flags=re.IGNORECASE)
+    if match:
+        return match.group(1).strip()
+    match = re.search(r"filename\s*=\s*([^;]+)", header, flags=re.IGNORECASE)
+    if match:
+        return match.group(1).strip().strip('"')
+    return ""
+
+
+def _portal_cloud_file_cache_path(file_id: int, file_name: str) -> Path:
+    downloads_root = (_repo_root() / "GSTDownloads").resolve()
+    cache_dir = (downloads_root / "_cloud_cache" / str(file_id)).resolve()
+    try:
+        cache_dir.relative_to(downloads_root)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid GST Portal cloud cache path.") from exc
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    target = (cache_dir / _safe_download_file_name(file_name, f"portal-db-{file_id}")).resolve()
+    try:
+        target.relative_to(cache_dir)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid GST Portal cloud file name.") from exc
+    return target
+
+
+def _decode_upstream_error(response: httpx.Response) -> str:
+    try:
+        payload = response.json()
+    except Exception:
+        payload = None
+    if isinstance(payload, dict):
+        detail = payload.get("detail") or payload.get("message")
+        if detail:
+            return str(detail)
+    text = (response.text or "").strip()
+    return text[:500] if text else f"HTTP {response.status_code}"
+
+
+def _download_portal_db_file(file_path: str, headers: dict[str, str] | None) -> Path:
+    file_id = _parse_portal_db_file_id(file_path)
+    if not file_id:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid GST Portal database file reference.")
+    if not headers:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="GST Portal file scope is missing.")
+
+    settings = get_settings()
+    base_url = str(getattr(settings, "COMPLIANCE_GST_BASE_URL", "") or "").strip().rstrip("/")
+    if not base_url:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="Compliance GST base URL is not configured.")
+
+    url = f"{base_url}/portal-import/cloud-files/{file_id}/download"
+    timeout = httpx.Timeout(getattr(settings, "COMPLIANCE_GST_TIMEOUT_SECONDS", 60))
+    try:
+        response = httpx.get(url, headers=headers, timeout=timeout, follow_redirects=True)
+    except httpx.TimeoutException as exc:
+        raise HTTPException(status_code=status.HTTP_504_GATEWAY_TIMEOUT, detail=f"GST cloud file download timed out: {exc}") from exc
+    except httpx.HTTPError as exc:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=f"GST cloud file download failed: {exc}") from exc
+
+    if response.status_code >= 400:
+        mapped_status = response.status_code if 400 <= response.status_code < 500 else status.HTTP_502_BAD_GATEWAY
+        raise HTTPException(status_code=mapped_status, detail=_decode_upstream_error(response))
+    if not response.content:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="GST Portal cloud file is empty.")
+
+    header_name = _file_name_from_content_disposition(response.headers.get("content-disposition", ""))
+    file_name = header_name or f"portal-db-{file_id}"
+    target = _portal_cloud_file_cache_path(file_id, file_name)
+    try:
+        if target.exists() and target.is_file() and target.stat().st_size == len(response.content):
+            return target
+    except OSError:
+        pass
+    try:
+        target.write_bytes(response.content)
+    except PermissionError as exc:
+        if target.exists() and target.is_file():
+            return target
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to write GST Portal cloud file cache.") from exc
+    return target
+
+
 def _path_has_gstdownloads_segment(path: Path) -> bool:
     return any(part.strip().lower() == "gstdownloads" for part in path.parts)
 
@@ -5837,7 +6153,10 @@ def _is_generated_ledger_recovery_file(target: Path, downloads_root: Path) -> bo
     return len(parts) >= 3 and parts[0] == "_ledger_automation" and parts[1] in {"_recovered", "_portal_style"}
 
 
-def _resolve_download_file(file_path: str) -> Path:
+def _resolve_download_file(file_path: str, cloud_headers: dict[str, str] | None = None) -> Path:
+    if _parse_portal_db_file_id(file_path):
+        return _download_portal_db_file(file_path, cloud_headers)
+
     downloads_root = (_repo_root() / "GSTDownloads").resolve()
     candidates = _download_file_candidates(file_path, downloads_root)
 
@@ -5874,10 +6193,30 @@ def _resolve_download_file(file_path: str) -> Path:
     raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid download file path.")
 
 
+def _assert_download_file_matches_scope(file_path: str, target: Path, scope: ScopeSnapshot) -> None:
+    selected_gstin = _normalize_scope_gstin(scope.entity_gstin or scope.company_gstin)
+    if not selected_gstin or _parse_portal_db_file_id(file_path):
+        return
+
+    values: list[Any] = [file_path, str(target), target.name, *target.parts]
+    try:
+        values.append(str(target.resolve()))
+    except Exception:
+        pass
+    if any(_extract_gstin_from_text(value) == selected_gstin for value in values):
+        return
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail="Selected download file does not belong to the active GSTIN scope.",
+    )
+
+
 def _download_file_reference_status(file_path: str) -> tuple[str, bool]:
     raw = str(file_path or "").strip()
     if not raw:
         return "", False
+    if _parse_portal_db_file_id(raw):
+        return raw, True
     try:
         resolved = _resolve_download_file(raw)
     except HTTPException as exc:
@@ -6677,6 +7016,8 @@ def _recorded_download_file_exists(file_path: str | Path) -> bool:
     raw = str(file_path or "").strip()
     if not raw:
         return False
+    if _parse_portal_db_file_id(raw):
+        return True
 
     downloads_root = (_repo_root() / "GSTDownloads").resolve()
 
@@ -6711,16 +7052,28 @@ def _download_record_status_is_usable(value: Any) -> bool:
 
 def _enrich_download_record_file_state(record: dict) -> dict:
     file_path = str(record.get("file_path") or record.get("filePath") or "").strip()
+    cloud_file_path = str(record.get("cloud_file_path") or record.get("cloudFilePath") or "").strip()
+    cloud_available = bool(record.get("cloud_file_available") or record.get("cloud_file_id") or cloud_file_path)
+    if not cloud_file_path and _parse_portal_db_file_id(file_path):
+        cloud_file_path = file_path
+        cloud_available = True
+
+    if not file_path and cloud_file_path:
+        file_path = cloud_file_path
+        record["file_path"] = cloud_file_path
     if not file_path:
         record["file_exists"] = False
+        record["cloud_file_available"] = cloud_available
         return record
 
     exists = _recorded_download_file_exists(file_path)
-    cloud_available = bool(record.get("cloud_file_available") or record.get("cloud_file_id") or record.get("cloud_file_path"))
     record["file_exists"] = exists
     record["cloud_file_available"] = cloud_available
     if not exists and _download_record_status_is_usable(record.get("status")):
-        if cloud_available:
+        if cloud_available and cloud_file_path:
+            record["local_file_path"] = record.get("local_file_path") or file_path
+            record["file_path"] = cloud_file_path
+            record["file_exists"] = True
             record["status"] = "downloaded"
             original_message = str(record.get("message") or "").strip()
             if not original_message or original_message.lower() in {"downloaded", "success", "completed"}:
@@ -6734,6 +7087,125 @@ def _enrich_download_record_file_state(record: dict) -> dict:
         else:
             record["message"] = missing_message
     return record
+
+
+def _month_from_return_period(return_period: str) -> str:
+    match = re.fullmatch(r"(\d{2})\d{4}", str(return_period or "").strip())
+    if not match:
+        return ""
+    month_number = match.group(1)
+    for month in FINANCIAL_YEAR_MONTH_ORDER:
+        if _month_number_from_label(month) == month_number:
+            return month
+    return ""
+
+
+def _cloud_download_history_runs(
+    *,
+    scope: ScopeSnapshot,
+    request: Request,
+    user: LocalAuthUser,
+    existing_file_paths: set[str] | None = None,
+) -> list[dict]:
+    settings = get_settings()
+    base_url = str(getattr(settings, "COMPLIANCE_GST_BASE_URL", "") or "").strip().rstrip("/")
+    if not base_url:
+        return []
+
+    headers = _build_forward_headers(request, user, scope)
+    selected_gstin = _normalize_scope_gstin(scope.entity_gstin or scope.company_gstin)
+    params = {
+        "clientId": str(scope.company_id),
+        "workspaceId": str(scope.workspace_id),
+        "limit": "200",
+    }
+    if selected_gstin:
+        params["gstin"] = selected_gstin
+    timeout = httpx.Timeout(getattr(settings, "COMPLIANCE_GST_TIMEOUT_SECONDS", 60))
+    try:
+        response = httpx.get(
+            f"{base_url}/portal-import/cloud-files",
+            headers=headers,
+            params=params,
+            timeout=timeout,
+            follow_redirects=True,
+        )
+    except httpx.HTTPError as exc:
+        LOGGER.warning("Failed to list GST Portal cloud download history: %s", exc)
+        return []
+
+    if response.status_code >= 400:
+        LOGGER.warning("GST Portal cloud download history list failed: %s", _decode_upstream_error(response))
+        return []
+
+    try:
+        payload = response.json()
+    except Exception:
+        return []
+    rows = payload.get("data") if isinstance(payload, dict) else None
+    if not isinstance(rows, list):
+        return []
+
+    existing = existing_file_paths or set()
+    runs: list[dict] = []
+    scope_metadata = _scope_metadata(scope)
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        file_path = str(row.get("filePath") or "").strip()
+        if not file_path or file_path in existing:
+            continue
+        row_gstin = _normalize_scope_gstin(row.get("gstin"))
+        if selected_gstin and (not row_gstin or row_gstin != selected_gstin):
+            continue
+        file_name = str(row.get("fileName") or "").strip() or _safe_download_file_name(file_path, "portal-download")
+        return_period = str(row.get("returnPeriod") or "").strip()
+        month = _normalize_month_label(str(row.get("month") or "")) or _month_from_return_period(return_period)
+        return_type = str(row.get("returnType") or "").strip().upper() or _download_path_return_type([file_name])
+        downloaded_at = str(row.get("downloadedAt") or row.get("updatedAt") or datetime.utcnow().isoformat())
+        record = {
+            "quarter": str(row.get("quarter") or "").strip() or (_quarter_for_month(month) if month else "-"),
+            "month": month or "-",
+            "return_type": return_type or "-",
+            "format": str(row.get("fileFormat") or row.get("fileExt") or _download_file_format_from_path(Path(file_name))).strip() or "-",
+            "status": "downloaded",
+            "file_path": file_path,
+            "file_name": file_name,
+            "file_exists": True,
+            "cloud_file_available": True,
+            "cloud_file_id": row.get("id"),
+            "cloud_file_path": file_path,
+            "cloud_file_sha256": str(row.get("sha256") or ""),
+            "download_date": downloaded_at,
+            "message": "Downloaded file is available in shared database storage.",
+            "gstin": row_gstin,
+            "selected_gstin": row_gstin,
+        }
+        run = {
+            **scope_metadata,
+            "id": f"portal-db-{row.get('id') or file_path}",
+            "status": "completed",
+            "progress": 100,
+            "messages": ["Downloaded file is available in shared database storage."],
+            "downloaded_files": [file_path],
+            "download_records": [record],
+            "tracker": {"downloaded_files_count": 1, "failed_downloads_count": 0},
+            "company_name": str(row.get("companyName") or scope.company_name),
+            "gstin": row_gstin,
+            "selected_gstin": row_gstin,
+            "entity_gstin": row_gstin,
+            "financial_year": str(row.get("financialYear") or ""),
+            "return_type": return_type or "",
+            "automation_kind": "returns",
+            "active_return_tab": return_type or "",
+            "action": "download",
+            "created_by": "shared-database",
+            "created_at": downloaded_at,
+            "updated_at": downloaded_at,
+        }
+        runs.append(run)
+        existing.add(file_path)
+    return runs
 
 
 def _return_types_to_fetch(return_type: str) -> list[str]:
@@ -8195,14 +8667,27 @@ async def _click_public_gst_login(page) -> bool:
 
 async def _open_gst_login_page(run_id: str, page) -> None:
     _update_automation_run(run_id, status="opening", progress=12, message="Opening GST Portal...")
-    home_error = await _goto_with_retry(page, GST_PORTAL_URL, wait_until="domcontentloaded", timeout=90000, attempts=2)
+    _update_automation_run(run_id, message="Opening GST Login page directly...")
+    login_error = await _goto_with_retry(page, GST_PORTAL_LOGIN_URL, wait_until="domcontentloaded", timeout=60000, attempts=2)
+    if not login_error:
+        if await _login_form_present_dom(page):
+            return
+        try:
+            await page.wait_for_load_state("networkidle", timeout=1800)
+        except Exception:
+            pass
+        if await _login_form_visible(page, timeout=2500):
+            return
+
+    if login_error:
+        _update_automation_run(run_id, message=f"Direct GST Login page timed out. Opening GST home page... {login_error}")
+    else:
+        _update_automation_run(run_id, message="Direct GST Login page did not show login form. Opening GST home page...")
+    home_error = await _goto_with_retry(page, GST_PORTAL_URL, wait_until="domcontentloaded", timeout=60000, attempts=1)
     if home_error:
-        _update_automation_run(run_id, message="GST home page timed out. Opening GST Login page directly...")
-        login_error = await _goto_with_retry(page, GST_PORTAL_LOGIN_URL, wait_until="domcontentloaded", timeout=120000, attempts=2)
-        if login_error:
-            raise RuntimeError(
-                f"Unable to open GST Portal. Home error: {home_error}. Login error: {login_error}"
-            )
+        raise RuntimeError(
+            f"Unable to open GST Portal. Login error: {login_error or 'login form not found'}. Home error: {home_error}"
+        )
     if await _login_form_present_dom(page):
         return
     try:
@@ -13449,7 +13934,7 @@ def _return_download_dir(payload: GstAutomationFetchRequest, month: str, return_
     return (
         _repo_root()
         / "GSTDownloads"
-        / _safe_path_segment(payload.company_name)
+        / _gst_download_scope_dir(payload.company_name, payload.gstin)
         / _safe_path_segment(_format_financial_year(payload.financial_year))
         / _safe_path_segment(return_type)
         / _safe_path_segment(month)
@@ -16931,6 +17416,238 @@ async def process_gstr1_download(
             pass
 
 
+async def _try_set_gstr1_upload_file_input(page, file_path: Path) -> bool:
+    try:
+        inputs = page.locator("input[type='file']")
+        count = await inputs.count()
+    except Exception:
+        count = 0
+    for index in range(count):
+        try:
+            await inputs.nth(index).set_input_files(str(file_path), timeout=5000)
+            return True
+        except Exception:
+            continue
+    return False
+
+
+async def _click_gstr1_upload_entry_control(page) -> bool:
+    selectors = [
+        "button:visible:has-text('Upload')",
+        "a:visible:has-text('Upload')",
+        "button:visible:has-text('UPLOAD')",
+        "a:visible:has-text('UPLOAD')",
+        "button:visible:has-text('Upload JSON')",
+        "a:visible:has-text('Upload JSON')",
+        "button:visible:has-text('Prepare Offline')",
+        "a:visible:has-text('Prepare Offline')",
+        "button:visible:has-text('Offline')",
+        "a:visible:has-text('Offline')",
+        "button:visible:has-text('Choose File')",
+        "a:visible:has-text('Choose File')",
+        "button:visible:has-text('Browse')",
+        "a:visible:has-text('Browse')",
+        "label:visible:has-text('Choose File')",
+        "label:visible:has-text('Browse')",
+        "input[type='button'][value*='Upload' i]",
+        "input[type='submit'][value*='Upload' i]",
+        "input[type='button'][value*='Browse' i]",
+        "input[type='button'][value*='Choose' i]",
+    ]
+    for selector in selectors:
+        if await _click_first(page, [selector], timeout=1800):
+            return True
+    try:
+        return bool(
+            await page.evaluate(
+                """() => {
+                    const normalize = (value) => (value || '').toString().replace(/\\s+/g, ' ').trim().toLowerCase();
+                    const isVisible = (node) => !!(node && (node.offsetWidth || node.offsetHeight || node.getClientRects().length));
+                    const terms = ['upload json', 'upload', 'prepare offline', 'offline', 'choose file', 'browse'];
+                    const excludes = ['download', 'file return', 'submit return', 'back', 'cancel', 'reset'];
+                    const nodes = Array.from(document.querySelectorAll('button, a, input[type=button], input[type=submit], label, [role=button], [role=menuitem], li, div, span'));
+                    const target = nodes.find((node) => {
+                        if (!isVisible(node)) return false;
+                        const rect = node.getBoundingClientRect();
+                        if (!rect || rect.width < 4 || rect.height < 4) return false;
+                        const text = normalize(node.innerText || node.textContent || node.value || node.getAttribute('aria-label') || node.getAttribute('title') || '');
+                        if (!text || excludes.some((item) => text.includes(item))) return false;
+                        return terms.some((item) => text.includes(item));
+                    });
+                    if (!target) return false;
+                    const clickable = target.closest('button, a, label, input, [role=button], [role=menuitem], li, div') || target;
+                    clickable.scrollIntoView({ block: 'center', inline: 'center' });
+                    try { clickable.focus(); } catch (e) {}
+                    for (const eventName of ['mouseover', 'mouseenter', 'mousemove', 'mousedown', 'mouseup', 'click']) {
+                        try { clickable.dispatchEvent(new MouseEvent(eventName, { bubbles: true, cancelable: true, view: window })); } catch (e) {}
+                    }
+                    try { clickable.click(); } catch (e) {}
+                    return true;
+                }"""
+            )
+        )
+    except Exception:
+        return False
+
+
+async def _set_gstr1_json_upload_file(run_id: str, page, file_path: Path) -> bool:
+    if await _try_set_gstr1_upload_file_input(page, file_path):
+        return True
+
+    for attempt in range(1, 4):
+        if await _session_expired_on_page(page):
+            raise RuntimeError("GST Session Expired")
+        try:
+            async with page.expect_file_chooser(timeout=5000) as chooser_info:
+                clicked = await _click_gstr1_upload_entry_control(page)
+            if clicked:
+                chooser = await chooser_info.value
+                await chooser.set_files(str(file_path))
+                return True
+        except Exception:
+            pass
+
+        await _wait_smart_after_click(page, timeout_ms=1200)
+        if await _try_set_gstr1_upload_file_input(page, file_path):
+            return True
+        _update_automation_run(run_id, message=f"JSON file input not ready. Retry {attempt}/3...")
+    return False
+
+
+async def _click_gstr1_upload_submit_control(page) -> bool:
+    selectors = [
+        "button:visible:has-text('Upload')",
+        "button:visible:has-text('UPLOAD')",
+        "input[type='submit'][value*='Upload' i]",
+        "input[type='button'][value*='Upload' i]",
+        "a:visible:has-text('Upload')",
+        "a:visible:has-text('UPLOAD')",
+        "button:visible:has-text('Submit')",
+        "input[type='submit'][value*='Submit' i]",
+    ]
+    for selector in selectors:
+        if await _click_first(page, [selector], timeout=1800):
+            return True
+    try:
+        return bool(
+            await page.evaluate(
+                """() => {
+                    const normalize = (value) => (value || '').toString().replace(/\\s+/g, ' ').trim().toLowerCase();
+                    const isVisible = (node) => !!(node && (node.offsetWidth || node.offsetHeight || node.getClientRects().length));
+                    const nodes = Array.from(document.querySelectorAll('button, a, input[type=button], input[type=submit], [role=button], [role=menuitem]'));
+                    const target = nodes.find((node) => {
+                        if (!isVisible(node)) return false;
+                        const text = normalize(node.innerText || node.textContent || node.value || node.getAttribute('aria-label') || node.getAttribute('title') || '');
+                        if (!text) return false;
+                        if (text.includes('download') || text.includes('file return') || text.includes('submit return') || text.includes('cancel') || text.includes('back')) return false;
+                        return text.includes('upload') || text === 'submit';
+                    });
+                    if (!target) return false;
+                    target.scrollIntoView({ block: 'center', inline: 'center' });
+                    try { target.focus(); } catch (e) {}
+                    for (const eventName of ['mouseover', 'mouseenter', 'mousemove', 'mousedown', 'mouseup', 'click']) {
+                        try { target.dispatchEvent(new MouseEvent(eventName, { bubbles: true, cancelable: true, view: window })); } catch (e) {}
+                    }
+                    try { target.click(); } catch (e) {}
+                    return true;
+                }"""
+            )
+        )
+    except Exception:
+        return False
+
+
+async def _visible_page_text(page, timeout: int = 2500) -> str:
+    try:
+        return re.sub(r"\s+", " ", await page.locator("body").inner_text(timeout=timeout)).strip()
+    except Exception:
+        return ""
+
+
+async def _wait_for_gstr1_upload_result(run_id: str, page, *, timeout_ms: int = 120000) -> str:
+    success_patterns = [
+        r"uploaded\s+successfully",
+        r"file\s+uploaded",
+        r"json\s+uploaded",
+        r"processed\s+successfully",
+        r"summary\s+generated",
+        r"records?\s+uploaded",
+        r"upload\s+successful",
+    ]
+    error_patterns = [
+        r"upload\s+failed",
+        r"failed\s+to\s+upload",
+        r"invalid\s+json",
+        r"invalid\s+file",
+        r"file\s+format",
+        r"period\s+mismatch",
+        r"gstin\s+mismatch",
+        r"unable\s+to\s+upload",
+        r"error\s+while\s+upload",
+    ]
+    deadline = time.monotonic() + max(5, timeout_ms / 1000)
+    last_text = ""
+    while time.monotonic() < deadline:
+        if await _session_expired_on_page(page):
+            raise RuntimeError("GST Session Expired")
+        if await _has_visible_text(page, success_patterns, timeout=800):
+            text = await _visible_page_text(page, timeout=1200)
+            return text[:500] or "GSTR-1 JSON uploaded."
+        if await _has_visible_text(page, error_patterns, timeout=500):
+            text = await _visible_page_text(page, timeout=1500)
+            raise RuntimeError(text[:600] or "GSTR-1 JSON upload failed.")
+        text = await _visible_page_text(page, timeout=900)
+        if text and text != last_text:
+            last_text = text[:300]
+        await asyncio.sleep(1.2)
+    debug_path = await _capture_page_debug(run_id, page, "gstr1_json_upload_result_timeout")
+    raise RuntimeError(f"GSTR-1 JSON upload result was not confirmed. Debug saved: {debug_path}")
+
+
+async def process_gstr1_json_upload(
+    run_id: str,
+    page,
+    payload: GstAutomationFetchRequest,
+    *,
+    quarter: str,
+    month: str,
+    file_path: Path,
+) -> str:
+    if await _session_expired_on_page(page):
+        raise RuntimeError("GST Session Expired")
+    if not file_path.exists() or not file_path.is_file():
+        raise RuntimeError("Prepared GSTR-1 JSON upload file is not available.")
+
+    _update_automation_run(run_id, status="uploading", progress=82, message=f"Attaching GSTR1 JSON for {month}...")
+    attached = await _set_gstr1_json_upload_file(run_id, page, file_path)
+    if not attached:
+        debug_path = await _capture_page_debug(run_id, page, f"gstr1_json_file_input_not_found_{quarter}_{month}")
+        raise RuntimeError(f"GSTR-1 JSON file input not found. Debug saved: {debug_path}")
+
+    _update_automation_run(run_id, status="uploading", progress=88, message=f"Uploading GSTR1 JSON for {month}...")
+    clicked = await _click_gstr1_upload_submit_control(page)
+    if not clicked:
+        # Some GST pages upload immediately when the file is selected; wait once before failing.
+        if not await _has_visible_text(page, [r"uploaded\s+successfully", r"processed\s+successfully", r"file\s+uploaded"], timeout=3000):
+            debug_path = await _capture_page_debug(run_id, page, f"gstr1_json_upload_button_not_found_{quarter}_{month}")
+            raise RuntimeError(f"GSTR-1 JSON upload button not found. Debug saved: {debug_path}")
+
+    result_message = await _wait_for_gstr1_upload_result(run_id, page)
+    _append_upload_record(
+        run_id,
+        quarter=quarter,
+        month=month,
+        return_type="GSTR1",
+        file_format="JSON",
+        status="uploaded",
+        file_path=str(file_path),
+        file_name=file_path.name,
+        message=result_message[:500] or "Uploaded",
+    )
+    _update_automation_run(run_id, status="uploaded", progress=96, message=f"{month} GSTR1 JSON Uploaded.")
+    return "uploaded"
+
+
 async def _process_one_gstr1_dashboard_month_attempt(
     run_id: str,
     page,
@@ -17099,6 +17816,235 @@ async def _process_one_gstr1_dashboard_month_attempt(
             await page.bring_to_front()
         except Exception:
             pass
+
+
+async def _process_one_gstr1_json_upload_month_attempt(
+    run_id: str,
+    page,
+    payload: GstAutomationFetchRequest,
+    *,
+    quarter_key: str,
+    quarter_labels: tuple[str, ...],
+    month_label: str,
+    file_path: Path,
+    progress: int,
+    attempt: int,
+    max_attempts: int,
+) -> str:
+    _update_automation_run(run_id, message=f"Opening Fresh Returns Dashboard Session... Attempt {attempt}/{max_attempts}")
+    page = await _activate_dashboard_parent_tab(run_id, page)
+
+    _update_automation_run(run_id, message="Opening Services -> Returns -> Returns Dashboard...")
+    opened_returns_dashboard = await _open_returns_dashboard_from_dashboard_menu(run_id, page)
+    if not opened_returns_dashboard:
+        debug_path = await _capture_page_debug(run_id, page, f"returns_dashboard_open_failed_gstr1_upload_{quarter_key}_{month_label}_attempt_{attempt}")
+        raise RuntimeError(f"Returns Dashboard not found. Debug saved: {debug_path}")
+
+    prepared = await _prepare_month_cycle_filters(
+        run_id,
+        page,
+        payload,
+        quarter_key=quarter_key,
+        quarter_labels=quarter_labels,
+    )
+    if not prepared:
+        raise RuntimeError(f"Quarter Not Available: {quarter_labels[0]}")
+
+    _update_automation_run(run_id, message=f"Selecting Period Month: {month_label}...")
+    selected_period = await _select_period_with_fallback(
+        page,
+        month_label,
+        payload.financial_year,
+        quarter_key,
+        timeout=8000,
+    )
+    actual_period = await _read_selected_period_text(page)
+    if not selected_period or not (
+        actual_period
+        and _option_matches_expected(
+            actual_period,
+            actual_period,
+            _month_selection_candidates(month_label, payload.financial_year, quarter_key),
+        )
+    ):
+        debug_path = await _capture_page_debug(run_id, page, f"period_selection_failed_gstr1_upload_{quarter_key}_{month_label}_attempt_{attempt}")
+        raise RuntimeError(
+            f"Period selection failed for {month_label}. Portal shows {actual_period or selected_period or 'not selected'}. Debug saved: {debug_path}"
+        )
+    _update_automation_run(run_id, message=f"Period selected: {actual_period}")
+
+    await _select_gstr1_return_type_if_present(run_id, page)
+
+    _update_automation_run(
+        run_id,
+        message=f"Auto-selected Filters -> Financial Year: {_portal_financial_year_label(payload.financial_year)} | Quarter: {quarter_labels[0]} | Period: {month_label}",
+    )
+
+    _update_automation_run(run_id, status="fetching", progress=progress, message="Clicking SEARCH...")
+    searched = await _click_search_and_wait(
+        run_id,
+        page,
+        quarter=quarter_key,
+        month=month_label,
+        financial_year=payload.financial_year,
+        max_retries=3,
+    )
+    if not searched:
+        raise RuntimeError("SEARCH Failed")
+
+    _update_automation_run(run_id, message="Waiting for GSTR1 tile...")
+    available_types: list[str] = []
+    for cards_attempt in range(1, 3):
+        try:
+            available_types = await _wait_for_returns_cards(run_id, page, timeout_ms=30000)
+            break
+        except RuntimeError as exc:
+            message = (str(exc) or exc.__class__.__name__).strip()
+            if "gst system error after search" not in message.lower() or cards_attempt >= 2:
+                raise
+            recovered = await _recover_returns_dashboard_after_gst_system_error(
+                run_id,
+                page,
+                context=f"gstr1_upload_tile_wait_{quarter_key}_{month_label}_attempt_{attempt}",
+            )
+            if not recovered:
+                raise
+            _update_automation_run(run_id, status="fetching", progress=progress, message="Retrying SEARCH after GST system error...")
+            searched = await _click_search_and_wait(
+                run_id,
+                page,
+                quarter=quarter_key,
+                month=month_label,
+                financial_year=payload.financial_year,
+                max_retries=2,
+            )
+            if not searched:
+                raise RuntimeError("SEARCH Failed")
+    if available_types and "GSTR1" not in available_types:
+        _update_automation_run(run_id, message=f"No Record found for the provided Inputs: {month_label}")
+        return "missing"
+    if not available_types and await _has_visible_text(
+        page,
+        list(PORTAL_NO_RESULT_PATTERNS),
+        timeout=1200,
+    ):
+        _update_automation_run(run_id, message=f"No Record found for the provided Inputs: {month_label}")
+        return "missing"
+
+    _update_automation_run(run_id, status="fetching", progress=progress, message="Opening GSTR1 upload page...")
+    view_page, popup_page = await _open_return_card_view(run_id, page, "GSTR1", _return_type_labels("GSTR1"), prefer_download=True)
+    if view_page is None:
+        _update_automation_run(run_id, message="GSTR1 offline/upload button not found. Trying GSTR1 card View...")
+        view_page, popup_page = await _open_return_card_view(
+            run_id,
+            page,
+            "GSTR1",
+            _return_type_labels("GSTR1"),
+            prefer_download=False,
+        )
+    if view_page is None:
+        raise RuntimeError("VIEW Button Not Found")
+
+    if popup_page is not None:
+        _update_automation_run(run_id, message="GSTR1 page opened in new tab.")
+
+    try:
+        result = await process_gstr1_json_upload(
+            run_id,
+            view_page,
+            payload,
+            quarter=quarter_key,
+            month=month_label,
+            file_path=file_path,
+        )
+        _update_automation_run(run_id, message=f"{month_label} GSTR1 JSON Upload Completed.")
+        return result
+    finally:
+        if popup_page is not None:
+            try:
+                await popup_page.close()
+            except Exception:
+                pass
+            _update_automation_run(run_id, message="Child Tab Closed Successfully...")
+        try:
+            await page.bring_to_front()
+        except Exception:
+            pass
+
+
+async def _process_gstr1_json_upload_dashboard(
+    run_id: str,
+    page,
+    payload: GstAutomationFetchRequest,
+    *,
+    file_path: Path,
+) -> None:
+    months = _resolve_months_for_fetch(payload)
+    if len(months) != 1:
+        raise RuntimeError("Select exactly one valid Month for GSTR-1 JSON upload.")
+    month_label = months[0]
+    quarter_key = _quarter_for_month(month_label)
+    quarter_labels = _quarter_labels_for_key(quarter_key)
+    max_attempts = 2
+
+    _set_automation_tracker(run_id, current_quarter=quarter_key, current_month=month_label, current_return_type="GSTR1")
+    _update_automation_run(run_id, message="Reading Financial Year from GSTPORTAL...")
+    _update_automation_run(run_id, message=f"Selected Financial Year: {_portal_financial_year_label(payload.financial_year)}")
+    _update_automation_run(run_id, message=f"Selected Month: {month_label}")
+    _update_automation_run(run_id, message="Selected GST Return Type: GSTR1")
+    _update_automation_run(run_id, message=f"Upload File: {file_path.name}")
+
+    last_message = "Upload Failed"
+    last_status = "failed"
+    for attempt in range(1, max_attempts + 1):
+        try:
+            result = await _process_one_gstr1_json_upload_month_attempt(
+                run_id,
+                page,
+                payload,
+                quarter_key=quarter_key,
+                quarter_labels=quarter_labels,
+                month_label=month_label,
+                file_path=file_path,
+                progress=70 + attempt * 4,
+                attempt=attempt,
+                max_attempts=max_attempts,
+            )
+            if result == "missing":
+                last_status = "missing"
+                last_message = "No Record found for the provided Inputs"
+                break
+            _set_automation_tracker(run_id, current_quarter="", current_month="", current_return_type="")
+            return
+        except Exception as exc:
+            message = (str(exc) or exc.__class__.__name__).strip() or "Upload Failed"
+            if "session expired" in message.lower():
+                raise RuntimeError("GST Session Expired") from exc
+            last_message = message
+            last_status = "missing" if _is_missing_return_message(message) or "not available" in message.lower() or "not found" in message.lower() else "failed"
+            _update_automation_run(run_id, message=f"Attempt {attempt}/{max_attempts} failed for {month_label}: {message}")
+            await _close_gst_child_tabs_for_parent(run_id, page)
+            try:
+                await page.bring_to_front()
+            except Exception:
+                pass
+            if attempt < max_attempts:
+                _update_automation_run(run_id, message=f"Retrying {month_label} GSTR1 JSON upload...")
+                await asyncio.sleep(RETURNS_SPEED_RETRY_SECONDS)
+
+    _append_upload_record(
+        run_id,
+        quarter=quarter_key,
+        month=month_label,
+        return_type="GSTR1",
+        file_format="JSON",
+        status=last_status,
+        file_path=str(file_path),
+        file_name=file_path.name,
+        message=last_message,
+    )
+    _set_automation_tracker(run_id, current_quarter="", current_month="", current_return_type="")
+    raise RuntimeError(f"{last_message}: {month_label}")
 
 
 async def _process_gstr1_dashboard_json_downloads(run_id: str, page, payload: GstAutomationFetchRequest) -> None:
@@ -18763,8 +19709,8 @@ async def _run_gst_portal_automation_async(run_id: str, payload: GstAutomationFe
         async with async_playwright() as playwright:
             browser = await playwright.chromium.launch(
                 headless=False,
-                slow_mo=150,
-                args=["--start-maximized", "--disable-blink-features=AutomationControlled"],
+                slow_mo=GST_VISIBLE_BROWSER_SLOW_MO_MS,
+                args=GST_BROWSER_ARGS,
             )
             context = await browser.new_context(
                 accept_downloads=True,
@@ -18804,6 +19750,70 @@ async def _run_gst_portal_automation_async(run_id: str, payload: GstAutomationFe
         await _close_gst_portal_browser(run_id, context, browser)
 
 
+async def _run_gstr1_json_upload_automation_async(run_id: str, payload: GstAutomationFetchRequest, file_path: str) -> None:
+    browser = None
+    context = None
+    upload_path = Path(file_path)
+    try:
+        try:
+            from playwright.async_api import async_playwright
+        except Exception as exc:
+            raise RuntimeError("Playwright not installed. Install Python package 'playwright' and browser binaries.") from exc
+
+        _update_automation_run(run_id, status="opening", progress=10, message="Opening GST Portal...")
+        async with async_playwright() as playwright:
+            browser = await playwright.chromium.launch(
+                headless=False,
+                slow_mo=GST_VISIBLE_BROWSER_SLOW_MO_MS,
+                args=GST_BROWSER_ARGS,
+            )
+            context = await browser.new_context(
+                accept_downloads=True,
+                viewport=None,
+                locale="en-IN",
+                timezone_id="Asia/Kolkata",
+            )
+            page = await context.new_page()
+            await page.bring_to_front()
+            _update_automation_run(run_id, message="GST Portal browser opened.")
+            await _open_gst_login_page(run_id, page)
+            login_form_visible = await _login_form_visible(page, timeout=15000)
+            if not login_form_visible:
+                debug_path = await _capture_page_debug(run_id, page, "login_form_not_found_gstr1_upload")
+                raise RuntimeError(f"GST Portal username field not found. Debug saved: {debug_path}")
+            _update_automation_run(run_id, status="login", progress=25, message="Filling Username...")
+            _update_automation_run(run_id, message="Filling Password...")
+            username_ok, password_ok = await _fill_login_credentials_fast(page, payload.username, payload.password)
+            if not username_ok:
+                debug_path = await _capture_page_debug(run_id, page, "username_fill_failed_gstr1_upload")
+                raise RuntimeError(f"GST Portal username field not found. Debug saved: {debug_path}")
+            if not password_ok:
+                debug_path = await _capture_page_debug(run_id, page, "password_fill_failed_gstr1_upload")
+                raise RuntimeError(f"GST Portal password field not found. Debug saved: {debug_path}")
+            _update_automation_run(run_id, message="Login details auto-filled. Enter CAPTCHA and click Login.")
+
+            await _wait_for_manual_captcha_and_submit(run_id, page)
+            await _wait_for_login_result(run_id, page)
+            _update_automation_run(run_id, status="logged_in", progress=50, message="Login Successful...")
+            await _configure_post_login_speed(run_id, context, page)
+            _update_automation_run(run_id, message=f"Automation Engine: {GST_AUTOMATION_ENGINE_VERSION}")
+            _update_automation_run(run_id, status="navigating", progress=55, message="Opening Services -> Returns -> Returns Dashboard...")
+            await _process_gstr1_json_upload_dashboard(run_id, page, payload, file_path=upload_path)
+            try:
+                await _close_gst_child_tabs_for_parent(run_id, page)
+            except Exception:
+                pass
+            _update_automation_run(run_id, status="completed", progress=100, message="GSTR-1 JSON upload completed.")
+            await _close_gst_portal_browser(run_id, context, browser)
+            context = None
+            browser = None
+    except Exception as exc:
+        message = (str(exc) or exc.__class__.__name__).strip() or "Upload Failed"
+        normalized = _normalize_returns_automation_error(message)
+        _update_automation_run(run_id, status="failed", progress=100, message=normalized, error=normalized)
+        await _close_gst_portal_browser(run_id, context, browser)
+
+
 def _run_gst_portal_automation(run_id: str, payload: GstAutomationFetchRequest) -> None:
     # On Windows + reload mode, FastAPI background tasks can run on an event loop
     # that does not support subprocess APIs used by Playwright. Run automation on
@@ -18824,6 +19834,23 @@ def _run_gst_portal_automation(run_id: str, payload: GstAutomationFetchRequest) 
     asyncio.run(_run_gst_portal_automation_async(run_id, payload))
 
 
+def _run_gstr1_json_upload_automation(run_id: str, payload: GstAutomationFetchRequest, file_path: str) -> None:
+    if hasattr(asyncio, "ProactorEventLoop"):
+        loop = asyncio.ProactorEventLoop()
+        try:
+            asyncio.set_event_loop(loop)
+            loop.run_until_complete(_run_gstr1_json_upload_automation_async(run_id, payload, file_path))
+        finally:
+            try:
+                loop.run_until_complete(loop.shutdown_asyncgens())
+            except Exception:
+                pass
+            asyncio.set_event_loop(None)
+            loop.close()
+        return
+    asyncio.run(_run_gstr1_json_upload_automation_async(run_id, payload, file_path))
+
+
 async def _run_gst_einvoice_automation_async(run_id: str, payload: GstEinvoiceAutomationRequest) -> None:
     browser = None
     context = None
@@ -18841,8 +19868,8 @@ async def _run_gst_einvoice_automation_async(run_id: str, payload: GstEinvoiceAu
                 browser = await asyncio.wait_for(
                     playwright.chromium.launch(
                         headless=False,
-                        slow_mo=150,
-                        args=["--start-maximized", "--disable-blink-features=AutomationControlled"],
+                        slow_mo=GST_VISIBLE_BROWSER_SLOW_MO_MS,
+                        args=GST_BROWSER_ARGS,
                     ),
                     timeout=45,
                 )
@@ -20357,6 +21384,24 @@ def _gst_captcha_session_response(session_id: str, session: dict[str, Any]) -> d
         "passwordStatus": "Configured" if session.get("password_ok") else "Missing",
         "gstin": session.get("gstin") or "",
     }
+
+
+async def _gst_captcha_session_has_authenticated_page(session_id: str) -> bool:
+    session = _gst_captcha_session(session_id)
+    page = session.get("page")
+    if not page:
+        return False
+    try:
+        if page.is_closed():
+            return False
+    except Exception:
+        pass
+    try:
+        if await _login_form_visible(page, timeout=500):
+            return False
+        return await _login_transition_detected(page)
+    except Exception:
+        return False
 
 
 async def _refresh_login_captcha_on_page(page) -> str:
@@ -22735,8 +23780,8 @@ async def _notices_open_login_session(session_id: str, username: str, password: 
         playwright = await async_playwright().start()
         browser = await playwright.chromium.launch(
             headless=False,
-            slow_mo=150,
-            args=["--start-maximized", "--disable-blink-features=AutomationControlled"],
+            slow_mo=GST_VISIBLE_BROWSER_SLOW_MO_MS,
+            args=GST_BROWSER_ARGS,
         )
         context = await browser.new_context(
             accept_downloads=True,
@@ -24957,8 +26002,8 @@ async def _challan_open_login_session(session_id: str, username: str, password: 
         playwright = await async_playwright().start()
         browser = await playwright.chromium.launch(
             headless=False,
-            slow_mo=150,
-            args=["--start-maximized", "--disable-blink-features=AutomationControlled"],
+            slow_mo=GST_VISIBLE_BROWSER_SLOW_MO_MS,
+            args=GST_BROWSER_ARGS,
         )
         context = await browser.new_context(
             accept_downloads=True,
@@ -25062,6 +26107,9 @@ def gst_platform_context(
         or _parse_positive_int(request.headers.get("x-company-id"))
         or _parse_positive_int(request.headers.get("x-selected-company-id"))
     )
+    selected_scope: ScopeSnapshot | None = None
+    if selected_company_id:
+        selected_scope = _resolve_scope(db, request, user)
     company_query = db.query(Company).filter(Company.workspace_id == workspace.id)
     company = None
     if selected_company_id:
@@ -25085,11 +26133,22 @@ def gst_platform_context(
         if company
         else ""
     )
+    selected_gstin = (
+        _normalize_scope_gstin(selected_scope.entity_gstin or selected_scope.company_gstin)
+        if selected_scope
+        else _normalize_scope_gstin(getattr(company, "gstin", "") if company else "")
+    )
     payload = {
         "workspaceId": int(workspace.id),
         "clientId": int(company.id) if company else None,
         "activeFinancialYearId": active_financial_year.get("id") if active_financial_year else None,
         "financialYears": financial_years,
+        "entityGstinId": int(selected_scope.entity_gstin_id) if selected_scope and selected_scope.entity_gstin_id else None,
+        "entity_gstin_id": int(selected_scope.entity_gstin_id) if selected_scope and selected_scope.entity_gstin_id else None,
+        "entityGstin": _normalize_scope_gstin(selected_scope.entity_gstin) if selected_scope else "",
+        "entity_gstin": _normalize_scope_gstin(selected_scope.entity_gstin) if selected_scope else "",
+        "selectedGstin": selected_gstin,
+        "selected_gstin": selected_gstin,
         "workspace": {
             "id": int(workspace.id),
             "name": workspace.license_name,
@@ -25099,7 +26158,10 @@ def gst_platform_context(
             "id": int(company.id) if company else None,
             "name": client_name,
             "display_name": client_name,
-            "gstin": (getattr(company, "gstin", "") or "").strip() if company else "",
+            "gstin": selected_gstin,
+            "entity_gstin_id": int(selected_scope.entity_gstin_id) if selected_scope and selected_scope.entity_gstin_id else None,
+            "entity_gstin": _normalize_scope_gstin(selected_scope.entity_gstin) if selected_scope else "",
+            "selected_gstin": selected_gstin,
             "is_active": bool(getattr(company, "is_active", False)) if company else False,
         },
     }
@@ -25190,8 +26252,9 @@ def save_gst_portal_credentials(
             credentials = {}
             store["credentials"] = credentials
         credentials[_credentials_scope_key(scope)] = row
-        company_key = f"{scope.workspace_id}:{scope.company_id}:0"
-        credentials[company_key] = row
+        if not scope.entity_gstin_id:
+            company_key = f"{scope.workspace_id}:{scope.company_id}:0"
+            credentials[company_key] = row
         _write_credentials_store_locked(store)
     return _credentials_response(row)
 
@@ -25467,7 +26530,10 @@ async def _run_returns_workflow_for_captcha_session(
     session_id: str,
     run_id: str,
     payload: GstAutomationFetchRequest,
+    *,
+    keep_session: bool = False,
 ) -> None:
+    workflow_completed = False
     try:
         session = _gst_captcha_session(session_id)
         page = session.get("page")
@@ -25476,12 +26542,26 @@ async def _run_returns_workflow_for_captcha_session(
             raise RuntimeError("GST session context is not active.")
         _gst_captcha_update(session_id, status="running_workflow", message="Running selected workflow")
         await _run_returns_workflow_after_login(run_id, context, page, payload)
-        _gst_captcha_update(session_id, status="completed", message="Workflow completed")
+        workflow_completed = True
+        if keep_session:
+            _gst_captcha_update(
+                session_id,
+                status="logged_in",
+                captchaImage="",
+                captchaInvalid=False,
+                error="",
+                message="Workflow completed. GST login session kept active for next fetch.",
+            )
+        else:
+            _gst_captcha_update(session_id, status="completed", message="Workflow completed")
     except Exception as exc:
         message = _normalize_returns_automation_error((str(exc) or exc.__class__.__name__).strip() or "Download Failed")
         _update_automation_run(run_id, status="failed", progress=100, message=message, error=message)
         _gst_captcha_update(session_id, status="failed", error=message, message=message)
     finally:
+        if keep_session and workflow_completed:
+            _schedule_gst_captcha_session_timeout(session_id)
+            return
         try:
             await _close_gst_captcha_resources(session_id)
         except Exception:
@@ -25638,11 +26718,68 @@ async def submit_gst_captcha_and_run(
 
     workflow = (payload.workflow or session.get("workflow") or "").strip().lower()
     sub_workflow = (payload.subWorkflow or session.get("subWorkflow") or "").strip()
-    submit_future = _gst_captcha_schedule(payload.sessionId, _submit_captcha_login_for_session(payload.sessionId, payload.captcha))
-    try:
-        login_result = submit_future.result(timeout=180)
-    except Exception as exc:
-        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=f"Failed to submit captcha: {exc}") from exc
+    session_status = str(session.get("status") or "").strip().lower()
+    captcha_value = (payload.captcha or "").strip()
+    reused_authenticated_session = False
+
+    if session_status == "running_workflow":
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="GST session is already running a workflow.")
+
+    if session_status in {"logged_in", "completed"} and not captcha_value:
+        auth_future = _gst_captcha_schedule(
+            payload.sessionId,
+            _gst_captcha_session_has_authenticated_page(payload.sessionId),
+        )
+        try:
+            reused_authenticated_session = bool(auth_future.result(timeout=15))
+        except Exception:
+            reused_authenticated_session = False
+        if not reused_authenticated_session:
+            _gst_captcha_update(
+                payload.sessionId,
+                status="expired",
+                captchaImage="",
+                captchaInvalid=False,
+                error="GST login session expired. Load GST Captcha again.",
+                message="GST login session expired. Load GST Captcha again.",
+            )
+            try:
+                close_future = _gst_captcha_schedule(payload.sessionId, _close_gst_captcha_resources(payload.sessionId))
+                try:
+                    close_future.result(timeout=10)
+                except Exception:
+                    pass
+            except Exception:
+                pass
+            try:
+                _stop_gst_captcha_loop(payload.sessionId)
+            except Exception:
+                pass
+            _drop_gst_captcha_session(payload.sessionId)
+            return {
+                "success": False,
+                "captchaInvalid": False,
+                "message": "GST login session expired. Load GST Captcha again.",
+                "captchaImage": "",
+                "sessionId": payload.sessionId,
+            }
+        login_result = {"success": True, "captchaInvalid": False, "reused": True}
+        _gst_captcha_update(
+            payload.sessionId,
+            status="logged_in",
+            captchaImage="",
+            captchaInvalid=False,
+            error="",
+            message="Reusing active GST login session",
+        )
+    else:
+        if not captcha_value:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Enter GST captcha.")
+        submit_future = _gst_captcha_schedule(payload.sessionId, _submit_captcha_login_for_session(payload.sessionId, captcha_value))
+        try:
+            login_result = submit_future.result(timeout=180)
+        except Exception as exc:
+            raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=f"Failed to submit captcha: {exc}") from exc
     if not isinstance(login_result, dict):
         login_result = {"success": False, "message": "Login check failed."}
     if not login_result.get("success"):
@@ -25673,14 +26810,23 @@ async def submit_gst_captcha_and_run(
         _gst_captcha_update(payload.sessionId, runId=run["id"], status="running_workflow", message="Running selected workflow")
         _gst_captcha_schedule(
             payload.sessionId,
-            _run_returns_workflow_for_captcha_session(payload.sessionId, run["id"], returns_payload),
+            _run_returns_workflow_for_captcha_session(
+                payload.sessionId,
+                run["id"],
+                returns_payload,
+                keep_session=bool(payload.keepSession),
+            ),
         )
         return {
             "success": True,
             "sessionId": payload.sessionId,
             "runId": run["id"],
             "status": "running_workflow",
-            "message": "Login successful. Running selected workflow.",
+            "message": (
+                "Active GST login session reused. Running selected workflow."
+                if reused_authenticated_session
+                else "Login successful. Running selected workflow."
+            ),
         }
 
     if workflow == "ledgers":
@@ -26258,6 +27404,168 @@ async def start_gst_portal_fetch(
     return _run_snapshot(run["id"])
 
 
+@router.post("/automation/gstr1-json-upload")
+async def start_gst_portal_gstr1_json_upload(
+    request: Request,
+    file: UploadFile = File(...),
+    financial_year_id: int | None = Form(default=None),
+    financial_year_id_camel: int | None = Form(default=None, alias="financialYearId"),
+    financial_year: str = Form(default=""),
+    return_period: str = Form(default=""),
+    return_period_camel: str = Form(default="", alias="returnPeriod"),
+    download_id: str = Form(default=""),
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict:
+    scope = _resolve_scope(db, request, user)
+    selected_financial_year_id = financial_year_id or financial_year_id_camel
+    selected_return_period = _normalize_return_period_value(return_period or return_period_camel)
+    if not selected_return_period:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Valid returnPeriod is required.")
+
+    financial_year_source = (financial_year or "").strip()
+    selected_financial_year_label = ""
+    if selected_financial_year_id:
+        selected_financial_year = (
+            db.query(AdminFinancialYear)
+            .filter(AdminFinancialYear.id == selected_financial_year_id)
+            .filter(AdminFinancialYear.workspace_id == scope.workspace_id)
+            .first()
+        )
+        if not selected_financial_year:
+            if not financial_year_source:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Selected Financial Year was not found in Workspace.",
+                )
+            selected_financial_year_id = None
+        else:
+            selected_financial_year_label = _admin_financial_year_label(selected_financial_year)
+            if not financial_year_source:
+                financial_year_source = selected_financial_year_label
+
+    requested_financial_year = _portal_financial_year_label(financial_year_source)
+    if not _financial_year_parts(requested_financial_year):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Selected Financial Year is invalid. Please select a valid Workspace financial year.",
+        )
+    if not _return_period_in_financial_year(selected_return_period, requested_financial_year):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Return period is outside the selected financial year.",
+        )
+
+    file_name = _safe_path_segment(file.filename or f"gstr1_{selected_return_period}.json")
+    if Path(file_name).suffix.lower() != ".json":
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Upload file must be a JSON file.")
+    content = await file.read()
+    if not content:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="GSTR-1 JSON file is empty.")
+    if len(content) > 25 * 1024 * 1024:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="GSTR-1 JSON file is too large.")
+    try:
+        json_payload = json.loads(content.decode("utf-8-sig"))
+    except Exception as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="GSTR-1 upload file is not valid JSON.") from exc
+    if not isinstance(json_payload, dict):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="GSTR-1 upload JSON must be an object.")
+
+    company_name, resolved_gstin = _resolve_company_and_gstin_for_automation(db, request, user)
+    json_gstin = _normalize_gstin(str(json_payload.get("gstin") or ""))
+    if not json_gstin:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="GSTR-1 JSON does not contain supplier GSTIN.")
+    if json_gstin != _normalize_gstin(resolved_gstin):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"GSTR-1 JSON GSTIN {json_gstin} does not match selected GSTIN {resolved_gstin}.",
+        )
+
+    json_return_period = _normalize_return_period_value(str(json_payload.get("fp") or ""))
+    if not json_return_period:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="GSTR-1 JSON does not contain return period fp.")
+    if json_return_period != selected_return_period:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"GSTR-1 JSON return period {json_return_period} does not match selected period {selected_return_period}.",
+        )
+
+    month_label = _month_label_from_return_period(selected_return_period)
+    if not month_label:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Unable to resolve month from return period.")
+    quarter_key = _quarter_for_month(month_label)
+    upload_dir = (
+        _repo_root()
+        / "GSTDownloads"
+        / "_uploads"
+        / "gstr1"
+        / _safe_path_segment(company_name or resolved_gstin)
+        / _safe_path_segment(requested_financial_year)
+    )
+    upload_dir.mkdir(parents=True, exist_ok=True)
+    target_name = f"gstr1_{_safe_path_segment(resolved_gstin)}_{selected_return_period}_{uuid4().hex[:8]}.json"
+    target_path = upload_dir / target_name
+    target_path.write_bytes(json.dumps(json_payload, indent=2).encode("utf-8"))
+
+    username, password, credentials_source = _resolve_gst_portal_login_credentials(db, scope)
+    payload_data = {
+        "username": username,
+        "password": password,
+        "gstin": resolved_gstin,
+        "company_name": company_name,
+        "financial_year_id": selected_financial_year_id,
+        "financial_year": requested_financial_year,
+        "return_type": "GSTR1",
+        "return_types": ["GSTR1"],
+        "process_mode": "single_period",
+        "quarter": quarter_key,
+        "month": month_label,
+        "months": [month_label],
+        "selectedMonths": [month_label],
+        "selected_months": [month_label],
+        "selected_periods": [month_label],
+        "action": "download",
+        "automation_kind": "gstr1_json_upload",
+        "active_return_tab": "GSTR1",
+    }
+    normalized_payload = GstAutomationFetchRequest(**payload_data)
+
+    run = _create_gstr1_upload_automation_run(
+        normalized_payload,
+        user,
+        file_path=target_path,
+        file_name=target_name,
+        return_period=selected_return_period,
+    )
+    _tag_automation_run_scope(run["id"], scope)
+    _update_automation_run(run["id"], status="queued", progress=3, message="Preparing GSTR-1 JSON upload automation...")
+    _update_automation_run(run["id"], message=f"Automation Engine: {GST_AUTOMATION_ENGINE_VERSION}")
+    if credentials_source == "entity_gstin":
+        _update_automation_run(run["id"], message="Using GST Portal login saved in selected GSTIN settings.")
+    elif credentials_source == "legacy_workspace":
+        _update_automation_run(run["id"], message="Using saved GST Portal credentials from Workspace settings.")
+    _update_automation_run(run["id"], message=f"Selected GSTIN: {resolved_gstin}")
+    _update_automation_run(run["id"], message=f"Selected Financial Year: {requested_financial_year}")
+    _update_automation_run(run["id"], message=f"Selected Month: {month_label}")
+    _update_automation_run(run["id"], message=f"Validated JSON file: {target_name}")
+    if selected_financial_year_id and selected_financial_year_label and not _financial_year_labels_match(financial_year_source, selected_financial_year_label):
+        _update_automation_run(
+            run["id"],
+            message=f"Financial Year ID row shows {selected_financial_year_label}; using selected value {requested_financial_year}.",
+        )
+    if download_id:
+        _update_automation_run(run["id"], message=f"Generated JSON download id: {download_id}")
+
+    worker = threading.Thread(
+        target=_run_gstr1_json_upload_automation,
+        args=(run["id"], normalized_payload, str(target_path)),
+        daemon=True,
+        name=f"gst-gstr1-upload-{run['id'][:8]}",
+    )
+    worker.start()
+    return _run_snapshot(run["id"])
+
+
 @router.post("/automation/einvoice/fetch")
 async def start_gst_portal_einvoice_fetch(
     payload: GstEinvoiceAutomationRequest,
@@ -26449,22 +27757,41 @@ async def list_gst_portal_fetch_history(
             for file_path in run.get("downloaded_files", []):
                 if not file_path:
                     continue
-                try:
-                    existing_file_paths.add(str(Path(str(file_path)).resolve()))
-                except Exception:
-                    existing_file_paths.add(str(file_path))
-            for record in run.get("download_records", []):
-                file_path = record.get("file_path") if isinstance(record, dict) else ""
-                if not file_path:
+                existing_file_paths.add(str(file_path))
+                if _parse_portal_db_file_id(str(file_path)):
                     continue
                 try:
                     existing_file_paths.add(str(Path(str(file_path)).resolve()))
                 except Exception:
                     existing_file_paths.add(str(file_path))
+            for record in run.get("download_records", []):
+                if not isinstance(record, dict):
+                    continue
+                for file_path in {record.get("file_path"), record.get("local_file_path"), record.get("cloud_file_path")}:
+                    if not file_path:
+                        continue
+                    existing_file_paths.add(str(file_path))
+                    if _parse_portal_db_file_id(str(file_path)):
+                        continue
+                    try:
+                        existing_file_paths.add(str(Path(str(file_path)).resolve()))
+                    except Exception:
+                        existing_file_paths.add(str(file_path))
+
+        if scope:
+            runs.extend(
+                _cloud_download_history_runs(
+                    scope=scope,
+                    request=request,
+                    user=user,
+                    existing_file_paths=existing_file_paths,
+                )
+            )
 
         if scope and scope.company_name:
             filesystem_runs = _filesystem_download_history_runs(
                 company_name=scope.company_name,
+                selected_gstin=scope.entity_gstin or scope.company_gstin or "",
                 created_by=user.username,
                 existing_file_paths=existing_file_paths,
             )
@@ -26495,11 +27822,16 @@ async def get_gst_portal_automation_version(
 
 @router.get("/automation/files")
 async def get_gst_portal_download_file(
+    request: Request,
     file_path: str = Query(..., min_length=1),
     disposition: str = Query("attachment", pattern="^(attachment|inline)$"),
+    db: Session = Depends(get_db),
     user: LocalAuthUser = Depends(get_current_user),
 ) -> FileResponse:
-    target = _resolve_download_file(file_path)
+    scope = await run_in_threadpool(_resolve_scope, db, request, user)
+    headers = _build_forward_headers(request, user, scope)
+    target = await run_in_threadpool(_resolve_download_file, file_path, headers)
+    _assert_download_file_matches_scope(file_path, target, scope)
     suffix = target.suffix.lower()
     media_type = "application/octet-stream"
     if suffix == ".pdf":
@@ -26519,10 +27851,15 @@ async def get_gst_portal_download_file(
 
 @router.post("/automation/files/open")
 async def open_gst_portal_download_file(
+    request: Request,
     file_path: str = Query(..., min_length=1),
+    db: Session = Depends(get_db),
     user: LocalAuthUser = Depends(get_current_user),
 ) -> dict:
-    target = _resolve_download_file(file_path)
+    scope = await run_in_threadpool(_resolve_scope, db, request, user)
+    headers = _build_forward_headers(request, user, scope)
+    target = await run_in_threadpool(_resolve_download_file, file_path, headers)
+    _assert_download_file_matches_scope(file_path, target, scope)
     try:
         if os.name == "nt":
             os.startfile(str(target))  # type: ignore[attr-defined]

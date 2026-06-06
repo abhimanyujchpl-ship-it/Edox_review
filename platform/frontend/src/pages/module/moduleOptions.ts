@@ -1,4 +1,4 @@
-import { BookOpen, Bot, ClipboardList, FileCheck2, Landmark, Link2, PlugZap, ReceiptText, ShieldCheck, UserCog } from "lucide-react";
+import { BookOpen, Bot, ClipboardList, FileCheck2, IdCard, Landmark, Link2, PlugZap, ReceiptText, ShieldCheck, UserCog } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 
 export type ModuleOption = {
@@ -58,6 +58,13 @@ export const MODULE_OPTIONS: ModuleOption[] = [
     to: "/module/books-closure",
     icon: FileCheck2,
     description: "Period close controls"
+  },
+  {
+    key: "kyc",
+    label: "KYC",
+    to: "/module/kyc",
+    icon: IdCard,
+    description: "Entity registrations, parties, contacts, and team access"
   },
   {
     key: "tracker",

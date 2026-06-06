@@ -962,6 +962,20 @@ def _weighted_calendar_source_rows(
     return qty, value, rows
 
 
+def _annual_weighted_basis(
+    opening_qty: Decimal,
+    opening_value: Decimal,
+    inward_qty: Decimal,
+    inward_value: Decimal,
+) -> tuple[Decimal, Decimal]:
+    qty = inward_qty
+    value = inward_value
+    if opening_qty > ZERO:
+        qty += opening_qty
+        value += opening_value
+    return qty, value
+
+
 def _closing_valuation_value_only_movements(
     movements: list[MovementRow],
     excluded_categories: set[str],
@@ -997,12 +1011,14 @@ def _calendar_weighted_closing_info(
             end_date,
             period_value_only_movements,
         )
-        qty = inward_qty
-        value = inward_value
+        qty, value = _annual_weighted_basis(
+            opening_qty,
+            opening_value,
+            inward_qty,
+            inward_value,
+        )
         source = "annual_inward"
-        if qty <= ZERO and opening_qty > ZERO:
-            qty += opening_qty
-            value += opening_value
+        if opening_qty > ZERO:
             rows.insert(
                 0,
                 {
@@ -1017,7 +1033,7 @@ def _calendar_weighted_closing_info(
                     "value_considered": _as_float(opening_value),
                 },
             )
-            source = "annual_opening_fallback"
+            source = "annual_opening_and_inward" if inward_qty > ZERO else "annual_opening_fallback"
         rate = _safe_rate(value, qty)
         return {
             "rate_source": source,
@@ -2945,11 +2961,37 @@ def _plan_stock_value_adjustment_adj_tally_allocations(
             for purchase_id in purchase_ids_by_exact_item_godown.get(count_key, set())
         ]
 
-    def item_only_purchase_exists(source_voucher: CandidateVoucher) -> bool:
-        for item_key in source_voucher.item_keys:
-            if purchase_ids_by_item.get(item_key):
-                return True
-        return False
+    def item_purchase_candidates(
+        source: CandidateLine,
+        *,
+        before_or_on: bool | None = None,
+        same_godown: bool = False,
+    ) -> list[CandidateVoucher]:
+        purchase_ids = (
+            purchase_ids_by_item_godown.get((source.item_key, source.godown_key), set())
+            if same_godown
+            else purchase_ids_by_item.get(source.item_key, set())
+        )
+        candidates = [purchase_vouchers[purchase_id] for purchase_id in purchase_ids]
+        if before_or_on is True:
+            candidates = [purchase for purchase in candidates if purchase.voucher_date <= source.voucher_date]
+        elif before_or_on is False:
+            candidates = [purchase for purchase in candidates if purchase.voucher_date > source.voucher_date]
+        return sorted(candidates, key=lambda row: (row.voucher_date, row.voucher_id))
+
+    def prior_item_candidates_by_source_line(source_voucher: CandidateVoucher) -> dict[str, list[CandidateVoucher]]:
+        candidates_by_item: dict[str, list[CandidateVoucher]] = {}
+        for source in source_voucher.lines:
+            if (
+                source.signature_hash in matched_source_hashes
+                or source.signature_hash in blocked_source_hashes
+                or source.signature_hash in ignored
+            ):
+                continue
+            line_candidates = item_purchase_candidates(source, before_or_on=True)
+            if line_candidates:
+                candidates_by_item[source.item_key] = line_candidates
+        return candidates_by_item
 
     def count_logic5_voucher(source_voucher: CandidateVoucher) -> None:
         if source_voucher.voucher_id in logic5_source_vouchers_counted:
@@ -3311,13 +3353,27 @@ def _plan_stock_value_adjustment_adj_tally_allocations(
         if not candidates:
             future_candidates = [purchase for purchase in all_matching_purchases if purchase.voucher_date > source_voucher.voucher_date]
             if future_candidates:
+                allocated_l4 = allocate_voucher_by_item_split(
+                    source_voucher,
+                    prior_item_candidates_by_source_line(source_voucher),
+                    "L4 Ignore Godown",
+                    stage="L4 Ignore Godown",
+                    confidence="low",
+                )
+                if allocated_l4:
+                    counters["logic4_ignore_godown_pairs"] += 1
                 target = sorted(future_candidates, key=lambda row: (row.voucher_date, row.voucher_id))[0]
                 reason = "Only future purchase found for same item/godown"
                 stage = "Future Purchase"
-                counters["only_future_purchase_found"] += len(source_voucher.lines)
-                for source in source_voucher.lines:
-                    if source.signature_hash in matched_source_hashes or source.signature_hash in ignored:
-                        continue
+                remaining_sources = [
+                    source
+                    for source in source_voucher.lines
+                    if source.signature_hash not in matched_source_hashes
+                    and source.signature_hash not in blocked_source_hashes
+                    and source.signature_hash not in ignored
+                ]
+                counters["only_future_purchase_found"] += len(remaining_sources)
+                for source in remaining_sources:
                     blocked_source_hashes.add(source.signature_hash)
                     matches = _matching_targets_for_source_line(source, target)
                     _add_adj_tally_suggestion(
@@ -3407,28 +3463,12 @@ def _plan_stock_value_adjustment_adj_tally_allocations(
             or line.signature_hash in blocked_source_hashes
             or line.signature_hash in ignored
             for line in source_voucher.lines
-            ):
+        ):
             continue
-
-        candidates_by_item: dict[str, list[CandidateVoucher]] = {}
-        for source in source_voucher.lines:
-            if (
-                source.signature_hash in matched_source_hashes
-                or source.signature_hash in blocked_source_hashes
-                or source.signature_hash in ignored
-            ):
-                continue
-            item_purchase_ids = purchase_ids_by_item.get(source.item_key, set())
-            item_purchase_vouchers = [purchase_vouchers[purchase_id] for purchase_id in item_purchase_ids]
-            line_candidates = [
-                purchase for purchase in item_purchase_vouchers if purchase.voucher_date <= source_voucher.voucher_date
-            ]
-            if line_candidates:
-                candidates_by_item[source.item_key] = line_candidates
 
         if allocate_voucher_by_item_split(
             source_voucher,
-            candidates_by_item,
+            prior_item_candidates_by_source_line(source_voucher),
             "L5 Ignore Item/Godown",
             stage="L5 Ignore Item/Godown",
             confidence="low",
@@ -3446,8 +3486,37 @@ def _plan_stock_value_adjustment_adj_tally_allocations(
     for source in value_only_lines:
         if source.signature_hash in matched_source_hashes or source.signature_hash in suggestions:
             continue
-        source_voucher = source_vouchers.get(source.voucher_id)
-        if source_voucher is not None and item_only_purchase_exists(source_voucher):
+        future_same_godown = item_purchase_candidates(source, before_or_on=False, same_godown=True)
+        future_same_item = item_purchase_candidates(source, before_or_on=False)
+        if future_same_godown:
+            reason = "Only future purchase found for same item/godown"
+            target_voucher = future_same_godown[0]
+            matches = _matching_targets_for_source_line(source, target_voucher)
+            _add_adj_tally_suggestion(
+                suggestions,
+                source,
+                stage="Future Purchase",
+                reason=reason,
+                confidence="none",
+                target=matches[0] if matches else None,
+            )
+            counters["only_future_purchase_found"] += 1
+            continue
+        if future_same_item:
+            reason = "Only future purchase found for same item ignoring godown"
+            target_voucher = future_same_item[0]
+            item_targets = [target for target in target_voucher.lines if target.item_key == source.item_key]
+            _add_adj_tally_suggestion(
+                suggestions,
+                source,
+                stage="Future Purchase",
+                reason=reason,
+                confidence="none",
+                target=item_targets[0] if item_targets else None,
+            )
+            counters["only_future_item_purchase_found"] += 1
+            continue
+        if purchase_ids_by_item.get(source.item_key):
             reason = "Purchase found for item but not respective godown"
         else:
             reason = "No purchase found for same item/godown"
@@ -5006,7 +5075,7 @@ def compute_stock_valuation_adjusted_report(
             )
 
         base_calendar_value_only_movements = _closing_valuation_value_only_movements(
-            period_value_only_valuation_movements,
+            display_value_only_movements,
             closing_excluded_categories,
             voucher_category_lookup,
         )
@@ -5027,6 +5096,18 @@ def compute_stock_valuation_adjusted_report(
             start_date,
             end_date,
             None,
+        )
+        base_annual_rate_qty, base_annual_rate_value = _annual_weighted_basis(
+            opening_qty,
+            opening_value,
+            base_annual_inward_qty,
+            base_annual_inward_value,
+        )
+        adjusted_annual_rate_qty, adjusted_annual_rate_value = _annual_weighted_basis(
+            opening_qty,
+            opening_value,
+            adjusted_annual_inward_qty,
+            adjusted_annual_inward_value,
         )
 
         allocated_value_only_inward = ZERO
@@ -5224,11 +5305,11 @@ def compute_stock_valuation_adjusted_report(
                     "opening_value": _as_float(base_summary.opening.value),
                     "inward_rate": _as_float(
                         _safe_rate(
-                            base_annual_inward_value
-                            if base_annual_inward_qty > ZERO
+                            base_annual_rate_value
+                            if base_annual_rate_qty > ZERO
                             else (opening_value if opening_qty > ZERO else base_inward_input_value),
-                            base_annual_inward_qty
-                            if base_annual_inward_qty > ZERO
+                            base_annual_rate_qty
+                            if base_annual_rate_qty > ZERO
                             else (opening_qty if opening_qty > ZERO else base_summary.inward.qty),
                         )
                     ),
@@ -5238,11 +5319,11 @@ def compute_stock_valuation_adjusted_report(
                     "allocated_value_only_inward": _as_float(allocated_value_only_inward),
                     "adjusted_inward_rate": _as_float(
                         _safe_rate(
-                            adjusted_annual_inward_value
-                            if adjusted_annual_inward_qty > ZERO
+                            adjusted_annual_rate_value
+                            if adjusted_annual_rate_qty > ZERO
                             else (opening_value if opening_qty > ZERO else adjusted_inward_value),
-                            adjusted_annual_inward_qty
-                            if adjusted_annual_inward_qty > ZERO
+                            adjusted_annual_rate_qty
+                            if adjusted_annual_rate_qty > ZERO
                             else (opening_qty if opening_qty > ZERO else base_summary.inward.qty),
                         )
                     ),
@@ -6074,6 +6155,17 @@ def stock_valuation_adjusted_explain(
         if adj_tally_mode
         else value_only_movements
     )
+    value_only_display_movements = (
+        [
+            _adj_tally_display_value_only_movement(
+                movement,
+                _voucher_category(movement.voucher_type, voucher_category_lookup),
+            )
+            for movement in value_only_movements
+        ]
+        if adj_tally_mode
+        else value_only_movements
+    )
     base_pre_movements = [movement for movement in base_all_movements if movement.voucher_date < start_date]
     base_period_movements = [movement for movement in base_all_movements if movement.voucher_date >= start_date]
     adjusted_pre_movements = [movement for movement in adjusted_all_movements if movement.voucher_date < start_date]
@@ -6091,7 +6183,7 @@ def stock_valuation_adjusted_explain(
         []
         if adjusted
         else _closing_valuation_value_only_movements(
-            value_only_valuation_movements,
+            value_only_display_movements,
             closing_excluded_categories,
             voucher_category_lookup,
         )
@@ -6381,10 +6473,22 @@ def _detail_export_event_key(row: dict[str, Any]) -> str:
     )
 
 
-def _detail_export_num(value: Any) -> float | None:
+def _detail_export_num(value: Any, places: int = 2) -> float | None:
     if value is None or value == "":
         return None
-    return _as_float(_to_decimal(value))
+    return _as_float(_to_decimal(value), places)
+
+
+def _detail_export_qty(value: Any) -> float | None:
+    return _detail_export_num(value, 3)
+
+
+def _detail_export_reference(item_name: Any, godown: Any, *, with_godowns: bool) -> str:
+    item_text = str(item_name or "")
+    godown_text = str(godown or "")
+    if with_godowns:
+        return f"{item_text} - {godown_text}" if godown_text else item_text
+    return item_text
 
 
 def _detail_export_rate(value: Any, qty: Any) -> float | None:
@@ -6410,6 +6514,232 @@ def _detail_export_suppress_negative_closing_rate(qty: Any, rate: Any, value: An
     if numeric_qty <= Decimal("0.000001") and (numeric_value < ZERO or numeric_rate < ZERO):
         return ZERO
     return numeric_rate
+
+
+def _detail_export_line_id(value: Any) -> int | None:
+    if value is None or value == "":
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _detail_export_candidate_particulars(line: CandidateLine) -> str:
+    return (
+        str(line.party_name or "").strip()
+        or str(line.narration or "").strip()
+        or str(line.item_name or "").strip()
+    )
+
+
+def _detail_export_allocated_reference_row(
+    allocated_ref: str,
+    link: dict[str, Any],
+) -> dict[str, Any]:
+    source_line = link.get("source_line")
+    source_signature = link.get("source_signature") if isinstance(link.get("source_signature"), dict) else {}
+    allocation_value = _to_decimal(link.get("allocation_value"))
+    if isinstance(source_line, CandidateLine):
+        value = _to_decimal(source_line.amount)
+        return {
+            "Allocated Ref": allocated_ref,
+            "Vch Date": source_line.voucher_date.isoformat(),
+            "Vch Type": source_line.voucher_type or "",
+            "Vch Ref": source_line.voucher_number or "",
+            "Particulars": _detail_export_candidate_particulars(source_line),
+            "Value": _detail_export_num(value),
+            "Allocated value": _detail_export_num(allocation_value),
+        }
+
+    amount_abs = abs(_to_decimal(source_signature.get("amount_abs")))
+    value = -amount_abs if allocation_value < ZERO else amount_abs
+    if amount_abs == ZERO:
+        value = allocation_value
+    return {
+        "Allocated Ref": allocated_ref,
+        "Vch Date": source_signature.get("voucher_date") or "",
+        "Vch Type": source_signature.get("voucher_type") or source_signature.get("voucher_type_norm") or "",
+        "Vch Ref": source_signature.get("voucher_number") or source_signature.get("voucher_number_norm") or "",
+        "Particulars": source_signature.get("particulars") or source_signature.get("item_norm") or "",
+        "Value": _detail_export_num(value),
+        "Allocated value": _detail_export_num(allocation_value),
+    }
+
+
+def _detail_export_adjusted_fifo_allocation_links(
+    db: Session,
+    company_id: int,
+    *,
+    start_date: date,
+    end_date: date,
+    godown: str | None,
+    item_search: str | None,
+    allocation_modes: Any,
+) -> dict[int, list[dict[str, Any]]]:
+    mode_set = _effective_allocation_modes(allocation_modes)
+    adj_tally_mode = _ALLOCATION_MODE_ADJ_TALLY in mode_set
+    value_only_lines, purchase_lines = _collect_candidates(
+        db,
+        company_id,
+        start_date=start_date,
+        end_date=end_date,
+        godown=godown,
+        item_search=item_search,
+        adj_tally=adj_tally_mode,
+    )
+    source_by_hash = {line.signature_hash: line for line in value_only_lines if line.signature_hash}
+    target_line_id_by_hash = {
+        line.signature_hash: line.line_id
+        for line in purchase_lines
+        if line.signature_hash and line.line_id is not None
+    }
+
+    links_by_target_line_id: dict[int, list[dict[str, Any]]] = defaultdict(list)
+    for allocation in _allocations_for_company(
+        db,
+        company_id,
+        active_only=True,
+        modes=mode_set,
+    ):
+        if not _allocation_counts_for_adjusted_value(
+            allocation.mode,
+            allocation.source_signature,
+            allocation.target_signature,
+        ):
+            continue
+        target_line_id = target_line_id_by_hash.get(allocation.target_signature_hash)
+        if target_line_id is None:
+            continue
+        allocation_value = _to_decimal(allocation.allocation_value)
+        if allocation_value == ZERO:
+            continue
+        links_by_target_line_id[target_line_id].append(
+            {
+                "allocation_id": getattr(allocation, "id", None),
+                "source_signature_hash": allocation.source_signature_hash,
+                "source_signature": allocation.source_signature or {},
+                "source_line": source_by_hash.get(allocation.source_signature_hash),
+                "allocation_value": allocation_value,
+            }
+        )
+    return links_by_target_line_id
+
+
+def _detail_export_adjusted_fifo_base_row(row: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "Reference": row.get("Reference") or _detail_export_reference(
+            row.get("Item") or "",
+            row.get("Godown") or "",
+            with_godowns=bool(row.get("Godown") and row.get("Godown") != "All Godowns"),
+        ),
+        "Item": row.get("Item") or "",
+        "Godown": row.get("Godown") or "All Godowns",
+        "Method": row.get("Method") or "",
+        "Valuation Scope": row.get("Valuation Scope") or "",
+        "Vch Date": row.get("Vch Date") or "",
+        "Vch Type": row.get("Vch Type") or "",
+        "Vch Ref": row.get("Vch Ref") or "",
+        "Particulars": row.get("Particulars") or "",
+    }
+
+
+def _detail_export_adjusted_fifo_layout_rows(
+    detail_rows: list[dict[str, Any]],
+    *,
+    allocations_by_target_line_id: dict[int, list[dict[str, Any]]] | None = None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    allocations_by_target_line_id = allocations_by_target_line_id or {}
+    rows: list[dict[str, Any]] = []
+    allocated_reference_rows: list[dict[str, Any]] = []
+    ref_counter = 1
+
+    for row in detail_rows:
+        if not isinstance(row, dict):
+            continue
+        voucher_type = _normalize(row.get("Vch Type"))
+        direction = _normalize(row.get("Direction"))
+        is_opening = voucher_type == "opening balance"
+        is_inward = direction == "in" and not bool(row.get("Value Only"))
+        is_closing = voucher_type == "closing valuation"
+
+        if is_opening:
+            out = _detail_export_adjusted_fifo_base_row(row)
+            out.update(
+                {
+                    "Qty (before adj)": row.get("Opening Qty"),
+                    "Rate (before adj)": row.get("Opening Rate"),
+                    "Value (before adj)": row.get("Opening Value"),
+                    "Allocated Value": None,
+                    "Allocated Reference": "",
+                    "Qty (after adj)": row.get("Opening Qty"),
+                    "Rate (after adj)": row.get("Opening Rate"),
+                    "Value (after adj)": row.get("Opening Value"),
+                    "Comp. Qty": row.get("Comp. Qty"),
+                    "Comp. Rate": row.get("Comp. Rate"),
+                    "Comp. Value": row.get("Comp. Value"),
+                }
+            )
+            rows.append(out)
+            continue
+
+        if is_inward:
+            target_line_id = _detail_export_line_id(row.get("Line ID"))
+            links = allocations_by_target_line_id.get(target_line_id or -1, [])
+            allocated_ref = ""
+            allocated_value: float | None = None
+            if links:
+                allocated_ref = f"AR-{ref_counter:06d}"
+                ref_counter += 1
+                allocated_total = sum((_to_decimal(link.get("allocation_value")) for link in links), ZERO)
+                allocated_value = _detail_export_num(allocated_total)
+                for link in links:
+                    allocated_reference_rows.append(
+                        _detail_export_allocated_reference_row(allocated_ref, link)
+                    )
+
+            out = _detail_export_adjusted_fifo_base_row(row)
+            out.update(
+                {
+                    "Qty (before adj)": row.get("Inwards Before Adj Qty") if row.get("Inwards Before Adj Qty") is not None else row.get("Qty"),
+                    "Rate (before adj)": row.get("Inwards Before Adj Rate") if row.get("Inwards Before Adj Rate") is not None else row.get("Rate"),
+                    "Value (before adj)": row.get("Inwards Before Adj Value") if row.get("Inwards Before Adj Value") is not None else row.get("Value"),
+                    "Allocated Value": allocated_value,
+                    "Allocated Reference": allocated_ref,
+                    "Qty (after adj)": row.get("Inwards After Adj Qty") if row.get("Inwards After Adj Qty") is not None else row.get("Qty"),
+                    "Rate (after adj)": row.get("Inwards After Adj Rate") if row.get("Inwards After Adj Rate") is not None else row.get("Rate"),
+                    "Value (after adj)": row.get("Inwards After Adj Value") if row.get("Inwards After Adj Value") is not None else row.get("Value"),
+                    "Comp. Qty": row.get("Comp. Qty"),
+                    "Comp. Rate": row.get("Comp. Rate"),
+                    "Comp. Value": row.get("Comp. Value"),
+                }
+            )
+            rows.append(out)
+            continue
+
+        if is_closing:
+            out = _detail_export_adjusted_fifo_base_row(row)
+            out.update(
+                {
+                    "Vch Type": "Closing Stock",
+                    "Particulars": "Closing Stock",
+                    "Qty (before adj)": None,
+                    "Rate (before adj)": None,
+                    "Value (before adj)": None,
+                    "Allocated Value": None,
+                    "Allocated Reference": "",
+                    "Qty (after adj)": row.get("Closing Qty"),
+                    "Rate (after adj)": row.get("Closing Rate"),
+                    "Value (after adj)": row.get("Closing Value"),
+                    "Comp. Qty": None,
+                    "Comp. Rate": None,
+                    "Comp. Value": None,
+                    "_row_style": "closing_stock",
+                }
+            )
+            rows.append(out)
+
+    return rows, allocated_reference_rows
 
 
 def _detail_export_component_decimal_map(explain: dict[str, Any]) -> dict[str, dict[str, Decimal]]:
@@ -6550,7 +6880,7 @@ def _detail_export_movement_qty_rate_value(
 ) -> tuple[float | None, float | None, float | None]:
     if is_opening:
         return (
-            _detail_export_num(opening.get("qty")),
+            _detail_export_qty(opening.get("qty")),
             _detail_export_num(opening.get("rate")),
             _detail_export_num(opening.get("value")),
         )
@@ -6561,13 +6891,13 @@ def _detail_export_movement_qty_rate_value(
             rate_value = event.get("input_rate_after_adj", rate_value)
             amount_value = event.get("input_value_after_adj", amount_value)
         return (
-            _detail_export_num(event.get("qty")),
+            _detail_export_qty(event.get("qty")),
             _detail_export_num(rate_value),
             _detail_export_num(amount_value),
         )
     if direction == "out":
         return (
-            _detail_export_num(event.get("qty")),
+            _detail_export_qty(event.get("qty")),
             _detail_export_num(event.get("input_rate")),
             _detail_export_num(event.get("input_value")),
         )
@@ -6589,6 +6919,11 @@ def _detail_export_rows_from_explain(
     valuation_scope = "With Godowns" if with_godowns else "Without Godowns"
     valuation_godown = str(report_row.get("godown") or meta.get("godown") or "")
     weighted_method = method.startswith("weighted_rolling")
+    reference = _detail_export_reference(
+        report_row.get("item_name") or meta.get("item_name"),
+        report_row.get("godown") or meta.get("godown") or "",
+        with_godowns=with_godowns,
+    )
 
     opening_row: dict[str, Any] = {
         "voucher_id": None,
@@ -6627,6 +6962,51 @@ def _detail_export_rows_from_explain(
         final_closing.get("rate"),
         final_closing_raw_value,
     )
+    if method == "weighted_rolling_annual":
+        annual_rows: list[dict[str, Any]] = []
+        for source in explain.get("weighted_closing_sources") or []:
+            if not isinstance(source, dict):
+                continue
+            qty = _to_decimal(source.get("qty_considered"))
+            annual_rows.append(
+                {
+                    "Reference": reference,
+                    "Item": str(report_row.get("item_name") or meta.get("item_name") or ""),
+                    "Godown": valuation_godown or "All Godowns",
+                    "Method": method_label,
+                    "Valuation Scope": valuation_scope,
+                    "Vch Date": source.get("source_date") or "",
+                    "Vch Type": source.get("voucher_type") or "",
+                    "Vch Ref": source.get("voucher_number") or "",
+                    "Particulars": source.get("particulars") or "",
+                    "Qty": _detail_export_qty(qty),
+                    "Rate": None if qty == ZERO else _detail_export_num(source.get("rate_considered")),
+                    "Value": _detail_export_num(source.get("value_considered")),
+                    "Voucher ID": source.get("voucher_id"),
+                    "Line ID": source.get("line_id"),
+                    "Source Kind": source.get("source_kind"),
+                }
+            )
+        annual_rows.append(
+            {
+                "Reference": reference,
+                "Item": str(report_row.get("item_name") or meta.get("item_name") or ""),
+                "Godown": valuation_godown or "All Godowns",
+                "Method": method_label,
+                "Valuation Scope": valuation_scope,
+                "Vch Date": meta.get("date_to") or "",
+                "Vch Type": "Closing Stock",
+                "Vch Ref": "",
+                "Particulars": "Closing Stock",
+                "Qty": _detail_export_qty(final_closing_qty),
+                "Rate": _detail_export_num(final_closing_rate),
+                "Value": _detail_export_num(final_closing_value),
+                "Valuation Residual": _detail_export_num(final_closing.get("residual_value")),
+                "_row_style": "closing_stock",
+            }
+        )
+        return annual_rows
+
     for event in events:
         direction = str(event.get("direction") or "").strip().lower()
         is_opening = str(event.get("voucher_type") or "").strip().lower() == "opening balance"
@@ -6665,6 +7045,7 @@ def _detail_export_rows_from_explain(
         )
 
         out_row = {
+            "Reference": reference,
             "Item": str(report_row.get("item_name") or meta.get("item_name") or ""),
             "Godown": valuation_godown,
             "Movement Godown": str(event.get("godown") or valuation_godown or ""),
@@ -6679,17 +7060,17 @@ def _detail_export_rows_from_explain(
             "Qty": movement_qty,
             "Rate": movement_rate,
             "Value": movement_value,
-            "Opening Qty": _detail_export_num(opening.get("qty")) if is_opening else None,
+            "Opening Qty": _detail_export_qty(opening.get("qty")) if is_opening else None,
             "Opening Rate": _detail_export_num(opening.get("rate")) if is_opening else None,
             "Opening Value": _detail_export_num(opening.get("value")) if is_opening else None,
-            "Inwards Before Adj Qty": _detail_export_num(event.get("qty")) if direction == "in" and not weighted_method else None,
+            "Inwards Before Adj Qty": _detail_export_qty(event.get("qty")) if direction == "in" and not weighted_method else None,
             "Inwards Before Adj Rate": _detail_export_num(input_rate_before) if direction == "in" and not weighted_method else None,
             "Inwards Before Adj Value": _detail_export_num(input_value_before) if direction == "in" and not weighted_method else None,
             "Allocated Value": _detail_export_num(event.get("allocation_amount")) if direction == "in" and has_allocation_amount and not weighted_method else None,
-            "Inwards After Adj Qty": _detail_export_num(event.get("qty")) if direction == "in" and not weighted_method else None,
+            "Inwards After Adj Qty": _detail_export_qty(event.get("qty")) if direction == "in" and not weighted_method else None,
             "Inwards After Adj Rate": _detail_export_num(input_rate_after) if direction == "in" and not weighted_method else None,
             "Inwards After Adj Value": _detail_export_num(input_value_after) if direction == "in" and not weighted_method else None,
-            "Outwards Qty": _detail_export_num(event.get("qty")) if direction == "out" else None,
+            "Outwards Qty": _detail_export_qty(event.get("qty")) if direction == "out" else None,
             "Outwards Rate": _detail_export_num(outward_input_rate) if direction == "out" else None,
             "Outwards Value": _detail_export_num(outward_input_value) if direction == "out" else None,
             "Outwards Valuation Rate": _detail_export_num(outward_effective_rate) if direction == "out" else None,
@@ -6697,7 +7078,7 @@ def _detail_export_rows_from_explain(
             "Closing Qty": None,
             "Closing Rate": None,
             "Closing Value": None,
-            "Running Closing Qty": None if excluded else _detail_export_num(after_qty),
+            "Running Closing Qty": None if excluded else _detail_export_qty(after_qty),
             "Running Closing Rate": None if excluded else _detail_export_num(display_after_rate),
             "Running Closing Value": None if excluded else _detail_export_num(display_after_value),
             "Comp. Qty": None if excluded else component.get("qty"),
@@ -6715,6 +7096,7 @@ def _detail_export_rows_from_explain(
         rows.append(out_row)
     rows.append(
         {
+            "Reference": reference,
             "Item": str(report_row.get("item_name") or meta.get("item_name") or ""),
             "Godown": valuation_godown,
             "Movement Godown": valuation_godown,
@@ -6744,7 +7126,7 @@ def _detail_export_rows_from_explain(
             "Outwards Value": None,
             "Outwards Valuation Rate": None,
             "Outwards Valuation Value": None,
-            "Closing Qty": _detail_export_num(final_closing_qty),
+            "Closing Qty": _detail_export_qty(final_closing_qty),
             "Closing Rate": _detail_export_num(final_closing_rate),
             "Closing Value": _detail_export_num(final_closing_value),
             "Running Closing Qty": None,
@@ -6769,6 +7151,7 @@ def _detail_export_rows_from_explain(
         component_rate = _safe_rate(component_value_residual, component_qty_residual)
         rows.append(
             {
+                "Reference": reference,
                 "Item": str(report_row.get("item_name") or meta.get("item_name") or ""),
                 "Godown": valuation_godown,
                 "Movement Godown": valuation_godown,
@@ -6801,7 +7184,7 @@ def _detail_export_rows_from_explain(
                 "Running Closing Qty": None,
                 "Running Closing Rate": None,
                 "Running Closing Value": None,
-                "Comp. Qty": _detail_export_num(component_qty_residual),
+                "Comp. Qty": _detail_export_qty(component_qty_residual),
                 "Comp. Rate": _detail_export_num(component_rate),
                 "Comp. Value": _detail_export_num(component_value_residual),
                 "Voucher ID": None,
@@ -7079,6 +7462,11 @@ def build_stock_valuation_adjusted_detail_export(
         )
         item_summary_rows.append(
             {
+                "Reference": _detail_export_reference(
+                    row.get("item_name") or "",
+                    row.get("godown") or "",
+                    with_godowns=split_all_godowns,
+                ),
                 "Item": row.get("item_name") or "",
                 "Godown": row.get("godown") or "",
                 "Unit": row.get("unit") or "",
@@ -7102,11 +7490,27 @@ def build_stock_valuation_adjusted_detail_export(
                 "Outwards Value": row.get("outward_value"),
                 "Outwards Valuation Rate": outward.get("rate"),
                 "Outwards Valuation Value": outward.get("value"),
-                "Closing Qty": _detail_export_num(closing_qty),
+                "Closing Qty": _detail_export_qty(closing_qty),
                 "Closing Rate": _detail_export_num(closing_rate),
                 "Closing Value": _detail_export_num(closing_value),
                 "Valuation Residual": closing.get("residual_value"),
             }
+        )
+
+    allocated_reference_rows: list[dict[str, Any]] = []
+    if normalized_method == "fifo" and adjusted:
+        allocation_links = _detail_export_adjusted_fifo_allocation_links(
+            db,
+            company_id,
+            start_date=start_date,
+            end_date=end_date,
+            godown=godown,
+            item_search=item_search,
+            allocation_modes=allocation_modes,
+        )
+        detail_rows, allocated_reference_rows = _detail_export_adjusted_fifo_layout_rows(
+            detail_rows,
+            allocations_by_target_line_id=allocation_links,
         )
 
     return {
@@ -7129,4 +7533,5 @@ def build_stock_valuation_adjusted_detail_export(
         "item_count": len(report_rows),
         "item_summary_rows": item_summary_rows,
         "rows": detail_rows,
+        "allocated_reference_rows": allocated_reference_rows,
     }

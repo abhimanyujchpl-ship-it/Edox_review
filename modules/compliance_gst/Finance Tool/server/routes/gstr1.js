@@ -9,6 +9,11 @@ const { enforceClientAccess } = require('../middleware/clientAccess');
 const { createFingerprint, safeUnlink, withDbTransaction } = require('../utils/importUtils');
 const { createUploadRecord, finalizeUpload, recordValidationErrors } = require('../utils/uploadTracking');
 const { loadFinancialYearById, isReturnPeriodInFinancialYear } = require('../utils/financialYearPeriod');
+const {
+  buildEffectiveGstr1Rows,
+  filterEffectiveGstr1Rows,
+  summarizeGstr1Rows,
+} = require('../utils/gstr1Amendments');
 
 const router = express.Router();
 router.use(authMiddleware);
@@ -854,89 +859,14 @@ router.get('/client/:clientId', async (req, res) => {
       WHERE g.client_id = $1`;
     const params = [clientId];
 
-    if (returnPeriod) {
-      params.push(returnPeriod);
-      query += ` AND g.return_period = $${params.length}`;
-    }
-
-    if (start_date) {
-      params.push(start_date);
-      query += ` AND ${periodDateExpr} >= $${params.length}::date`;
-    }
-
-    if (end_date) {
-      params.push(end_date);
-      query += ` AND ${periodDateExpr} <= $${params.length}::date`;
-    }
-
     params.push(financialYearId);
     query += ` AND (g.financial_year_id = $${params.length} OR g.financial_year_id IS NULL)`;
 
     query += ` ORDER BY ${periodDateExpr} DESC NULLS LAST, invoice_date DESC`;
-    if (limit > 0) {
-      params.push(limit);
-      params.push(offset);
-      query += ` LIMIT $${params.length - 1} OFFSET $${params.length}`;
-    }
 
-    // Build summary query with same filters
-    let summaryQuery = `SELECT
-        invoice_type,
-        COUNT(*) as count,
-        SUM(taxable_value) as total_taxable,
-        SUM(igst) as total_igst,
-        SUM(cgst) as total_cgst,
-        SUM(sgst) as total_sgst,
-        SUM(cess) as total_cess
-       FROM gstr1_data g
-       WHERE g.client_id = $1`;
-    const summaryParams = [clientId];
+    const data = await pool.query(query, params);
 
-    if (returnPeriod) {
-      summaryParams.push(returnPeriod);
-      summaryQuery += ` AND g.return_period = $${summaryParams.length}`;
-    }
-
-    if (start_date) {
-      summaryParams.push(start_date);
-      summaryQuery += ` AND ${periodDateExpr} >= $${summaryParams.length}::date`;
-    }
-
-    if (end_date) {
-      summaryParams.push(end_date);
-      summaryQuery += ` AND ${periodDateExpr} <= $${summaryParams.length}::date`;
-    }
-
-    summaryParams.push(financialYearId);
-    summaryQuery += ` AND (g.financial_year_id = $${summaryParams.length} OR g.financial_year_id IS NULL)`;
-
-    summaryQuery += ` GROUP BY invoice_type`;
-
-    let countQuery = `SELECT COUNT(*)::int AS total FROM gstr1_data g WHERE g.client_id = $1`;
-    const countParams = [clientId];
-    if (returnPeriod) {
-      countParams.push(returnPeriod);
-      countQuery += ` AND g.return_period = $${countParams.length}`;
-    }
-    if (start_date) {
-      countParams.push(start_date);
-      countQuery += ` AND ${periodDateExpr} >= $${countParams.length}::date`;
-    }
-    if (end_date) {
-      countParams.push(end_date);
-      countQuery += ` AND ${periodDateExpr} <= $${countParams.length}::date`;
-    }
-    countParams.push(financialYearId);
-    countQuery += ` AND (g.financial_year_id = $${countParams.length} OR g.financial_year_id IS NULL)`;
-
-    // Run data/summary/count queries in parallel
-    const [data, summary, countResult] = await Promise.all([
-      pool.query(query, params),
-      pool.query(summaryQuery, summaryParams),
-      pool.query(countQuery, countParams),
-    ]);
-
-    const records = data.rows.map((row) => {
+    const rawRecords = data.rows.map((row) => {
       const supplierGstin =
         (typeof row.supplier_gstin === 'string' && row.supplier_gstin.trim()) ? row.supplier_gstin :
         (typeof row.supplier_gstin_fallback === 'string' && row.supplier_gstin_fallback.trim()) ? row.supplier_gstin_fallback :
@@ -953,12 +883,18 @@ router.get('/client/:clientId', async (req, res) => {
       };
     });
 
-    const totalRecords = Number(data.rowCount != null && limit === 0 ? data.rowCount : countResult.rows[0]?.total || 0);
+    const effectiveRecords = filterEffectiveGstr1Rows(
+      buildEffectiveGstr1Rows(rawRecords),
+      { returnPeriod, startDate: start_date, endDate: end_date }
+    );
+    const records = limit > 0 ? effectiveRecords.slice(offset, offset + limit) : effectiveRecords;
+    const totalRecords = effectiveRecords.length;
+
     res.json({
       success: true,
       data: {
         records,
-        summary: summary.rows,
+        summary: summarizeGstr1Rows(effectiveRecords),
         total: totalRecords,
         pagination: {
           page,
@@ -1358,3 +1294,16 @@ router.delete('/client/:clientId/period/:returnPeriod', async (req, res) => {
 });
 
 module.exports = router;
+module.exports._internals = {
+  parseGSTR1Json,
+  parseExcelFile,
+  normalizeGSTR1B2B,
+  normalizeGSTR1B2C,
+  normalizeGSTR1CDNR,
+  normalizeGSTR1HSN,
+  normalizeGSTR1Nil,
+  normalizeGSTR1AT,
+  insertGstr1Record,
+  buildGstr1Fingerprint,
+  resolveGstinId,
+};

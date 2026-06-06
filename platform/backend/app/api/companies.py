@@ -380,6 +380,41 @@ def _gstin_pan(gstin: str) -> str:
     return gstin[2:12]
 
 
+def _workspace_gstin_exists(
+    db: Session,
+    *,
+    workspace_id: int,
+    gstin: str,
+    exclude_company_id: Optional[int] = None,
+    exclude_gstin_id: Optional[int] = None,
+    exclude_entity_id_for_gstins: Optional[int] = None,
+) -> bool:
+    normalized = gstin.lower()
+
+    gstin_query = (
+        db.query(EntityGstin.id)
+        .join(Company, Company.id == EntityGstin.entity_id)
+        .filter(Company.workspace_id == workspace_id)
+        .filter(sqlfunc.lower(EntityGstin.gstin) == normalized)
+    )
+    if exclude_gstin_id is not None:
+        gstin_query = gstin_query.filter(EntityGstin.id != exclude_gstin_id)
+    if exclude_entity_id_for_gstins is not None:
+        gstin_query = gstin_query.filter(EntityGstin.entity_id != exclude_entity_id_for_gstins)
+    if gstin_query.first():
+        return True
+
+    company_query = (
+        db.query(Company.id)
+        .filter(Company.workspace_id == workspace_id)
+        .filter(Company.gstin.isnot(None))
+        .filter(sqlfunc.lower(Company.gstin) == normalized)
+    )
+    if exclude_company_id is not None:
+        company_query = company_query.filter(Company.id != exclude_company_id)
+    return company_query.first() is not None
+
+
 def _parse_effective_date(value: Optional[str]) -> date:
     raw = _clean_optional_text(value)
     if not raw:
@@ -528,6 +563,45 @@ def _ensure_books_consistency(db: Session, entity: Company) -> List[EntityBook]:
         if book.id != primary.id and book.is_primary:
             book.is_primary = False
     return books
+
+
+def _active_entity_books(db: Session, entity_id: int) -> List[EntityBook]:
+    return (
+        db.query(EntityBook)
+        .filter(EntityBook.entity_id == entity_id)
+        .filter(EntityBook.is_active == True)  # noqa: E712
+        .order_by(EntityBook.is_primary.desc(), EntityBook.id.asc())
+        .all()
+    )
+
+
+def _resolve_gstin_book_id(
+    db: Session,
+    entity_id: int,
+    book_id: Optional[int],
+    *,
+    auto_single: bool,
+    require_when_multiple: bool = False,
+) -> Optional[int]:
+    if book_id:
+        book = (
+            db.query(EntityBook)
+            .filter(EntityBook.id == int(book_id), EntityBook.entity_id == entity_id)
+            .first()
+        )
+        if not book:
+            raise HTTPException(status_code=404, detail="Book not found for this entity")
+        if not book.is_active:
+            raise HTTPException(status_code=400, detail="Cannot link inactive Book to GSTIN")
+        return int(book.id)
+    if not auto_single:
+        return None
+    active_books = _active_entity_books(db, entity_id)
+    if len(active_books) == 1:
+        return int(active_books[0].id)
+    if require_when_multiple and len(active_books) > 1:
+        raise HTTPException(status_code=400, detail="Select a Book for this GSTIN because this entity has multiple active Books")
+    return None
 
 
 def _active_branch_gstin_map_by_branch(db: Session, entity_id: int) -> Dict[int, BranchGstinMapping]:
@@ -834,6 +908,8 @@ def create_company(
         payload["pan"] = _gstin_pan(payload["gstin"])
     if payload["gstin"] and payload["pan"] and _gstin_pan(payload["gstin"]) != payload["pan"]:
         raise HTTPException(status_code=400, detail="GSTIN PAN does not match entity PAN")
+    if payload["gstin"] and _workspace_gstin_exists(db, workspace_id=workspace.id, gstin=payload["gstin"]):
+        raise HTTPException(status_code=400, detail="GSTIN already exists for this license")
 
     company = Company(**payload)
     db.add(company)
@@ -846,6 +922,7 @@ def create_company(
     if payload["gstin"]:
         db.add(
             EntityGstin(
+                workspace_id=workspace.id,
                 entity_id=company.id,
                 gstin=payload["gstin"],
                 pan=payload["pan"] or _gstin_pan(payload["gstin"]),
@@ -914,6 +991,14 @@ def update_company(
     next_gstin = payload["gstin"] if "gstin" in payload else company.gstin
     if next_pan and next_gstin and _gstin_pan(next_gstin) != next_pan:
         raise HTTPException(status_code=400, detail="GSTIN PAN does not match entity PAN")
+    if "gstin" in payload and payload["gstin"] and _workspace_gstin_exists(
+        db,
+        workspace_id=workspace.id,
+        gstin=payload["gstin"],
+        exclude_company_id=company.id,
+        exclude_entity_id_for_gstins=company.id,
+    ):
+        raise HTTPException(status_code=400, detail="GSTIN already exists for this license")
     if payload.get("branch_name", None) is not None:
         payload["branch_name"] = _clean_optional_text(payload.get("branch_name"))
 
@@ -1215,12 +1300,20 @@ def list_entity_gstins(
     if not company:
         raise HTTPException(status_code=404, detail="Company not found")
     _assert_company_in_workspace(company, workspace.id)
+    _ensure_books_consistency(db, company)
     rows = (
         db.query(EntityGstin)
         .filter(EntityGstin.entity_id == company_id)
         .order_by(EntityGstin.is_active.desc(), EntityGstin.gstin.asc())
         .all()
     )
+    active_books = _active_entity_books(db, company_id)
+    if len(active_books) == 1:
+        auto_book_id = int(active_books[0].id)
+        for row in rows:
+            if row.book_id is None:
+                row.book_id = auto_book_id
+        db.commit()
     return [GstinOut.model_validate(row) for row in rows]
 
 
@@ -1244,6 +1337,14 @@ def create_entity_gstin(
     pan_from_gstin = _gstin_pan(gstin)
     if company.pan and company.pan != pan_from_gstin:
         raise HTTPException(status_code=400, detail="GSTIN PAN does not match entity PAN")
+    _ensure_books_consistency(db, company)
+    resolved_book_id = _resolve_gstin_book_id(
+        db,
+        company_id,
+        req.book_id,
+        auto_single=True,
+        require_when_multiple=bool(req.is_active),
+    )
 
     duplicate = (
         db.query(EntityGstin.id, EntityGstin.entity_id, Company.display_name)
@@ -1265,6 +1366,7 @@ def create_entity_gstin(
             existing_row.state_name = _clean_optional_text(req.state_name)
             existing_row.registration_type = _clean_optional_text(req.registration_type)
             existing_row.gstn_username = _clean_optional_text(req.gstn_username)
+            existing_row.book_id = resolved_book_id
             if req.gstn_password:
                 existing_row.gstn_password_encrypted = encrypt_gstn_password(req.gstn_password)
             existing_row.is_active = bool(req.is_active)
@@ -1280,6 +1382,7 @@ def create_entity_gstin(
         )
 
     row = EntityGstin(
+        workspace_id=workspace.id,
         entity_id=company_id,
         gstin=gstin,
         pan=company.pan or pan_from_gstin,
@@ -1288,6 +1391,7 @@ def create_entity_gstin(
         registration_type=_clean_optional_text(req.registration_type),
         gstn_username=_clean_optional_text(req.gstn_username),
         gstn_password_encrypted=encrypt_gstn_password(req.gstn_password),
+        book_id=resolved_book_id,
         is_active=bool(req.is_active),
     )
     db.add(row)
@@ -1322,6 +1426,15 @@ def update_entity_gstin(
         raise HTTPException(status_code=404, detail="GSTIN not found")
 
     payload = req.model_dump(exclude_unset=True)
+    if "book_id" in payload:
+        next_active_for_book = bool(payload.get("is_active", row.is_active))
+        row.book_id = _resolve_gstin_book_id(
+            db,
+            company_id,
+            payload["book_id"],
+            auto_single=False,
+            require_when_multiple=next_active_for_book,
+        )
     if "state_name" in payload:
         row.state_name = _clean_optional_text(payload["state_name"])
     if "registration_type" in payload:
@@ -1348,6 +1461,8 @@ def update_entity_gstin(
             if mapped:
                 raise HTTPException(status_code=400, detail="Cannot deactivate GSTIN while active branch mappings exist")
         row.is_active = next_active
+    if row.is_active and row.book_id is None and len(_active_entity_books(db, company_id)) > 1:
+        raise HTTPException(status_code=400, detail="Select a Book for this GSTIN because this entity has multiple active Books")
 
     db.commit()
     db.refresh(row)
@@ -1519,6 +1634,15 @@ def update_entity_book(
             )
             if mapped:
                 raise HTTPException(status_code=400, detail="Cannot deactivate Book while active branch mappings exist")
+            linked_gstin = (
+                db.query(EntityGstin.id)
+                .filter(EntityGstin.entity_id == company_id)
+                .filter(EntityGstin.book_id == row.id)
+                .filter(EntityGstin.is_active == True)  # noqa: E712
+                .first()
+            )
+            if linked_gstin:
+                raise HTTPException(status_code=400, detail="Cannot deactivate Book while active GSTINs are linked to it")
         row.is_active = next_active
     if payload.get("is_primary") is True:
         db.query(EntityBook).filter(
@@ -1563,6 +1687,9 @@ def delete_entity_book(
     mapped = db.query(BranchBookMapping.id).filter(BranchBookMapping.book_id == book_id).first()
     if mapped:
         raise HTTPException(status_code=400, detail="Cannot delete Book with branch mapping history")
+    linked_gstin = db.query(EntityGstin.id).filter(EntityGstin.book_id == book_id).first()
+    if linked_gstin:
+        raise HTTPException(status_code=400, detail="Cannot delete Book linked to GSTIN master")
 
     db.delete(row)
     _ensure_books_consistency(db, company)

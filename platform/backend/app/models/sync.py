@@ -54,6 +54,8 @@ class SyncAgentJob(Base):
     entity_book_id = Column(Integer, ForeignKey("entity_books.id", ondelete="SET NULL"), nullable=True, index=True)
     status = Column(String(30), nullable=False, default="queued")  # queued,running,success,failed,cancelled
     agent_id = Column(String(120), nullable=True, index=True)
+    target_agent_id = Column(String(120), nullable=True, index=True)
+    requested_by_user_id = Column(Integer, ForeignKey("global_users.id", ondelete="SET NULL"), nullable=True, index=True)
     date_from = Column(String(10), nullable=True)
     date_to = Column(String(10), nullable=True)
     payload = Column(Text, nullable=True)

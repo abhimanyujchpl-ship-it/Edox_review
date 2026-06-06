@@ -22,6 +22,7 @@ MODULE_KEYS = [
     "gst_portal",
     "finance_reporting",
     "books_closure",
+    "kyc",
     "tracker",
     "books",
     "builder_to_portal",
@@ -46,6 +47,7 @@ ACTION_KEYS = [
     "close_period",
 ]
 MODULE_KEY_ALIASES = {
+    "gst_returns": "gst",
     "gstn": "gst",
 }
 
@@ -58,6 +60,8 @@ PUBLIC_SYNC_PATHS = {
 }
 
 AUTOMATION_AGENT_CALLBACK_PATHS = {
+    "/api/automation-agent/pair/start",
+    "/api/automation-agent/pair/poll",
     "/api/automation-agent/register",
     "/api/automation-agent/heartbeat",
     "/api/automation-agent/jobs/next",
@@ -146,6 +150,33 @@ def _has_explicit_permission(user: "LocalAuthUser", module: str, action: str) ->
     return wanted in owned
 
 
+def _assignment_permission_decision(user: "LocalAuthUser", action: str) -> bool | None:
+    if _is_master_admin(user):
+        return True
+    if not bool(getattr(user, "is_assigned_user", False)):
+        return None
+    raw_permissions = getattr(user, "assignment_permissions", None) or {}
+    if not isinstance(raw_permissions, dict) or not raw_permissions:
+        return None
+
+    permissions = {
+        normalize_permission(str(key)): bool(value)
+        for key, value in raw_permissions.items()
+        if normalize_permission(str(key))
+    }
+    normalized_action = normalize_permission(action)
+    action_aliases = [normalized_action]
+    if normalized_action == "download":
+        action_aliases.append("export")
+    if normalized_action == "open":
+        action_aliases.append("view")
+
+    for action_key in action_aliases:
+        if action_key in permissions:
+            return permissions[action_key]
+    return None
+
+
 def evaluate_access(
     user: "LocalAuthUser",
     module: str,
@@ -206,7 +237,18 @@ def evaluate_access(
                 detail=f"Access denied for {normalized_module} > {normalized_entity}",
             )
 
-    if not _has_explicit_permission(user, normalized_module, normalized_action) and not role_allows_action(user, normalized_action):
+    assignment_decision = _assignment_permission_decision(user, normalized_action)
+    if assignment_decision is False:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Assignment permissions do not allow this action.",
+        )
+
+    if (
+        assignment_decision is not True
+        and not _has_explicit_permission(user, normalized_module, normalized_action)
+        and not role_allows_action(user, normalized_action)
+    ):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Role does not allow this action.",
@@ -219,13 +261,21 @@ def evaluate_access(
         )
 
 
-def get_user_permissions(db: Session, user_id: int) -> set[str]:
+def get_user_direct_permissions(db: Session, user_id: int) -> set[str]:
     direct_rows = (
         db.query(Permission.code)
         .join(UserPermission, UserPermission.permission_id == Permission.id)
         .filter(UserPermission.user_id == user_id)
         .all()
     )
+    return {
+        normalize_permission(code)
+        for (code,) in direct_rows
+        if isinstance(code, str) and code.strip()
+    }
+
+
+def get_user_permissions(db: Session, user_id: int) -> set[str]:
     role_rows = (
         db.query(Permission.code)
         .join(RolePermission, RolePermission.permission_id == Permission.id)
@@ -233,17 +283,24 @@ def get_user_permissions(db: Session, user_id: int) -> set[str]:
         .filter(UserRole.user_id == user_id)
         .all()
     )
-    return {
+    role_permissions = {
         normalize_permission(code)
-        for (code,) in [*direct_rows, *role_rows]
+        for (code,) in role_rows
         if isinstance(code, str) and code.strip()
     }
+    return get_user_direct_permissions(db, user_id).union(role_permissions)
 
 
 def has_permission(user: "LocalAuthUser", permission: str) -> bool:
     if _is_master_admin(user):
         return True
     wanted = normalize_permission(permission)
+    assignment_decision: bool | None = None
+    if "." in wanted:
+        module_key, action_key = wanted.split(".", 1)
+        assignment_decision = _assignment_permission_decision(user, action_key)
+        if assignment_decision is False:
+            return False
     owned = {normalize_permission(code) for code in (user.permissions or [])}
     if wanted in owned:
         return True
@@ -251,6 +308,8 @@ def has_permission(user: "LocalAuthUser", permission: str) -> bool:
         module_key, action_key = wanted.split(".", 1)
         effective_access = getattr(user, "effective_access", None) or {"modules": [], "entities": {}}
         modules = {normalize_module_key(item) for item in (effective_access.get("modules") or [])}
+        if assignment_decision is True and normalize_module_key(module_key) in modules:
+            return True
         if normalize_module_key(module_key) in modules and role_allows_action(user, action_key):
             return True
     return False
@@ -281,7 +340,7 @@ def can_access_group(user: "LocalAuthUser", group_id: int | None) -> bool:
     raw_ids = getattr(user, "assigned_group_ids", None) or []
     allowed_ids = {int(item) for item in raw_ids if str(item).isdigit()}
     if not allowed_ids:
-        return False
+        return True
     return int(group_id) in allowed_ids
 
 
@@ -295,7 +354,7 @@ def can_access_entity_id(user: "LocalAuthUser", entity_id: int | None) -> bool:
     raw_ids = getattr(user, "assigned_entity_ids", None) or []
     allowed_ids = {int(item) for item in raw_ids if str(item).isdigit()}
     if not allowed_ids:
-        return False
+        return True
     return int(entity_id) in allowed_ids
 
 
@@ -378,6 +437,7 @@ ROUTE_MODULE_RULES = [
     PermissionRouteRule(prefix="/api/compliance/tds", module="compliance"),
     PermissionRouteRule(prefix="/api/compliance", module="compliance"),
     PermissionRouteRule(prefix="/api/gst-portal", module="gst_portal"),
+    PermissionRouteRule(prefix="/api/kyc", module="kyc"),
     PermissionRouteRule(prefix="/api/tracker", module="tracker"),
     PermissionRouteRule(prefix="/api/books-closure", module="books_closure"),
     PermissionRouteRule(prefix="/api/books", module="books"),
@@ -565,6 +625,7 @@ def require_route_permission(
             "gst_portal",
             "finance_reporting",
             "tracker",
+            "kyc",
             "books",
         ]
         for module in shared_company_read_modules:

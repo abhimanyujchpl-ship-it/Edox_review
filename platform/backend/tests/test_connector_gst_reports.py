@@ -43,11 +43,16 @@ def _tax_line(ledger_name: str, tax_type: str, amount: float, rate: float = 18) 
     )
 
 
+def _inventory_line(item_name: str, amount: float) -> SimpleNamespace:
+    return SimpleNamespace(voucher_id=1, item_name=item_name, amount=amount, hsn_code=None, sac_code=None)
+
+
 def _ctx(
     lines: list[SimpleNamespace],
     tax_lines: list[SimpleNamespace],
     ledger_meta: dict[str, dict[str, str]],
     mapped_tags: dict[str, str],
+    inventory_lines: list[SimpleNamespace] | None = None,
 ) -> dict:
     return {
         "company_tag_maps": {1: {reports._normalize_ledger_key(key): value for key, value in mapped_tags.items()}},
@@ -57,7 +62,7 @@ def _ctx(
         },
         "ledger_lines_by_voucher": {1: lines},
         "tax_lines_by_voucher": {1: tax_lines},
-        "inventory_lines_by_voucher": {1: []},
+        "inventory_lines_by_voucher": {1: inventory_lines or []},
         "entity_gstin_map": {},
         "company_map": {},
     }
@@ -169,6 +174,36 @@ class ConnectorGstReportTests(unittest.TestCase):
         self.assertEqual("Cr", outward_rows[0]["gst_dr_cr"])
         self.assertEqual(-180, outward_rows[0]["igst_amount"])
         self.assertEqual(-180, outward_rows[0]["invoice_total"])
+
+    def test_inventory_sales_voucher_uses_item_amount_as_taxable_base(self) -> None:
+        voucher = _voucher("Sales GST")
+        lines = [
+            _line(1, "Output IGST", 180, False),
+            _line(2, "Acme Vendors", 1180, True),
+        ]
+        ctx = _ctx(
+            lines,
+            [_tax_line("Output IGST", "IGST", 180, 18)],
+            {
+                "Output IGST": {"primary_group": "Duties & Taxes"},
+                "Acme Vendors": {"primary_group": "Sundry Debtors", "gstin": "29ABCDE1234F1Z5"},
+            },
+            {"Output IGST": "outward_gst"},
+            [_inventory_line("Shirt - New", 1000)],
+        )
+
+        outward_rows, inward_rows, rcm_rows, summary, exceptions = reports._build_gst_report_rows([voucher], ctx)
+
+        self.assertEqual([], inward_rows)
+        self.assertEqual([], rcm_rows)
+        self.assertEqual([], exceptions)
+        self.assertEqual(1, len(outward_rows))
+        row = outward_rows[0]
+        self.assertEqual(-1000, row["taxable_value"])
+        self.assertEqual(-1180, row["invoice_total"])
+        self.assertEqual("Inventory", row["ledger_category"])
+        self.assertEqual("Shirt - New", row["base_ledger_names"])
+        self.assertEqual(-1000, summary["total_outward_taxable_value"])
 
     def test_unmapped_gst_tax_ledger_is_not_counted(self) -> None:
         voucher = _voucher("Sales")

@@ -7,7 +7,58 @@ The agent authenticates with:
 - `x-agent-id`
 - `x-agent-token` when paired
 
-The local runtime can prompt for API base URL and token on first launch. Saved values live in the agent work directory, normally `%LOCALAPPDATA%\Edox\BrowserAutomationAgent\agent_state.json` on Windows.
+The local runtime can prompt for API base URL on first launch. If no token is saved, it starts pair-code setup and stores the issued token in the agent work directory, normally `%LOCALAPPDATA%\Edox\BrowserAutomationAgent\agent_state.json` on Windows.
+
+## Pair Start
+
+`POST /automation-agent/pair/start`
+
+Request:
+
+```json
+{
+  "agent_id": "machine-browser-agent",
+  "version": "0.1.0",
+  "machine": { "hostname": "USER-PC", "platform": "win32" },
+  "capabilities": {}
+}
+```
+
+Response:
+
+```json
+{
+  "success": true,
+  "pair_code": "ABCDEFGH",
+  "status": "pending",
+  "expires_at": "2026-06-06T10:00:00Z",
+  "poll_interval_ms": 5000
+}
+```
+
+## Pair Poll
+
+`POST /automation-agent/pair/poll`
+
+The agent polls this endpoint until the web app completes the pair code.
+
+Response when paired:
+
+```json
+{
+  "success": true,
+  "status": "paired",
+  "api_base_url": "https://your-edox-domain.com/api",
+  "agent_token": "issued-agent-token",
+  "poll_interval_ms": 5000
+}
+```
+
+## Pair Complete
+
+`POST /automation-agent/pair/complete`
+
+Authenticated Edox users call this from the web app with the pair code displayed in the EXE.
 
 ## Register
 

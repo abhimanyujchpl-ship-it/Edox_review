@@ -106,6 +106,7 @@ type GstCaptchaSessionResponse = {
 
 const SELECTED_COMPANY_KEY = "selected_company_id";
 const SELECTED_COMPANY_EVENT = "selected-company-id-change";
+const SELECTED_ENTITY_GSTIN_EVENT = "selected-entity-gstin-id-change";
 const DEPOSIT_STATUS_FILTERS = ["All", "PAID", "FAILED", "AWAITING BANK CONFIRMATION", "EXPIRED"] as const;
 const PAGE_SIZE_OPTIONS = [10, 25, 50, 100] as const;
 type SortField = "createdOn" | "cpin" | "amount" | "depositDate";
@@ -703,7 +704,11 @@ export default function GstPortalPaymentsChallanHistoryPage() {
       void loadSavedRows(selected);
     };
     window.addEventListener(SELECTED_COMPANY_EVENT, handleCompanyChange);
-    return () => window.removeEventListener(SELECTED_COMPANY_EVENT, handleCompanyChange);
+    window.addEventListener(SELECTED_ENTITY_GSTIN_EVENT, handleCompanyChange);
+    return () => {
+      window.removeEventListener(SELECTED_COMPANY_EVENT, handleCompanyChange);
+      window.removeEventListener(SELECTED_ENTITY_GSTIN_EVENT, handleCompanyChange);
+    };
   }, []);
 
   useEffect(() => {

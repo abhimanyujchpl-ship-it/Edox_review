@@ -17,6 +17,21 @@ function errorPayload(error) {
   };
 }
 
+function clean(value) {
+  return String(value || "").trim();
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function setupError(message, details = {}) {
+  const error = new Error(message);
+  error.code = "AGENT_SETUP_ERROR";
+  error.details = details;
+  return error;
+}
+
 export class JobLoop {
   constructor({ config, api, stateStore, logger }) {
     this.config = config;
@@ -74,6 +89,77 @@ export class JobLoop {
       this.config.pollIntervalMs = Number(response.poll_interval_ms) || this.config.pollIntervalMs;
     }
     return response;
+  }
+
+  async pairIfNeeded() {
+    if (clean(this.config.agentToken)) {
+      return;
+    }
+
+    let start = null;
+    try {
+      start = await this.api.pairStart({
+        agent_id: this.config.agentId,
+        version: this.config.version,
+        machine: this.machine(),
+        capabilities: this.capabilities(),
+      });
+    } catch (error) {
+      if (error?.status === 404) {
+        throw setupError(
+          `Browser agent pairing endpoint was not found at ${this.config.apiBase}. Set API Base URL to the Edox backend /api address, not this user's localhost or the frontend URL.`,
+          { api_base: this.config.apiBase, endpoint: "/automation-agent/pair/start" }
+        );
+      }
+      throw error;
+    }
+    const pairCode = clean(start?.pair_code);
+    if (!pairCode) {
+      throw new Error("Backend did not return a browser agent pair code.");
+    }
+
+    this.config.pollIntervalMs = Number(start?.poll_interval_ms) || this.config.pollIntervalMs;
+    this.logger.warn("Browser agent pairing required", {
+      pair_code: pairCode,
+      expires_at: start?.expires_at || null,
+      verify_hint: start?.verify_hint || "Enter this code in the Edox web app.",
+    });
+    this.logger.warn(`Browser agent pair code: ${pairCode}`);
+
+    while (!this.stopped) {
+      await sleep(this.config.pollIntervalMs);
+      const poll = await this.api.pairPoll({
+        agent_id: this.config.agentId,
+        pair_code: pairCode,
+      });
+      const status = clean(poll?.status).toLowerCase();
+      if (status === "pending") {
+        this.logger.info("Waiting for browser agent pairing approval", { pair_code: pairCode });
+        continue;
+      }
+      if (status === "paired" && clean(poll?.agent_token)) {
+        const token = clean(poll.agent_token);
+        const apiBase = clean(poll.api_base_url);
+        this.config.agentToken = token;
+        this.api.setAgentToken(token);
+        const statePatch = { agent_token: token, pairing_code: "" };
+        if (apiBase) {
+          this.config.apiBase = apiBase.replace(/\/+$/, "");
+          this.api.setApiBase(this.config.apiBase);
+          statePatch.api_base_url = this.config.apiBase;
+        }
+        await this.stateStore.merge(statePatch);
+        this.logger.info("Browser agent paired successfully", { api_base: this.config.apiBase });
+        return;
+      }
+      if (status === "expired") {
+        throw new Error(`Browser agent pair code expired (${pairCode}). Restart the agent to generate a new code.`);
+      }
+      if (status === "claimed") {
+        throw new Error("Browser agent pair code was already used. Restart the agent to generate a new code.");
+      }
+      throw new Error(`Browser agent pairing failed: ${poll?.detail || status || "unknown"}`);
+    }
   }
 
   async heartbeat() {
@@ -137,10 +223,19 @@ export class JobLoop {
       api_base: this.config.apiBase,
       work_dir: this.config.workDir,
     });
-    await this.register().catch((error) => {
-      this.logger.warn("Agent registration failed; polling may still work after backend endpoints are added", {
-        error: error.message,
-      });
+    await this.pairIfNeeded();
+    await this.register().catch(async (error) => {
+      if (error?.status === 401 && !this.config.agentTokenFromEnv) {
+        this.logger.warn("Saved browser agent token was rejected; starting a new pairing flow", { error: error.message });
+        this.config.agentToken = "";
+        this.config.pairingCode = "";
+        this.api.setAgentToken("");
+        await this.stateStore.merge({ agent_token: "", pairing_code: "" });
+        await this.pairIfNeeded();
+        await this.register();
+        return;
+      }
+      throw error;
     });
     await this.heartbeat().catch((error) => {
       this.logger.warn("Initial heartbeat failed", { error: error.message });

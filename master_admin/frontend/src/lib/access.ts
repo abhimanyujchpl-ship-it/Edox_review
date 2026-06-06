@@ -22,6 +22,7 @@ export const EMPTY_ALLOWED_ACCESS: AllowedAccess = {
 };
 
 const KEY_ALIASES: Record<string, string> = {
+  gst_returns: "gst",
   gstn: "gst",
 };
 

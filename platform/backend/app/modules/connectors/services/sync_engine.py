@@ -29,6 +29,7 @@ from app.models.voucher import (
 from app.modules.connectors.services.tally_connector import TallyConnector
 from app.modules.connectors.services import xml_parser
 from app.modules.connectors.services.stock_movement_cache import rebuild_daily_stock_movements_for_range
+from app.services.kyc_party import seed_kyc_party
 import logging
 import traceback
 
@@ -42,6 +43,7 @@ _INTERRUPTED_ERROR_TOKENS = (
     "stalled or interrupted while worker was inactive",
     "stalled after partial import while worker was inactive",
 )
+_REQUIRED_AGENT_MASTER_TYPES = {"ledgers", "groups", "voucher_types"}
 
 
 def _is_cost_centre_txn_enabled(company: Company) -> bool:
@@ -71,6 +73,42 @@ def _normalize_group_key(value: str | None) -> str:
 
 def _is_root_primary_group(value: str | None) -> bool:
     return _normalize_group_key(value) in {"primary", "primary group"}
+
+
+def _party_type_from_group(value: str | None) -> str | None:
+    group_key = _normalize_group_key(value)
+    if group_key in {"sundry creditors", "creditors", "trade creditors", "supplier", "suppliers"}:
+        return "vendor"
+    if group_key in {"sundry debtors", "debtors", "trade debtors", "customer", "customers"}:
+        return "customer"
+    return None
+
+
+def _voucher_category_for_company(company: Company, voucher_type: str | None) -> str | None:
+    voucher_type_text = (voucher_type or "").strip()
+    if not voucher_type_text:
+        return None
+    raw_map = company.voucher_type_category_map or {}
+    if isinstance(raw_map, dict):
+        for key in (voucher_type_text, voucher_type_text.lower(), _normalize_group_key(voucher_type_text)):
+            value = raw_map.get(key)
+            if isinstance(value, str) and value.strip():
+                return value.strip().lower().replace("-", "_").replace(" ", "_")
+    text = voucher_type_text.lower()
+    if "sale" in text:
+        return "sale"
+    if "purchase" in text:
+        return "purchase"
+    return None
+
+
+def _party_type_from_voucher(company: Company, voucher_type: str | None) -> str | None:
+    category = _voucher_category_for_company(company, voucher_type)
+    if category == "sale":
+        return "customer"
+    if category == "purchase":
+        return "vendor"
+    return None
 
 
 def _resolve_primary_group_from_parent(
@@ -574,6 +612,36 @@ def _sync_masters(db, connector, company, tally_company_name, run, total_process
     }
     _set_stage(db, run, "masters", "running", note="Masters - sync started")
 
+    def _seed_kyc_from_ledger_items(items):
+        if not getattr(company, "workspace_id", None):
+            return
+        for item in items:
+            party_type = _party_type_from_group(item.get("primary_group") or item.get("parent"))
+            if not party_type:
+                continue
+            try:
+                seed_kyc_party(
+                    db,
+                    workspace_id=int(company.workspace_id),
+                    entity_id=int(company.id),
+                    party_type=party_type,
+                    legal_name=item.get("name"),
+                    gstin=item.get("gstin"),
+                    pan=item.get("pan"),
+                    state=item.get("state"),
+                    address=item.get("address"),
+                    email=item.get("email"),
+                    mobile=item.get("contact"),
+                    source="tally_connector",
+                    source_reference=f"ledger:{item.get('name') or ''}"[:255],
+                    extra_details={
+                        "ledger_parent": item.get("parent"),
+                        "ledger_primary_group": item.get("primary_group"),
+                    },
+                )
+            except Exception as exc:
+                logger.warning("KYC ledger seed skipped company_id=%s ledger=%s error=%s", company.id, item.get("name"), exc)
+
     # Ledgers
     _update_progress(db, run, "Masters · Fetching Ledgers…")
     try:
@@ -593,6 +661,7 @@ def _sync_masters(db, connector, company, tally_company_name, run, total_process
                 existing.last_synced_at = now
             else:
                 db.add(LedgerMaster(company_id=company.id, last_synced_at=now, **item))
+        _seed_kyc_from_ledger_items(items)
         db.commit()
         total_processed += len(items)
     except Exception as e:
@@ -971,6 +1040,26 @@ def import_master_xml_payload(
         else:
             return 0, 1, [f"Unsupported master_type '{master_type}'"]
 
+        if kind in _REQUIRED_AGENT_MASTER_TYPES and processed <= 0:
+            db.commit()
+            msg = (
+                f"{kind}: Tally returned 0 real master records. "
+                "The XML payload appears to contain only summary counters; open the exact book in Tally and retry."
+            )
+            _log_agent_master_timing(
+                kind=kind,
+                company_id=company.id,
+                run_id=run.id,
+                xml_chars=len(xml_text),
+                processed=processed,
+                raw_seconds=raw_seconds,
+                parse_seconds=parse_seconds,
+                upsert_seconds=upsert_seconds,
+                backfill_seconds=backfill_seconds,
+                total_seconds=time.perf_counter() - started,
+            )
+            return 0, 1, [msg]
+
         db.commit()
         _log_agent_master_timing(
             kind=kind,
@@ -1264,6 +1353,74 @@ def _upsert_vouchers_from_parsed(
         company,
         selected_book_id=getattr(run, "entity_book_id", None),
     )
+    party_meta_cache: dict[str, dict] = {}
+
+    def _ledger_party_meta(party_name: str | None) -> dict:
+        key = _normalize_group_key(party_name)
+        lookup_key = str(party_name or "").strip().lower()
+        if not key:
+            return {}
+        if key in party_meta_cache:
+            return party_meta_cache[key]
+        ledger = (
+            db.query(LedgerMaster)
+            .filter(LedgerMaster.company_id == company.id)
+            .filter(sqlfunc.lower(sqlfunc.trim(LedgerMaster.name)) == lookup_key)
+            .first()
+        )
+        meta = {}
+        if ledger:
+            meta = {
+                "gstin": ledger.gstin,
+                "pan": ledger.pan,
+                "state": ledger.state,
+                "address": ledger.address,
+                "email": ledger.email,
+                "contact": ledger.contact,
+                "party_type": _party_type_from_group(ledger.primary_group or ledger.parent),
+                "parent": ledger.parent,
+                "primary_group": ledger.primary_group,
+            }
+        party_meta_cache[key] = meta
+        return meta
+
+    def _seed_kyc_from_voucher_header(header: dict, voucher_id: int | None) -> None:
+        if not getattr(company, "workspace_id", None):
+            return
+        party_name = (header.get("party_name") or "").strip()
+        party_gstin = header.get("party_gstin")
+        if not party_name and not party_gstin:
+            return
+        meta = _ledger_party_meta(party_name)
+        party_type = meta.get("party_type") or _party_type_from_voucher(company, header.get("voucher_type"))
+        if not party_type:
+            return
+        voucher_ref = header.get("voucher_number") or header.get("tally_guid") or voucher_id
+        try:
+            seed_kyc_party(
+                db,
+                workspace_id=int(company.workspace_id),
+                entity_id=int(company.id),
+                party_type=party_type,
+                legal_name=party_name or party_gstin,
+                gstin=party_gstin or meta.get("gstin"),
+                pan=meta.get("pan"),
+                state=header.get("place_of_supply") or meta.get("state"),
+                address=header.get("bill_to_address") or meta.get("address"),
+                email=meta.get("email"),
+                mobile=meta.get("contact"),
+                source="tally_connector",
+                source_reference=f"voucher:{voucher_ref}"[:255],
+                last_transaction_date=_parse_tally_date(header.get("voucher_date", "")),
+                extra_details={
+                    "voucher_id": voucher_id,
+                    "voucher_type": header.get("voucher_type"),
+                    "ledger_parent": meta.get("parent"),
+                    "ledger_primary_group": meta.get("primary_group"),
+                },
+            )
+        except Exception as exc:
+            logger.warning("KYC voucher seed skipped company_id=%s voucher=%s error=%s", company.id, voucher_ref, exc)
 
     for v_data in vouchers:
         try:
@@ -1389,6 +1546,8 @@ def _upsert_vouchers_from_parsed(
                     db.add(VoucherInventoryLine(voucher_id=voucher_id, **il))
             for tl in v_data.get("tax_lines", []):
                 db.add(VoucherTaxLine(voucher_id=voucher_id, **tl))
+
+            _seed_kyc_from_voucher_header(h, voucher_id)
 
             if not already_counted_for_run and not excluded_from_txn_count:
                 processed += 1

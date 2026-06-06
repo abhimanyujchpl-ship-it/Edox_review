@@ -122,6 +122,7 @@ const MODULE_ORDER = [
   "gst_portal",
   "finance_reporting",
   "books_closure",
+  "kyc",
   "tracker",
   "books",
   "builder_to_portal",
@@ -230,6 +231,11 @@ function formatAccessSummary(moduleKeysRaw: string[], moduleEntitiesRaw: Record<
         : titleCase(moduleKey);
     })
     .join(" | ");
+}
+
+function formatIdLabels(ids: number[], labelsById: Map<number, string>, fallbackPrefix: string) {
+  if (!ids.length) return "-";
+  return ids.map((id) => labelsById.get(id) || `${fallbackPrefix} ${id}`).join(", ");
 }
 
 function isEmptyAccess(access: { modules: string[]; entities: Record<string, string[]> }): boolean {
@@ -350,6 +356,8 @@ function AdminLicenseAssignmentsPage({ onLegacyFallback }: { onLegacyFallback: (
     () => assignments.filter((item) => item.status === "active" || item.status === "pending"),
     [assignments]
   );
+  const groupNameById = useMemo(() => new Map<number, string>(groups.map((item) => [item.id, item.name])), [groups]);
+  const entityNameById = useMemo(() => new Map<number, string>(entities.map((item) => [item.id, item.display_name])), [entities]);
 
   const normalizedAssignableModules = useMemo(() => uniqueKeys(assignableAccess.modules || []), [assignableAccess]);
   const licenseEntitiesByModule = useMemo(() => normalizeModuleEntities(assignableAccess.entities || {}), [assignableAccess]);
@@ -574,7 +582,7 @@ function AdminLicenseAssignmentsPage({ onLegacyFallback }: { onLegacyFallback: (
         approve: Boolean(item.permissions?.approve),
       },
       status: item.status === "disabled" ? "disabled" : "active",
-      send_access_email: true,
+      send_access_email: false,
     });
     setShowEditor(true);
   }
@@ -736,11 +744,18 @@ function AdminLicenseAssignmentsPage({ onLegacyFallback }: { onLegacyFallback: (
       };
 
       if (editor.id) {
-        await api.patch(`/admin/assignments/${editor.id}`, {
+        const response = await api.patch(`/admin/assignments/${editor.id}`, {
           ...payload,
           status: editor.status,
         });
-        toast.success("Assignment updated.");
+        const emailFeedback = parseEmailFeedback(response.data);
+        if (emailFeedback.sent) {
+          toast.success("Assignment updated. Notification email sent.");
+        } else if (emailFeedback.sent === false && editor.send_access_email) {
+          toast.success(`Assignment updated. ${emailFeedback.warning || "Email could not be sent. Check SMTP settings."}`);
+        } else {
+          toast.success("Assignment updated.");
+        }
       } else {
         const response = await api.post("/admin/assignments", {
           ...payload,
@@ -944,8 +959,8 @@ function AdminLicenseAssignmentsPage({ onLegacyFallback }: { onLegacyFallback: (
                         return formatAccessSummary(scoped.module_keys, scoped.module_entities);
                       })()}
                     </td>
-                    <td className="px-3 py-2 text-slate-600">{item.group_ids.length ? item.group_ids.join(", ") : "-"}</td>
-                    <td className="px-3 py-2 text-slate-600">{item.entity_ids.length ? item.entity_ids.join(", ") : "-"}</td>
+                    <td className="px-3 py-2 text-slate-600">{formatIdLabels(item.group_ids, groupNameById, "Group")}</td>
+                    <td className="px-3 py-2 text-slate-600">{formatIdLabels(item.entity_ids, entityNameById, "Entity")}</td>
                     <td className="px-3 py-2 text-slate-600">{item.last_login_at ? new Date(item.last_login_at).toLocaleString() : "-"}</td>
                     <td className="px-3 py-2">
                       <div className="flex flex-wrap gap-1.5">

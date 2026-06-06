@@ -1,4 +1,4 @@
-import { ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useNavigate } from "react-router-dom";
 
@@ -30,6 +30,9 @@ type GstContext = {
   clientId: number | null;
   workspaceName: string;
   clientName: string;
+  entityGstinId: number | null;
+  entityGstin: string;
+  selectedGstin: string;
   activeFinancialYearId: number | null;
   financialYears: GstFinancialYear[];
 };
@@ -123,6 +126,9 @@ type TaggingPagingState = {
 
 const SELECTED_COMPANY_EVENT = "selected-company-id-change";
 const SELECTED_COMPANY_KEY = "selected_company_id";
+const SELECTED_ENTITY_GSTIN_EVENT = "selected-entity-gstin-id-change";
+const SELECTED_ENTITY_GSTIN_KEY = "selected_entity_gstin_id";
+const SELECTED_ENTITY_GSTIN_COMPANY_KEY = "selected_entity_gstin_company_id";
 const SELECTED_BOOK_EVENT = "selected-book-id-change";
 const SELECTED_BOOK_KEY = "selected_book_id";
 const DEFAULT_GST_PAGE_SIZE = 25;
@@ -130,6 +136,50 @@ const GST_INTERACTIVE_PORTAL_TIMEOUT_MS = 900000;
 const MONTH_LABELS_SHORT = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"] as const;
 const GST_FILTERS_STORAGE_KEY = "edox:gst:filters:v1";
 const GST_TAGGING_MODULES: GstTaggingModuleKey[] = ["gstr1", "gstr2b", "einvoice"];
+const GST_STATE_CODE_TO_NAME: Record<string, string> = {
+  "01": "Jammu and Kashmir",
+  "02": "Himachal Pradesh",
+  "03": "Punjab",
+  "04": "Chandigarh",
+  "05": "Uttarakhand",
+  "06": "Haryana",
+  "07": "Delhi",
+  "08": "Rajasthan",
+  "09": "Uttar Pradesh",
+  "10": "Bihar",
+  "11": "Sikkim",
+  "12": "Arunachal Pradesh",
+  "13": "Nagaland",
+  "14": "Manipur",
+  "15": "Mizoram",
+  "16": "Tripura",
+  "17": "Meghalaya",
+  "18": "Assam",
+  "19": "West Bengal",
+  "20": "Jharkhand",
+  "21": "Odisha",
+  "22": "Chhattisgarh",
+  "23": "Madhya Pradesh",
+  "24": "Gujarat",
+  "26": "Dadra and Nagar Haveli and Daman and Diu",
+  "27": "Maharashtra",
+  "28": "Andhra Pradesh (Old)",
+  "29": "Karnataka",
+  "30": "Goa",
+  "31": "Lakshadweep",
+  "32": "Kerala",
+  "33": "Tamil Nadu",
+  "34": "Puducherry",
+  "35": "Andaman and Nicobar Islands",
+  "36": "Telangana",
+  "37": "Andhra Pradesh",
+  "38": "Ladakh",
+  "96": "Foreign Country",
+  "97": "Other Territory",
+};
+const GST_STATE_NAME_TO_CODE: Record<string, string> = Object.fromEntries(
+  Object.entries(GST_STATE_CODE_TO_NAME).map(([code, name]) => [normalizeGstStateText(name), code])
+);
 
 const EMPTY_TAGGING_SELECTION_BY_MODULE: Record<GstTaggingModuleKey, TaggingSelectionState> = {
   gstr1: { sourceIds: [], booksIds: [] },
@@ -194,8 +244,9 @@ function isRecord(value: unknown): value is JsonRecord {
 function getGstFilterScope(context: GstContext | null): string | null {
   const workspaceId = context?.workspaceId ?? 0;
   const clientId = context?.clientId ?? 0;
+  const entityGstinId = context?.entityGstinId ?? 0;
   if (workspaceId <= 0 || clientId <= 0) return null;
-  return `${workspaceId}:${clientId}`;
+  return `${workspaceId}:${clientId}:${entityGstinId}`;
 }
 
 function getSelectedCompanyIdFromStorage(): number | null {
@@ -204,6 +255,23 @@ function getSelectedCompanyIdFromStorage(): number | null {
   if (!raw) return null;
   const parsed = Number(raw);
   return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
+}
+
+function getSelectedEntityGstinIdFromStorage(companyId: number | null): number | null {
+  if (typeof window === "undefined" || !companyId) return null;
+  const selectedCompanyRaw = window.localStorage.getItem(SELECTED_ENTITY_GSTIN_COMPANY_KEY);
+  const selectedCompanyId = selectedCompanyRaw ? Number(selectedCompanyRaw) : 0;
+  if (!Number.isInteger(selectedCompanyId) || selectedCompanyId !== companyId) return null;
+  const raw = window.localStorage.getItem(SELECTED_ENTITY_GSTIN_KEY);
+  if (!raw) return null;
+  const parsed = Number(raw);
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
+}
+
+function getSelectedGstScopeKeyFromStorage(): string {
+  const companyId = getSelectedCompanyIdFromStorage();
+  const entityGstinId = getSelectedEntityGstinIdFromStorage(companyId);
+  return `${companyId || 0}:${entityGstinId || 0}`;
 }
 
 function getSelectedBookIdFromStorage(): number | null {
@@ -419,6 +487,34 @@ function formatCell(value: Primitive): string {
   if (typeof value === "number") return formatMetricNumber(value);
   if (typeof value === "boolean") return value ? "Yes" : "No";
   return value;
+}
+
+function normalizeGstStateText(value: unknown): string {
+  return String(value ?? "")
+    .toLowerCase()
+    .replace(/&/g, "and")
+    .replace(/\([^)]*\)/g, "")
+    .replace(/[^a-z0-9]+/g, "")
+    .trim();
+}
+
+function normalizeGstStateCode(value: unknown): string | null {
+  const text = String(value ?? "").trim();
+  if (!text) return null;
+  const codeMatch = text.match(/^(\d{1,2})(?:\s*[-\u2013]\s*.*)?$/);
+  if (codeMatch) {
+    const code = codeMatch[1].padStart(2, "0");
+    if (GST_STATE_CODE_TO_NAME[code]) return code;
+  }
+  const withoutCodePrefix = text.replace(/^\d{1,2}\s*[-\u2013]\s*/, "");
+  return GST_STATE_NAME_TO_CODE[normalizeGstStateText(withoutCodePrefix)] || null;
+}
+
+function formatGstPlaceOfSupplyLabel(value: unknown): string {
+  const text = String(value ?? "").trim();
+  const code = normalizeGstStateCode(text);
+  if (code) return `${code} - ${GST_STATE_CODE_TO_NAME[code]}`;
+  return text || "-";
 }
 
 function parseJsonCell(value: unknown): unknown {
@@ -711,6 +807,7 @@ type InvoiceSideSnapshot = {
   period: string | null;
   gstin: string | null;
   party: string | null;
+  placeOfSupply: string | null;
   taxable: number | null;
   igst: number | null;
   cgst: number | null;
@@ -769,6 +866,7 @@ function toInvoiceSideSnapshot(recordLike: unknown): InvoiceSideSnapshot {
       record.party_name,
       record.legal_name
     ),
+    placeOfSupply: pickTextValue(record.place_of_supply, record.pos, record.match_by),
     taxable,
     igst,
     cgst,
@@ -891,6 +989,7 @@ function toReconciliationComparisonRow(args: {
   reasonCodes?: unknown;
   actionSeverity?: unknown;
   requiresAction?: unknown;
+  matchBy?: unknown;
 }): TableRow {
   const gstSide = toInvoiceSideSnapshot(args.gstRecord ?? null);
   const booksSide = toInvoiceSideSnapshot(args.booksRecord ?? null);
@@ -899,6 +998,7 @@ function toReconciliationComparisonRow(args: {
   const booksCount = toInteger(args.booksCount);
   const tagType = pickTextValue(args.tagType);
   const actionLabel = pickTextValue(args.actionLabel);
+  const matchBy = pickTextValue(args.matchBy) || gstSide.placeOfSupply || booksSide.placeOfSupply;
 
   return {
     status: normalizeCell(actionLabel || args.status),
@@ -909,12 +1009,15 @@ function toReconciliationComparisonRow(args: {
     severity: normalizeCell(args.actionSeverity),
     requires_action: normalizeCell(args.requiresAction),
     tag_type: normalizeCell(tagType),
+    match_by: normalizeCell(matchBy ? formatGstPlaceOfSupplyLabel(matchBy) : null),
     gst_invoice_number: normalizeCell(gstSide.invoice),
     books_invoice_number: normalizeCell(booksSide.invoice),
     gst_party: normalizeCell(gstSide.party),
     books_party: normalizeCell(booksSide.party),
     gst_gstin: normalizeCell(gstSide.gstin),
     books_gstin: normalizeCell(booksSide.gstin),
+    gst_place_of_supply: normalizeCell(gstSide.placeOfSupply ? formatGstPlaceOfSupplyLabel(gstSide.placeOfSupply) : null),
+    books_place_of_supply: normalizeCell(booksSide.placeOfSupply ? formatGstPlaceOfSupplyLabel(booksSide.placeOfSupply) : null),
     gst_taxable_value: normalizeCell(gstSide.taxable),
     books_taxable_value: normalizeCell(booksSide.taxable),
     gst_igst: normalizeCell(gstSide.igst),
@@ -962,6 +1065,7 @@ function toReconciliationRowsFromPairs(
       reasonCodes: pair.reason_codes,
       actionSeverity: pair.action_severity,
       requiresAction: pair.requires_action,
+      matchBy: pair.match_by,
     })
   );
 }
@@ -1059,6 +1163,34 @@ function resolveUntaggedParty(row: TableRow): string {
   );
 }
 
+function resolveUntaggedPlaceOfSupply(row: TableRow): string {
+  return (
+    toText(
+      row.place_of_supply ??
+        row.placeOfSupply ??
+        row.pos ??
+        row.place_of_supply_code ??
+        row.pos_code ??
+        row.supply_state ??
+        row.supplyState ??
+        row.supply_state_code ??
+        row.customer_state ??
+        row.customerState ??
+        row.customer_state_code ??
+        row.receiver_state ??
+        row.receiverState ??
+        row.receiver_state_code ??
+        row.party_state ??
+        row.partyState ??
+        row.state_name ??
+        row.state ??
+        row.state_code ??
+        null,
+      ""
+    ).trim() || "-"
+  );
+}
+
 function resolveUntaggedTaxable(row: TableRow): number {
   return (
     toNumber(
@@ -1093,6 +1225,33 @@ function resolveUntaggedTotalValue(row: TableRow): number {
   const explicitTotal = toNumber(row.invoice_value ?? row.total_value ?? row.document_value ?? row.gross_value ?? row.gross_total ?? null);
   if (explicitTotal !== null) return explicitTotal;
   return resolveUntaggedTaxable(row) + resolveUntaggedTax(row);
+}
+
+type UntaggedTotals = {
+  rows: number;
+  taxable: number;
+  igst: number;
+  cgst: number;
+  sgst: number;
+  cess: number;
+  tax: number;
+  total: number;
+};
+
+function calculateUntaggedTotals(rows: TableRow[]): UntaggedTotals {
+  return rows.reduce<UntaggedTotals>(
+    (totals, row) => ({
+      rows: totals.rows + 1,
+      taxable: totals.taxable + resolveUntaggedTaxable(row),
+      igst: totals.igst + resolveUntaggedIgst(row),
+      cgst: totals.cgst + resolveUntaggedCgst(row),
+      sgst: totals.sgst + resolveUntaggedSgst(row),
+      cess: totals.cess + resolveUntaggedCess(row),
+      tax: totals.tax + resolveUntaggedTax(row),
+      total: totals.total + resolveUntaggedTotalValue(row),
+    }),
+    { rows: 0, taxable: 0, igst: 0, cgst: 0, sgst: 0, cess: 0, tax: 0, total: 0 }
+  );
 }
 
 function normalizeInvoiceType(value: unknown): string {
@@ -1133,6 +1292,7 @@ function rowMatchesSearch(row: TableRow, query: string): boolean {
     resolveUntaggedPeriod(row),
     resolveUntaggedGstin(row),
     resolveUntaggedParty(row),
+    resolveUntaggedPlaceOfSupply(row),
     String(resolveUntaggedTaxable(row)),
     String(resolveUntaggedTax(row)),
     String(resolveUntaggedTotalValue(row)),
@@ -1397,6 +1557,9 @@ function parseContext(raw: unknown): GstContext {
     clientId: toInteger(record.clientId),
     workspaceName: toText(workspace.name, ""),
     clientName: toText(client.name, ""),
+    entityGstinId: toInteger(record.entityGstinId ?? record.entity_gstin_id ?? client.entity_gstin_id),
+    entityGstin: toText(record.entityGstin ?? record.entity_gstin ?? client.entity_gstin, ""),
+    selectedGstin: toText(record.selectedGstin ?? record.selected_gstin ?? client.selected_gstin ?? client.gstin, ""),
     activeFinancialYearId: activeId,
     financialYears,
   };
@@ -1406,41 +1569,42 @@ function useGstContext() {
   const [context, setContext] = useState<GstContext | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
-  const inFlightCompanyIdRef = useRef<number | null>(null);
+  const inFlightScopeKeyRef = useRef<string>("");
 
   const refresh = useCallback(async () => {
     const selectedCompanyId = getSelectedCompanyIdFromStorage();
+    const selectedScopeKey = getSelectedGstScopeKeyFromStorage();
     if (!selectedCompanyId) {
-      inFlightCompanyIdRef.current = null;
+      inFlightScopeKeyRef.current = "";
       setLoading(false);
       setError("");
       setContext(null);
       return;
     }
-    if (inFlightCompanyIdRef.current === selectedCompanyId) {
+    if (inFlightScopeKeyRef.current === selectedScopeKey) {
       return;
     }
-    inFlightCompanyIdRef.current = selectedCompanyId;
+    inFlightScopeKeyRef.current = selectedScopeKey;
 
     setLoading(true);
     setError("");
     try {
       const response = await api.get("/compliance/gst/platform/context");
-      if (getSelectedCompanyIdFromStorage() !== selectedCompanyId) {
+      if (getSelectedGstScopeKeyFromStorage() !== selectedScopeKey) {
         return;
       }
       setContext(parseContext(response.data));
     } catch (error: unknown) {
-      if (getSelectedCompanyIdFromStorage() !== selectedCompanyId) {
+      if (getSelectedGstScopeKeyFromStorage() !== selectedScopeKey) {
         return;
       }
       setContext(null);
       setError(toErrorMessage(error, "Failed to load GST platform context."));
     } finally {
-      if (inFlightCompanyIdRef.current === selectedCompanyId) {
-        inFlightCompanyIdRef.current = null;
+      if (inFlightScopeKeyRef.current === selectedScopeKey) {
+        inFlightScopeKeyRef.current = "";
       }
-      if (getSelectedCompanyIdFromStorage() === selectedCompanyId) {
+      if (getSelectedGstScopeKeyFromStorage() === selectedScopeKey) {
         setLoading(false);
       }
     }
@@ -1455,8 +1619,10 @@ function useGstContext() {
       void refresh();
     };
     window.addEventListener(SELECTED_COMPANY_EVENT, handleCompanyChange);
+    window.addEventListener(SELECTED_ENTITY_GSTIN_EVENT, handleCompanyChange);
     return () => {
       window.removeEventListener(SELECTED_COMPANY_EVENT, handleCompanyChange);
+      window.removeEventListener(SELECTED_ENTITY_GSTIN_EVENT, handleCompanyChange);
     };
   }, [refresh]);
 
@@ -1684,6 +1850,543 @@ function HelpTooltip({
       </span>
     </span>
   );
+}
+
+function UntaggedTotalsBar({ totals, filtered }: { totals: UntaggedTotals; filtered: boolean }) {
+  const metrics = [
+    { label: "Rows", value: formatMetricNumber(totals.rows) },
+    { label: "Taxable", value: formatMetricNumber(totals.taxable) },
+    { label: "IGST", value: formatMetricNumber(totals.igst) },
+    { label: "CGST", value: formatMetricNumber(totals.cgst) },
+    { label: "SGST", value: formatMetricNumber(totals.sgst) },
+    { label: "CESS", value: formatMetricNumber(totals.cess) },
+    { label: "Tax", value: formatMetricNumber(totals.tax) },
+    { label: "Total", value: formatMetricNumber(totals.total) },
+  ];
+
+  return (
+    <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
+      <div className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+        {filtered ? "Filtered Totals" : "Totals"}
+      </div>
+      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 xl:grid-cols-8">
+        {metrics.map((metric) => (
+          <div key={metric.label} className="min-w-0">
+            <div className="text-[10px] font-medium uppercase tracking-wide text-slate-400">{metric.label}</div>
+            <div className="truncate text-right text-xs font-semibold text-slate-800" title={metric.value}>
+              {metric.value}
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function resolveB2cDetailMatchBy(row: TableRow): string {
+  return formatGstPlaceOfSupplyLabel(row.pos_label ?? row.match_by ?? row.pos ?? row.place_of_supply ?? null);
+}
+
+function b2cDetailNumber(row: TableRow, key: string): number {
+  return toNumber(row[key] ?? null) ?? 0;
+}
+
+function b2cDetailTaxTotal(row: TableRow, prefix: "gstr1" | "books"): number {
+  return (
+    b2cDetailNumber(row, `${prefix}_igst`) +
+    b2cDetailNumber(row, `${prefix}_cgst`) +
+    b2cDetailNumber(row, `${prefix}_sgst`) +
+    b2cDetailNumber(row, `${prefix}_cess`)
+  );
+}
+
+function b2cDetailTaxDiff(row: TableRow): number {
+  return (
+    b2cDetailNumber(row, "diff_igst") +
+    b2cDetailNumber(row, "diff_cgst") +
+    b2cDetailNumber(row, "diff_sgst") +
+    b2cDetailNumber(row, "diff_cess")
+  );
+}
+
+function parseB2cTransactionRows(row: TableRow, key: "gstr1_transactions" | "books_transactions"): TableRow[] {
+  const parsed = parseJsonCell(row[key]);
+  if (!Array.isArray(parsed)) return [];
+  return toTableRows(parsed).map((transaction) => ({
+    ...transaction,
+    match_by: normalizeCell(
+      formatGstPlaceOfSupplyLabel(transaction.match_by ?? transaction.place_of_supply ?? transaction.pos ?? null)
+    ),
+  }));
+}
+
+function uniqueB2cTransactionIds(rows: TableRow[]): number[] {
+  return Array.from(
+    new Set(
+      rows
+        .map((row) => toNumber(row.id))
+        .filter((id): id is number => id !== null)
+    )
+  );
+}
+
+function b2cDetailSelectionKey(row: TableRow): string {
+  return [
+    toText(row.pos ?? "", ""),
+    toText(row.pos_label ?? "", ""),
+    toText(row.match_by ?? "", ""),
+    resolveB2cDetailMatchBy(row),
+  ].join("|");
+}
+
+function canTagB2cDetailRow(row: TableRow): boolean {
+  return b2cDetailNumber(row, "gstr1_count") > 0 && b2cDetailNumber(row, "books_count") > 0;
+}
+
+function parseB2cTaggedPairs(row: TableRow): JsonRecord[] {
+  const parsed = parseJsonCell(row.tagged_pairs);
+  if (!Array.isArray(parsed)) return [];
+  return parsed.filter((item): item is JsonRecord => isRecord(item));
+}
+
+function taggedPairSide(pair: JsonRecord, key: "gstr1" | "books"): JsonRecord {
+  const side = pair[key];
+  return isRecord(side) ? side : {};
+}
+
+function B2cDetailedRowsTable({
+  rows,
+  loading,
+  onView,
+  onTag,
+  onBulkTag,
+  tagging = false,
+}: {
+  rows: TableRow[];
+  loading: boolean;
+  onView: (row: TableRow) => void;
+  onTag?: (row: TableRow) => Promise<void> | void;
+  onBulkTag?: (rows: TableRow[]) => Promise<void> | void;
+  tagging?: boolean;
+}) {
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(DEFAULT_GST_PAGE_SIZE);
+  const [selectedKeys, setSelectedKeys] = useState<string[]>([]);
+  const totalPages = totalPagesFor(rows.length, pageSize);
+  const safePage = Math.min(page, totalPages);
+  const selectionEnabled = Boolean(onBulkTag);
+
+  useEffect(() => {
+    if (safePage !== page) setPage(safePage);
+  }, [page, safePage]);
+
+  const visibleRows = useMemo(() => {
+    const start = (safePage - 1) * pageSize;
+    return rows.slice(start, start + pageSize);
+  }, [pageSize, rows, safePage]);
+
+  const taggableRows = useMemo(() => rows.filter(canTagB2cDetailRow), [rows]);
+  const taggableKeys = useMemo(() => new Set(taggableRows.map(b2cDetailSelectionKey)), [taggableRows]);
+  const selectedKeySet = useMemo(() => new Set(selectedKeys), [selectedKeys]);
+  const selectedRows = useMemo(
+    () => taggableRows.filter((row) => selectedKeySet.has(b2cDetailSelectionKey(row))),
+    [selectedKeySet, taggableRows]
+  );
+  const visibleTaggableKeys = useMemo(
+    () => visibleRows.filter(canTagB2cDetailRow).map(b2cDetailSelectionKey),
+    [visibleRows]
+  );
+  const allVisibleSelected =
+    visibleTaggableKeys.length > 0 && visibleTaggableKeys.every((key) => selectedKeySet.has(key));
+  const allRowsSelected = taggableRows.length > 0 && taggableRows.every((row) => selectedKeySet.has(b2cDetailSelectionKey(row)));
+
+  useEffect(() => {
+    setSelectedKeys((current) => current.filter((key) => taggableKeys.has(key)));
+  }, [taggableKeys]);
+
+  const toggleRowSelection = (row: TableRow) => {
+    const key = b2cDetailSelectionKey(row);
+    setSelectedKeys((current) => (current.includes(key) ? current.filter((existing) => existing !== key) : [...current, key]));
+  };
+
+  const toggleVisibleSelection = () => {
+    if (visibleTaggableKeys.length === 0) return;
+    setSelectedKeys((current) => {
+      if (visibleTaggableKeys.every((key) => current.includes(key))) {
+        return current.filter((key) => !visibleTaggableKeys.includes(key));
+      }
+      return Array.from(new Set([...current, ...visibleTaggableKeys]));
+    });
+  };
+
+  const toggleAllSelection = () => {
+    if (taggableRows.length === 0) return;
+    setSelectedKeys(allRowsSelected ? [] : Array.from(taggableKeys));
+  };
+
+  const runBulkTag = async () => {
+    if (!onBulkTag || selectedRows.length === 0) return;
+    await onBulkTag(selectedRows);
+    setSelectedKeys([]);
+  };
+
+  if (rows.length === 0) {
+    return <p className="text-sm text-slate-500">{loading ? "Loading B2C detailed rows..." : "No B2C detailed rows found."}</p>;
+  }
+
+  return (
+    <div className="border border-slate-200 rounded-lg overflow-hidden">
+      {selectionEnabled ? (
+        <div className="flex flex-col gap-2 border-b border-slate-200 bg-slate-50 px-3 py-2 sm:flex-row sm:items-center sm:justify-between">
+          <div className="text-xs text-slate-600">
+            {formatMetricNumber(selectedRows.length)} selected of {formatMetricNumber(taggableRows.length)} taggable row(s)
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={toggleVisibleSelection}
+              disabled={visibleTaggableKeys.length === 0 || loading || tagging}
+              className="h-7 px-2 rounded-lg border border-slate-200 bg-white text-xs text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+            >
+              {allVisibleSelected ? "Unselect Page" : "Select Page"}
+            </button>
+            <button
+              type="button"
+              onClick={toggleAllSelection}
+              disabled={taggableRows.length === 0 || loading || tagging}
+              className="h-7 px-2 rounded-lg border border-slate-200 bg-white text-xs text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+            >
+              {allRowsSelected ? "Unselect All" : "Select All"}
+            </button>
+            <button
+              type="button"
+              onClick={() => setSelectedKeys([])}
+              disabled={selectedRows.length === 0 || loading || tagging}
+              className="h-7 px-2 rounded-lg border border-slate-200 bg-white text-xs text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+            >
+              Clear
+            </button>
+            <button
+              type="button"
+              onClick={() => void runBulkTag()}
+              disabled={selectedRows.length === 0 || loading || tagging}
+              className="h-7 px-2 rounded-lg bg-primary-600 text-xs font-medium text-white hover:bg-primary-700 disabled:opacity-60"
+            >
+              {tagging ? "Tagging..." : `Tag Selected (${formatMetricNumber(selectedRows.length)})`}
+            </button>
+          </div>
+        </div>
+      ) : null}
+      <div className="overflow-auto">
+        <table className="min-w-full text-xs whitespace-nowrap">
+          <thead className="bg-slate-50 text-slate-600 sticky top-0 z-10">
+            <tr>
+              {selectionEnabled ? (
+                <th className="px-2 py-2 text-left w-8">
+                  <input
+                    type="checkbox"
+                    checked={allVisibleSelected}
+                    disabled={visibleTaggableKeys.length === 0 || loading || tagging}
+                    onChange={toggleVisibleSelection}
+                    className="h-3.5 w-3.5 rounded border-slate-300"
+                    aria-label="Select visible B2C rows"
+                  />
+                </th>
+              ) : null}
+              <th className="px-3 py-2 text-left font-semibold">Match By</th>
+              <th className="px-3 py-2 text-right font-semibold">GST Rows</th>
+              <th className="px-3 py-2 text-right font-semibold">Books Rows</th>
+              <th className="px-3 py-2 text-right font-semibold">GSTR Taxable</th>
+              <th className="px-3 py-2 text-right font-semibold">Books Taxable</th>
+              <th className="px-3 py-2 text-right font-semibold">Diff Taxable</th>
+              <th className="px-3 py-2 text-right font-semibold">GSTR Tax</th>
+              <th className="px-3 py-2 text-right font-semibold">Books Tax</th>
+              <th className="px-3 py-2 text-right font-semibold">Diff IGST</th>
+              <th className="px-3 py-2 text-right font-semibold">Diff CGST</th>
+              <th className="px-3 py-2 text-right font-semibold">Diff SGST</th>
+              <th className="px-3 py-2 text-right font-semibold">Diff CESS</th>
+              <th className="px-3 py-2 text-right font-semibold">Diff Tax</th>
+              <th className="px-3 py-2 text-right font-semibold">Diff Total</th>
+              <th className="px-3 py-2 text-left font-semibold">Status</th>
+              <th className="px-3 py-2 text-left font-semibold">Details</th>
+            </tr>
+          </thead>
+          <tbody>
+            {visibleRows.map((row, index) => {
+              const matchBy = resolveB2cDetailMatchBy(row);
+              const status = String(row.status ?? "").toLowerCase();
+              const isMatched = status === "matched";
+              const canTag = canTagB2cDetailRow(row);
+              const selected = selectedKeySet.has(b2cDetailSelectionKey(row));
+              return (
+                <tr
+                  key={`${matchBy}-${index}`}
+                  onClick={() => onView(row)}
+                  className="border-t border-slate-100 cursor-pointer hover:bg-slate-50"
+                >
+                  {selectionEnabled ? (
+                    <td className="px-2 py-2 align-top">
+                      <input
+                        type="checkbox"
+                        checked={selected}
+                        disabled={!canTag || loading || tagging}
+                        onClick={(event) => event.stopPropagation()}
+                        onChange={() => toggleRowSelection(row)}
+                        className="h-3.5 w-3.5 rounded border-slate-300"
+                        aria-label={`Select ${matchBy}`}
+                      />
+                    </td>
+                  ) : null}
+                  <td className="px-3 py-2 align-top text-slate-800 font-medium" title={matchBy}>
+                    {matchBy}
+                  </td>
+                  <td className="px-3 py-2 align-top text-right text-slate-700">
+                    {formatMetricNumber(b2cDetailNumber(row, "gstr1_count"))}
+                  </td>
+                  <td className="px-3 py-2 align-top text-right text-slate-700">
+                    {formatMetricNumber(b2cDetailNumber(row, "books_count"))}
+                  </td>
+                  <td className="px-3 py-2 align-top text-right text-slate-700">
+                    {formatMetricNumber(b2cDetailNumber(row, "gstr1_taxable"))}
+                  </td>
+                  <td className="px-3 py-2 align-top text-right text-slate-700">
+                    {formatMetricNumber(b2cDetailNumber(row, "books_taxable"))}
+                  </td>
+                  <td className="px-3 py-2 align-top text-right text-slate-700">
+                    {formatMetricNumber(b2cDetailNumber(row, "diff_taxable"))}
+                  </td>
+                  <td className="px-3 py-2 align-top text-right text-slate-700">
+                    {formatMetricNumber(b2cDetailTaxTotal(row, "gstr1"))}
+                  </td>
+                  <td className="px-3 py-2 align-top text-right text-slate-700">
+                    {formatMetricNumber(b2cDetailTaxTotal(row, "books"))}
+                  </td>
+                  <td className="px-3 py-2 align-top text-right text-slate-700">
+                    {formatMetricNumber(b2cDetailNumber(row, "diff_igst"))}
+                  </td>
+                  <td className="px-3 py-2 align-top text-right text-slate-700">
+                    {formatMetricNumber(b2cDetailNumber(row, "diff_cgst"))}
+                  </td>
+                  <td className="px-3 py-2 align-top text-right text-slate-700">
+                    {formatMetricNumber(b2cDetailNumber(row, "diff_sgst"))}
+                  </td>
+                  <td className="px-3 py-2 align-top text-right text-slate-700">
+                    {formatMetricNumber(b2cDetailNumber(row, "diff_cess"))}
+                  </td>
+                  <td className="px-3 py-2 align-top text-right text-slate-700">
+                    {formatMetricNumber(b2cDetailTaxDiff(row))}
+                  </td>
+                  <td className="px-3 py-2 align-top text-right text-slate-700">
+                    {formatMetricNumber(b2cDetailNumber(row, "diff_total"))}
+                  </td>
+                  <td className="px-3 py-2 align-top">
+                    <span
+                      className={`inline-flex rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                        isMatched ? "bg-emerald-50 text-emerald-700" : "bg-amber-50 text-amber-700"
+                      }`}
+                    >
+                      {isMatched ? "Matched" : "Variance"}
+                    </span>
+                  </td>
+                  <td className="px-3 py-2 align-top">
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={(event) => {
+                          event.preventDefault();
+                          event.stopPropagation();
+                          onView(row);
+                        }}
+                        className="h-7 px-2 rounded-lg border border-slate-200 text-xs text-slate-700 hover:bg-white"
+                      >
+                        View
+                      </button>
+                      {onTag ? (
+                        <button
+                          type="button"
+                          onClick={(event) => {
+                            event.preventDefault();
+                            event.stopPropagation();
+                            onTag(row);
+                          }}
+                          disabled={!canTag || loading || tagging}
+                          className="h-7 px-2 rounded-lg border border-primary-200 text-xs text-primary-700 hover:bg-primary-50 disabled:opacity-50"
+                        >
+                          {tagging ? "Tagging..." : "Tag"}
+                        </button>
+                      ) : null}
+                    </div>
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+      <TablePagination
+        page={safePage}
+        pageSize={pageSize}
+        totalRows={rows.length}
+        hideWhenSinglePage
+        onPageChange={setPage}
+        onPageSizeChange={(nextPageSize) => {
+          setPageSize(nextPageSize);
+          setPage(1);
+        }}
+      />
+    </div>
+  );
+}
+
+function B2cTransactionsDialog({
+  row,
+  onClose,
+  onUntagB2cTag,
+}: {
+  row: TableRow;
+  onClose: () => void;
+  onUntagB2cTag?: (tagId: number) => Promise<void> | void;
+}) {
+  const matchBy = resolveB2cDetailMatchBy(row);
+  const gstrRows = useMemo(() => parseB2cTransactionRows(row, "gstr1_transactions"), [row]);
+  const booksRows = useMemo(() => parseB2cTransactionRows(row, "books_transactions"), [row]);
+  const taggedPairs = useMemo(() => parseB2cTaggedPairs(row), [row]);
+  const [untaggingId, setUntaggingId] = useState<number | null>(null);
+
+  const untagB2cPair = async (tagId: number) => {
+    if (!onUntagB2cTag) return;
+    if (typeof window !== "undefined" && !window.confirm("Remove this B2C tag?")) return;
+    setUntaggingId(tagId);
+    try {
+      await onUntagB2cTag(tagId);
+    } finally {
+      setUntaggingId(null);
+    }
+  };
+
+  const modal = (
+    <div
+      className="fixed inset-0 bg-slate-900/45 flex items-center justify-center p-4"
+      style={{ zIndex: 2147483647 }}
+      role="dialog"
+      aria-modal="true"
+    >
+      <div className="w-full max-w-6xl max-h-[90vh] overflow-hidden rounded-2xl bg-white shadow-2xl border border-slate-200 flex flex-col">
+        <div className="px-5 py-4 border-b border-slate-100 flex items-start justify-between gap-3">
+          <div className="min-w-0">
+            <h3 className="text-sm font-semibold text-slate-900">B2C Transactions</h3>
+            <p className="mt-0.5 text-xs text-slate-500">Match By: {matchBy}</p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="h-8 px-3 rounded-lg border border-slate-200 text-xs text-slate-700 hover:bg-slate-50"
+          >
+            Close
+          </button>
+        </div>
+        <div className="p-4 overflow-auto space-y-4">
+          {taggedPairs.length > 0 ? (
+            <div className="space-y-2">
+              <div>
+                <h4 className="text-xs font-semibold text-slate-800">Tagged Pairs</h4>
+                <p className="text-xs text-slate-500">{formatMetricNumber(taggedPairs.length)} confirmed tag(s)</p>
+              </div>
+              <div className="border border-slate-200 rounded-lg overflow-auto">
+                <table className="min-w-full text-xs whitespace-nowrap">
+                  <thead className="bg-slate-50 text-slate-600">
+                    <tr>
+                      <th className="px-3 py-2 text-left font-semibold">Tag ID</th>
+                      <th className="px-3 py-2 text-left font-semibold">Match By</th>
+                      <th className="px-3 py-2 text-left font-semibold">GSTR Invoice</th>
+                      <th className="px-3 py-2 text-left font-semibold">Books Invoice</th>
+                      <th className="px-3 py-2 text-right font-semibold">GSTR Taxable</th>
+                      <th className="px-3 py-2 text-right font-semibold">Books Taxable</th>
+                      <th className="px-3 py-2 text-right font-semibold">GSTR Tax</th>
+                      <th className="px-3 py-2 text-right font-semibold">Books Tax</th>
+                      <th className="px-3 py-2 text-left font-semibold">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {taggedPairs.map((pair, index) => {
+                      const tagId = toNumber(pair.tag_id) ?? null;
+                      const gstr1 = taggedPairSide(pair, "gstr1");
+                      const books = taggedPairSide(pair, "books");
+                      const gstrTax =
+                        (toNumber(gstr1.igst) ?? 0) +
+                        (toNumber(gstr1.cgst) ?? 0) +
+                        (toNumber(gstr1.sgst) ?? 0) +
+                        (toNumber(gstr1.cess) ?? 0);
+                      const booksTax =
+                        (toNumber(books.igst) ?? 0) +
+                        (toNumber(books.cgst) ?? 0) +
+                        (toNumber(books.sgst) ?? 0) +
+                        (toNumber(books.cess) ?? 0);
+                      return (
+                        <tr key={`${tagId ?? "tag"}-${index}`} className="border-t border-slate-100">
+                          <td className="px-3 py-2 align-top text-slate-700">{tagId ?? "-"}</td>
+                          <td className="px-3 py-2 align-top text-slate-700">
+                            {formatGstPlaceOfSupplyLabel(pair.match_by ?? gstr1.place_of_supply ?? books.place_of_supply ?? null)}
+                          </td>
+                          <td className="px-3 py-2 align-top text-slate-700 font-mono">
+                            {toText(gstr1.invoice_number, "-")}
+                          </td>
+                          <td className="px-3 py-2 align-top text-slate-700 font-mono">
+                            {toText(books.invoice_number, "-")}
+                          </td>
+                          <td className="px-3 py-2 align-top text-right text-slate-700">
+                            {formatMetricNumber(toNumber(gstr1.taxable_value) ?? 0)}
+                          </td>
+                          <td className="px-3 py-2 align-top text-right text-slate-700">
+                            {formatMetricNumber(toNumber(books.taxable_value) ?? 0)}
+                          </td>
+                          <td className="px-3 py-2 align-top text-right text-slate-700">
+                            {formatMetricNumber(gstrTax)}
+                          </td>
+                          <td className="px-3 py-2 align-top text-right text-slate-700">
+                            {formatMetricNumber(booksTax)}
+                          </td>
+                          <td className="px-3 py-2 align-top">
+                            {tagId !== null && onUntagB2cTag ? (
+                              <button
+                                type="button"
+                                onClick={() => void untagB2cPair(tagId)}
+                                disabled={untaggingId === tagId}
+                                className="h-7 px-2 rounded-lg border border-red-200 text-xs text-red-700 hover:bg-red-50 disabled:opacity-50"
+                              >
+                                {untaggingId === tagId ? "Removing..." : "Untag"}
+                              </button>
+                            ) : (
+                              <span className="text-slate-400">-</span>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          ) : null}
+          <div className="space-y-2">
+            <div>
+              <h4 className="text-xs font-semibold text-slate-800">GSTR-1 Transactions</h4>
+              <p className="text-xs text-slate-500">{formatMetricNumber(gstrRows.length)} row(s)</p>
+            </div>
+            <DataTable rows={gstrRows} emptyMessage="No GSTR-1 transactions found for this place of supply." maxColumns={16} />
+          </div>
+          <div className="space-y-2">
+            <div>
+              <h4 className="text-xs font-semibold text-slate-800">Books Sales Transactions</h4>
+              <p className="text-xs text-slate-500">{formatMetricNumber(booksRows.length)} row(s)</p>
+            </div>
+            <DataTable rows={booksRows} emptyMessage="No Books Sales transactions found for this place of supply." maxColumns={16} />
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+  return typeof document !== "undefined" ? createPortal(modal, document.body) : modal;
 }
 
 function Header({
@@ -4403,6 +5106,7 @@ function PortalImportDialog({
         params: {
           clientId: context.clientId,
           financialYearId: filters.financialYearId,
+          ...(context.selectedGstin ? { selectedGstin: context.selectedGstin } : {}),
           returnType,
           ...(currentReturnPeriod ? { returnPeriod: currentReturnPeriod } : {}),
         },
@@ -4435,7 +5139,7 @@ function PortalImportDialog({
     } finally {
       setLoadingFiles(false);
     }
-  }, [canLoadFiles, context?.clientId, currentReturnPeriod, filters.financialYearId, returnType]);
+  }, [canLoadFiles, context?.clientId, context?.selectedGstin, currentReturnPeriod, filters.financialYearId, returnType]);
 
   const previewFile = useCallback(
     async (filePath: string) => {
@@ -4451,6 +5155,7 @@ function PortalImportDialog({
         const response = await api.post("/compliance/gst/portal-import/preview", {
           clientId: context.clientId,
           financialYearId: filters.financialYearId,
+          ...(context.selectedGstin ? { selectedGstin: context.selectedGstin } : {}),
           returnType,
           filePath,
           ...(currentReturnPeriod ? { returnPeriod: currentReturnPeriod } : {}),
@@ -4464,7 +5169,7 @@ function PortalImportDialog({
         setPreviewLoading(false);
       }
     },
-    [context?.clientId, currentReturnPeriod, filters.financialYearId, returnType]
+    [context?.clientId, context?.selectedGstin, currentReturnPeriod, filters.financialYearId, returnType]
   );
 
   useEffect(() => {
@@ -4498,6 +5203,7 @@ function PortalImportDialog({
       const response = await api.post("/compliance/gst/portal-import/apply", {
         clientId: context.clientId,
         financialYearId: filters.financialYearId,
+        ...(context.selectedGstin ? { selectedGstin: context.selectedGstin } : {}),
         returnType,
         filePath: selectedFilePath,
         applyMode: replacePeriod ? "replace_period" : "merge",
@@ -8375,11 +9081,6 @@ function BooksImportWizardModal({
       setErrorMessage("Entity and financial year are required.");
       return;
     }
-    if (!selectedBookId) {
-      setConnectorRedirectSuggested(true);
-      setErrorMessage("Select a Tally connector book before fetching connector data.");
-      return;
-    }
     if (!connectorDateRange) {
       setErrorMessage("Select a return period, date range, or financial year before fetching connector data.");
       return;
@@ -8408,7 +9109,7 @@ function BooksImportWizardModal({
           endDate: effectiveEndDate,
           dateFrom: connectorDateRange.startDate,
           dateTo: connectorDateRange.endDate,
-          entityBookId: selectedBookId,
+          ...(selectedBookId ? { entityBookId: selectedBookId } : {}),
           transferTolerance: Number(transferTolerance) || 0,
         },
         {
@@ -8449,7 +9150,7 @@ function BooksImportWizardModal({
       setActiveStep(2);
     } catch (error: unknown) {
       const text = toErrorMessage(error, "Failed to fetch connector data.");
-      if (/connector|sync|mapping|tally/i.test(text)) {
+      if (/connector|sync|mapping|tally|book|gstin master/i.test(text)) {
         setConnectorRedirectSuggested(true);
       }
       setErrorMessage(text);
@@ -9042,7 +9743,7 @@ function BooksImportWizardModal({
                 {importSource === "tally_connector" ? (
                   <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700">
                     <div className="grid sm:grid-cols-4 gap-2">
-                      <ContextTag label="Connector Book" value={selectedBookId ? `Book #${selectedBookId}` : "Not selected"} />
+                      <ContextTag label="Connector Book" value={selectedBookId ? `Book #${selectedBookId}` : "Auto from GSTIN master"} />
                       <ContextTag label="From" value={connectorDateRange?.startDate || "-"} />
                       <ContextTag label="To" value={connectorDateRange?.endDate || "-"} />
                       <ContextTag label="Transfer Tolerance" value={transferTolerance === "0" ? "Exact zero" : transferTolerance} />
@@ -9078,7 +9779,7 @@ function BooksImportWizardModal({
                     <>
                       <button
                         onClick={() => void stageConnectorFetch()}
-                        disabled={!selectedBookId || !connectorDateRange || loading}
+                        disabled={!connectorDateRange || loading}
                         className="h-9 px-4 rounded-lg bg-primary-600 text-white text-sm font-medium hover:bg-primary-700 disabled:opacity-50"
                       >
                         {loading ? "Fetching..." : "Fetch from Tally Connector"}
@@ -9100,7 +9801,7 @@ function BooksImportWizardModal({
                 </div>
                 {connectorRedirectSuggested ? (
                   <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
-                    Connector data or mapping is not ready for this scope. Open Connectors to sync data or complete mapping.
+                    Connector data, GSTIN Book link, or mapping is not ready for this scope. Open Masters to link the GSTIN to a Book, or open Connectors to sync data/complete mapping.
                   </div>
                 ) : null}
               </div>
@@ -10622,27 +11323,1153 @@ export function GstBooksSalesPage() {
   return <BooksPage title="Books Sales" endpoint="sales" deleteEndpoint="sales" />;
 }
 
+type FileGstr1PeriodOption = {
+  returnPeriod: string;
+  label: string;
+  filingStatus?: string;
+  filed?: boolean;
+};
+
+type FileGstr1Issue = {
+  code: string;
+  severity: string;
+  message: string;
+  rowId: number | null;
+  invoiceNumber?: string | null;
+  party?: string | null;
+};
+
+type FileGstr1Preview = {
+  gstin: JsonRecord | null;
+  returnPeriod: string;
+  label: string;
+  month: string;
+  records: TableRow[];
+  summary: JsonRecord | null;
+  total: number;
+  pagination: { page?: number; limit?: number; totalRecords?: number; totalPages?: number } | null;
+  issues: FileGstr1Issue[];
+  issueCounts: { errors: number; warnings: number };
+  canGenerate: boolean;
+  noTransactions: boolean;
+  jsonPreview: JsonRecord | null;
+};
+
+type FileGstr1Generated = {
+  downloadId: string;
+  filename: string;
+  payload: JsonRecord;
+  recordCount: number;
+  sectionSummary: JsonRecord | null;
+  totals: JsonRecord | null;
+};
+
+type FileGstr1AutomationRun = {
+  id: string;
+  status: string;
+  progress: number;
+  messages: string[];
+  error?: string;
+  upload_records?: JsonRecord[];
+  tracker?: JsonRecord;
+  updated_at?: string;
+};
+
+function normalizeFileGstr1Periods(value: unknown): FileGstr1PeriodOption[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter(isRecord).map((item) => ({
+    returnPeriod: toText(item.returnPeriod ?? item.return_period ?? null, ""),
+    label: toText(item.label ?? item.returnPeriod ?? item.return_period ?? null, ""),
+    filingStatus: toText(item.filingStatus ?? item.filing_status ?? null, ""),
+    filed: Boolean(item.filed),
+  })).filter((item) => Boolean(item.returnPeriod));
+}
+
+function normalizeFileGstr1Issues(value: unknown): FileGstr1Issue[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter(isRecord).map((item) => ({
+    code: toText(item.code ?? null, "ISSUE"),
+    severity: toText(item.severity ?? null, "warning"),
+    message: toText(item.message ?? null, "Review this transaction."),
+    rowId: toInteger(item.rowId ?? item.row_id ?? null),
+    invoiceNumber: toText(item.invoiceNumber ?? item.invoice_number ?? null, ""),
+    party: toText(item.party ?? null, ""),
+  }));
+}
+
+function normalizeFileGstr1Preview(value: unknown): FileGstr1Preview | null {
+  if (!isRecord(value)) return null;
+  const issueCounts = isRecord(value.issueCounts) ? value.issueCounts : {};
+  const pagination = isRecord(value.pagination) ? value.pagination : null;
+  return {
+    gstin: isRecord(value.gstin) ? value.gstin : null,
+    returnPeriod: toText(value.returnPeriod ?? value.return_period ?? null, ""),
+    label: toText(value.label ?? value.returnPeriod ?? value.return_period ?? null, ""),
+    month: toText(value.month ?? null, ""),
+    records: toTableRows(value.records),
+    summary: isRecord(value.summary) ? value.summary : null,
+    total: toInteger(value.total ?? value.totalRecords ?? null) ?? 0,
+    pagination: pagination
+      ? {
+          page: toInteger(pagination.page ?? null) ?? undefined,
+          limit: toInteger(pagination.limit ?? pagination.pageSize ?? null) ?? undefined,
+          totalRecords: toInteger(pagination.totalRecords ?? pagination.total ?? null) ?? undefined,
+          totalPages: toInteger(pagination.totalPages ?? null) ?? undefined,
+        }
+      : null,
+    issues: normalizeFileGstr1Issues(value.issues),
+    issueCounts: {
+      errors: toInteger(issueCounts.errors ?? null) ?? 0,
+      warnings: toInteger(issueCounts.warnings ?? null) ?? 0,
+    },
+    canGenerate: Boolean(value.canGenerate),
+    noTransactions: Boolean(value.noTransactions),
+    jsonPreview: isRecord(value.jsonPreview) ? value.jsonPreview : null,
+  };
+}
+
+function normalizeFileGstr1Run(value: unknown): FileGstr1AutomationRun | null {
+  if (!isRecord(value)) return null;
+  return {
+    id: toText(value.id ?? null, ""),
+    status: toText(value.status ?? null, "queued"),
+    progress: toInteger(value.progress ?? null) ?? 0,
+    messages: Array.isArray(value.messages) ? value.messages.map((item) => toText(item, "")).filter(Boolean) : [],
+    error: toText(value.error ?? null, ""),
+    upload_records: Array.isArray(value.upload_records) ? value.upload_records.filter(isRecord) : [],
+    tracker: isRecord(value.tracker) ? value.tracker : undefined,
+    updated_at: toText(value.updated_at ?? null, ""),
+  };
+}
+
+function fileGstr1SummaryMetrics(preview: FileGstr1Preview | null): Metric[] {
+  const summary = preview?.summary || {};
+  return [
+    { label: "Rows", value: formatMetricNumber(preview?.total || 0) },
+    { label: "Taxable", value: formatMetricNumber(toNumber(summary.total_taxable) ?? 0) },
+    { label: "IGST", value: formatMetricNumber(toNumber(summary.total_igst) ?? 0) },
+    { label: "CGST", value: formatMetricNumber(toNumber(summary.total_cgst) ?? 0) },
+    { label: "SGST", value: formatMetricNumber(toNumber(summary.total_sgst) ?? 0) },
+    { label: "CESS", value: formatMetricNumber(toNumber(summary.total_cess) ?? 0) },
+    { label: "Invoice Value", value: formatMetricNumber(toNumber(summary.total_value) ?? 0) },
+  ];
+}
+
+type FileGstr1ViewSectionKey = "b2b" | "b2cl" | "b2cs" | "cdnr" | "cdnur" | "exp" | "sez" | "at" | "nil" | "hsn" | "docs";
+
+type FileGstr1ViewSection = {
+  key: FileGstr1ViewSectionKey;
+  code: string;
+  title: string;
+  rows: TableRow[];
+  count: number;
+  loadedCount: number;
+  taxable: number;
+  tax: number;
+  invoiceValue: number;
+  type?: "hsn" | "docs";
+};
+
+type FileGstr1ViewTotals = {
+  taxable: number;
+  tax: number;
+  invoiceValue: number;
+};
+
+const FILE_GSTR1_VIEW_SECTIONS: Array<{ key: FileGstr1ViewSectionKey; code: string; title: string; type?: "hsn" | "docs" }> = [
+  { key: "b2b", code: "B2B", title: "4A, 4B, 4C, 6B, 6C" },
+  { key: "b2cl", code: "B2CL", title: "Large B2C invoices" },
+  { key: "b2cs", code: "B2CS", title: "Small B2C supplies" },
+  { key: "cdnr", code: "CDNR", title: "Registered credit/debit notes" },
+  { key: "cdnur", code: "CDNUR", title: "Unregistered credit/debit notes" },
+  { key: "exp", code: "EXP", title: "Exports" },
+  { key: "sez", code: "SEZ / DE", title: "SEZ and deemed exports" },
+  { key: "at", code: "AT / TXPD", title: "Advances and adjustments" },
+  { key: "nil", code: "NIL", title: "Nil, exempt, non-GST" },
+  { key: "hsn", code: "HSN", title: "HSN summary", type: "hsn" },
+  { key: "docs", code: "DOCS", title: "Document summary", type: "docs" },
+];
+
+function fileGstr1Number(row: TableRow, key: string): number {
+  return toNumber(row[key] ?? null) ?? 0;
+}
+
+function fileGstr1Tax(row: TableRow): number {
+  return fileGstr1Number(row, "igst") + fileGstr1Number(row, "cgst") + fileGstr1Number(row, "sgst") + fileGstr1Number(row, "cess");
+}
+
+function fileGstr1Gstin(row: TableRow): string {
+  return toText(row.customer_gstin ?? row.receiver_gstin ?? row.party_gstin ?? null, "").trim().toUpperCase();
+}
+
+function fileGstr1Party(row: TableRow): string {
+  return toText(row.customer_name ?? row.receiver_name ?? row.party_name ?? null, "") || fileGstr1Gstin(row) || "Unregistered";
+}
+
+function fileGstr1Normalized(value: Primitive): string {
+  return toText(value, "").toUpperCase().replace(/[-_/]/g, " ").replace(/\s+/g, " ").trim();
+}
+
+function isFileGstr1Note(row: TableRow): boolean {
+  const note = fileGstr1Normalized(row.note_type ?? null);
+  const type = fileGstr1Normalized(row.invoice_type ?? null);
+  return note.includes("CREDIT") || note.includes("DEBIT") || type.includes("CDNR") || type.includes("CDNUR");
+}
+
+function classifyFileGstr1Row(row: TableRow): FileGstr1ViewSectionKey {
+  const type = fileGstr1Normalized(row.invoice_type ?? null);
+  const hasGstin = Boolean(fileGstr1Gstin(row));
+  if (isFileGstr1Note(row)) return hasGstin ? "cdnr" : "cdnur";
+  if (type.includes("SEZ") || type.includes("DEEMED")) return "sez";
+  if (type.includes("EXPORT")) return "exp";
+  if (type.includes("B2CL")) return "b2cl";
+  if (type.includes("B2CS")) return "b2cs";
+  if (type.includes("NIL") || type.includes("EXEMPT") || type.includes("NON GST")) return "nil";
+  if (type.includes("ADVANCE") || type === "AT" || type === "ATADJ" || type.includes("TXPD")) return "at";
+  if (hasGstin || type.includes("B2B") || type.includes("REVERSE CHARGE")) return "b2b";
+  return "b2cs";
+}
+
+function summarizeFileGstr1Rows(rows: TableRow[]): FileGstr1ViewTotals {
+  return rows.reduce<FileGstr1ViewTotals>(
+    (totals, row) => ({
+      taxable: totals.taxable + fileGstr1Number(row, "taxable_value"),
+      tax: totals.tax + fileGstr1Tax(row),
+      invoiceValue: totals.invoiceValue + (fileGstr1Number(row, "invoice_value") || fileGstr1Number(row, "taxable_value")),
+    }),
+    { taxable: 0, tax: 0, invoiceValue: 0 }
+  );
+}
+
+function buildFileGstr1HsnRows(rows: TableRow[]): TableRow[] {
+  const map = new Map<string, { row: TableRow; count: number }>();
+  rows.forEach((source) => {
+    const hsn = toText(source.hsn_code ?? source.hsn ?? null, "NA") || "NA";
+    const supply = fileGstr1Gstin(source) ? "B2B" : "B2C";
+    const rate = fileGstr1Number(source, "rate");
+    const key = `${supply}|${hsn}|${rate}`;
+    const existing = map.get(key) || {
+      count: 0,
+      row: {
+        supply_type: supply,
+        hsn_code: hsn,
+        description: toText(source.description ?? null, ""),
+        rate,
+        quantity: 0,
+        taxable_value: 0,
+        igst: 0,
+        cgst: 0,
+        sgst: 0,
+        cess: 0,
+      },
+    };
+    existing.count += 1;
+    existing.row.quantity = (toNumber(existing.row.quantity) ?? 0) + (fileGstr1Number(source, "quantity") || 1);
+    existing.row.taxable_value = (toNumber(existing.row.taxable_value) ?? 0) + fileGstr1Number(source, "taxable_value");
+    existing.row.igst = (toNumber(existing.row.igst) ?? 0) + fileGstr1Number(source, "igst");
+    existing.row.cgst = (toNumber(existing.row.cgst) ?? 0) + fileGstr1Number(source, "cgst");
+    existing.row.sgst = (toNumber(existing.row.sgst) ?? 0) + fileGstr1Number(source, "sgst");
+    existing.row.cess = (toNumber(existing.row.cess) ?? 0) + fileGstr1Number(source, "cess");
+    existing.row.transaction_count = existing.count;
+    map.set(key, existing);
+  });
+  return Array.from(map.values()).map((entry) => entry.row);
+}
+
+function buildFileGstr1DocRows(rows: TableRow[]): TableRow[] {
+  const makeDocRow = (docType: string, sourceRows: TableRow[]): TableRow | null => {
+    const numbers = sourceRows.map((row) => toText(row.invoice_number ?? null, "")).filter(Boolean).sort();
+    if (!numbers.length) return null;
+    return {
+      doc_type: docType,
+      from: numbers[0],
+      to: numbers[numbers.length - 1],
+      total: numbers.length,
+      cancelled: 0,
+    };
+  };
+  return [
+    makeDocRow("Invoices", rows.filter((row) => !isFileGstr1Note(row))),
+    makeDocRow("Credit/Debit Notes", rows.filter(isFileGstr1Note)),
+  ].filter((row): row is TableRow => Boolean(row));
+}
+
+function fileGstr1SectionCountFromPreview(preview: FileGstr1Preview | null, key: FileGstr1ViewSectionKey, fallback: number): number {
+  const jsonPreview = preview?.jsonPreview;
+  const sections = isRecord(jsonPreview?.sections) ? jsonPreview.sections : null;
+  if (!sections) return fallback;
+  const value =
+    key === "b2b" ? sections.b2b_invoices :
+    key === "b2cl" ? sections.b2cl_invoices :
+    key === "b2cs" ? sections.b2cs_rows :
+    key === "cdnr" ? sections.cdnr_notes :
+    key === "cdnur" ? sections.cdnur_notes :
+    key === "hsn" ? (toNumber(sections.hsn_b2b_rows) ?? 0) + (toNumber(sections.hsn_b2c_rows) ?? 0) :
+    key === "docs" ? sections.doc_issue_rows :
+    null;
+  return toInteger(value ?? null) ?? fallback;
+}
+
+function buildFileGstr1ViewSections(preview: FileGstr1Preview | null): FileGstr1ViewSection[] {
+  const rows = preview?.records || [];
+  const sectionRows = new Map<FileGstr1ViewSectionKey, TableRow[]>();
+  FILE_GSTR1_VIEW_SECTIONS.forEach((section) => sectionRows.set(section.key, []));
+  rows.forEach((row) => {
+    const key = classifyFileGstr1Row(row);
+    sectionRows.get(key)?.push(row);
+  });
+  sectionRows.set("hsn", buildFileGstr1HsnRows(rows));
+  sectionRows.set("docs", buildFileGstr1DocRows(rows));
+
+  return FILE_GSTR1_VIEW_SECTIONS.map((section) => {
+    const rowsForSection = sectionRows.get(section.key) || [];
+    const summary = summarizeFileGstr1Rows(section.type ? [] : rowsForSection);
+    const fallbackCount =
+      section.type === "docs"
+        ? rowsForSection.reduce((sum, row) => sum + (toInteger(row.total ?? null) ?? 0), 0)
+        : rowsForSection.length;
+    return {
+      ...section,
+      rows: rowsForSection,
+      loadedCount: fallbackCount,
+      count: fileGstr1SectionCountFromPreview(preview, section.key, fallbackCount),
+      taxable: summary.taxable,
+      tax: summary.tax,
+      invoiceValue: summary.invoiceValue,
+    };
+  });
+}
+
+type FileGstr1ViewGroup = {
+  key: string;
+  gstin: string;
+  label: string;
+  rows: TableRow[];
+  taxable: number;
+  tax: number;
+};
+
+function buildFileGstr1ViewGroups(rows: TableRow[]): FileGstr1ViewGroup[] {
+  const groups = new Map<string, FileGstr1ViewGroup>();
+  rows.forEach((row) => {
+    const gstin = fileGstr1Gstin(row);
+    const placeOfSupply = toText(row.place_of_supply ?? null, "Unregistered") || "Unregistered";
+    const key = gstin || `UNREGISTERED:${placeOfSupply}`;
+    const existing = groups.get(key) || {
+      key,
+      gstin: gstin || "Unregistered",
+      label: gstin ? fileGstr1Party(row) : placeOfSupply,
+      rows: [],
+      taxable: 0,
+      tax: 0,
+    };
+    existing.rows.push(row);
+    existing.taxable += fileGstr1Number(row, "taxable_value");
+    existing.tax += fileGstr1Tax(row);
+    groups.set(key, existing);
+  });
+  return Array.from(groups.values()).sort((a, b) => a.gstin.localeCompare(b.gstin));
+}
+
+function FileGstr1ViewDialog({
+  preview,
+  selectedGstin,
+  onClose,
+}: {
+  preview: FileGstr1Preview | null;
+  selectedGstin: string;
+  onClose: () => void;
+}) {
+  const sections = useMemo(() => buildFileGstr1ViewSections(preview), [preview]);
+  const [selectedSectionKey, setSelectedSectionKey] = useState<FileGstr1ViewSectionKey>(() => (
+    sections.find((section) => section.count > 0)?.key || "b2b"
+  ));
+  const [expandedGroup, setExpandedGroup] = useState("");
+
+  useEffect(() => {
+    const firstPopulated = sections.find((section) => section.count > 0)?.key || "b2b";
+    setSelectedSectionKey((current) => sections.some((section) => section.key === current) ? current : firstPopulated);
+  }, [sections]);
+
+  const selectedSection = sections.find((section) => section.key === selectedSectionKey) || sections[0];
+  const groups = useMemo(() => buildFileGstr1ViewGroups(selectedSection?.rows || []), [selectedSection]);
+  const totalTax =
+    (toNumber(preview?.summary?.total_igst) ?? 0) +
+    (toNumber(preview?.summary?.total_cgst) ?? 0) +
+    (toNumber(preview?.summary?.total_sgst) ?? 0) +
+    (toNumber(preview?.summary?.total_cess) ?? 0);
+
+  const transactionColumns = [
+    "invoice_number",
+    "book_date",
+    "customer_name",
+    "customer_gstin",
+    "place_of_supply",
+    "invoice_type",
+    "note_type",
+    "taxable_value",
+    "igst",
+    "cgst",
+    "sgst",
+    "cess",
+    "invoice_value",
+  ];
+
+  const modal = (
+    <div
+      className="fixed inset-0 z-[90] flex items-start justify-center overflow-y-auto bg-slate-900/50 px-4 py-6"
+      role="dialog"
+      aria-modal="true"
+    >
+      <div className="w-full max-w-7xl overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl">
+        <div className="flex items-start justify-between gap-3 border-b border-slate-100 px-5 py-4">
+          <div className="min-w-0">
+            <h3 className="text-base font-semibold text-slate-900">GSTR 1 View</h3>
+            <p className="mt-0.5 text-xs text-slate-500">
+              {preview?.label || "Selected period"} | {selectedGstin || "GSTIN not selected"}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="h-8 px-3 rounded-lg border border-slate-200 text-xs text-slate-700 hover:bg-slate-50"
+          >
+            Close
+          </button>
+        </div>
+        <div className="max-h-[82vh] overflow-auto p-4 space-y-4">
+          <div className="grid gap-3 md:grid-cols-4">
+            <ContextTag label="Period Rows" value={formatMetricNumber(preview?.total || 0)} />
+            <ContextTag label="Loaded Rows" value={formatMetricNumber(preview?.records.length || 0)} />
+            <ContextTag label="Taxable" value={formatMetricNumber(toNumber(preview?.summary?.total_taxable) ?? 0)} />
+            <ContextTag label="Total Tax" value={formatMetricNumber(totalTax)} />
+          </div>
+
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+            {sections.map((section) => {
+              const selected = section.key === selectedSectionKey;
+              return (
+                <button
+                  key={section.key}
+                  type="button"
+                  onClick={() => {
+                    setSelectedSectionKey(section.key);
+                    setExpandedGroup("");
+                  }}
+                  className={`min-h-[120px] rounded-xl border p-3 text-left transition ${
+                    selected
+                      ? "border-primary-300 bg-primary-50 text-primary-900"
+                      : "border-slate-200 bg-white text-slate-800 hover:border-primary-200 hover:bg-slate-50"
+                  }`}
+                >
+                  <div className="text-sm font-semibold">{section.code}</div>
+                  <div className="mt-0.5 text-xs text-slate-500">{section.title}</div>
+                  <div className="mt-3 text-2xl font-semibold">{formatMetricNumber(section.count)}</div>
+                  <div className="mt-1 text-[11px] text-slate-500">
+                    Loaded {formatMetricNumber(section.loadedCount)} | Tax {formatMetricNumber(section.tax)}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="overflow-hidden rounded-xl border border-slate-200">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 bg-slate-50 px-4 py-3">
+              <div>
+                <h4 className="text-sm font-semibold text-slate-900">{selectedSection.code}</h4>
+                <p className="text-xs text-slate-500">{selectedSection.title}</p>
+              </div>
+              <div className="text-xs text-slate-600">
+                {formatMetricNumber(selectedSection.loadedCount)} loaded row(s)
+              </div>
+            </div>
+            <div className="p-3">
+              {selectedSection.type === "hsn" || selectedSection.type === "docs" ? (
+                <DataTable rows={selectedSection.rows} emptyMessage={`No ${selectedSection.code} rows found in loaded preview.`} maxColumns={16} />
+              ) : groups.length === 0 ? (
+                <p className="px-2 py-6 text-center text-sm text-slate-500">No records found in loaded preview.</p>
+              ) : (
+                <div className="overflow-auto">
+                  <table className="min-w-full text-xs whitespace-nowrap">
+                    <thead className="bg-slate-50 text-slate-600">
+                      <tr>
+                        <th className="px-2 py-2 text-left font-semibold">GSTIN / Group</th>
+                        <th className="px-2 py-2 text-left font-semibold">Name / POS</th>
+                        <th className="px-2 py-2 text-right font-semibold">Transactions</th>
+                        <th className="px-2 py-2 text-right font-semibold">Taxable</th>
+                        <th className="px-2 py-2 text-right font-semibold">Tax</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {groups.map((group) => (
+                        <Fragment key={group.key}>
+                          <tr
+                            className="cursor-pointer border-t border-slate-100 hover:bg-slate-50"
+                            onClick={() => setExpandedGroup(expandedGroup === group.key ? "" : group.key)}
+                          >
+                            <td className="px-2 py-2 font-mono text-slate-700">{group.gstin}</td>
+                            <td className="px-2 py-2 text-slate-700">{group.label}</td>
+                            <td className="px-2 py-2 text-right text-slate-700">{formatMetricNumber(group.rows.length)}</td>
+                            <td className="px-2 py-2 text-right text-slate-700">{formatMetricNumber(group.taxable)}</td>
+                            <td className="px-2 py-2 text-right text-slate-700">{formatMetricNumber(group.tax)}</td>
+                          </tr>
+                          {expandedGroup === group.key ? (
+                            <tr className="border-t border-slate-100 bg-slate-50">
+                              <td colSpan={5} className="p-3">
+                                <div className="overflow-auto rounded-lg border border-slate-200 bg-white">
+                                  <table className="min-w-full text-xs whitespace-nowrap">
+                                    <thead className="bg-slate-50 text-slate-600">
+                                      <tr>
+                                        {transactionColumns.map((column) => (
+                                          <th key={column} className="px-2 py-2 text-left font-semibold">{booksColumnLabel(column)}</th>
+                                        ))}
+                                      </tr>
+                                    </thead>
+                                    <tbody>
+                                      {group.rows.map((row, index) => (
+                                        <tr key={`${group.key}-${toText(row.id ?? null, String(index))}`} className="border-t border-slate-100">
+                                          {transactionColumns.map((column) => (
+                                            <td key={`${index}-${column}`} className="px-2 py-2 text-slate-700">
+                                              {formatCell(row[column] ?? null)}
+                                            </td>
+                                          ))}
+                                        </tr>
+                                      ))}
+                                    </tbody>
+                                  </table>
+                                </div>
+                              </td>
+                            </tr>
+                          ) : null}
+                        </Fragment>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+
+  return typeof document !== "undefined" ? createPortal(modal, document.body) : modal;
+}
+
+function selectedFinancialYearLabel(context: GstContext | null, financialYearId: string): string {
+  const row = context?.financialYears.find((item) => String(item.id) === financialYearId);
+  return row?.name || "";
+}
+
+export function GstFileGstr1Page() {
+  const { context, loading: contextLoading, error: contextError, refresh: refreshContext, filters } = useGstScope();
+  const [optionsLoading, setOptionsLoading] = useState(false);
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [generating, setGenerating] = useState(false);
+  const [uploading, setUploading] = useState(false);
+  const [markingFiled, setMarkingFiled] = useState(false);
+  const [periodOptions, setPeriodOptions] = useState<FileGstr1PeriodOption[]>([]);
+  const [allPeriods, setAllPeriods] = useState<FileGstr1PeriodOption[]>([]);
+  const [selectedPeriod, setSelectedPeriod] = useState("");
+  const [preview, setPreview] = useState<FileGstr1Preview | null>(null);
+  const [selectedRowIds, setSelectedRowIds] = useState<Set<number>>(() => new Set());
+  const [useSelectedRows, setUseSelectedRows] = useState(false);
+  const [generated, setGenerated] = useState<FileGstr1Generated | null>(null);
+  const [run, setRun] = useState<FileGstr1AutomationRun | null>(null);
+  const [filedDate, setFiledDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [arn, setArn] = useState("");
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(50);
+  const [gstr1ViewOpen, setGstr1ViewOpen] = useState(false);
+  const [message, setMessage] = useState("");
+  const [errorMessage, setErrorMessage] = useState("");
+
+  const financialYearLabel = selectedFinancialYearLabel(context, filters.financialYearId);
+  const periodIssueMap = useMemo(() => {
+    const map = new Map<number, FileGstr1Issue[]>();
+    (preview?.issues || []).forEach((issue) => {
+      if (!issue.rowId) return;
+      const existing = map.get(issue.rowId) || [];
+      existing.push(issue);
+      map.set(issue.rowId, existing);
+    });
+    return map;
+  }, [preview?.issues]);
+
+  const visibleRows = preview?.records || [];
+  const allVisibleSelected = visibleRows.length > 0 && visibleRows.every((row) => {
+    const rowId = toInteger(row.id);
+    return rowId ? selectedRowIds.has(rowId) : false;
+  });
+  const canGenerate = Boolean(preview?.canGenerate && !preview.noTransactions && !generating && !previewLoading);
+  const uploadDisabled = uploading || !generated || Boolean(run && !["completed", "failed"].includes(run.status));
+
+  useEffect(() => {
+    if (!filters.financialYearId && context?.activeFinancialYearId) {
+      filters.setFinancialYearId(String(context.activeFinancialYearId));
+    }
+  }, [context?.activeFinancialYearId, filters]);
+
+  const gstinParams = useCallback(() => {
+    const params: Record<string, string> = {};
+    const selectedGstin = context?.selectedGstin || context?.entityGstin || "";
+    if (selectedGstin) params.selectedGstin = selectedGstin;
+    return params;
+  }, [context?.entityGstin, context?.selectedGstin]);
+
+  const loadOptions = useCallback(async () => {
+    if (!context?.clientId || !filters.financialYearId) {
+      setPeriodOptions([]);
+      setAllPeriods([]);
+      setSelectedPeriod("");
+      return;
+    }
+    setOptionsLoading(true);
+    setErrorMessage("");
+    try {
+      const response = await api.get(`/compliance/gst/books/sales/client/${context.clientId}/file-gstr1/options`, {
+        params: {
+          financialYearId: filters.financialYearId,
+          ...gstinParams(),
+        },
+      });
+      const data = extractData(response.data);
+      const options = isRecord(data) ? normalizeFileGstr1Periods(data.eligiblePeriods) : [];
+      const periods = isRecord(data) ? normalizeFileGstr1Periods(data.periods) : [];
+      setPeriodOptions(options);
+      setAllPeriods(periods);
+      setSelectedPeriod((current) => {
+        if (options.some((item) => item.returnPeriod === current)) return current;
+        return options[0]?.returnPeriod || "";
+      });
+    } catch (error: unknown) {
+      setPeriodOptions([]);
+      setAllPeriods([]);
+      setSelectedPeriod("");
+      setErrorMessage(toErrorMessage(error, "Failed to load File GSTR-1 options."));
+    } finally {
+      setOptionsLoading(false);
+    }
+  }, [context?.clientId, filters.financialYearId, gstinParams]);
+
+  const loadPreview = useCallback(async () => {
+    if (!context?.clientId || !filters.financialYearId || !selectedPeriod) {
+      setPreview(null);
+      return;
+    }
+    setPreviewLoading(true);
+    setErrorMessage("");
+    try {
+      const response = await api.get(`/compliance/gst/books/sales/client/${context.clientId}/file-gstr1/preview`, {
+        params: {
+          financialYearId: filters.financialYearId,
+          returnPeriod: selectedPeriod,
+          page,
+          limit: pageSize,
+          ...gstinParams(),
+        },
+      });
+      const normalized = normalizeFileGstr1Preview(extractData(response.data));
+      setPreview(normalized);
+      setSelectedRowIds(new Set());
+      setGenerated(null);
+      setRun(null);
+    } catch (error: unknown) {
+      setPreview(null);
+      setErrorMessage(toErrorMessage(error, "Failed to preview File GSTR-1 period."));
+    } finally {
+      setPreviewLoading(false);
+    }
+  }, [context?.clientId, filters.financialYearId, selectedPeriod, page, pageSize, gstinParams]);
+
+  useEffect(() => {
+    void loadOptions();
+  }, [loadOptions]);
+
+  useEffect(() => {
+    setPage(1);
+    setGenerated(null);
+    setRun(null);
+  }, [selectedPeriod, filters.financialYearId, context?.entityGstinId]);
+
+  useEffect(() => {
+    void loadPreview();
+  }, [loadPreview]);
+
+  useEffect(() => {
+    if (!run?.id || ["completed", "failed"].includes(run.status)) return;
+    const timer = window.setInterval(() => {
+      void (async () => {
+        try {
+          const response = await api.get(`/gst-portal/automation/runs/${run.id}`);
+          const nextRun = normalizeFileGstr1Run(response.data);
+          if (nextRun) setRun(nextRun);
+        } catch (error: unknown) {
+          setErrorMessage(toErrorMessage(error, "Failed to refresh GSTR-1 upload run."));
+        }
+      })();
+    }, 2500);
+    return () => window.clearInterval(timer);
+  }, [run?.id, run?.status]);
+
+  const toggleVisibleRows = (checked: boolean) => {
+    setSelectedRowIds((current) => {
+      const next = new Set(current);
+      visibleRows.forEach((row) => {
+        const rowId = toInteger(row.id);
+        if (!rowId) return;
+        if (checked) next.add(rowId);
+        else next.delete(rowId);
+      });
+      return next;
+    });
+  };
+
+  const toggleRow = (rowId: number, checked: boolean) => {
+    setSelectedRowIds((current) => {
+      const next = new Set(current);
+      if (checked) next.add(rowId);
+      else next.delete(rowId);
+      return next;
+    });
+  };
+
+  const generateJson = async () => {
+    if (!context?.clientId || !filters.financialYearId || !selectedPeriod) return;
+    if (useSelectedRows && selectedRowIds.size === 0) {
+      setErrorMessage("Select at least one row or switch off selected-row testing mode.");
+      return;
+    }
+    setGenerating(true);
+    setErrorMessage("");
+    setMessage("");
+    try {
+      const response = await api.post(`/compliance/gst/books/sales/client/${context.clientId}/file-gstr1/generate`, {
+        financialYearId: filters.financialYearId,
+        returnPeriod: selectedPeriod,
+        selectedGstin: context.selectedGstin || context.entityGstin || undefined,
+        selectedIds: useSelectedRows ? Array.from(selectedRowIds) : [],
+      });
+      const data = extractData(response.data);
+      if (!isRecord(data) || !isRecord(data.payload)) {
+        throw new Error("Generated JSON payload was not returned.");
+      }
+      setGenerated({
+        downloadId: toText(data.downloadId ?? "", ""),
+        filename: toText(data.filename ?? null, `gstr1_books_${selectedPeriod}.json`),
+        payload: data.payload,
+        recordCount: toInteger(data.recordCount ?? null) ?? 0,
+        sectionSummary: isRecord(data.sectionSummary) ? data.sectionSummary : null,
+        totals: isRecord(data.totals) ? data.totals : null,
+      });
+      setRun(null);
+      setMessage("GSTR-1 JSON generated.");
+    } catch (error: unknown) {
+      setGenerated(null);
+      setErrorMessage(toErrorMessage(error, "Failed to generate GSTR-1 JSON."));
+    } finally {
+      setGenerating(false);
+    }
+  };
+
+  const downloadGeneratedJson = () => {
+    if (!generated) return;
+    downloadBlob(
+      JSON.stringify(generated.payload, null, 2),
+      generated.filename,
+      "application/json; charset=utf-8"
+    );
+  };
+
+  const uploadGeneratedJson = async () => {
+    if (!generated || !filters.financialYearId || !selectedPeriod) return;
+    setUploading(true);
+    setErrorMessage("");
+    setMessage("");
+    try {
+      const jsonText = JSON.stringify(generated.payload, null, 2);
+      const file = new File([jsonText], generated.filename, { type: "application/json" });
+      const formData = new FormData();
+      formData.append("file", file);
+      formData.append("financialYearId", filters.financialYearId);
+      formData.append("financial_year", financialYearLabel);
+      formData.append("returnPeriod", selectedPeriod);
+      if (generated.downloadId) formData.append("download_id", generated.downloadId);
+      const response = await api.post(`/gst-portal/automation/gstr1-json-upload`, formData, {
+        timeout: GST_INTERACTIVE_PORTAL_TIMEOUT_MS,
+      });
+      const nextRun = normalizeFileGstr1Run(response.data);
+      if (nextRun) setRun(nextRun);
+      setMessage("GST Portal upload automation started. Complete CAPTCHA in the opened browser.");
+    } catch (error: unknown) {
+      setErrorMessage(toErrorMessage(error, "Failed to start GSTR-1 JSON upload."));
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const markFiled = async () => {
+    if (!context?.clientId || !filters.financialYearId || !selectedPeriod || !filedDate) return;
+    setMarkingFiled(true);
+    setErrorMessage("");
+    setMessage("");
+    try {
+      const response = await api.post(`/compliance/gst/books/sales/client/${context.clientId}/file-gstr1/mark-filed`, {
+        financialYearId: filters.financialYearId,
+        returnPeriod: selectedPeriod,
+        filedDate,
+        arn,
+      });
+      const data = extractData(response.data);
+      setMessage(isRecord(data) ? toText(data.message ?? null, "GSTR-1 filed status updated.") : "GSTR-1 filed status updated.");
+      await loadOptions();
+      await loadPreview();
+    } catch (error: unknown) {
+      setErrorMessage(toErrorMessage(error, "Failed to update GSTR-1 filed status."));
+    } finally {
+      setMarkingFiled(false);
+    }
+  };
+
+  const latestRunMessages = run?.messages.slice(-8) || [];
+  const tableColumns = [
+    "invoice_number",
+    "book_date",
+    "customer_name",
+    "customer_gstin",
+    "place_of_supply",
+    "invoice_type",
+    "taxable_value",
+    "igst",
+    "cgst",
+    "sgst",
+    "cess",
+    "invoice_value",
+  ];
+
+  return (
+    <div className="space-y-4 max-w-7xl">
+      <Header
+        title="File GSTR-1"
+        subtitle="Generate Books Sales JSON and upload it to GST Portal for the selected GSTIN."
+        context={context}
+        contextLoading={contextLoading}
+        contextError={contextError}
+        onRefreshContext={refreshContext}
+      >
+        <div className="flex flex-wrap items-end gap-2">
+          <Field label="Financial Year">
+            <select
+              value={filters.financialYearId}
+              onChange={(event) => filters.setFinancialYearId(event.target.value)}
+              className="h-9 rounded-lg border border-slate-200 px-3 text-sm min-w-[180px]"
+            >
+              <option value="">Select FY</option>
+              {(context?.financialYears || []).map((year) => (
+                <option key={year.id} value={year.id}>{year.name}</option>
+              ))}
+            </select>
+          </Field>
+          <Field label="Eligible Filing Period">
+            <select
+              value={selectedPeriod}
+              onChange={(event) => setSelectedPeriod(event.target.value)}
+              disabled={optionsLoading || periodOptions.length === 0}
+              className="h-9 rounded-lg border border-slate-200 px-3 text-sm min-w-[190px] disabled:bg-slate-50 disabled:text-slate-400"
+            >
+              {periodOptions.length === 0 ? <option value="">No open period</option> : null}
+              {periodOptions.map((item) => (
+                <option key={item.returnPeriod} value={item.returnPeriod}>{item.label}</option>
+              ))}
+            </select>
+          </Field>
+          <button
+            onClick={() => void loadOptions()}
+            disabled={optionsLoading}
+            className="h-9 px-4 rounded-lg border border-slate-200 text-sm text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+          >
+            {optionsLoading ? "Refreshing..." : "Refresh"}
+          </button>
+          <button
+            onClick={() => setGstr1ViewOpen(true)}
+            disabled={!preview}
+            className="h-9 px-4 rounded-lg border border-primary-200 bg-primary-50 text-sm font-medium text-primary-700 hover:bg-primary-100 disabled:opacity-50"
+          >
+            GSTR 1 View
+          </button>
+        </div>
+      </Header>
+
+      <MessageBanner message={errorMessage} type="error" />
+      <MessageBanner message={message} type="success" />
+
+      <Section title="Filing Scope" subtitle="Only the next unfiled GSTR-1 period is enabled">
+        <div className="grid gap-3 md:grid-cols-4">
+          <ContextTag label="Entity" value={context?.clientName || "-"} />
+          <ContextTag label="GSTIN" value={context?.selectedGstin || context?.entityGstin || "-"} />
+          <ContextTag label="Financial Year" value={financialYearLabel || "-"} />
+          <ContextTag label="Open Period" value={periodOptions[0]?.label || "No open period"} />
+        </div>
+        {allPeriods.length ? (
+          <div className="mt-3 flex flex-wrap gap-1.5">
+            {allPeriods.map((item) => (
+              <span
+                key={item.returnPeriod}
+                className={`inline-flex items-center rounded border px-2 py-1 text-[11px] ${
+                  item.filed ? "border-emerald-200 bg-emerald-50 text-emerald-700" : "border-slate-200 bg-slate-50 text-slate-600"
+                }`}
+              >
+                {item.label}: {item.filed ? "Filed" : "Open"}
+              </span>
+            ))}
+          </div>
+        ) : null}
+      </Section>
+
+      <Section
+        title="Preview"
+        subtitle={preview ? `${preview.label} Books Sales records for selected GSTIN` : "Select financial year and period"}
+        actions={
+          <button
+            onClick={() => void loadPreview()}
+            disabled={previewLoading || !selectedPeriod}
+            className="h-8 px-3 rounded-lg border border-slate-200 text-xs text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+          >
+            {previewLoading ? "Loading..." : "Preview Again"}
+          </button>
+        }
+      >
+        <MetricGrid metrics={fileGstr1SummaryMetrics(preview)} />
+        {preview?.noTransactions ? (
+          <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800">
+            No Books Sales transactions found for this period and GSTIN. JSON generation is disabled.
+          </div>
+        ) : null}
+        {preview?.issues.length ? (
+          <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2">
+            <div className="text-sm font-semibold text-amber-900">
+              Validation Issues: {preview.issueCounts.errors} error(s), {preview.issueCounts.warnings} warning(s)
+            </div>
+            <div className="mt-2 max-h-36 overflow-auto space-y-1">
+              {preview.issues.slice(0, 20).map((issue, index) => (
+                <div key={`${issue.code}-${issue.rowId || index}`} className="text-xs text-amber-800">
+                  <span className="font-semibold">{issue.severity.toUpperCase()}</span> {issue.code}: {issue.message}
+                  {issue.invoiceNumber ? ` | Invoice ${issue.invoiceNumber}` : ""}
+                </div>
+              ))}
+            </div>
+          </div>
+        ) : preview && !preview.noTransactions ? (
+          <div className="mt-3 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-800">
+            No blocking validation issues detected.
+          </div>
+        ) : null}
+      </Section>
+
+      <Section
+        title="Books Sales For Filing"
+        subtitle={`Selected rows ${selectedRowIds.size}; full period is used unless testing mode is enabled`}
+        actions={
+          <label className="inline-flex items-center gap-2 rounded-lg border border-slate-200 px-3 py-2 text-xs text-slate-700">
+            <input
+              type="checkbox"
+              checked={useSelectedRows}
+              onChange={(event) => setUseSelectedRows(event.target.checked)}
+            />
+            Use selected rows only
+          </label>
+        }
+      >
+        {visibleRows.length === 0 ? (
+          <p className="text-sm text-slate-500">{previewLoading ? "Loading records..." : "No records found."}</p>
+        ) : (
+          <div className="border border-slate-200 rounded-lg overflow-hidden">
+            <div className="overflow-auto">
+              <table className="min-w-full text-xs whitespace-nowrap">
+                <thead className="bg-slate-50 text-slate-600">
+                  <tr>
+                    <th className="px-2 py-2 text-left font-semibold w-10">
+                      <input type="checkbox" checked={allVisibleSelected} onChange={(event) => toggleVisibleRows(event.target.checked)} />
+                    </th>
+                    <th className="px-2 py-2 text-left font-semibold">Checks</th>
+                    {tableColumns.map((column) => (
+                      <th key={column} className="px-2 py-2 text-left font-semibold">{booksColumnLabel(column)}</th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {visibleRows.map((row, index) => {
+                    const rowId = toInteger(row.id) ?? -1;
+                    const rowIssues = rowId > 0 ? periodIssueMap.get(rowId) || [] : [];
+                    return (
+                      <tr key={`${rowId}-${index}`} className="border-t border-slate-100">
+                        <td className="px-2 py-2">
+                          <input
+                            type="checkbox"
+                            checked={rowId > 0 && selectedRowIds.has(rowId)}
+                            disabled={rowId <= 0}
+                            onChange={(event) => rowId > 0 && toggleRow(rowId, event.target.checked)}
+                          />
+                        </td>
+                        <td className="px-2 py-2">
+                          {rowIssues.length ? (
+                            <div className="flex flex-wrap gap-1">
+                              {rowIssues.map((issue) => (
+                                <span
+                                  key={`${issue.code}-${issue.rowId}`}
+                                  className={`inline-flex items-center rounded border px-2 py-0.5 text-[10px] ${
+                                    issue.severity === "error"
+                                      ? "border-red-200 bg-red-50 text-red-700"
+                                      : "border-amber-200 bg-amber-50 text-amber-700"
+                                  }`}
+                                >
+                                  {issue.code}
+                                </span>
+                              ))}
+                            </div>
+                          ) : (
+                            <span className="text-[11px] text-emerald-700">OK</span>
+                          )}
+                        </td>
+                        {tableColumns.map((column) => (
+                          <td key={`${rowId}-${column}`} className="px-2 py-2 text-slate-700" title={formatCell(row[column] ?? null)}>
+                            {formatCell(row[column] ?? null)}
+                          </td>
+                        ))}
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+            <TablePagination
+              page={page}
+              pageSize={pageSize}
+              totalRows={preview?.pagination?.totalRecords || preview?.total || visibleRows.length}
+              hideWhenSinglePage
+              onPageChange={setPage}
+              onPageSizeChange={(nextPageSize) => {
+                setPageSize(nextPageSize);
+                setPage(1);
+              }}
+            />
+          </div>
+        )}
+      </Section>
+
+      <Section title="JSON And GST Portal Upload" subtitle="Generate JSON first, then upload it through GST Portal automation">
+        <div className="flex flex-wrap items-end gap-2">
+          <button
+            onClick={() => void generateJson()}
+            disabled={!canGenerate}
+            className="h-9 px-4 rounded-lg bg-emerald-600 text-white text-sm font-medium hover:bg-emerald-700 disabled:opacity-50"
+          >
+            {generating ? "Generating..." : "Generate JSON"}
+          </button>
+          <button
+            onClick={downloadGeneratedJson}
+            disabled={!generated}
+            className="h-9 px-4 rounded-lg border border-slate-200 text-sm text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+          >
+            Download JSON
+          </button>
+          <button
+            onClick={() => void uploadGeneratedJson()}
+            disabled={uploadDisabled}
+            className="h-9 px-4 rounded-lg bg-primary-600 text-white text-sm font-medium hover:bg-primary-700 disabled:opacity-50"
+          >
+            {uploading ? "Starting Upload..." : "Upload To GST Portal"}
+          </button>
+        </div>
+        {generated ? (
+          <div className="mt-3 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700">
+            Generated {generated.filename} from {formatMetricNumber(generated.recordCount)} record(s).
+          </div>
+        ) : null}
+        {run ? (
+          <div className="mt-3 rounded-lg border border-slate-200 bg-white px-3 py-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-sm font-semibold text-slate-800">Upload Run: {run.status}</div>
+              <div className="text-xs text-slate-500">{run.progress}%</div>
+            </div>
+            <div className="mt-2 h-2 rounded-full bg-slate-100">
+              <div className="h-2 rounded-full bg-primary-500" style={{ width: `${Math.max(0, Math.min(100, run.progress))}%` }} />
+            </div>
+            {run.error ? <div className="mt-2 text-xs text-red-700">{run.error}</div> : null}
+            {latestRunMessages.length ? (
+              <div className="mt-2 max-h-40 overflow-auto space-y-1 text-xs text-slate-600">
+                {latestRunMessages.map((item, index) => <div key={`${index}-${item}`}>{item}</div>)}
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+      </Section>
+
+      <Section title="Update Return Filed" subtitle="Use this after confirming the return has been filed on GST Portal">
+        <div className="flex flex-wrap items-end gap-2">
+          <Field label="Filed Date">
+            <input
+              type="date"
+              value={filedDate}
+              onChange={(event) => setFiledDate(event.target.value)}
+              className="h-9 rounded-lg border border-slate-200 px-3 text-sm"
+            />
+          </Field>
+          <Field label="ARN">
+            <input
+              value={arn}
+              onChange={(event) => setArn(event.target.value)}
+              className="h-9 rounded-lg border border-slate-200 px-3 text-sm min-w-[240px]"
+              maxLength={64}
+            />
+          </Field>
+          <button
+            onClick={() => void markFiled()}
+            disabled={markingFiled || !selectedPeriod || !filters.financialYearId}
+            className="h-9 px-4 rounded-lg border border-emerald-200 bg-emerald-50 text-sm font-medium text-emerald-700 hover:bg-emerald-100 disabled:opacity-50"
+          >
+            {markingFiled ? "Updating..." : "Update Return Filed"}
+          </button>
+        </div>
+      </Section>
+
+      {gstr1ViewOpen ? (
+        <FileGstr1ViewDialog
+          preview={preview}
+          selectedGstin={context?.selectedGstin || context?.entityGstin || ""}
+          onClose={() => setGstr1ViewOpen(false)}
+        />
+      ) : null}
+    </div>
+  );
+}
+
 export function GstBooksPurchasesPage() {
   return <BooksPage title="Books Purchases" endpoint="purchases" deleteEndpoint="purchases" />;
 }
 
 type ReconciliationTaggingMode = "sales" | "purchases" | "einvoice";
-type ReconciliationTaggingTabKey = "tagged-matched" | "tagged-mismatched" | "untagged" | "b2c";
+type ReconciliationTaggingTabKey = "tagged-matched" | "tagged-mismatched" | "untagged" | "b2c" | "b2c-tagged";
 
 function ReconciliationTaggingModal({
   open,
   mode,
   context,
   filters,
+  externalRefreshKey = 0,
   onClose,
   onTaggingComplete,
+  onOpenB2cDetail,
 }: {
   open: boolean;
   mode: ReconciliationTaggingMode;
   context: GstContext | null;
   filters: GstFilters;
+  externalRefreshKey?: number;
   onClose: () => void;
   onTaggingComplete: () => Promise<void>;
+  onOpenB2cDetail?: (row: TableRow) => void;
 }) {
   const [activeTab, setActiveTab] = useState<ReconciliationTaggingTabKey>("tagged-matched");
   const [loading, setLoading] = useState(false);
@@ -10661,6 +12488,7 @@ function ReconciliationTaggingModal({
   const [booksPageSize, setBooksPageSize] = useState(DEFAULT_GST_PAGE_SIZE);
   const [b2cSummary, setB2cSummary] = useState<JsonRecord | null>(null);
   const [b2cDetailedRows, setB2cDetailedRows] = useState<TableRow[]>([]);
+  const [b2cTaggedRows, setB2cTaggedRows] = useState<TableRow[]>([]);
   const [b2cErrorMessage, setB2cErrorMessage] = useState("");
   const [bothSearchDraft, setBothSearchDraft] = useState("");
   const [bothSearch, setBothSearch] = useState("");
@@ -10668,6 +12496,11 @@ function ReconciliationTaggingModal({
   const [sourceSearch, setSourceSearch] = useState("");
   const [booksSearchDraft, setBooksSearchDraft] = useState("");
   const [booksSearch, setBooksSearch] = useState("");
+  const [ignoreBusy, setIgnoreBusy] = useState(false);
+  const [ignoreDialogOpen, setIgnoreDialogOpen] = useState(false);
+  const [ignoreTargetBooksIds, setIgnoreTargetBooksIds] = useState<number[]>([]);
+  const [ignoreRemarks, setIgnoreRemarks] = useState("");
+  const [ignoreError, setIgnoreError] = useState("");
 
   const config = useMemo(() => {
     if (mode === "sales") {
@@ -10723,6 +12556,11 @@ function ReconciliationTaggingModal({
     setB2cErrorMessage("");
     try {
       const sharedParams = buildParams(filters, { withPeriod: true, withRange: true });
+      if (config.supportsB2c) {
+        await api.post(`/compliance/gst/tagging/gstr1-books/restore-tags/${clientId}`, {
+          financialYearId: Number(filters.financialYearId),
+        }).catch(() => undefined);
+      }
 
       const [untaggedSourceRes, untaggedBooksRes] = await Promise.all([
         api.get(`${config.untaggedEndpoint}/${clientId}`, {
@@ -10793,9 +12631,10 @@ function ReconciliationTaggingModal({
 
       if (config.supportsB2c) {
         try {
-          const [b2cSummaryRes, b2cDetailedRes] = await Promise.all([
+          const [b2cSummaryRes, b2cDetailedRes, b2cTaggedRes] = await Promise.all([
             api.get(`/compliance/gst/tagging/b2c/summary/${clientId}`, { params: sharedParams }),
             api.get(`/compliance/gst/tagging/b2c/detailed/${clientId}`, { params: sharedParams }),
+            api.get(`/compliance/gst/tagging/b2c/tagged/${clientId}`, { params: sharedParams }),
           ]);
           const b2cSummaryPayload = extractData(b2cSummaryRes.data);
           const b2cSummaryCandidate = getAtPath(b2cSummaryPayload, ["summary"]) ?? b2cSummaryPayload;
@@ -10805,15 +12644,21 @@ function ReconciliationTaggingModal({
           const b2cDetailedCandidate =
             getAtPath(b2cDetailedPayload, ["records"]) ?? getAtPath(b2cDetailedPayload, ["rows"]) ?? b2cDetailedPayload;
           setB2cDetailedRows(toTableRows(b2cDetailedCandidate));
+          const b2cTaggedPayload = extractData(b2cTaggedRes.data);
+          const b2cTaggedCandidate =
+            getAtPath(b2cTaggedPayload, ["records"]) ?? getAtPath(b2cTaggedPayload, ["rows"]) ?? b2cTaggedPayload;
+          setB2cTaggedRows(toTableRows(b2cTaggedCandidate));
           setB2cErrorMessage("");
         } catch (error: unknown) {
           setB2cSummary(null);
           setB2cDetailedRows([]);
+          setB2cTaggedRows([]);
           setB2cErrorMessage(toErrorMessage(error, "Failed to load B2C tagging data."));
         }
       } else {
         setB2cSummary(null);
         setB2cDetailedRows([]);
+        setB2cTaggedRows([]);
         setB2cErrorMessage("");
       }
     } catch (error: unknown) {
@@ -10825,6 +12670,7 @@ function ReconciliationTaggingModal({
       setSelectedBooksIds([]);
       setB2cSummary(null);
       setB2cDetailedRows([]);
+      setB2cTaggedRows([]);
       setB2cErrorMessage("");
       setErrorMessage(toErrorMessage(error, "Failed to load tagging window data."));
     } finally {
@@ -10834,7 +12680,7 @@ function ReconciliationTaggingModal({
 
   useEffect(() => {
     void load();
-  }, [load]);
+  }, [load, externalRefreshKey]);
 
   useEffect(() => {
     if (!open) {
@@ -10855,6 +12701,7 @@ function ReconciliationTaggingModal({
       setBooksPageSize(DEFAULT_GST_PAGE_SIZE);
       setB2cSummary(null);
       setB2cDetailedRows([]);
+      setB2cTaggedRows([]);
       setB2cErrorMessage("");
       setBothSearchDraft("");
       setBothSearch("");
@@ -10862,6 +12709,11 @@ function ReconciliationTaggingModal({
       setSourceSearch("");
       setBooksSearchDraft("");
       setBooksSearch("");
+      setIgnoreBusy(false);
+      setIgnoreDialogOpen(false);
+      setIgnoreTargetBooksIds([]);
+      setIgnoreRemarks("");
+      setIgnoreError("");
     }
   }, [open]);
 
@@ -10881,7 +12733,7 @@ function ReconciliationTaggingModal({
   }, [open]);
 
   useEffect(() => {
-    if (activeTab === "b2c" && !config.supportsB2c) {
+    if ((activeTab === "b2c" || activeTab === "b2c-tagged") && !config.supportsB2c) {
       setActiveTab("tagged-matched");
     }
   }, [activeTab, config.supportsB2c]);
@@ -10890,6 +12742,10 @@ function ReconciliationTaggingModal({
     setSelectedSourceIds([]);
     setSelectedBooksIds([]);
   }, []);
+
+  const openB2cDetailRow = useCallback((row: TableRow) => {
+    onOpenB2cDetail?.({ ...row });
+  }, [onOpenB2cDetail]);
 
   const b2cManualSourceRows = useMemo(
     () => (config.supportsB2c ? untaggedSourceRows.filter((row) => isGstr1B2cRecord(row)) : []),
@@ -10921,6 +12777,8 @@ function ReconciliationTaggingModal({
   );
   const sourceSearchActive = Boolean(bothSearch || sourceSearch);
   const booksSearchActive = Boolean(bothSearch || booksSearch);
+  const sourceB2cTotals = useMemo(() => calculateUntaggedTotals(filteredManualSourceRows), [filteredManualSourceRows]);
+  const booksB2cTotals = useMemo(() => calculateUntaggedTotals(filteredManualBooksRows), [filteredManualBooksRows]);
 
   const sourceTotalPages = totalPagesFor(filteredManualSourceRows.length, sourcePageSize);
   const safeSourcePage = Math.min(sourcePage, sourceTotalPages);
@@ -11097,6 +12955,153 @@ function ReconciliationTaggingModal({
     }
   };
 
+  const closeIgnoreDialog = () => {
+    if (ignoreBusy) return;
+    setIgnoreDialogOpen(false);
+    setIgnoreTargetBooksIds([]);
+    setIgnoreRemarks("");
+    setIgnoreError("");
+  };
+
+  const openIgnoreBooksDialog = (ids: number[]) => {
+    if (!b2cManualActive) return;
+    const uniqueIds = Array.from(new Set(ids.filter((id) => Number.isFinite(id) && id > 0)));
+    if (uniqueIds.length === 0) {
+      setErrorMessage("Select at least one Books Sales B2C row to ignore.");
+      return;
+    }
+    setIgnoreTargetBooksIds(uniqueIds);
+    setIgnoreRemarks("");
+    setIgnoreError("");
+    setIgnoreDialogOpen(true);
+  };
+
+  const ignoreBooksB2cRows = async () => {
+    if (!context?.clientId || !filters.financialYearId || !b2cManualActive) return;
+    const remarks = ignoreRemarks.trim();
+    if (!remarks) {
+      setIgnoreError("Remarks are required before ignoring Books Sales B2C rows.");
+      return;
+    }
+    if (ignoreTargetBooksIds.length === 0) {
+      setIgnoreError("Select at least one Books Sales B2C row to ignore.");
+      return;
+    }
+
+    setIgnoreBusy(true);
+    setErrorMessage("");
+    setMessage("");
+    setIgnoreError("");
+    try {
+      const response = await api.post("/compliance/gst/tagging/gstr1-books/books-sales/ignore", {
+        clientId: context.clientId,
+        financialYearId: Number(filters.financialYearId),
+        booksSalesIds: ignoreTargetBooksIds,
+        remarks,
+      });
+      const payload = extractData(response.data);
+      const ignoredCount = Number(getAtPath(payload, ["ignoredCount"]) ?? ignoreTargetBooksIds.length);
+      if (!ignoredCount) {
+        setErrorMessage("No selected Books Sales B2C rows were ignored. They may already be tagged or not B2C.");
+      } else {
+        setMessage(`Ignored ${formatMetricNumber(ignoredCount)} Books Sales B2C row(s).`);
+      }
+      setSelectedBooksIds((current) => current.filter((id) => !ignoreTargetBooksIds.includes(id)));
+      setIgnoreDialogOpen(false);
+      setIgnoreTargetBooksIds([]);
+      setIgnoreRemarks("");
+      await load();
+      await onTaggingComplete();
+    } catch (error: unknown) {
+      setIgnoreError(toErrorMessage(error, "Failed to ignore selected Books Sales B2C rows."));
+    } finally {
+      setIgnoreBusy(false);
+    }
+  };
+
+  const tagB2cDetailedRows = async (targetRows: TableRow[]) => {
+    if (!context?.clientId || !filters.financialYearId || !config.supportsB2c) return;
+    const selectedRows = targetRows.filter(canTagB2cDetailRow);
+
+    if (selectedRows.length === 0) {
+      setErrorMessage("Select at least one B2C row with both GSTR-1 and Books transactions before tagging.");
+      return;
+    }
+
+    const linksByKey = new Map<string, { sourceId: number; booksId: number }>();
+    selectedRows.forEach((row) => {
+      const sourceIds = uniqueB2cTransactionIds(parseB2cTransactionRows(row, "gstr1_transactions"));
+      const booksIds = uniqueB2cTransactionIds(parseB2cTransactionRows(row, "books_transactions"));
+      sourceIds.forEach((sourceId) => {
+        booksIds.forEach((booksId) => {
+          linksByKey.set(`${sourceId}:${booksId}`, { sourceId, booksId });
+        });
+      });
+    });
+
+    const links = Array.from(linksByKey.values());
+    const totalLinks = links.length;
+
+    if (totalLinks === 0) {
+      setErrorMessage("B2C tag requires at least one GSTR-1 row and one Books row for the selected place of supply.");
+      return;
+    }
+
+    if (
+      totalLinks > 200 &&
+      !window.confirm(
+        `This will create ${formatMetricNumber(totalLinks)} B2C tag links from ${formatMetricNumber(selectedRows.length)} selected row(s). Continue?`
+      )
+    ) {
+      return;
+    }
+
+    setManualBusy(true);
+    setErrorMessage("");
+    setMessage("");
+    try {
+      let created = 0;
+      let failed = 0;
+      const batchSize = 15;
+      for (let index = 0; index < links.length; index += batchSize) {
+        const chunk = links.slice(index, index + batchSize);
+        const settled = await Promise.allSettled(
+          chunk.map((link) => {
+            const payload: Record<string, unknown> = {
+              clientId: context.clientId,
+              financialYearId: Number(filters.financialYearId),
+              [config.sourcePayloadKey]: link.sourceId,
+              [config.booksPayloadKey]: link.booksId,
+            };
+            return api.post(config.manualEndpoint, payload);
+          })
+        );
+        settled.forEach((item) => {
+          if (item.status === "fulfilled") created += 1;
+          else failed += 1;
+        });
+      }
+
+      if (created === 0) {
+        setErrorMessage("No B2C tags were created. The selected transactions may already be tagged.");
+        return;
+      }
+
+      setMessage(
+        failed > 0
+          ? `Created ${formatMetricNumber(created)} B2C tag link(s) from ${formatMetricNumber(selectedRows.length)} selected row(s). ${formatMetricNumber(failed)} failed (duplicate/invalid).`
+          : `Created ${formatMetricNumber(created)} B2C tag link(s) from ${formatMetricNumber(selectedRows.length)} selected row(s).`
+      );
+      clearSelections();
+      await load();
+      await onTaggingComplete();
+    } catch (error: unknown) {
+      setErrorMessage(toErrorMessage(error, "Failed to tag selected B2C detailed rows."));
+    } finally {
+      setManualBusy(false);
+    }
+  };
+
   const toggleSourceSelection = (id: number) => {
     setSelectedSourceIds((current) =>
       current.includes(id) ? current.filter((existing) => existing !== id) : [...current, id]
@@ -11133,7 +13138,10 @@ function ReconciliationTaggingModal({
     { key: "tagged-matched", label: config.supportsB2c ? "B2B Tagged & Matching" : "Tagged & Matching", count: taggedMatchedRows.length },
     { key: "tagged-mismatched", label: config.supportsB2c ? "B2B Tagged but Mismatch" : "Tagged but Mismatch", count: taggedMismatchedRows.length },
     { key: "untagged", label: config.supportsB2c ? "B2B Untagged" : "Untagged", count: b2bManualSourceRows.length + b2bManualBooksRows.length },
-    ...(config.supportsB2c ? [{ key: "b2c", label: "B2C Tagging", count: b2cManualSourceRows.length + b2cManualBooksRows.length }] : []),
+    ...(config.supportsB2c ? [
+      { key: "b2c", label: "B2C Tagging", count: b2cManualSourceRows.length + b2cManualBooksRows.length },
+      { key: "b2c-tagged", label: "B2C Tagged", count: b2cTaggedRows.length },
+    ] : []),
   ];
 
   if (!open) return null;
@@ -11241,14 +13249,14 @@ function ReconciliationTaggingModal({
                 <div className="pt-3 flex flex-wrap items-center gap-2">
                   <button
                     onClick={clearSelections}
-                    disabled={manualBusy || (selectedSourceIds.length === 0 && selectedBooksIds.length === 0)}
+                    disabled={manualBusy || ignoreBusy || (selectedSourceIds.length === 0 && selectedBooksIds.length === 0)}
                     className="h-8 px-3 rounded-lg border border-slate-200 text-xs text-slate-700 hover:bg-slate-50 disabled:opacity-50"
                   >
                     Clear Selection
                   </button>
                   <button
                     onClick={() => void createManualTag()}
-                    disabled={manualBusy || selectedSourceIds.length === 0 || selectedBooksIds.length === 0}
+                    disabled={manualBusy || ignoreBusy || selectedSourceIds.length === 0 || selectedBooksIds.length === 0}
                     className="h-8 px-3 rounded-lg bg-primary-600 text-white text-xs font-medium hover:bg-primary-700 disabled:opacity-60"
                   >
                     {manualBusy ? "Tagging..." : "Create Manual Tag"}
@@ -11295,6 +13303,7 @@ function ReconciliationTaggingModal({
                           {allSourcePageSelected ? "Unselect Page" : "Select Page"}
                         </button>
                       </div>
+                      {b2cManualActive ? <UntaggedTotalsBar totals={sourceB2cTotals} filtered={sourceSearchActive} /> : null}
                       {visibleSourceRows.length > 0 ? (
                         <div className="border border-slate-200 rounded-lg overflow-auto max-h-[52vh] w-full">
                           <table className="min-w-full text-xs whitespace-nowrap">
@@ -11306,6 +13315,7 @@ function ReconciliationTaggingModal({
                                 <th className="px-3 py-2 text-left font-semibold">Period</th>
                                 <th className="px-3 py-2 text-left font-semibold">GSTIN</th>
                                 <th className="px-3 py-2 text-left font-semibold">Party</th>
+                                <th className="px-3 py-2 text-left font-semibold">Place of Supply</th>
                                 <th className="px-3 py-2 text-right font-semibold">Taxable</th>
                                 <th className="px-3 py-2 text-right font-semibold">IGST</th>
                                 <th className="px-3 py-2 text-right font-semibold">CGST</th>
@@ -11351,6 +13361,9 @@ function ReconciliationTaggingModal({
                                     </td>
                                     <td className="px-3 py-2 align-top text-slate-700" title={resolveUntaggedParty(row)}>
                                       {resolveUntaggedParty(row)}
+                                    </td>
+                                    <td className="px-3 py-2 align-top text-slate-700" title={resolveUntaggedPlaceOfSupply(row)}>
+                                      {resolveUntaggedPlaceOfSupply(row)}
                                     </td>
                                     <td className="px-3 py-2 align-top text-right text-slate-700">
                                       {formatMetricNumber(resolveUntaggedTaxable(row))}
@@ -11425,16 +13438,28 @@ function ReconciliationTaggingModal({
                           Search Books
                         </button>
                       </div>
-                      <div className="flex items-center justify-between text-xs text-slate-500">
+                      <div className="flex items-center justify-between gap-2 text-xs text-slate-500">
                         <span>{booksRowsLabel}</span>
-                        <button
-                          onClick={toggleBooksPageSelection}
-                          disabled={booksPageIds.length === 0}
-                          className="h-7 px-2 rounded-lg border border-slate-200 text-slate-700 hover:bg-slate-50 disabled:opacity-50"
-                        >
-                          {allBooksPageSelected ? "Unselect Page" : "Select Page"}
-                        </button>
+                        <div className="flex flex-wrap items-center justify-end gap-2">
+                          {b2cManualActive ? (
+                            <button
+                              onClick={() => openIgnoreBooksDialog(selectedBooksIds)}
+                              disabled={ignoreBusy || selectedBooksIds.length === 0}
+                              className="h-7 px-2 rounded-lg border border-rose-200 text-rose-700 hover:bg-rose-50 disabled:opacity-50"
+                            >
+                              Ignore Selected
+                            </button>
+                          ) : null}
+                          <button
+                            onClick={toggleBooksPageSelection}
+                            disabled={booksPageIds.length === 0}
+                            className="h-7 px-2 rounded-lg border border-slate-200 text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                          >
+                            {allBooksPageSelected ? "Unselect Page" : "Select Page"}
+                          </button>
+                        </div>
                       </div>
+                      {b2cManualActive ? <UntaggedTotalsBar totals={booksB2cTotals} filtered={booksSearchActive} /> : null}
                       {visibleBooksRows.length > 0 ? (
                         <div className="border border-slate-200 rounded-lg overflow-auto max-h-[52vh] w-full">
                           <table className="min-w-full text-xs whitespace-nowrap">
@@ -11446,6 +13471,7 @@ function ReconciliationTaggingModal({
                                 <th className="px-3 py-2 text-left font-semibold">Period</th>
                                 <th className="px-3 py-2 text-left font-semibold">GSTIN</th>
                                 <th className="px-3 py-2 text-left font-semibold">Party</th>
+                                <th className="px-3 py-2 text-left font-semibold">Place of Supply</th>
                                 <th className="px-3 py-2 text-right font-semibold">Taxable</th>
                                 <th className="px-3 py-2 text-right font-semibold">IGST</th>
                                 <th className="px-3 py-2 text-right font-semibold">CGST</th>
@@ -11453,6 +13479,7 @@ function ReconciliationTaggingModal({
                                 <th className="px-3 py-2 text-right font-semibold">CESS</th>
                                 <th className="px-3 py-2 text-right font-semibold">Tax</th>
                                 <th className="px-3 py-2 text-right font-semibold">Total</th>
+                                {b2cManualActive ? <th className="px-3 py-2 text-left font-semibold">Action</th> : null}
                               </tr>
                             </thead>
                             <tbody>
@@ -11492,6 +13519,9 @@ function ReconciliationTaggingModal({
                                     <td className="px-3 py-2 align-top text-slate-700" title={resolveUntaggedParty(row)}>
                                       {resolveUntaggedParty(row)}
                                     </td>
+                                    <td className="px-3 py-2 align-top text-slate-700" title={resolveUntaggedPlaceOfSupply(row)}>
+                                      {resolveUntaggedPlaceOfSupply(row)}
+                                    </td>
                                     <td className="px-3 py-2 align-top text-right text-slate-700">
                                       {formatMetricNumber(resolveUntaggedTaxable(row))}
                                     </td>
@@ -11513,6 +13543,20 @@ function ReconciliationTaggingModal({
                                     <td className="px-3 py-2 align-top text-right text-slate-700">
                                       {formatMetricNumber(resolveUntaggedTotalValue(row))}
                                     </td>
+                                    {b2cManualActive ? (
+                                      <td className="px-3 py-2 align-top">
+                                        <button
+                                          onClick={(event) => {
+                                            event.stopPropagation();
+                                            if (rowId !== null) openIgnoreBooksDialog([rowId]);
+                                          }}
+                                          disabled={ignoreBusy || rowId === null}
+                                          className="h-7 px-2 rounded-lg border border-rose-200 text-rose-700 hover:bg-rose-50 disabled:opacity-50"
+                                        >
+                                          Ignore
+                                        </button>
+                                      </td>
+                                    ) : null}
                                   </tr>
                                 );
                               })}
@@ -11557,14 +13601,75 @@ function ReconciliationTaggingModal({
                 )}
               </Section>
               <Section title="B2C Detailed Rows" subtitle="Detailed B2C reconciliation output">
-                <DataTable
+                <B2cDetailedRowsTable
                   rows={b2cDetailedRows}
-                  emptyMessage={loading ? "Loading B2C detailed rows..." : "No B2C detailed rows found."}
+                  loading={loading}
+                  onView={openB2cDetailRow}
+                  onTag={(row) => void tagB2cDetailedRows([row])}
+                  onBulkTag={(rows) => void tagB2cDetailedRows(rows)}
+                  tagging={manualBusy}
                 />
               </Section>
             </div>
           ) : null}
+
+          {activeTab === "b2c-tagged" ? (
+            <div className="space-y-4">
+              {b2cErrorMessage ? <MessageBanner message={b2cErrorMessage} type="error" /> : null}
+              <Section title="B2C Tagged" subtitle="Confirmed B2C tags grouped by place of supply">
+                <B2cDetailedRowsTable rows={b2cTaggedRows} loading={loading} onView={openB2cDetailRow} />
+              </Section>
+            </div>
+          ) : null}
         </div>
+
+        {ignoreDialogOpen ? (
+          <div className="fixed inset-0 z-[95] bg-slate-900/50 flex items-center justify-center p-4">
+            <div className="w-full max-w-md rounded-xl border border-slate-200 bg-white shadow-2xl">
+              <div className="px-4 py-3 border-b border-slate-200">
+                <h4 className="text-sm font-semibold text-slate-900">Ignore Books Sales B2C Rows</h4>
+                <p className="text-xs text-slate-500">
+                  {formatMetricNumber(ignoreTargetBooksIds.length)} selected row(s) will be excluded from B2C tagging and sales reconciliation.
+                </p>
+              </div>
+              <div className="p-4 space-y-3">
+                <label className="block text-xs font-medium text-slate-600" htmlFor="books-b2c-ignore-remarks">
+                  Remarks
+                </label>
+                <textarea
+                  id="books-b2c-ignore-remarks"
+                  value={ignoreRemarks}
+                  onChange={(event) => {
+                    setIgnoreRemarks(event.target.value);
+                    if (ignoreError) setIgnoreError("");
+                  }}
+                  rows={4}
+                  className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm text-slate-700 outline-none focus:border-rose-300"
+                  placeholder="Enter reason for ignoring these rows"
+                />
+                {ignoreError ? <p className="text-xs text-rose-600">{ignoreError}</p> : null}
+              </div>
+              <div className="px-4 py-3 border-t border-slate-200 flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={closeIgnoreDialog}
+                  disabled={ignoreBusy}
+                  className="h-8 px-3 rounded-lg border border-slate-200 text-xs text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void ignoreBooksB2cRows()}
+                  disabled={ignoreBusy || !ignoreRemarks.trim()}
+                  className="h-8 px-3 rounded-lg bg-rose-600 text-white text-xs font-medium hover:bg-rose-700 disabled:opacity-60"
+                >
+                  {ignoreBusy ? "Ignoring..." : "Ignore Rows"}
+                </button>
+              </div>
+            </div>
+          </div>
+        ) : null}
       </div>
     </div>
   );
@@ -11586,6 +13691,8 @@ export function GstReconciliationPage({ fixedMode }: { fixedMode?: GstReconcilia
   const [summary, setSummary] = useState<unknown>(null);
   const [sections, setSections] = useState<Array<{ key: string; rows: TableRow[] }>>([]);
   const [selectedSection, setSelectedSection] = useState("");
+  const [b2cDetailRow, setB2cDetailRow] = useState<TableRow | null>(null);
+  const [taggingRefreshKey, setTaggingRefreshKey] = useState(0);
   const showModeTabs = !fixedMode;
 
   useEffect(() => {
@@ -11712,10 +13819,11 @@ export function GstReconciliationPage({ fixedMode }: { fixedMode?: GstReconcilia
       }
 
       const nonEmpty = builtSections.filter((section) => section.rows.length > 0);
-      setSections(nonEmpty.length ? nonEmpty : builtSections.slice(0, 1));
+      const visibleSections = builtSections.filter((section) => section.key === "matched" || section.rows.length > 0);
+      setSections(visibleSections.length ? visibleSections : builtSections.slice(0, 1));
       setSelectedSection((current) => {
-        if (nonEmpty.some((item) => item.key === current)) return current;
-        const fallback = nonEmpty[0]?.key || builtSections[0]?.key || "";
+        if (visibleSections.some((item) => item.key === current)) return current;
+        const fallback = nonEmpty[0]?.key || visibleSections[0]?.key || builtSections[0]?.key || "";
         return fallback;
       });
       list.done();
@@ -11727,12 +13835,22 @@ export function GstReconciliationPage({ fixedMode }: { fixedMode?: GstReconcilia
     }
   }, [context?.clientId, filters, list, mode]);
 
+  const handleUntagB2cTag = useCallback(async (tagId: number) => {
+    await api.delete(`/compliance/gst/tagging/gstr1-books/${tagId}`);
+    setB2cDetailRow(null);
+    setTaggingRefreshKey((current) => current + 1);
+    await load();
+  }, [load]);
+
   useEffect(() => {
     void load();
   }, [load]);
 
   useEffect(() => {
-    if (mode === "gstr3b" && taggingOpen) setTaggingOpen(false);
+    if (mode === "gstr3b" && taggingOpen) {
+      setTaggingOpen(false);
+      setB2cDetailRow(null);
+    }
   }, [mode, taggingOpen]);
 
   const selectedRows = useMemo(() => {
@@ -11834,8 +13952,20 @@ export function GstReconciliationPage({ fixedMode }: { fixedMode?: GstReconcilia
           mode={mode as ReconciliationTaggingMode}
           context={context}
           filters={filters}
-          onClose={() => setTaggingOpen(false)}
+          externalRefreshKey={taggingRefreshKey}
+          onClose={() => {
+            setTaggingOpen(false);
+            setB2cDetailRow(null);
+          }}
           onTaggingComplete={load}
+          onOpenB2cDetail={setB2cDetailRow}
+        />
+      ) : null}
+      {b2cDetailRow ? (
+        <B2cTransactionsDialog
+          row={b2cDetailRow}
+          onClose={() => setB2cDetailRow(null)}
+          onUntagB2cTag={handleUntagB2cTag}
         />
       ) : null}
     </div>
@@ -13432,6 +15562,7 @@ export function GstTaggingPage() {
                           <th className="px-3 py-2 text-left font-semibold">Period</th>
                           <th className="px-3 py-2 text-left font-semibold">GSTIN</th>
                           <th className="px-3 py-2 text-left font-semibold">Party</th>
+                          <th className="px-3 py-2 text-left font-semibold">Place of Supply</th>
                           <th className="px-3 py-2 text-right font-semibold">Taxable</th>
                           <th className="px-3 py-2 text-right font-semibold">IGST</th>
                           <th className="px-3 py-2 text-right font-semibold">CGST</th>
@@ -13477,6 +15608,9 @@ export function GstTaggingPage() {
                               </td>
                               <td className="px-3 py-2 align-top text-slate-700" title={resolveUntaggedParty(row)}>
                                 {resolveUntaggedParty(row)}
+                              </td>
+                              <td className="px-3 py-2 align-top text-slate-700" title={resolveUntaggedPlaceOfSupply(row)}>
+                                {resolveUntaggedPlaceOfSupply(row)}
                               </td>
                               <td className="px-3 py-2 align-top text-right text-slate-700">
                                 {formatMetricNumber(resolveUntaggedTaxable(row))}
@@ -13561,6 +15695,7 @@ export function GstTaggingPage() {
                           <th className="px-3 py-2 text-left font-semibold">Period</th>
                           <th className="px-3 py-2 text-left font-semibold">GSTIN</th>
                           <th className="px-3 py-2 text-left font-semibold">Party</th>
+                          <th className="px-3 py-2 text-left font-semibold">Place of Supply</th>
                           <th className="px-3 py-2 text-right font-semibold">Taxable</th>
                           <th className="px-3 py-2 text-right font-semibold">IGST</th>
                           <th className="px-3 py-2 text-right font-semibold">CGST</th>
@@ -13606,6 +15741,9 @@ export function GstTaggingPage() {
                               </td>
                               <td className="px-3 py-2 align-top text-slate-700" title={resolveUntaggedParty(row)}>
                                 {resolveUntaggedParty(row)}
+                              </td>
+                              <td className="px-3 py-2 align-top text-slate-700" title={resolveUntaggedPlaceOfSupply(row)}>
+                                {resolveUntaggedPlaceOfSupply(row)}
                               </td>
                               <td className="px-3 py-2 align-top text-right text-slate-700">
                                 {formatMetricNumber(resolveUntaggedTaxable(row))}

@@ -55,6 +55,7 @@ class EntityGstin(Base):
     __tablename__ = "entity_gstins"
 
     id = Column(Integer, primary_key=True, index=True)
+    workspace_id = Column(Integer, ForeignKey("workspace_licenses.id", ondelete="CASCADE"), nullable=True, index=True)
     entity_id = Column(Integer, ForeignKey("companies.id", ondelete="CASCADE"), nullable=False, index=True)
     gstin = Column(String(20), nullable=False)
     pan = Column(String(15), nullable=False)
@@ -63,6 +64,7 @@ class EntityGstin(Base):
     registration_type = Column(String(50), nullable=True)
     gstn_username = Column(String(150), nullable=True)
     gstn_password_encrypted = Column(Text, nullable=True)
+    book_id = Column(Integer, ForeignKey("entity_books.id", ondelete="SET NULL"), nullable=True, index=True)
     is_active = Column(Boolean, default=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())

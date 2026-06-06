@@ -36,6 +36,13 @@ const ensureTaggingSchema = async () => {
       CREATE INDEX IF NOT EXISTS idx_gstr1_books_gstr1 ON gstr1_books_tags(gstr1_id);
       CREATE INDEX IF NOT EXISTS idx_gstr1_books_sales ON gstr1_books_tags(books_sales_id);
     `);
+    await pool.query(`
+      ALTER TABLE gstr1_books_tags
+        ADD COLUMN IF NOT EXISTS gstr1_fingerprint VARCHAR(255),
+        ADD COLUMN IF NOT EXISTS books_fingerprint VARCHAR(255);
+      CREATE INDEX IF NOT EXISTS idx_gstr1_books_gstr1_fp ON gstr1_books_tags(client_id, gstr1_fingerprint);
+      CREATE INDEX IF NOT EXISTS idx_gstr1_books_books_fp ON gstr1_books_tags(client_id, books_fingerprint);
+    `);
 
     await pool.query(`
       CREATE TABLE IF NOT EXISTS gstr2b_purchases_tags (
@@ -119,6 +126,17 @@ const ensureTaggingSchema = async () => {
         ADD COLUMN IF NOT EXISTS isd_doc_type VARCHAR(50),
         ADD COLUMN IF NOT EXISTS gstin_id INTEGER REFERENCES client_gstins(id),
         ADD COLUMN IF NOT EXISTS fingerprint VARCHAR(255);
+    `);
+
+    await pool.query(`
+      ALTER TABLE IF EXISTS books_sales
+        ADD COLUMN IF NOT EXISTS fingerprint VARCHAR(255),
+        ADD COLUMN IF NOT EXISTS is_ignored BOOLEAN DEFAULT false,
+        ADD COLUMN IF NOT EXISTS ignore_reason TEXT,
+        ADD COLUMN IF NOT EXISTS ignored_by INTEGER REFERENCES users(id),
+        ADD COLUMN IF NOT EXISTS ignored_at TIMESTAMP;
+      CREATE INDEX IF NOT EXISTS idx_books_sales_ignored_scope
+        ON books_sales(client_id, financial_year_id, is_ignored);
     `);
   } catch (error) {
     console.error('Ensure tagging schema error:', error);

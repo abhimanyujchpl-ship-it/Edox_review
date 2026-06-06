@@ -14,20 +14,67 @@ export const WorkspaceProvider = ({ children }) => {
   const [selectedGstin, setSelectedGstinState] = useState(null);
   const [loading, setLoading] = useState(false);
   const [selectedFinancialYear, setSelectedFinancialYearState] = useState(null);
-  const [selectedReturnPeriod, setSelectedReturnPeriodState] = useState(() => {
-    try { return localStorage.getItem('selectedReturnPeriod') || ''; } catch { return ''; }
-  });
-  const [selectedReturnPeriodRange, setSelectedReturnPeriodRangeState] = useState(() => {
-    try {
-      const raw = localStorage.getItem('selectedReturnPeriodRange');
-      if (!raw) return null;
-      const parsed = JSON.parse(raw);
-      if (parsed?.from && parsed?.to) return parsed;
-      return null;
-    } catch {
-      return null;
+  const [selectedReturnPeriod, setSelectedReturnPeriodState] = useState('');
+  const [selectedReturnPeriodRange, setSelectedReturnPeriodRangeState] = useState(null);
+
+  const scopedSelectionKey = (base, clientId) => `${base}:${clientId}`;
+
+  const removeLegacyPeriodSelection = () => {
+    localStorage.removeItem('selectedFinancialYear');
+    localStorage.removeItem('selectedReturnPeriod');
+    localStorage.removeItem('selectedReturnPeriodRange');
+  };
+
+  const clearPeriodSelection = () => {
+    setSelectedFinancialYearState(null);
+    setSelectedReturnPeriodState('');
+    setSelectedReturnPeriodRangeState(null);
+  };
+
+  const loadPeriodSelectionForClient = (clientId) => {
+    removeLegacyPeriodSelection();
+
+    if (!clientId) {
+      clearPeriodSelection();
+      return;
     }
-  });
+
+    try {
+      const savedFY = localStorage.getItem(scopedSelectionKey('selectedFinancialYear', clientId));
+      setSelectedFinancialYearState(savedFY ? JSON.parse(savedFY) : null);
+    } catch {
+      setSelectedFinancialYearState(null);
+    }
+
+    try {
+      setSelectedReturnPeriodState(localStorage.getItem(scopedSelectionKey('selectedReturnPeriod', clientId)) || '');
+    } catch {
+      setSelectedReturnPeriodState('');
+    }
+
+    try {
+      const savedRange = localStorage.getItem(scopedSelectionKey('selectedReturnPeriodRange', clientId));
+      const parsedRange = savedRange ? JSON.parse(savedRange) : null;
+      setSelectedReturnPeriodRangeState(parsedRange?.from && parsedRange?.to ? parsedRange : null);
+    } catch {
+      setSelectedReturnPeriodRangeState(null);
+    }
+  };
+
+  const applyClientSelection = (client) => {
+    setCurrentClient(client);
+    setSelectedGstinState(null);
+    localStorage.removeItem('selectedGstin');
+
+    if (client) {
+      localStorage.setItem('currentClient', JSON.stringify(client));
+      loadPeriodSelectionForClient(client.id);
+    } else {
+      localStorage.removeItem('currentClient');
+      clearPeriodSelection();
+      removeLegacyPeriodSelection();
+    }
+  };
 
   useEffect(() => {
     if (isAuthenticated) {
@@ -37,6 +84,8 @@ export const WorkspaceProvider = ({ children }) => {
       setCurrentWorkspace(null);
       setClients([]);
       setCurrentClient(null);
+      setSelectedGstinState(null);
+      clearPeriodSelection();
     }
   }, [isAuthenticated]);
 
@@ -86,16 +135,16 @@ export const WorkspaceProvider = ({ children }) => {
         const parsed = JSON.parse(savedClient);
         const found = clientsList.find(c => c.id === parsed.id);
         if (found) {
-          setCurrentClient(found);
+          applyClientSelection(found);
         } else if (clientsList.length > 0) {
-          setCurrentClient(clientsList[0]);
+          applyClientSelection(clientsList[0]);
         } else {
-          setCurrentClient(null);
+          applyClientSelection(null);
         }
       } else if (clientsList.length > 0) {
-        setCurrentClient(clientsList[0]);
+        applyClientSelection(clientsList[0]);
       } else {
-        setCurrentClient(null);
+        applyClientSelection(null);
       }
     } catch (error) {
       console.error('Failed to fetch clients:', error);
@@ -104,21 +153,12 @@ export const WorkspaceProvider = ({ children }) => {
 
   const selectWorkspace = (workspace) => {
     setCurrentWorkspace(workspace);
-    setCurrentClient(null);
+    applyClientSelection(null);
     localStorage.setItem('currentWorkspace', JSON.stringify(workspace));
-    localStorage.removeItem('currentClient');
   };
 
   const selectClient = (client) => {
-    setCurrentClient(client);
-    setSelectedGstinState(null); // Reset GSTIN when client changes
-    // Keep FY & month selected across client changes (Task 4)
-    if (client) {
-      localStorage.setItem('currentClient', JSON.stringify(client));
-    } else {
-      localStorage.removeItem('currentClient');
-      localStorage.removeItem('selectedGstin');
-    }
+    applyClientSelection(client);
   };
 
   const selectGstin = (gstin) => {
@@ -132,31 +172,47 @@ export const WorkspaceProvider = ({ children }) => {
 
   const selectFinancialYear = (fy) => {
     setSelectedFinancialYearState(fy);
-    if (fy) {
-      localStorage.setItem('selectedFinancialYear', JSON.stringify(fy));
-    } else {
-      localStorage.removeItem('selectedFinancialYear');
+    const clientId = currentClient?.id;
+    removeLegacyPeriodSelection();
+
+    if (clientId && fy) {
+      localStorage.setItem(scopedSelectionKey('selectedFinancialYear', clientId), JSON.stringify(fy));
+    } else if (clientId) {
+      localStorage.removeItem(scopedSelectionKey('selectedFinancialYear', clientId));
+      localStorage.removeItem(scopedSelectionKey('selectedReturnPeriod', clientId));
+      localStorage.removeItem(scopedSelectionKey('selectedReturnPeriodRange', clientId));
+      setSelectedReturnPeriodState('');
+      setSelectedReturnPeriodRangeState(null);
     }
   };
 
   const selectReturnPeriod = (period) => {
     setSelectedReturnPeriodState(period || '');
-    if (period) {
-      localStorage.setItem('selectedReturnPeriod', period);
-    } else {
-      localStorage.removeItem('selectedReturnPeriod');
+    const clientId = currentClient?.id;
+    removeLegacyPeriodSelection();
+
+    if (clientId && period) {
+      localStorage.setItem(scopedSelectionKey('selectedReturnPeriod', clientId), period);
+    } else if (clientId) {
+      localStorage.removeItem(scopedSelectionKey('selectedReturnPeriod', clientId));
     }
+
     setSelectedReturnPeriodRangeState(null);
-    localStorage.removeItem('selectedReturnPeriodRange');
+    if (clientId) {
+      localStorage.removeItem(scopedSelectionKey('selectedReturnPeriodRange', clientId));
+    }
   };
 
   const selectReturnPeriodRange = (range) => {
     const next = range?.from && range?.to ? { from: range.from, to: range.to } : null;
     setSelectedReturnPeriodRangeState(next);
-    if (next) {
-      localStorage.setItem('selectedReturnPeriodRange', JSON.stringify(next));
-    } else {
-      localStorage.removeItem('selectedReturnPeriodRange');
+    const clientId = currentClient?.id;
+    removeLegacyPeriodSelection();
+
+    if (clientId && next) {
+      localStorage.setItem(scopedSelectionKey('selectedReturnPeriodRange', clientId), JSON.stringify(next));
+    } else if (clientId) {
+      localStorage.removeItem(scopedSelectionKey('selectedReturnPeriodRange', clientId));
     }
   };
 

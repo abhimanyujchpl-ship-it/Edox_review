@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 
 import { useToast } from "../../../../../platform/frontend/src/contexts/ToastContext";
 import api from "../../../../../platform/frontend/src/lib/api";
@@ -10,6 +10,10 @@ type DownloadRecord = {
   format: string;
   status: string;
   file_path: string;
+  local_file_path?: string;
+  cloud_file_path?: string;
+  cloud_file_available?: boolean;
+  cloud_file_id?: string | number;
   file_name: string;
   file_exists?: boolean;
   download_date: string;
@@ -36,6 +40,9 @@ type HistoryRow = DownloadRecord & {
   financial_year: string;
   created_at: string;
 };
+
+const SELECTED_COMPANY_EVENT = "selected-company-id-change";
+const SELECTED_ENTITY_GSTIN_EVENT = "selected-entity-gstin-id-change";
 
 function asText(value: unknown, fallback = ""): string {
   if (typeof value === "string") return value;
@@ -66,6 +73,12 @@ function fileNameFromPath(filePath: string): string {
   return filePath.split(/[\\/]/).filter(Boolean).pop() || filePath;
 }
 
+function effectiveDownloadRecordPath(record: Pick<DownloadRecord, "file_path" | "cloud_file_path" | "cloud_file_available">): string {
+  const cloudPath = String(record.cloud_file_path || "").trim();
+  if (cloudPath && record.cloud_file_available !== false) return cloudPath;
+  return String(record.file_path || "").trim();
+}
+
 function formatQuarterLabel(value: string) {
   const txt = String(value || "").toUpperCase();
   if (txt === "Q1") return "Quarter 1";
@@ -84,6 +97,10 @@ function normalizeDownloadRecord(raw: unknown): DownloadRecord {
     format: asText(row.format, "-"),
     status: asText(row.status, "-"),
     file_path: asText(row.file_path, ""),
+    local_file_path: asText(row.local_file_path ?? row.localFilePath, ""),
+    cloud_file_path: asText(row.cloud_file_path ?? row.cloudFilePath, ""),
+    cloud_file_available: asOptionalBoolean(row.cloud_file_available ?? row.cloudFileAvailable),
+    cloud_file_id: asText(row.cloud_file_id ?? row.cloudFileId, ""),
     file_name: asText(row.file_name, ""),
     file_exists: asOptionalBoolean(row.file_exists ?? row.fileExists),
     download_date: asText(row.download_date, new Date().toISOString()),
@@ -91,13 +108,14 @@ function normalizeDownloadRecord(raw: unknown): DownloadRecord {
   };
 }
 
-function recordFileMissing(row: Pick<DownloadRecord, "file_path" | "file_exists" | "status">): boolean {
+function recordFileMissing(row: Pick<DownloadRecord, "file_path" | "file_exists" | "status" | "cloud_file_path" | "cloud_file_available">): boolean {
   const status = String(row.status || "").trim().toLowerCase();
-  return Boolean(row.file_path) && (row.file_exists === false || status === "missing_file" || status.includes("missing file"));
+  const cloudUsable = Boolean(row.cloud_file_path) && row.cloud_file_available !== false;
+  return Boolean(effectiveDownloadRecordPath(row)) && !cloudUsable && (row.file_exists === false || status === "missing_file" || status.includes("missing file"));
 }
 
-function canUseDownloadedFile(row: Pick<DownloadRecord, "file_path" | "file_exists" | "status">): boolean {
-  return Boolean(row.file_path) && !recordFileMissing(row);
+function canUseDownloadedFile(row: Pick<DownloadRecord, "file_path" | "file_exists" | "status" | "cloud_file_path" | "cloud_file_available">): boolean {
+  return Boolean(effectiveDownloadRecordPath(row)) && !recordFileMissing(row);
 }
 
 function formatRecordStatus(value: string): string {
@@ -143,41 +161,52 @@ export default function GstPortalDownloadHistoryPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
+  const loadHistory = useCallback(async (isCancelled?: () => boolean) => {
+    setLoading(true);
+    setError("");
+    try {
+      const response = await api.get<AutomationRun[]>("/compliance/gst/automation/history", {
+        params: { include_all_users: 1 },
+      });
+      if (isCancelled?.()) return;
+      const rows = Array.isArray(response.data) ? response.data.map((item) => normalizeAutomationRun(item)) : [];
+      setHistory(rows);
+    } catch (err: any) {
+      if (isCancelled?.()) return;
+      setHistory([]);
+      setError(err?.response?.data?.detail || "Failed to load download history.");
+    } finally {
+      if (!isCancelled?.()) setLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
     let cancelled = false;
-
-    async function loadHistory() {
-      setLoading(true);
-      setError("");
-      try {
-        const response = await api.get<AutomationRun[]>("/compliance/gst/automation/history", {
-          params: { include_all_users: 1 },
-        });
-        if (cancelled) return;
-        const rows = Array.isArray(response.data) ? response.data.map((item) => normalizeAutomationRun(item)) : [];
-        setHistory(rows);
-      } catch (err: any) {
-        if (cancelled) return;
-        setHistory([]);
-        setError(err?.response?.data?.detail || "Failed to load download history.");
-      } finally {
-        if (!cancelled) setLoading(false);
-      }
-    }
-
-    void loadHistory();
+    void loadHistory(() => cancelled);
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [loadHistory]);
+
+  useEffect(() => {
+    const handleScopeChange = () => {
+      void loadHistory();
+    };
+    window.addEventListener(SELECTED_COMPANY_EVENT, handleScopeChange);
+    window.addEventListener(SELECTED_ENTITY_GSTIN_EVENT, handleScopeChange);
+    return () => {
+      window.removeEventListener(SELECTED_COMPANY_EVENT, handleScopeChange);
+      window.removeEventListener(SELECTED_ENTITY_GSTIN_EVENT, handleScopeChange);
+    };
+  }, [loadHistory]);
 
   const historyRows: HistoryRow[] = useMemo(
     () =>
       history
-        .flatMap((item) => {
-          const records = item.download_records || [];
+        .flatMap((item): HistoryRow[] => {
+          const records: DownloadRecord[] = item.download_records || [];
           if (!records.length) {
-            return (item.downloaded_files || []).map((filePath) => ({
+            return (item.downloaded_files || []).map((filePath): HistoryRow => ({
               run_id: item.id,
               financial_year: item.financial_year,
               created_at: item.created_at,
@@ -187,18 +216,24 @@ export default function GstPortalDownloadHistoryPage() {
               format: "-",
               status: item.status || "-",
               file_path: filePath,
+              local_file_path: "",
+              cloud_file_path: "",
+              cloud_file_available: undefined,
+              cloud_file_id: "",
               file_name: fileNameFromPath(filePath),
               file_exists: undefined,
               download_date: item.updated_at || item.created_at,
               message: "",
             }));
           }
-          return records.map((record) => ({
+          return records.map((record): HistoryRow => ({
             ...record,
             run_id: item.id,
             financial_year: item.financial_year,
             created_at: item.created_at,
-            file_name: record.file_name || fileNameFromPath(record.file_path || ""),
+            file_path: effectiveDownloadRecordPath(record),
+            file_name: record.file_name || fileNameFromPath(record.local_file_path || record.file_path || effectiveDownloadRecordPath(record)),
+            file_exists: record.cloud_file_path && record.cloud_file_available !== false ? true : record.file_exists,
             download_date: record.download_date || item.updated_at || item.created_at,
           }));
         })
@@ -276,8 +311,9 @@ export default function GstPortalDownloadHistoryPage() {
               <tbody>
                 {historyRows.map((row, index) => {
                   const usableFile = canUseDownloadedFile(row);
+                  const filePath = effectiveDownloadRecordPath(row);
                   return (
-                    <tr key={`${row.run_id}-${row.file_path}-${index}`} className="border-t border-slate-100">
+                    <tr key={`${row.run_id}-${filePath}-${index}`} className="border-t border-slate-100">
                       <td className="px-3 py-2 text-slate-600">{new Date(row.download_date || row.created_at).toLocaleString()}</td>
                       <td className="px-3 py-2 text-slate-600">{row.financial_year || "-"}</td>
                       <td className="px-3 py-2 text-slate-600">{formatQuarterLabel(row.quarter)}</td>
@@ -292,20 +328,20 @@ export default function GstPortalDownloadHistoryPage() {
                             <>
                               <button
                                 type="button"
-                                onClick={() => void openDownloadedFile(row.file_path)}
+                                onClick={() => void openDownloadedFile(filePath)}
                                 className="h-7 px-2 rounded-md border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
                               >
                                 View
                               </button>
                               <button
                                 type="button"
-                                onClick={() => void downloadFile(row.file_path)}
+                                onClick={() => void downloadFile(filePath)}
                                 className="h-7 px-2 rounded-md border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
                               >
                                 Download
                               </button>
                             </>
-                          ) : row.file_path ? (
+                          ) : filePath ? (
                             <span className="text-[11px] text-amber-700">File missing</span>
                           ) : (
                             <span className="text-[11px] text-slate-400">No file</span>

@@ -40,6 +40,7 @@ const TrackerScheduleIIIPage = lazy(() => import("./modules/tracker/TrackerSched
 const TrackerFixedAssetsMasterPage = lazy(() => import("./modules/tracker/TrackerFixedAssetsMasterPage"));
 const TrackerAssetTrackerStatusPage = lazy(() => import("./modules/tracker/TrackerAssetTrackerStatusPage"));
 const ComplianceModuleLayout = lazy(() => import("./modules/compliance/layout/ComplianceModuleLayout"));
+const KycModuleLayout = lazy(() => import("./modules/kyc/layout/KycModuleLayout"));
 const AdminFinancialYearsPage = lazy(() => import("./modules/admin/pages/AdminFinancialYearsPage"));
 const AdminLicenseAccessPage = lazy(() => import("./modules/admin/pages/AdminLicenseAccessPage"));
 const ConnectorsModuleLayout = lazy(() => import("./modules/connectors/layout/ConnectorsModuleLayout"));
@@ -56,6 +57,7 @@ const GstPortalStylesPage = lazy(() => import("./modules/gst-portal/pages/GstPor
 const GstPortalDownloadHistoryPage = lazy(() => import("./modules/gst-portal/pages/GstPortalDownloadHistoryPage"));
 const GstBooksPurchasesPage = lazyNamed(() => import("./modules/gst-portal/pages/GstPages"), "GstBooksPurchasesPage");
 const GstBooksSalesPage = lazyNamed(() => import("./modules/gst-portal/pages/GstPages"), "GstBooksSalesPage");
+const GstFileGstr1Page = lazyNamed(() => import("./modules/gst-portal/pages/GstPages"), "GstFileGstr1Page");
 const GstClientsPage = lazyNamed(() => import("./modules/gst-portal/pages/GstPages"), "GstClientsPage");
 const GstDashboardPage = lazyNamed(() => import("./modules/gst-portal/pages/GstPages"), "GstDashboardPage");
 const GstEinvoicePage = lazyNamed(() => import("./modules/gst-portal/pages/GstPages"), "GstEinvoicePage");
@@ -88,7 +90,15 @@ const PortalGstTaggingPage = lazyNamed(() => import("./modules/gst-portal/pages/
 const PortalGstUploadsPage = lazyNamed(() => import("./modules/gst-portal/pages/GstPagesGouthami"), "GstUploadsPage");
 const VendorMasterPage = lazyNamed(() => import("./modules/compliance/pages/MasterPages"), "VendorMasterPage");
 const CustomerMasterPage = lazyNamed(() => import("./modules/compliance/pages/CustomerMasterPage"), "CustomerMasterPage");
+const KycOverviewPage = lazyNamed(() => import("./modules/kyc/pages/KycPages"), "KycOverviewPage");
+const KycRegistrationsPage = lazyNamed(() => import("./modules/kyc/pages/KycPages"), "KycRegistrationsPage");
+const KycVendorsPage = lazyNamed(() => import("./modules/kyc/pages/KycPages"), "KycVendorsPage");
+const KycCustomersPage = lazyNamed(() => import("./modules/kyc/pages/KycPages"), "KycCustomersPage");
+const KycContactsPage = lazyNamed(() => import("./modules/kyc/pages/KycPages"), "KycContactsPage");
+const KycTeamPage = lazyNamed(() => import("./modules/kyc/pages/KycPages"), "KycTeamPage");
 const FinanceReportingModuleLayout = lazy(() => import("./modules/finance-reporting/layout/FinanceReportingModuleLayout"));
+const BooksClosureModuleLayout = lazy(() => import("./modules/books-closure/layout/BooksClosureModuleLayout"));
+const BooksClosurePage = lazy(() => import("./modules/books-closure/pages/BooksClosurePage"));
 const AdjustmentsPage = lazy(() => import("./modules/finance-reporting/app/pages/AdjustmentsPage"));
 const AnalyticsDashboardPage = lazy(() => import("./modules/finance-reporting/app/pages/AnalyticsDashboardPage"));
 const AnnexuresPage = lazy(() => import("./modules/finance-reporting/app/pages/AnnexuresPage"));
@@ -211,7 +221,7 @@ function ComplianceIndexRedirect() {
   if (hasEntityAccess(user, "compliance", "26as")) {
     return <Navigate to="26as/tax-hub" replace />;
   }
-  if (hasEntityAccess(user, "compliance", "gst_returns")) {
+  if (hasEntityAccess(user, "compliance", "gst")) {
     return <Navigate to="gst/dashboard" replace />;
   }
   return <AccessDeniedPage />;
@@ -245,7 +255,6 @@ function AppRoutes() {
   }
 
   const connectorsIcon = MODULE_OPTIONS.find((moduleItem) => moduleItem.key === "connectors")?.icon || MODULE_OPTIONS[0].icon;
-  const closureIcon = MODULE_OPTIONS.find((moduleItem) => moduleItem.key === "books-closure")?.icon || connectorsIcon;
   const booksIcon = MODULE_OPTIONS.find((moduleItem) => moduleItem.key === "books")?.icon || connectorsIcon;
   const builderToPortalIcon = MODULE_OPTIONS.find((moduleItem) => moduleItem.key === "builder-to-portal")?.icon || connectorsIcon;
 
@@ -441,6 +450,7 @@ function AppRoutes() {
         <Route path="gst/gstr3b" element={<GstGstr3bPage />} />
         <Route path="gst/einvoice" element={<GstEinvoicePage />} />
         <Route path="gst/books-sales" element={<GstBooksSalesPage />} />
+        <Route path="gst/file-gstr1" element={<GstFileGstr1Page />} />
         <Route path="gst/books-purchases" element={<GstBooksPurchasesPage />} />
         <Route path="gst/reconciliation" element={<Navigate to="/module/compliance/gst/reconciliation/sales" replace />} />
         <Route path="gst/reconciliation/sales" element={<GstReconciliationSalesPage />} />
@@ -676,12 +686,37 @@ function AppRoutes() {
         element={
           <ProtectedRoute>
             <PermissionRoute permission="books_closure.open">
-              <PlaceholderModuleLayout moduleLabel="Books Closure" moduleTo="/module/books-closure" appIcon={closureIcon} />
+              <BooksClosureModuleLayout />
             </PermissionRoute>
           </ProtectedRoute>
         }
       >
-        <Route index element={<ModuleComingSoonPage moduleLabel="Books Closure" />} />
+        <Route index element={<Navigate to="dashboard" replace />} />
+        <Route path="dashboard" element={<BooksClosurePage />} />
+        <Route path="masters" element={<BooksClosurePage />} />
+        <Route path="bank-reconciliation" element={<BooksClosurePage />} />
+        <Route path="reviews/:section" element={<BooksClosurePage />} />
+        <Route path="compliance" element={<BooksClosurePage />} />
+        <Route path="closure" element={<BooksClosurePage />} />
+      </Route>
+
+      <Route
+        path="/module/kyc"
+        element={
+          <ProtectedRoute>
+            <PermissionRoute permission="kyc.open">
+              <KycModuleLayout />
+            </PermissionRoute>
+          </ProtectedRoute>
+        }
+      >
+        <Route index element={<Navigate to="overview" replace />} />
+        <Route path="overview" element={<KycOverviewPage />} />
+        <Route path="registrations" element={<KycRegistrationsPage />} />
+        <Route path="vendors" element={<KycVendorsPage />} />
+        <Route path="customers" element={<KycCustomersPage />} />
+        <Route path="contacts" element={<KycContactsPage />} />
+        <Route path="team" element={<KycTeamPage />} />
       </Route>
 
 

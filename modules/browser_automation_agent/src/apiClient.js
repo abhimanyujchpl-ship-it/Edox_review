@@ -11,6 +11,10 @@ export class ApiClient {
     this.agentToken = String(token || "").trim();
   }
 
+  setApiBase(apiBase) {
+    this.apiBase = String(apiBase || "").trim().replace(/\/+$/, "");
+  }
+
   buildUrl(path) {
     const raw = String(path || "");
     if (/^https?:\/\//i.test(raw)) {
@@ -90,6 +94,14 @@ export class ApiClient {
 
   register(payload) {
     return this.request("POST", "/automation-agent/register", payload, { optional: true });
+  }
+
+  pairStart(payload) {
+    return this.request("POST", "/automation-agent/pair/start", payload);
+  }
+
+  pairPoll(payload) {
+    return this.request("POST", "/automation-agent/pair/poll", payload);
   }
 
   heartbeat(payload) {

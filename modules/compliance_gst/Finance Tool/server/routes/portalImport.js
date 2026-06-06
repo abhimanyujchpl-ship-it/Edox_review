@@ -6,7 +6,7 @@ const crypto = require('crypto');
 const multer = require('multer');
 const pool = require('../config/database');
 const authMiddleware = require('../middleware/auth');
-const { enforceClientAccess } = require('../middleware/clientAccess');
+const { enforceClientAccess, userHasClientAccess } = require('../middleware/clientAccess');
 const { createFingerprint, withDbTransaction } = require('../utils/importUtils');
 const { createUploadRecord, finalizeUpload, recordValidationErrors } = require('../utils/uploadTracking');
 const { loadFinancialYearById, isReturnPeriodInFinancialYear } = require('../utils/financialYearPeriod');
@@ -313,6 +313,42 @@ function isPortalDbFilePath(filePath) {
   return parsePortalDbFileId(filePath) !== null;
 }
 
+async function ensureCloudFileAccess(req, row) {
+  const clientId = toPositiveInt(row?.client_id);
+  if (!clientId) throw fail(404, 'Selected GST Portal cloud file was not found.');
+
+  if (req.trustedGateway) {
+    const contextClientId = toPositiveInt(req.platformContext?.clientId || req.platformContext?.companyId || req.headers['x-company-id']);
+    const contextWorkspaceId = toPositiveInt(req.platformContext?.workspaceId || req.headers['x-workspace-id']);
+    const contextGstin = normalizeGstin(req.query.gstin || req.query.selectedGstin || req.query.selected_gstin || req.headers['x-selected-gstin']);
+    const rowWorkspaceId = toPositiveInt(row.workspace_id);
+    const rowGstin = normalizeGstin(row.gstin);
+    if (contextClientId && contextClientId !== clientId) throw fail(403, 'Access denied for GST Portal cloud file.');
+    if (contextWorkspaceId && rowWorkspaceId && contextWorkspaceId !== rowWorkspaceId) throw fail(403, 'Access denied for GST Portal cloud file.');
+    if (contextGstin && rowGstin !== contextGstin) throw fail(403, 'Access denied for GST Portal cloud file.');
+    if (!contextClientId && !contextWorkspaceId) throw fail(403, 'Access denied for GST Portal cloud file.');
+    return;
+  }
+
+  const userId = toPositiveInt(req.user?.id);
+  if (!userId) throw fail(401, 'User context is missing.');
+  const allowed = await userHasClientAccess(clientId, userId);
+  if (!allowed) throw fail(403, 'Access denied for GST Portal cloud file.');
+}
+
+function cloudFileBuffer(row) {
+  const buffer = Buffer.isBuffer(row.file_content)
+    ? row.file_content
+    : Buffer.from(row.file_content || '');
+  if (!buffer.length) throw fail(404, 'Selected GST Portal cloud file is empty.');
+
+  const expectedHash = String(row.sha256 || '').trim().toLowerCase();
+  if (expectedHash && hashBuffer(buffer) !== expectedHash) {
+    throw fail(500, 'Selected GST Portal cloud file failed integrity check.');
+  }
+  return buffer;
+}
+
 function isoDateString(value) {
   const date = value ? new Date(value) : new Date();
   if (Number.isNaN(date.getTime())) return new Date().toISOString();
@@ -379,7 +415,7 @@ async function restoreCloudPortalFile(filePath) {
   if (!id) throw fail(400, 'Invalid GST Portal database file reference.');
 
   const result = await pool.query(
-    `SELECT id, file_name, file_content, file_size, sha256
+    `SELECT id, workspace_id, client_id, file_name, file_content, file_size, sha256
        FROM gst_portal_download_files
       WHERE id = $1
       LIMIT 1`,
@@ -388,15 +424,8 @@ async function restoreCloudPortalFile(filePath) {
   const row = result.rows[0];
   if (!row) throw fail(404, 'Selected GST Portal cloud file was not found.');
 
-  const buffer = Buffer.isBuffer(row.file_content)
-    ? row.file_content
-    : Buffer.from(row.file_content || '');
-  if (!buffer.length) throw fail(404, 'Selected GST Portal cloud file is empty.');
-
+  const buffer = cloudFileBuffer(row);
   const expectedHash = String(row.sha256 || '').trim().toLowerCase();
-  if (expectedHash && hashBuffer(buffer) !== expectedHash) {
-    throw fail(500, 'Selected GST Portal cloud file failed integrity check.');
-  }
 
   const targetDir = path.resolve(PORTAL_CLOUD_CACHE_ROOT, String(id));
   if (!isInsideRoot(targetDir, PORTAL_CLOUD_CACHE_ROOT)) {
@@ -1053,21 +1082,42 @@ async function classifyGstr3b({ clientId, financialYearId, returnPeriod, pdfData
   };
 }
 
-async function resolveContext({ clientId, financialYearId, gstinId }) {
+async function resolveContext({ clientId, financialYearId, gstinId, selectedGstin: requestedSelectedGstin }) {
   const client = await pool.query('SELECT id, name, gstin FROM clients WHERE id = $1 LIMIT 1', [clientId]);
   if (!client.rows[0]) throw fail(404, 'Client was not found.');
   const financialYear = await loadFinancialYearById(pool, financialYearId);
   if (!financialYear) throw fail(400, 'Invalid financial year.');
   let selectedGstin = '';
   let resolvedGstinId = toPositiveInt(gstinId);
+  const requestedGstin = normalizeGstin(requestedSelectedGstin);
   if (resolvedGstinId) {
     const gstin = await pool.query(
       'SELECT id, gstin FROM client_gstins WHERE id = $1 AND client_id = $2 LIMIT 1',
       [resolvedGstinId, clientId]
     );
-    if (!gstin.rows[0]) throw fail(400, 'Selected GSTIN does not belong to selected client.');
-    selectedGstin = normalizeGstin(gstin.rows[0].gstin);
-  } else {
+    if (gstin.rows[0]) {
+      selectedGstin = normalizeGstin(gstin.rows[0].gstin);
+    } else if (requestedGstin) {
+      resolvedGstinId = null;
+    } else {
+      throw fail(400, 'Selected GSTIN does not belong to selected client.');
+    }
+  }
+
+  if (!resolvedGstinId && requestedGstin) {
+    const gstin = await pool.query(
+      'SELECT id, gstin FROM client_gstins WHERE client_id = $1 AND gstin = $2 LIMIT 1',
+      [clientId, requestedGstin]
+    );
+    if (gstin.rows[0]) {
+      resolvedGstinId = gstin.rows[0].id;
+      selectedGstin = normalizeGstin(gstin.rows[0].gstin);
+    } else if (normalizeGstin(client.rows[0].gstin) === requestedGstin) {
+      selectedGstin = requestedGstin;
+    } else {
+      throw fail(400, `Selected GSTIN ${requestedGstin} does not belong to selected client.`);
+    }
+  } else if (!resolvedGstinId) {
     const primary = await pool.query(
       'SELECT id, gstin FROM client_gstins WHERE client_id = $1 ORDER BY is_primary DESC, created_at LIMIT 1',
       [clientId]
@@ -1098,11 +1148,15 @@ function validateParsedScope({ parsed, selectedGstin, returnPeriod, financialYea
   return detectedPeriod;
 }
 
-async function buildPreview({ clientId, financialYearId, returnType, returnPeriod, gstinId, filePath }) {
-  const { financialYear, selectedGstin, resolvedGstinId } = await resolveContext({ clientId, financialYearId, gstinId });
+async function buildPreview({ clientId, financialYearId, returnType, returnPeriod, gstinId, selectedGstin, filePath }) {
+  const {
+    financialYear,
+    selectedGstin: resolvedSelectedGstin,
+    resolvedGstinId,
+  } = await resolveContext({ clientId, financialYearId, gstinId, selectedGstin });
   const resolvedFile = await resolvePortalFilePath(filePath);
   const parsed = await parsePortalFile({ filePath: resolvedFile, returnType });
-  const detectedReturnPeriod = validateParsedScope({ parsed, selectedGstin, returnPeriod, financialYear });
+  const detectedReturnPeriod = validateParsedScope({ parsed, selectedGstin: resolvedSelectedGstin, returnPeriod, financialYear });
   const records = parsed.records || [];
 
   let classification;
@@ -1133,7 +1187,7 @@ async function buildPreview({ clientId, financialYearId, returnType, returnPerio
       size: fs.statSync(resolvedFile).size,
     },
     detected: {
-      gstin: normalizeGstin(parsed.detectedGstin) || selectedGstin || '',
+      gstin: normalizeGstin(parsed.detectedGstin) || resolvedSelectedGstin || '',
       returnPeriod: detectedReturnPeriod,
       periodLabel: formatReturnPeriod(detectedReturnPeriod),
       sourceFormat: parsed.sourceFormat,
@@ -1474,20 +1528,128 @@ router.post('/cloud-files', cloudFileUpload.single('file'), async (req, res) => 
   }
 });
 
+router.get('/cloud-files', async (req, res) => {
+  try {
+    const clientId = toPositiveInt(req.query.clientId || req.query.client_id || req.headers['x-company-id'] || req.platformContext?.clientId);
+    const workspaceId = toPositiveInt(req.query.workspaceId || req.query.workspace_id || req.headers['x-workspace-id'] || req.platformContext?.workspaceId);
+    const returnType = normalizeReturnType(req.query.returnType || req.query.return_type || '');
+    const financialYear = String(req.query.financialYear || req.query.financial_year || '').trim();
+    const gstin = normalizeGstin(req.query.gstin || req.query.selectedGstin || req.query.selected_gstin || req.headers['x-selected-gstin'] || '');
+    const limit = Math.max(1, Math.min(500, toPositiveInt(req.query.limit) || 200));
+
+    if (!clientId) throw fail(400, 'Client is required to list GST Portal cloud files.');
+    if (returnType && !/^[A-Z0-9_]{2,32}$/.test(returnType)) throw fail(400, 'Invalid return type.');
+
+    await ensureCloudFileAccess(req, { client_id: clientId, workspace_id: workspaceId, gstin });
+
+    const where = ['client_id = $1'];
+    const params = [clientId];
+    if (workspaceId) {
+      params.push(workspaceId);
+      where.push(`workspace_id = $${params.length}`);
+    }
+    if (returnType) {
+      params.push(returnType);
+      where.push(`return_type = $${params.length}`);
+    }
+    if (financialYear) {
+      params.push(financialYear);
+      where.push(`financial_year = $${params.length}`);
+    }
+    if (gstin) {
+      params.push(gstin);
+      where.push(`gstin = $${params.length}`);
+    }
+    params.push(limit);
+
+    const result = await pool.query(
+      `SELECT id, workspace_id, client_id, source_run_id, company_name, gstin, financial_year,
+              return_period, return_type, quarter, month, file_format, file_name, file_ext,
+              content_type, file_size, sha256, local_file_path, downloaded_at, created_at, updated_at
+         FROM gst_portal_download_files
+        WHERE ${where.join(' AND ')}
+        ORDER BY COALESCE(downloaded_at, updated_at, created_at) DESC, id DESC
+        LIMIT $${params.length}`,
+      params
+    );
+
+    res.json({
+      success: true,
+      data: result.rows.map((row) => {
+        const fileName = sanitizeStoredFileName(row.file_name);
+        return {
+          id: row.id,
+          filePath: portalDbFilePath(row.id),
+          fileName,
+          size: Number(row.file_size || 0),
+          sha256: row.sha256 || '',
+          workspaceId: row.workspace_id,
+          clientId: row.client_id,
+          sourceRunId: row.source_run_id || '',
+          companyName: row.company_name || '',
+          gstin: row.gstin || '',
+          financialYear: row.financial_year || '',
+          returnPeriod: row.return_period || '',
+          returnType: row.return_type || '',
+          quarter: row.quarter || '',
+          month: row.month || '',
+          fileFormat: row.file_format || (path.extname(fileName).replace('.', '').toUpperCase() || ''),
+          fileExt: row.file_ext || path.extname(fileName).replace('.', '').toLowerCase(),
+          contentType: row.content_type || '',
+          localFilePath: row.local_file_path || '',
+          downloadedAt: isoDateString(row.downloaded_at || row.updated_at || row.created_at),
+          updatedAt: isoDateString(row.updated_at || row.downloaded_at || row.created_at),
+          source: 'database',
+        };
+      }),
+    });
+  } catch (error) {
+    res.status(error.status || 500).json({ success: false, message: error.status ? error.message : `Failed to list GST Portal cloud files: ${error.message}` });
+  }
+});
+
+router.get('/cloud-files/:id/download', async (req, res) => {
+  try {
+    const id = toPositiveInt(req.params.id);
+    if (!id) throw fail(400, 'Invalid GST Portal database file reference.');
+
+    const result = await pool.query(
+      `SELECT id, workspace_id, client_id, gstin, file_name, content_type, file_size, sha256, file_content
+         FROM gst_portal_download_files
+        WHERE id = $1
+        LIMIT 1`,
+      [id]
+    );
+    const row = result.rows[0];
+    if (!row) throw fail(404, 'Selected GST Portal cloud file was not found.');
+    await ensureCloudFileAccess(req, row);
+
+    const buffer = cloudFileBuffer(row);
+    const fileName = sanitizeStoredFileName(row.file_name);
+    res.setHeader('Content-Type', row.content_type || 'application/octet-stream');
+    res.setHeader('Content-Length', String(buffer.length));
+    res.setHeader('Content-Disposition', `attachment; filename="${fileName.replace(/"/g, '_')}"`);
+    res.send(buffer);
+  } catch (error) {
+    res.status(error.status || 500).json({ success: false, message: error.status ? error.message : `Failed to download GST Portal cloud file: ${error.message}` });
+  }
+});
+
 router.get('/files', async (req, res) => {
   try {
     const clientId = toPositiveInt(req.query.clientId || req.query.client_id);
     const financialYearId = toPositiveInt(req.query.financialYearId || req.query.financial_year_id);
     const gstinId = toPositiveInt(req.query.gstinId || req.query.gstin_id);
+    const selectedGstin = normalizeGstin(req.query.gstin || req.query.selectedGstin || req.query.selected_gstin || req.headers['x-selected-gstin']);
     const returnType = normalizeReturnType(req.query.returnType || req.query.return_type);
     const returnPeriod = String(req.query.returnPeriod || req.query.return_period || '').trim();
 
     if (!clientId || !financialYearId) throw fail(400, 'Client and financial year are required.');
     if (!RETURN_TYPES.has(returnType)) throw fail(400, 'Unsupported return type.');
 
-    const { financialYear, selectedGstin } = await resolveContext({ clientId, financialYearId, gstinId });
-    const files = await listPortalCandidateFiles({ clientId, returnType, financialYear, returnPeriod, selectedGstin });
-    const diagnostics = listPortalDownloadDiagnostics({ returnType, financialYear, returnPeriod, selectedGstin });
+    const context = await resolveContext({ clientId, financialYearId, gstinId, selectedGstin });
+    const files = await listPortalCandidateFiles({ clientId, returnType, financialYear: context.financialYear, returnPeriod, selectedGstin: context.selectedGstin });
+    const diagnostics = listPortalDownloadDiagnostics({ returnType, financialYear: context.financialYear, returnPeriod, selectedGstin: context.selectedGstin });
     res.json({
       success: true,
       data: {
@@ -1506,6 +1668,7 @@ router.post('/preview', async (req, res) => {
     const clientId = toPositiveInt(req.body.clientId || req.body.client_id);
     const financialYearId = toPositiveInt(req.body.financialYearId || req.body.financial_year_id);
     const gstinId = toPositiveInt(req.body.gstinId || req.body.gstin_id);
+    const selectedGstin = normalizeGstin(req.body.gstin || req.body.selectedGstin || req.body.selected_gstin || req.headers['x-selected-gstin']);
     const returnType = normalizeReturnType(req.body.returnType || req.body.return_type);
     const returnPeriod = String(req.body.returnPeriod || req.body.return_period || '').trim();
     const filePath = req.body.filePath || req.body.file_path;
@@ -1513,7 +1676,7 @@ router.post('/preview', async (req, res) => {
     if (!clientId || !financialYearId) throw fail(400, 'Client and financial year are required.');
     if (!RETURN_TYPES.has(returnType)) throw fail(400, 'Unsupported return type.');
 
-    const preview = await buildPreview({ clientId, financialYearId, returnType, returnPeriod, gstinId, filePath });
+    const preview = await buildPreview({ clientId, financialYearId, returnType, returnPeriod, gstinId, selectedGstin, filePath });
     const { _parsed, _classification, _resolvedGstinId, ...publicPreview } = preview;
     res.json({ success: true, data: publicPreview });
   } catch (error) {
@@ -1527,6 +1690,7 @@ router.post('/apply', async (req, res) => {
     const clientId = toPositiveInt(req.body.clientId || req.body.client_id);
     const financialYearId = toPositiveInt(req.body.financialYearId || req.body.financial_year_id);
     const gstinId = toPositiveInt(req.body.gstinId || req.body.gstin_id);
+    const selectedGstin = normalizeGstin(req.body.gstin || req.body.selectedGstin || req.body.selected_gstin || req.headers['x-selected-gstin']);
     const returnType = normalizeReturnType(req.body.returnType || req.body.return_type);
     const returnPeriod = String(req.body.returnPeriod || req.body.return_period || '').trim();
     const filePath = req.body.filePath || req.body.file_path;
@@ -1537,7 +1701,7 @@ router.post('/apply', async (req, res) => {
     if (!clientId || !financialYearId) throw fail(400, 'Client and financial year are required.');
     if (!RETURN_TYPES.has(returnType)) throw fail(400, 'Unsupported return type.');
 
-    const preview = await buildPreview({ clientId, financialYearId, returnType, returnPeriod, gstinId, filePath });
+    const preview = await buildPreview({ clientId, financialYearId, returnType, returnPeriod, gstinId, selectedGstin, filePath });
     if (!preview.canApply) throw fail(400, preview.warning || 'Selected portal file cannot be imported.');
 
     const uploadType = returnType === 'EINVOICE' ? 'einvoice' : returnType.toLowerCase();
@@ -1551,7 +1715,7 @@ router.post('/apply', async (req, res) => {
     });
 
     let result;
-    const targetGstinId = preview._resolvedGstinId || gstinId;
+    const targetGstinId = preview._resolvedGstinId || null;
     await withDbTransaction(pool, async (db) => {
       if (returnType === 'GSTR1') {
         result = await applyGstr1({ db, preview, clientId, financialYearId, gstinId: targetGstinId, applyMode });

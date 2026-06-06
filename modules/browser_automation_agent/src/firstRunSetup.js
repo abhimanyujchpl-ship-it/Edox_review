@@ -2,8 +2,6 @@ import readline from "node:readline/promises";
 import process from "node:process";
 import { normalizeApiBase } from "./config.js";
 
-const LOCAL_DEFAULT_TOKEN = "change-me-agent-token";
-
 function isPlaceholderApiBase(value) {
   return String(value || "").includes("your-edox-domain.com");
 }
@@ -44,22 +42,21 @@ export async function resolveAgentConfiguration({ config, stateStore, state, log
   applyStoredConfig(config, state || {});
 
   const hasApiBase = Boolean(clean(config.apiBase)) && !isPlaceholderApiBase(config.apiBase);
-  const hasAuth = Boolean(clean(config.agentToken) || clean(config.pairingCode));
-  const needsPrompt = force || !hasApiBase || !hasAuth;
+  const needsPrompt = force || !hasApiBase;
   if (!needsPrompt) {
     return { configured: true, prompted: false };
   }
 
   if (!interactive || !process.stdin.isTTY || !process.stdout.isTTY) {
-    if (!hasAuth) {
-      logger.warn("Browser agent token is not configured. Set EDOX_AGENT_TOKEN or run the agent once in an interactive terminal.");
+    if (!hasApiBase) {
+      logger.warn("Browser agent API base URL is not configured. Set EDOX_AGENT_API_BASE or run the agent once in an interactive terminal.");
     }
-    return { configured: hasApiBase && hasAuth, prompted: false };
+    return { configured: hasApiBase, prompted: false };
   }
 
   console.log("");
   console.log("Edox Browser Automation Agent setup");
-  console.log("Enter the platform API base URL and agent token. These values are saved locally for future launches.");
+  console.log("Enter the platform API base URL. If no token is saved, the agent will show a pair code for the Edox web app.");
   console.log("");
 
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
@@ -67,8 +64,8 @@ export async function resolveAgentConfiguration({ config, stateStore, state, log
     const apiBase = normalizeApiBase(
       await promptText(rl, "Edox API base URL", hasApiBase ? config.apiBase : "http://127.0.0.1:8016/api")
     );
-    const token = await promptSecret(rl, "Agent token", clean(config.agentToken) || LOCAL_DEFAULT_TOKEN);
-    const pairingCode = token ? "" : await promptSecret(rl, "Pairing code", clean(config.pairingCode));
+    const token = await promptSecret(rl, "Agent token", clean(config.agentToken));
+    const pairingCode = token ? "" : "";
 
     config.apiBase = apiBase;
     config.agentToken = token;
@@ -81,7 +78,7 @@ export async function resolveAgentConfiguration({ config, stateStore, state, log
       configured_at: new Date().toISOString(),
     });
     logger.info("Browser agent configuration saved", { api_base: apiBase, work_dir: config.workDir });
-    return { configured: Boolean(apiBase && (token || pairingCode)), prompted: true };
+    return { configured: Boolean(apiBase), prompted: true };
   } finally {
     rl.close();
   }

@@ -15,6 +15,7 @@ const {
   buildGstPortalImsErrorMessage,
   getRecentImsPortalLogs,
 } = require('../utils/gstPortalImsPlaywright');
+const { buildFinancialYearReturnPeriods } = require('../utils/financialYearPeriod');
 
 const router = express.Router();
 router.use(authMiddleware);
@@ -26,8 +27,9 @@ const APPROVAL_STATUS_FILTERS = new Set(['ALL', 'PENDING', 'APPROVED', 'REJECTED
 const GSTR3B_FILED_EXPR = `(LOWER(COALESCE(g3.filing_status, '')) = 'filed' OR g3.filing_date IS NOT NULL OR g3.arn IS NOT NULL)`;
 const PORTAL_MAX_RETRY_ATTEMPTS = toPositiveInt(process.env.GST_PORTAL_PLAYWRIGHT_MAX_RETRIES) || 2;
 const PORTAL_PLAYWRIGHT_TIMEOUT_MS = toPositiveInt(process.env.GST_PORTAL_PLAYWRIGHT_TIMEOUT_MS) || 60000;
-const PORTAL_USER_LOGIN_WAIT_MS = toPositiveInt(process.env.GST_PORTAL_USER_LOGIN_WAIT_MS) || 240000;
+const PORTAL_USER_LOGIN_WAIT_MS = toPositiveInt(process.env.GST_PORTAL_USER_LOGIN_WAIT_MS) || 600000;
 const IMS_PORTAL_DOWNLOAD_MODES = new Set(['download_available', 'generate_latest']);
+const IMS_PORTAL_FILE_TYPES = new Set(['json', 'excel']);
 const UPLOADS_ROOT = path.resolve(path.join(__dirname, '../uploads'));
 const PORTAL_FETCH_DOWNLOAD_ROOT = path.resolve(path.join(UPLOADS_ROOT, 'portal-fetch', 'ims'));
 
@@ -52,13 +54,28 @@ function normalizePortalDownloadMode(value) {
   return 'download_available';
 }
 
+function normalizePortalFileType(value) {
+  const normalized = String(value || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[\s-]+/g, '_');
+  if (!normalized) return 'json';
+  if (IMS_PORTAL_FILE_TYPES.has(normalized)) return normalized;
+  if (['xlsx', 'xls', 'excel_report', 'ims_report', 'report'].includes(normalized)) return 'excel';
+  if (['zip', 'json_zip', 'offline_json', 'json_file'].includes(normalized)) return 'json';
+  return 'json';
+}
+
 function buildPortalFetchSuccessMessage(selectedGstin, updated, portalResult = {}) {
   const source = String(portalResult?.downloadSource || '').trim();
   const generatedAt = String(portalResult?.generatedAtText || '').trim();
   const filename = String(portalResult?.filename || '').trim();
+  const portalFileType = normalizePortalFileType(portalResult?.portalFileType || portalResult?.fileType || '');
   const imported = toPositiveInt(portalResult?.importedRecords || portalResult?.portalImported) || 0;
   const sourceText =
-    source === 'available_file'
+    portalFileType === 'excel'
+      ? 'Downloaded GST IMS Excel report'
+      : source === 'available_file'
       ? 'Downloaded available GST IMS file'
       : source === 'available_after_generate'
         ? 'Downloaded GST IMS file after generation'
@@ -360,6 +377,62 @@ async function resolveScopedReturnPeriods({ clientId, financialYearId, filters, 
     params
   );
   return result.rows.map((row) => String(row.return_period || '').trim()).filter((period) => /^\d{6}$/.test(period));
+}
+
+function parseDateOnly(value) {
+  const text = String(value || '').trim();
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(text);
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (!Number.isInteger(year) || !Number.isInteger(month) || !Number.isInteger(day)) return null;
+  const date = new Date(Date.UTC(year, month - 1, day));
+  return Number.isNaN(date.getTime()) ? null : date;
+}
+
+function returnPeriodMonthRange(returnPeriod) {
+  const period = normalizeReturnPeriodToken(returnPeriod);
+  if (!period) return null;
+  const month = Number(period.slice(0, 2));
+  const year = Number(period.slice(2));
+  const start = new Date(Date.UTC(year, month - 1, 1));
+  const end = new Date(Date.UTC(year, month, 0));
+  return { start, end };
+}
+
+async function resolveFinancialYearReturnPeriods({ clientId, financialYearId, filters, db = pool }) {
+  if (!clientId || !financialYearId) return [];
+  const result = await db.query(
+    `SELECT id, year_start, year_end
+     FROM financial_years
+     WHERE id = $1
+       AND client_id = $2
+     LIMIT 1`,
+    [financialYearId, clientId]
+  );
+  const financialYear = result.rows[0] || null;
+  if (!financialYear) return [];
+
+  let periods = Array.from(buildFinancialYearReturnPeriods(financialYear));
+  if (filters?.returnPeriod) {
+    const requestedPeriod = normalizeReturnPeriodToken(filters.returnPeriod);
+    periods = requestedPeriod && periods.includes(requestedPeriod) ? [requestedPeriod] : [];
+  }
+
+  const startDate = parseDateOnly(filters?.startDate);
+  const endDate = parseDateOnly(filters?.endDate);
+  if (startDate || endDate) {
+    periods = periods.filter((period) => {
+      const range = returnPeriodMonthRange(period);
+      if (!range) return false;
+      if (startDate && range.end < startDate) return false;
+      if (endDate && range.start > endDate) return false;
+      return true;
+    });
+  }
+
+  return periods;
 }
 
 function buildRecordLookupMaps(rows) {
@@ -753,6 +826,8 @@ function inferPortalFetchContentType(filename, buffer, explicitType) {
   const explicit = String(explicitType || '').trim();
   if (explicit) return explicit;
   const lower = String(filename || '').toLowerCase();
+  if (lower.endsWith('.xlsx')) return 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+  if (lower.endsWith('.xls')) return 'application/vnd.ms-excel';
   if (lower.endsWith('.zip') || (Buffer.isBuffer(buffer) && buffer.length >= 2 && buffer[0] === 0x50 && buffer[1] === 0x4b)) {
     return 'application/zip';
   }
@@ -763,10 +838,13 @@ function inferPortalFetchContentType(filename, buffer, explicitType) {
 function ensurePortalFetchFileExtension(filename, contentType) {
   const lower = String(filename || '').toLowerCase();
   const type = String(contentType || '').toLowerCase();
-  const base = lower.endsWith('.zip') || lower.endsWith('.json') ? String(filename).replace(/\.(zip|json)$/i, '') : filename;
+  const base = /\.(zip|json|xlsx|xls)$/i.test(String(filename || ''))
+    ? String(filename).replace(/\.(zip|json|xlsx|xls)$/i, '')
+    : filename;
+  if (type.includes('spreadsheet') || type.includes('excel')) return `${base}.xlsx`;
   if (type.includes('zip')) return `${base}.zip`;
   if (type.includes('json')) return `${base}.json`;
-  if (lower.endsWith('.zip') || lower.endsWith('.json')) return filename;
+  if (lower.endsWith('.zip') || lower.endsWith('.json') || lower.endsWith('.xlsx') || lower.endsWith('.xls')) return filename;
   return filename;
 }
 
@@ -1498,6 +1576,9 @@ const handleFetchPortal = async (req, res) => {
     const downloadMode = normalizePortalDownloadMode(
       req.body?.downloadMode || req.body?.portalDownloadMode || req.body?.portalFileMode || req.query?.downloadMode
     );
+    const portalFileType = normalizePortalFileType(
+      req.body?.portalFileType || req.body?.fileType || req.body?.downloadFormat || req.query?.portalFileType || req.query?.fileType
+    );
 
     let returnPeriods = await resolveScopedReturnPeriods({
       clientId,
@@ -1507,6 +1588,14 @@ const handleFetchPortal = async (req, res) => {
     });
     if (returnPeriods.length === 0 && filters.returnPeriod) {
       returnPeriods = [normalizeReturnPeriodToken(filters.returnPeriod)].filter(Boolean);
+    }
+    if (returnPeriods.length === 0) {
+      returnPeriods = await resolveFinancialYearReturnPeriods({
+        clientId,
+        financialYearId,
+        filters,
+        db,
+      });
     }
 
     const portalResult = await fetchPortalImsRowsViaPlaywright({
@@ -1519,7 +1608,9 @@ const handleFetchPortal = async (req, res) => {
       options: {
         timeoutMs: PORTAL_PLAYWRIGHT_TIMEOUT_MS,
         maxAttempts: PORTAL_MAX_RETRY_ATTEMPTS,
+        preferApiContext: false,
         downloadMode,
+        portalFileType,
       },
     });
     const portalRows = Array.isArray(portalResult?.rows) ? portalResult.rows : [];
@@ -1584,6 +1675,7 @@ const handleFetchPortal = async (req, res) => {
         periods: returnPeriods,
         attempts: toPositiveInt(portalResult?.attemptsUsed) || 1,
         portalBase: portalResult?.basePath || null,
+        portalFileType,
         downloadMode,
         downloadSource: portalResult?.downloadSource || null,
         portalFilename: portalResult?.filename || null,
@@ -1613,6 +1705,7 @@ const handleFetchPortal = async (req, res) => {
         ambiguous: mapping.ambiguous,
         updated,
         attempts: toPositiveInt(portalResult?.attemptsUsed) || 1,
+        portalFileType,
         downloadMode,
         downloadSource: portalResult?.downloadSource || null,
         portalFilename: portalResult?.filename || null,
@@ -1638,12 +1731,21 @@ const handleFetchPortal = async (req, res) => {
       limit: 80,
       gstin: selectedGstinForLogs || undefined,
     });
-    if (String(error?.code || '').toUpperCase() === 'IMS_OFFLINE_GENERATION_PENDING') {
+    const errorCode = String(error?.code || '').toUpperCase();
+    if (errorCode === 'IMS_OFFLINE_GENERATION_PENDING' || errorCode === 'IMS_REPORT_GENERATION_PENDING') {
       return res.status(202).json({
         success: true,
         message,
         data: {
-          code: 'IMS_OFFLINE_GENERATION_PENDING',
+          code: errorCode,
+          portalFileType: normalizePortalFileType(
+            error?.portalDetails?.portalFileType ||
+              req.body?.portalFileType ||
+              req.body?.fileType ||
+              req.body?.downloadFormat ||
+              req.query?.portalFileType ||
+              req.query?.fileType
+          ),
           downloadMode: error?.portalDetails?.downloadMode || null,
           portalDetails: error?.portalDetails || null,
           periods: 0,
@@ -1725,13 +1827,24 @@ const handleFetchPortalInteractive = async (req, res) => {
     const downloadMode = normalizePortalDownloadMode(
       req.body?.downloadMode || req.body?.portalDownloadMode || req.body?.portalFileMode || req.query?.downloadMode
     );
+    const portalFileType = normalizePortalFileType(
+      req.body?.portalFileType || req.body?.fileType || req.body?.downloadFormat || req.query?.portalFileType || req.query?.fileType
+    );
 
-    // Resolve periods from existing GSTR-2B data; empty = download all IMS rows, match against all records
+    // Resolve periods from existing GSTR-2B data; if none exists yet, use the selected FY scope.
     let returnPeriods = [];
     if (financialYearId) {
       returnPeriods = await resolveScopedReturnPeriods({ clientId, financialYearId, filters, db });
       if (returnPeriods.length === 0 && filters.returnPeriod) {
         returnPeriods = [normalizeReturnPeriodToken(filters.returnPeriod)].filter(Boolean);
+      }
+      if (returnPeriods.length === 0) {
+        returnPeriods = await resolveFinancialYearReturnPeriods({
+          clientId,
+          financialYearId,
+          filters,
+          db,
+        });
       }
     }
 
@@ -1744,6 +1857,7 @@ const handleFetchPortalInteractive = async (req, res) => {
         timeoutMs: PORTAL_PLAYWRIGHT_TIMEOUT_MS,
         userLoginWaitMs: PORTAL_USER_LOGIN_WAIT_MS,
         downloadMode,
+        portalFileType,
       },
     });
     const portalRows = Array.isArray(portalResult?.rows) ? portalResult.rows : [];
@@ -1822,6 +1936,7 @@ const handleFetchPortalInteractive = async (req, res) => {
         ambiguous: mapping.ambiguous,
         updated,
         interactive: true,
+        portalFileType,
         downloadMode,
         downloadSource: portalResult?.downloadSource || null,
         portalFilename: portalResult?.filename || null,
@@ -1845,6 +1960,7 @@ const handleFetchPortalInteractive = async (req, res) => {
         ambiguous: mapping.ambiguous,
         updated,
         interactive: true,
+        portalFileType,
         downloadMode,
         downloadSource: portalResult?.downloadSource || null,
         portalFilename: portalResult?.filename || null,
@@ -1858,12 +1974,21 @@ const handleFetchPortalInteractive = async (req, res) => {
     const message = buildGstPortalImsErrorMessage(error, { maxAttempts: 1 });
     console.error('IMS interactive portal fetch error:', error);
     const logs = getRecentImsPortalLogs({ limit: 80, gstin: selectedGstinForLogs || undefined });
-    if (String(error?.code || '').toUpperCase() === 'IMS_OFFLINE_GENERATION_PENDING') {
+    const errorCode = String(error?.code || '').toUpperCase();
+    if (errorCode === 'IMS_OFFLINE_GENERATION_PENDING' || errorCode === 'IMS_REPORT_GENERATION_PENDING') {
       return res.status(202).json({
         success: true,
         message,
         data: {
-          code: 'IMS_OFFLINE_GENERATION_PENDING',
+          code: errorCode,
+          portalFileType: normalizePortalFileType(
+            error?.portalDetails?.portalFileType ||
+              req.body?.portalFileType ||
+              req.body?.fileType ||
+              req.body?.downloadFormat ||
+              req.query?.portalFileType ||
+              req.query?.fileType
+          ),
           downloadMode: error?.portalDetails?.downloadMode || null,
           portalDetails: error?.portalDetails || null,
           periods: 0,
@@ -1877,7 +2002,11 @@ const handleFetchPortalInteractive = async (req, res) => {
     return res.status(500).json({
       success: false,
       message,
-      data: { code: String(error?.code || 'GST_PORTAL_IMS_ERROR'), logs },
+      data: {
+        code: String(error?.code || 'GST_PORTAL_IMS_ERROR'),
+        portalDetails: error?.portalDetails || null,
+        logs,
+      },
     });
   } finally {
     db.release();

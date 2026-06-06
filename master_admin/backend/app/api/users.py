@@ -871,7 +871,11 @@ def sync_user_license_access(user_id: int, db: Session = Depends(get_db), _: Adm
     _link_user_to_workspace(db, user.id, workspace.id, role="owner" if license_row.user_id == user.id else "member")
     _sync_workspace_access(db, user.id, workspace.id, user.is_active)
     current_allowed_access = _get_user_allowed_access(db, user.id, fallback_features=_get_user_direct_features(db, user.id))
-    effective_access = calculate_effective_access(current_allowed_access, _get_license_allowed_access(db, license_row))
+    license_allowed_access = _get_license_allowed_access(db, license_row)
+    if _is_empty_access(current_allowed_access):
+        current_allowed_access = license_allowed_access
+        _set_user_features(db, user.id, list(license_allowed_access.get("modules") or []))
+    effective_access = calculate_effective_access(current_allowed_access, license_allowed_access)
     _set_user_access_state(db, user.id, current_allowed_access, effective_access)
     sync_user_platform_permissions(db, user.id, list(effective_access.get("modules") or []))
     db.commit()

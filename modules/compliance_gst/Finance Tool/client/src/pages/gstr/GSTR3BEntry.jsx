@@ -44,12 +44,14 @@ import {
   Download as DownloadIcon,
   CalendarMonth as CalendarMonthIcon,
   TableChart as TableChartIcon,
+  CloudDownload as PortalImportIcon,
 } from '@mui/icons-material';
 import { useForm, Controller, useWatch } from 'react-hook-form';
 import toast from 'react-hot-toast';
 import { gstr3bAPI } from '../../services/api';
 import { useWorkspace } from '../../context/WorkspaceContext';
 import UploadsDrawer from '../../components/common/UploadsDrawer';
+import PortalImportDialog from '../../components/modals/PortalImportDialog';
 import FinancialYearSelector from '../../components/common/FinancialYearSelector';
 import ClientSelector from '../../components/common/ClientSelector';
 import { getReturnPeriodRangeParams } from '../../utils/returnPeriodRange';
@@ -144,6 +146,7 @@ const GSTR3BEntry = () => {
   const [historyDialogOpen, setHistoryDialogOpen] = useState(false);
   const [isFrozen, setIsFrozen] = useState(false);
   const [importing, setImporting] = useState(false);
+  const [portalImportOpen, setPortalImportOpen] = useState(false);
   
   // View mode: 'single' for single month entry, 'monthly' for month-on-month view
   const [viewMode, setViewMode] = useState('single');
@@ -678,6 +681,22 @@ const GSTR3BEntry = () => {
                   </IconButton>
                 </Tooltip>
               </label>
+              <Tooltip title="Import from GST Portal downloads" arrow>
+                <span>
+                  <IconButton
+                    onClick={() => setPortalImportOpen(true)}
+                    disabled={!selectedFinancialYear?.id}
+                    sx={{
+                      background: 'linear-gradient(135deg, #0ea5e9 0%, #2563eb 100%)',
+                      color: 'white',
+                      '&:hover': { background: 'linear-gradient(135deg, #0284c7 0%, #1d4ed8 100%)' },
+                      '&.Mui-disabled': { background: '#e2e8f0', color: '#94a3b8' },
+                    }}
+                  >
+                    <PortalImportIcon />
+                  </IconButton>
+                </span>
+              </Tooltip>
               <Tooltip title="Export Single Month" arrow>
                 <span>
                   <IconButton
@@ -2279,6 +2298,17 @@ const GSTR3BEntry = () => {
           <Button onClick={() => setHistoryDialogOpen(false)} sx={{ fontWeight: 700 }}>Close</Button>
         </DialogActions>
       </Dialog>
+
+      <PortalImportDialog
+        open={portalImportOpen}
+        onClose={() => setPortalImportOpen(false)}
+        returnType="GSTR3B"
+        onSuccess={() => {
+          fetchExistingData();
+          fetchSavedReturns();
+          if (viewMode === 'monthly') fetchMonthlyData();
+        }}
+      />
 
       <UploadsDrawer
         open={uploadsDrawerOpen}

@@ -28,6 +28,9 @@ type GstContext = {
   clientId: number | null;
   workspaceName: string;
   clientName: string;
+  entityGstinId: number | null;
+  entityGstin: string;
+  selectedGstin: string;
   activeFinancialYearId: number | null;
   financialYears: GstFinancialYear[];
 };
@@ -61,6 +64,7 @@ type SummaryByModule = {
 };
 
 const SELECTED_COMPANY_EVENT = "selected-company-id-change";
+const SELECTED_ENTITY_GSTIN_EVENT = "selected-entity-gstin-id-change";
 const GST_PAGE_SIZE_OPTIONS = [25, 50, 100] as const;
 const DEFAULT_GST_PAGE_SIZE: number = GST_PAGE_SIZE_OPTIONS[0];
 const MONTH_LABELS_SHORT = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"] as const;
@@ -1134,6 +1138,9 @@ function parseContext(raw: unknown): GstContext {
     clientId: toInteger(record.clientId),
     workspaceName: toText(workspace.name, ""),
     clientName: toText(client.name, ""),
+    entityGstinId: toInteger(record.entityGstinId ?? record.entity_gstin_id ?? client.entity_gstin_id),
+    entityGstin: toText(record.entityGstin ?? record.entity_gstin ?? client.entity_gstin, ""),
+    selectedGstin: toText(record.selectedGstin ?? record.selected_gstin ?? client.selected_gstin ?? client.gstin, ""),
     activeFinancialYearId: activeId,
     financialYears,
   };
@@ -1167,8 +1174,10 @@ function useGstContext() {
       void refresh();
     };
     window.addEventListener(SELECTED_COMPANY_EVENT, handleCompanyChange);
+    window.addEventListener(SELECTED_ENTITY_GSTIN_EVENT, handleCompanyChange);
     return () => {
       window.removeEventListener(SELECTED_COMPANY_EVENT, handleCompanyChange);
+      window.removeEventListener(SELECTED_ENTITY_GSTIN_EVENT, handleCompanyChange);
     };
   }, [refresh]);
 

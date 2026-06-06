@@ -51,6 +51,87 @@ const normalizeGstin = (gstin) => {
   return gstin.toString().trim().toUpperCase();
 };
 
+const GST_STATE_CODE_TO_NAME = {
+  '01': 'Jammu and Kashmir',
+  '02': 'Himachal Pradesh',
+  '03': 'Punjab',
+  '04': 'Chandigarh',
+  '05': 'Uttarakhand',
+  '06': 'Haryana',
+  '07': 'Delhi',
+  '08': 'Rajasthan',
+  '09': 'Uttar Pradesh',
+  '10': 'Bihar',
+  '11': 'Sikkim',
+  '12': 'Arunachal Pradesh',
+  '13': 'Nagaland',
+  '14': 'Manipur',
+  '15': 'Mizoram',
+  '16': 'Tripura',
+  '17': 'Meghalaya',
+  '18': 'Assam',
+  '19': 'West Bengal',
+  '20': 'Jharkhand',
+  '21': 'Odisha',
+  '22': 'Chhattisgarh',
+  '23': 'Madhya Pradesh',
+  '24': 'Gujarat',
+  '26': 'Dadra and Nagar Haveli and Daman and Diu',
+  '27': 'Maharashtra',
+  '28': 'Andhra Pradesh (Old)',
+  '29': 'Karnataka',
+  '30': 'Goa',
+  '31': 'Lakshadweep',
+  '32': 'Kerala',
+  '33': 'Tamil Nadu',
+  '34': 'Puducherry',
+  '35': 'Andaman and Nicobar Islands',
+  '36': 'Telangana',
+  '37': 'Andhra Pradesh',
+  '38': 'Ladakh',
+  '96': 'Foreign Country',
+  '97': 'Other Territory',
+};
+
+const normalizeGstStateText = (value) =>
+  String(value || '')
+    .toLowerCase()
+    .replace(/&/g, 'and')
+    .replace(/\([^)]*\)/g, '')
+    .replace(/[^a-z0-9]+/g, '')
+    .trim();
+
+const GST_STATE_NAME_TO_CODE = Object.entries(GST_STATE_CODE_TO_NAME).reduce((acc, [code, name]) => {
+  acc[normalizeGstStateText(name)] = code;
+  return acc;
+}, {});
+
+const normalizeGstStateCode = (value) => {
+  const text = String(value || '').trim();
+  if (!text) return null;
+  const codeMatch = text.match(/^(\d{1,2})(?:\s*[-\u2013]\s*.*)?$/);
+  if (codeMatch) {
+    const code = codeMatch[1].padStart(2, '0');
+    if (GST_STATE_CODE_TO_NAME[code]) return code;
+  }
+  const normalized = normalizeGstStateText(text.replace(/^\d{1,2}\s*[-\u2013]\s*/, ''));
+  return GST_STATE_NAME_TO_CODE[normalized] || null;
+};
+
+const formatGstPlaceOfSupply = (value) => {
+  const text = String(value || '').trim();
+  const code = normalizeGstStateCode(text);
+  if (code) return `${code} - ${GST_STATE_CODE_TO_NAME[code]}`;
+  return text;
+};
+
+const gstPlaceOfSupplyKey = (value) => {
+  const code = normalizeGstStateCode(value);
+  if (code) return `state:${code}`;
+  const text = normalizeGstStateText(value);
+  return text ? `text:${text}` : 'blank';
+};
+
 // Helper to append period filters to queries
 const appendPeriodFilters = (
   query,
@@ -78,6 +159,14 @@ const appendPeriodFilters = (
   }
   return nextQuery;
 };
+
+const booksSalesNotIgnoredCondition = (alias = 'b') => `COALESCE(${alias}.is_ignored, false) = false`;
+
+const booksSalesB2cCondition = (alias = 'b') => `(
+  UPPER(COALESCE(${alias}.invoice_type, '')) LIKE 'B2C%'
+  OR NULLIF(TRIM(COALESCE(${alias}.customer_gstin, '')), '') IS NULL
+  OR UPPER(TRIM(COALESCE(${alias}.customer_gstin, ''))) IN ('NA', 'B2C', 'URP', 'UNREGISTERED')
+)`;
 
 // ============================================================
 // GSTR-1 TO BOOKS TAGGING
@@ -112,7 +201,8 @@ router.post('/gstr1-books/auto-tag/:clientId', async (req, res) => {
     let booksQuery = `SELECT b.* FROM books_sales b
        LEFT JOIN gstr1_books_tags t ON b.id = t.books_sales_id
        WHERE b.client_id = $1 AND b.financial_year_id = $2
-       AND t.id IS NULL`;
+       AND t.id IS NULL
+       AND ${booksSalesNotIgnoredCondition('b')}`;
     const booksParams = [clientId, financialYearId];
     booksQuery = appendPeriodFilters(
       booksQuery,
@@ -124,17 +214,12 @@ router.post('/gstr1-books/auto-tag/:clientId', async (req, res) => {
       `COALESCE(b.book_date, b.invoice_date, to_date(b.return_period, 'MMYYYY'))`
     );
 
-    // Run both queries and fingerprint check in parallel
-    const [gstr1, books, hasFingerprints] = await Promise.all([
+    const [gstr1, books] = await Promise.all([
       pool.query(gstr1Query, gstr1Params),
       pool.query(booksQuery, booksParams),
-      pool.query(`
-        SELECT EXISTS(
-          SELECT 1 FROM information_schema.columns 
-          WHERE table_name = 'gstr1_data' AND column_name = 'fingerprint'
-        ) as has_fingerprint
-      `)
     ]);
+    const gstr1ById = new Map(gstr1.rows.map((row) => [row.id, row]));
+    const booksById = new Map(books.rows.map((row) => [row.id, row]));
 
     const exactMatches = [];
     const partialMatches = [];
@@ -210,8 +295,6 @@ router.post('/gstr1-books/auto-tag/:clientId', async (req, res) => {
       }
     }
 
-    const useFingerprints = hasFingerprints.rows[0]?.has_fingerprint;
-
     // Batch insert all matches for better performance
     const allMatches = [...exactMatches.map(m => ({ ...m, is_confirmed: true })), ...partialMatches.map(m => ({ ...m, is_confirmed: false }))];
     
@@ -221,20 +304,24 @@ router.post('/gstr1-books/auto-tag/:clientId', async (req, res) => {
       for (let i = 0; i < allMatches.length; i += batchSize) {
         const batch = allMatches.slice(i, i + batchSize);
         const values = batch.map((_, idx) => {
-          const offset = idx * 8;
-          return `($${offset + 1}, $${offset + 2}, $${offset + 3}, $${offset + 4}, $${offset + 5}, $${offset + 6}, $${offset + 7}, $${offset + 8})`;
+          const offset = idx * 10;
+          return `($${offset + 1}, $${offset + 2}, $${offset + 3}, $${offset + 4}, $${offset + 5}, $${offset + 6}, $${offset + 7}, $${offset + 8}, $${offset + 9}, $${offset + 10})`;
         }).join(', ');
         
         const params = batch.flatMap(m => [
           clientId, financialYearId, m.gstr1_id, m.books_sales_id,
-          m.match_type, m.match_score, JSON.stringify(m.match_fields), m.is_confirmed
+          m.match_type, m.match_score, JSON.stringify(m.match_fields), m.is_confirmed,
+          gstr1ById.get(m.gstr1_id)?.fingerprint || null,
+          booksById.get(m.books_sales_id)?.fingerprint || null
         ]);
         
         await pool.query(
           `INSERT INTO gstr1_books_tags 
-           (client_id, financial_year_id, gstr1_id, books_sales_id, match_type, match_score, match_fields, is_confirmed)
+           (client_id, financial_year_id, gstr1_id, books_sales_id, match_type, match_score, match_fields, is_confirmed, gstr1_fingerprint, books_fingerprint)
            VALUES ${values}
-           ON CONFLICT (gstr1_id, books_sales_id) DO NOTHING`,
+           ON CONFLICT (gstr1_id, books_sales_id) DO UPDATE SET
+             gstr1_fingerprint = COALESCE(EXCLUDED.gstr1_fingerprint, gstr1_books_tags.gstr1_fingerprint),
+             books_fingerprint = COALESCE(EXCLUDED.books_fingerprint, gstr1_books_tags.books_fingerprint)`,
           params
         );
       }
@@ -410,17 +497,105 @@ router.post('/gstr1-books/manual', async (req, res) => {
       return res.status(403).json({ success: false, message: 'Access denied.' });
     }
 
+    const pair = await pool.query(
+      `SELECT
+         g.fingerprint as gstr1_fingerprint,
+         b.fingerprint as books_fingerprint
+       FROM gstr1_data g
+       JOIN books_sales b
+         ON b.id = $4
+        AND b.client_id = $1
+        AND b.financial_year_id = $2
+        AND ${booksSalesNotIgnoredCondition('b')}
+       WHERE g.id = $3
+         AND g.client_id = $1
+         AND g.financial_year_id = $2`,
+      [clientId, financialYearId, gstr1Id, booksSalesId]
+    );
+
+    if (pair.rows.length === 0) {
+      return res.status(404).json({ success: false, message: 'Selected GSTR-1 or Books Sales record not found or is ignored.' });
+    }
+
     await pool.query(
       `INSERT INTO gstr1_books_tags 
-       (client_id, financial_year_id, gstr1_id, books_sales_id, match_type, match_score, is_confirmed, tagged_by, notes)
-       VALUES ($1, $2, $3, $4, 'manual', 100, true, $5, $6)
-       ON CONFLICT (gstr1_id, books_sales_id) DO UPDATE SET is_confirmed = true, notes = $6`,
-      [clientId, financialYearId, gstr1Id, booksSalesId, req.user.id, notes]
+       (client_id, financial_year_id, gstr1_id, books_sales_id, match_type, match_score, is_confirmed, tagged_by, notes, gstr1_fingerprint, books_fingerprint)
+       VALUES ($1, $2, $3, $4, 'manual', 100, true, $5, $6, $7, $8)
+       ON CONFLICT (gstr1_id, books_sales_id) DO UPDATE SET
+         match_type = 'manual',
+         match_score = 100,
+         is_confirmed = true,
+         tagged_by = EXCLUDED.tagged_by,
+         tagged_at = CURRENT_TIMESTAMP,
+         notes = EXCLUDED.notes,
+         gstr1_fingerprint = COALESCE(EXCLUDED.gstr1_fingerprint, gstr1_books_tags.gstr1_fingerprint),
+         books_fingerprint = COALESCE(EXCLUDED.books_fingerprint, gstr1_books_tags.books_fingerprint)`,
+      [
+        clientId,
+        financialYearId,
+        gstr1Id,
+        booksSalesId,
+        req.user.id,
+        notes || null,
+        pair.rows[0].gstr1_fingerprint || null,
+        pair.rows[0].books_fingerprint || null,
+      ]
     );
 
     res.json({ success: true, message: 'Manual tag created.' });
   } catch (error) {
     console.error('Manual tag error:', error);
+    res.status(500).json({ success: false, message: 'Server error.' });
+  }
+});
+
+// Ignore Books Sales B2C rows from GSTR-1 B2C tagging/reconciliation
+router.post('/gstr1-books/books-sales/ignore', async (req, res) => {
+  try {
+    const { clientId, financialYearId, booksSalesIds, remarks } = req.body;
+    const ids = Array.isArray(booksSalesIds)
+      ? Array.from(new Set(booksSalesIds.map((id) => Number(id)).filter((id) => Number.isInteger(id) && id > 0)))
+      : [];
+    const cleanRemarks = String(remarks || '').trim();
+
+    if (!clientId || !financialYearId) {
+      return res.status(400).json({ success: false, message: 'Client and financial year are required.' });
+    }
+    if (ids.length === 0) {
+      return res.status(400).json({ success: false, message: 'Select at least one Books Sales B2C row to ignore.' });
+    }
+    if (!cleanRemarks) {
+      return res.status(400).json({ success: false, message: 'Remarks are required for ignoring Books Sales B2C rows.' });
+    }
+
+    if (!await verifyAccess(clientId, req.user.id)) {
+      return res.status(403).json({ success: false, message: 'Access denied.' });
+    }
+
+    const result = await pool.query(
+      `UPDATE books_sales b
+       SET is_ignored = true,
+           ignore_reason = $4,
+           ignored_by = $5,
+           ignored_at = CURRENT_TIMESTAMP
+       WHERE b.client_id = $1
+         AND b.financial_year_id = $2
+         AND b.id = ANY($3::int[])
+         AND ${booksSalesB2cCondition('b')}
+       RETURNING b.id, b.invoice_number`,
+      [clientId, financialYearId, ids, cleanRemarks, req.user.id]
+    );
+
+    res.json({
+      success: true,
+      message: `Ignored ${result.rowCount} Books Sales B2C row(s).`,
+      data: {
+        ignoredCount: result.rowCount,
+        records: result.rows,
+      },
+    });
+  } catch (error) {
+    console.error('Ignore Books Sales B2C error:', error);
     res.status(500).json({ success: false, message: 'Server error.' });
   }
 });
@@ -478,7 +653,8 @@ router.get('/gstr1-books/untagged/:clientId', async (req, res) => {
     } else {
       let query = `SELECT b.* FROM books_sales b
          LEFT JOIN gstr1_books_tags t ON b.id = t.books_sales_id
-         WHERE b.client_id = $1 AND b.financial_year_id = $2 AND t.id IS NULL`;
+         WHERE b.client_id = $1 AND b.financial_year_id = $2 AND t.id IS NULL
+           AND ${booksSalesNotIgnoredCondition('b')}`;
       const params = [clientId, financialYearId];
       query = appendPeriodFilters(
         query,
@@ -531,6 +707,7 @@ router.post('/gstr1-books/restore-tags/:clientId', async (req, res) => {
         JOIN gstr1_data g ON g.fingerprint = o.gstr1_fingerprint AND g.client_id = $1
         JOIN books_sales b ON b.fingerprint = o.books_fingerprint AND b.client_id = $1
         WHERE g.financial_year_id = $2 AND b.financial_year_id = $2
+          AND ${booksSalesNotIgnoredCondition('b')}
       )
       UPDATE gstr1_books_tags t
       SET gstr1_id = nm.new_gstr1_id, books_sales_id = nm.new_books_id
@@ -748,7 +925,8 @@ router.get('/gstr1-books/all/:clientId', async (req, res) => {
           'books' as source
         FROM books_sales b
         LEFT JOIN gstr1_books_tags t ON b.id = t.books_sales_id
-        WHERE b.client_id = $1 AND b.financial_year_id = $2 AND t.id IS NULL${booksPeriodCondition}
+        WHERE b.client_id = $1 AND b.financial_year_id = $2 AND t.id IS NULL
+          AND ${booksSalesNotIgnoredCondition('b')}${booksPeriodCondition}
       ) x
       ORDER BY COALESCE(gstr1_date, books_date) DESC NULLS LAST`,
       [clientId, financialYearId, ...periodParams]
@@ -1996,7 +2174,8 @@ router.get('/b2c/summary/:clientId', async (req, res) => {
         COUNT(*) as invoice_count
       FROM books_sales 
       WHERE client_id = $1 AND financial_year_id = $2 
-        AND (customer_gstin IS NULL OR customer_gstin = '' OR customer_gstin = 'NA' OR customer_gstin = 'B2C')`;
+        AND (customer_gstin IS NULL OR customer_gstin = '' OR customer_gstin = 'NA' OR customer_gstin = 'B2C')
+        AND COALESCE(is_ignored, false) = false`;
     b2cBooksQuery = appendPeriodFilters(
       b2cBooksQuery,
       b2cBooksParams,
@@ -2068,79 +2247,224 @@ router.get('/b2c/detailed/:clientId', async (req, res) => {
     // Get GSTR-1 B2CS by POS
     const gstrByPosParams = [clientId, financialYearId];
     let gstrByPosQuery = `SELECT
-        place_of_supply as pos,
-        SUM(taxable_value) as gstr1_taxable,
-        SUM(igst) as gstr1_igst,
-        SUM(cgst) as gstr1_cgst,
-        SUM(sgst) as gstr1_sgst
-      FROM gstr1_data 
-      WHERE client_id = $1 AND financial_year_id = $2 AND invoice_type IN ('B2CS', 'B2CL')`;
+        g.place_of_supply as pos,
+        SUM(g.taxable_value) as gstr1_taxable,
+        SUM(g.igst) as gstr1_igst,
+        SUM(g.cgst) as gstr1_cgst,
+        SUM(g.sgst) as gstr1_sgst,
+        SUM(g.cess) as gstr1_cess,
+        COUNT(*) as invoice_count
+      FROM gstr1_data g
+      LEFT JOIN gstr1_books_tags t
+        ON t.gstr1_id = g.id
+       AND t.client_id = g.client_id
+       AND t.financial_year_id = g.financial_year_id
+       AND t.is_confirmed = true
+      WHERE g.client_id = $1 AND g.financial_year_id = $2
+        AND g.invoice_type IN ('B2CS', 'B2CL')
+        AND t.id IS NULL`;
     gstrByPosQuery = appendPeriodFilters(
       gstrByPosQuery,
       gstrByPosParams,
       returnPeriod,
       start_date,
       end_date,
-      '',
-      `COALESCE(invoice_date, to_date(return_period, 'MMYYYY'))`
+      'g',
+      `COALESCE(g.invoice_date, to_date(g.return_period, 'MMYYYY'))`
     );
-    gstrByPosQuery += ` GROUP BY place_of_supply`;
+    gstrByPosQuery += ` GROUP BY g.place_of_supply`;
     const gstrByPos = await pool.query(gstrByPosQuery, gstrByPosParams);
 
     // Get Books B2C by POS
     const booksByPosParams = [clientId, financialYearId];
     let booksByPosQuery = `SELECT
-        place_of_supply as pos,
-        SUM(taxable_value) as books_taxable,
-        SUM(igst) as books_igst,
-        SUM(cgst) as books_cgst,
-        SUM(sgst) as books_sgst,
+        b.place_of_supply as pos,
+        SUM(b.taxable_value) as books_taxable,
+        SUM(b.igst) as books_igst,
+        SUM(b.cgst) as books_cgst,
+        SUM(b.sgst) as books_sgst,
+        SUM(b.cess) as books_cess,
         COUNT(*) as invoice_count
-      FROM books_sales 
-      WHERE client_id = $1 AND financial_year_id = $2 
-        AND (customer_gstin IS NULL OR customer_gstin = '' OR customer_gstin = 'NA' OR customer_gstin = 'B2C')`;
+      FROM books_sales b
+      LEFT JOIN gstr1_books_tags t
+        ON t.books_sales_id = b.id
+       AND t.client_id = b.client_id
+       AND t.financial_year_id = b.financial_year_id
+       AND t.is_confirmed = true
+      WHERE b.client_id = $1 AND b.financial_year_id = $2
+        AND (
+          UPPER(COALESCE(b.invoice_type, '')) LIKE 'B2C%'
+          OR NULLIF(TRIM(COALESCE(b.customer_gstin, '')), '') IS NULL
+          OR UPPER(TRIM(COALESCE(b.customer_gstin, ''))) IN ('NA', 'B2C', 'URP', 'UNREGISTERED')
+        )
+        AND ${booksSalesNotIgnoredCondition('b')}
+        AND t.id IS NULL`;
     booksByPosQuery = appendPeriodFilters(
       booksByPosQuery,
       booksByPosParams,
       returnPeriod,
       start_date,
       end_date,
-      '',
-      `COALESCE(book_date, invoice_date, to_date(return_period, 'MMYYYY'))`
+      'b',
+      `COALESCE(b.book_date, b.invoice_date, to_date(b.return_period, 'MMYYYY'))`
     );
-    booksByPosQuery += ` GROUP BY place_of_supply`;
+    booksByPosQuery += ` GROUP BY b.place_of_supply`;
     const booksByPos = await pool.query(booksByPosQuery, booksByPosParams);
+
+    const gstrTransactionParams = [clientId, financialYearId];
+    let gstrTransactionQuery = `SELECT
+        g.id,
+        g.invoice_type,
+        g.return_period,
+        g.invoice_number,
+        g.invoice_date,
+        g.receiver_name,
+        g.receiver_gstin,
+        g.place_of_supply,
+        g.taxable_value,
+        g.igst,
+        g.cgst,
+        g.sgst,
+        g.cess,
+        g.invoice_value,
+        g.rate
+      FROM gstr1_data g
+      LEFT JOIN gstr1_books_tags t
+        ON t.gstr1_id = g.id
+       AND t.client_id = g.client_id
+       AND t.financial_year_id = g.financial_year_id
+       AND t.is_confirmed = true
+      WHERE g.client_id = $1 AND g.financial_year_id = $2
+        AND g.invoice_type IN ('B2CS', 'B2CL')
+        AND t.id IS NULL`;
+    gstrTransactionQuery = appendPeriodFilters(
+      gstrTransactionQuery,
+      gstrTransactionParams,
+      returnPeriod,
+      start_date,
+      end_date,
+      'g',
+      `COALESCE(g.invoice_date, to_date(g.return_period, 'MMYYYY'))`
+    );
+    gstrTransactionQuery += ` ORDER BY g.invoice_date DESC NULLS LAST, g.id DESC`;
+    const gstrTransactions = await pool.query(gstrTransactionQuery, gstrTransactionParams);
+
+    const booksTransactionParams = [clientId, financialYearId];
+    let booksTransactionQuery = `SELECT
+        b.id,
+        b.invoice_type,
+        b.return_period,
+        b.invoice_number,
+        b.invoice_date,
+        b.book_date,
+        b.customer_name,
+        b.customer_gstin,
+        b.place_of_supply,
+        b.taxable_value,
+        b.igst,
+        b.cgst,
+        b.sgst,
+        b.cess,
+        b.invoice_value,
+        b.rate
+      FROM books_sales b
+      LEFT JOIN gstr1_books_tags t
+        ON t.books_sales_id = b.id
+       AND t.client_id = b.client_id
+       AND t.financial_year_id = b.financial_year_id
+       AND t.is_confirmed = true
+      WHERE b.client_id = $1 AND b.financial_year_id = $2
+        AND (
+          UPPER(COALESCE(b.invoice_type, '')) LIKE 'B2C%'
+          OR NULLIF(TRIM(COALESCE(b.customer_gstin, '')), '') IS NULL
+          OR UPPER(TRIM(COALESCE(b.customer_gstin, ''))) IN ('NA', 'B2C', 'URP', 'UNREGISTERED')
+        )
+        AND ${booksSalesNotIgnoredCondition('b')}
+        AND t.id IS NULL`;
+    booksTransactionQuery = appendPeriodFilters(
+      booksTransactionQuery,
+      booksTransactionParams,
+      returnPeriod,
+      start_date,
+      end_date,
+      'b',
+      `COALESCE(b.book_date, b.invoice_date, to_date(b.return_period, 'MMYYYY'))`
+    );
+    booksTransactionQuery += ` ORDER BY COALESCE(b.book_date, b.invoice_date) DESC NULLS LAST, b.id DESC`;
+    const booksTransactions = await pool.query(booksTransactionQuery, booksTransactionParams);
 
     // Merge data by POS
     const posMap = new Map();
+    const toAmount = (value) => {
+      const parsed = parseFloat(value || 0);
+      return Number.isFinite(parsed) ? parsed : 0;
+    };
+    const toCount = (value) => {
+      const parsed = parseInt(value || 0, 10);
+      return Number.isFinite(parsed) ? parsed : 0;
+    };
+    const getPosBucket = (rawPos) => {
+      const key = gstPlaceOfSupplyKey(rawPos);
+      if (!posMap.has(key)) {
+        posMap.set(key, {
+          pos: rawPos || '',
+          pos_label: formatGstPlaceOfSupply(rawPos),
+          gstr1_taxable: 0,
+          gstr1_igst: 0,
+          gstr1_cgst: 0,
+          gstr1_sgst: 0,
+          gstr1_cess: 0,
+          gstr1_count: 0,
+          books_taxable: 0,
+          books_igst: 0,
+          books_cgst: 0,
+          books_sgst: 0,
+          books_cess: 0,
+          books_count: 0,
+          gstr1_transactions: [],
+          books_transactions: [],
+        });
+      }
+      const bucket = posMap.get(key);
+      const label = formatGstPlaceOfSupply(rawPos);
+      if (!bucket.pos_label && label) bucket.pos_label = label;
+      return bucket;
+    };
     
     gstrByPos.rows.forEach(r => {
-      posMap.set(r.pos, {
-        pos: r.pos,
-        gstr1_taxable: parseFloat(r.gstr1_taxable || 0),
-        gstr1_igst: parseFloat(r.gstr1_igst || 0),
-        gstr1_cgst: parseFloat(r.gstr1_cgst || 0),
-        gstr1_sgst: parseFloat(r.gstr1_sgst || 0),
-        books_taxable: 0,
-        books_igst: 0,
-        books_cgst: 0,
-        books_sgst: 0,
-        books_count: 0,
-      });
+      const existing = getPosBucket(r.pos);
+      existing.gstr1_taxable += toAmount(r.gstr1_taxable);
+      existing.gstr1_igst += toAmount(r.gstr1_igst);
+      existing.gstr1_cgst += toAmount(r.gstr1_cgst);
+      existing.gstr1_sgst += toAmount(r.gstr1_sgst);
+      existing.gstr1_cess += toAmount(r.gstr1_cess);
+      existing.gstr1_count += toCount(r.invoice_count);
     });
 
     booksByPos.rows.forEach(r => {
-      const existing = posMap.get(r.pos) || {
-        pos: r.pos,
-        gstr1_taxable: 0, gstr1_igst: 0, gstr1_cgst: 0, gstr1_sgst: 0,
-        books_taxable: 0, books_igst: 0, books_cgst: 0, books_sgst: 0, books_count: 0,
-      };
-      existing.books_taxable = parseFloat(r.books_taxable || 0);
-      existing.books_igst = parseFloat(r.books_igst || 0);
-      existing.books_cgst = parseFloat(r.books_cgst || 0);
-      existing.books_sgst = parseFloat(r.books_sgst || 0);
-      existing.books_count = parseInt(r.invoice_count || 0);
-      posMap.set(r.pos, existing);
+      const existing = getPosBucket(r.pos);
+      existing.books_taxable += toAmount(r.books_taxable);
+      existing.books_igst += toAmount(r.books_igst);
+      existing.books_cgst += toAmount(r.books_cgst);
+      existing.books_sgst += toAmount(r.books_sgst);
+      existing.books_cess += toAmount(r.books_cess);
+      existing.books_count += toCount(r.invoice_count);
+    });
+
+    gstrTransactions.rows.forEach(r => {
+      const existing = getPosBucket(r.place_of_supply);
+      existing.gstr1_transactions.push({
+        ...r,
+        match_by: formatGstPlaceOfSupply(r.place_of_supply),
+      });
+    });
+
+    booksTransactions.rows.forEach(r => {
+      const existing = getPosBucket(r.place_of_supply);
+      existing.books_transactions.push({
+        ...r,
+        match_by: formatGstPlaceOfSupply(r.place_of_supply),
+      });
     });
 
     // Calculate differences
@@ -2150,14 +2474,231 @@ router.get('/b2c/detailed/:clientId', async (req, res) => {
       diff_igst: r.gstr1_igst - r.books_igst,
       diff_cgst: r.gstr1_cgst - r.books_cgst,
       diff_sgst: r.gstr1_sgst - r.books_sgst,
-      diff_total: (r.gstr1_taxable + r.gstr1_igst + r.gstr1_cgst + r.gstr1_sgst) 
-                - (r.books_taxable + r.books_igst + r.books_cgst + r.books_sgst),
+      diff_cess: r.gstr1_cess - r.books_cess,
+      diff_total: (r.gstr1_taxable + r.gstr1_igst + r.gstr1_cgst + r.gstr1_sgst + r.gstr1_cess)
+                - (r.books_taxable + r.books_igst + r.books_cgst + r.books_sgst + r.books_cess),
       status: Math.abs(r.gstr1_taxable - r.books_taxable) < 1 ? 'matched' : 'variance',
-    }));
+    })).sort((left, right) => (left.pos_label || left.pos || '').localeCompare(right.pos_label || right.pos || ''));
 
     res.json({ success: true, data: { records } });
   } catch (error) {
     console.error('B2C detailed error:', error);
+    res.status(500).json({ success: false, message: 'Server error.' });
+  }
+});
+
+// Get confirmed B2C tags grouped by place of supply
+router.get('/b2c/tagged/:clientId', async (req, res) => {
+  try {
+    const { clientId } = req.params;
+    const { financialYearId, returnPeriod, start_date, end_date } = req.query;
+
+    if (!financialYearId) {
+      return res.status(400).json({ success: false, message: 'Financial year is required.' });
+    }
+
+    if (!await verifyAccess(clientId, req.user.id)) {
+      return res.status(403).json({ success: false, message: 'Access denied.' });
+    }
+
+    const params = [clientId, financialYearId];
+    let query = `SELECT
+        t.id as tag_id,
+        t.match_type,
+        t.match_score,
+        t.match_fields,
+        t.tagged_at,
+        t.notes,
+        g.id as gstr1_id,
+        g.invoice_type as gstr1_invoice_type,
+        g.return_period as gstr1_return_period,
+        g.invoice_number as gstr1_invoice_number,
+        g.invoice_date as gstr1_invoice_date,
+        g.receiver_name as gstr1_receiver_name,
+        g.receiver_gstin as gstr1_receiver_gstin,
+        g.place_of_supply as gstr1_place_of_supply,
+        g.taxable_value as gstr1_taxable_value,
+        g.igst as gstr1_igst,
+        g.cgst as gstr1_cgst,
+        g.sgst as gstr1_sgst,
+        g.cess as gstr1_cess,
+        g.invoice_value as gstr1_invoice_value,
+        g.rate as gstr1_rate,
+        b.id as books_sales_id,
+        b.invoice_type as books_invoice_type,
+        b.return_period as books_return_period,
+        b.invoice_number as books_invoice_number,
+        b.invoice_date as books_invoice_date,
+        b.book_date as books_book_date,
+        b.customer_name as books_customer_name,
+        b.customer_gstin as books_customer_gstin,
+        b.place_of_supply as books_place_of_supply,
+        b.taxable_value as books_taxable_value,
+        b.igst as books_igst,
+        b.cgst as books_cgst,
+        b.sgst as books_sgst,
+        b.cess as books_cess,
+        b.invoice_value as books_invoice_value,
+        b.rate as books_rate
+      FROM gstr1_books_tags t
+      JOIN gstr1_data g ON t.gstr1_id = g.id
+      JOIN books_sales b ON t.books_sales_id = b.id
+      WHERE t.client_id = $1
+        AND t.financial_year_id = $2
+        AND t.is_confirmed = true
+        AND (
+          g.invoice_type IN ('B2CS', 'B2CL')
+          OR UPPER(COALESCE(b.invoice_type, '')) LIKE 'B2C%'
+          OR NULLIF(TRIM(COALESCE(b.customer_gstin, '')), '') IS NULL
+          OR UPPER(TRIM(COALESCE(b.customer_gstin, ''))) IN ('NA', 'B2C', 'URP', 'UNREGISTERED')
+        )`;
+    query = appendPeriodFilters(
+      query,
+      params,
+      returnPeriod,
+      start_date,
+      end_date,
+      'g',
+      `COALESCE(g.invoice_date, to_date(g.return_period, 'MMYYYY'))`
+    );
+    query += ` ORDER BY COALESCE(g.invoice_date, b.book_date, b.invoice_date) DESC NULLS LAST, t.id DESC`;
+
+    const result = await pool.query(query, params);
+    const toAmount = (value) => {
+      const parsed = parseFloat(value || 0);
+      return Number.isFinite(parsed) ? parsed : 0;
+    };
+    const posMap = new Map();
+    const getBucket = (rawPos) => {
+      const key = gstPlaceOfSupplyKey(rawPos);
+      if (!posMap.has(key)) {
+        posMap.set(key, {
+          pos: rawPos || '',
+          pos_label: formatGstPlaceOfSupply(rawPos),
+          match_by: formatGstPlaceOfSupply(rawPos),
+          gstr1_taxable: 0,
+          gstr1_igst: 0,
+          gstr1_cgst: 0,
+          gstr1_sgst: 0,
+          gstr1_cess: 0,
+          gstr1_count: 0,
+          books_taxable: 0,
+          books_igst: 0,
+          books_cgst: 0,
+          books_sgst: 0,
+          books_cess: 0,
+          books_count: 0,
+          gstr1_transactions: [],
+          books_transactions: [],
+          tagged_pairs: [],
+          gstr1_seen_ids: new Set(),
+          books_seen_ids: new Set(),
+        });
+      }
+      return posMap.get(key);
+    };
+
+    result.rows.forEach((row) => {
+      const rawPos = row.gstr1_place_of_supply || row.books_place_of_supply || '';
+      const bucket = getBucket(rawPos);
+      const gstr1Transaction = {
+        id: row.gstr1_id,
+        tag_id: row.tag_id,
+        invoice_type: row.gstr1_invoice_type,
+        return_period: row.gstr1_return_period,
+        invoice_number: row.gstr1_invoice_number,
+        invoice_date: row.gstr1_invoice_date,
+        receiver_name: row.gstr1_receiver_name,
+        receiver_gstin: row.gstr1_receiver_gstin,
+        place_of_supply: row.gstr1_place_of_supply,
+        match_by: formatGstPlaceOfSupply(row.gstr1_place_of_supply),
+        taxable_value: row.gstr1_taxable_value,
+        igst: row.gstr1_igst,
+        cgst: row.gstr1_cgst,
+        sgst: row.gstr1_sgst,
+        cess: row.gstr1_cess,
+        invoice_value: row.gstr1_invoice_value,
+        rate: row.gstr1_rate,
+      };
+      const booksTransaction = {
+        id: row.books_sales_id,
+        tag_id: row.tag_id,
+        invoice_type: row.books_invoice_type,
+        return_period: row.books_return_period,
+        invoice_number: row.books_invoice_number,
+        invoice_date: row.books_invoice_date,
+        book_date: row.books_book_date,
+        customer_name: row.books_customer_name,
+        customer_gstin: row.books_customer_gstin,
+        place_of_supply: row.books_place_of_supply,
+        match_by: formatGstPlaceOfSupply(row.books_place_of_supply),
+        taxable_value: row.books_taxable_value,
+        igst: row.books_igst,
+        cgst: row.books_cgst,
+        sgst: row.books_sgst,
+        cess: row.books_cess,
+        invoice_value: row.books_invoice_value,
+        rate: row.books_rate,
+      };
+
+      if (!bucket.gstr1_seen_ids.has(row.gstr1_id)) {
+        bucket.gstr1_seen_ids.add(row.gstr1_id);
+        bucket.gstr1_taxable += toAmount(row.gstr1_taxable_value);
+        bucket.gstr1_igst += toAmount(row.gstr1_igst);
+        bucket.gstr1_cgst += toAmount(row.gstr1_cgst);
+        bucket.gstr1_sgst += toAmount(row.gstr1_sgst);
+        bucket.gstr1_cess += toAmount(row.gstr1_cess);
+        bucket.gstr1_count += 1;
+        bucket.gstr1_transactions.push(gstr1Transaction);
+      }
+      if (!bucket.books_seen_ids.has(row.books_sales_id)) {
+        bucket.books_seen_ids.add(row.books_sales_id);
+        bucket.books_taxable += toAmount(row.books_taxable_value);
+        bucket.books_igst += toAmount(row.books_igst);
+        bucket.books_cgst += toAmount(row.books_cgst);
+        bucket.books_sgst += toAmount(row.books_sgst);
+        bucket.books_cess += toAmount(row.books_cess);
+        bucket.books_count += 1;
+        bucket.books_transactions.push(booksTransaction);
+      }
+      bucket.tagged_pairs.push({
+        tag_id: row.tag_id,
+        match_type: row.match_type,
+        match_score: row.match_score,
+        match_fields: row.match_fields,
+        tagged_at: row.tagged_at,
+        notes: row.notes,
+        match_by: bucket.pos_label,
+        gstr1: gstr1Transaction,
+        books: booksTransaction,
+      });
+    });
+
+    const records = Array.from(posMap.values()).map((row) => {
+      const { gstr1_seen_ids, books_seen_ids, ...record } = row;
+      return {
+        ...record,
+        tagged_count: row.tagged_pairs.length,
+        diff_taxable: row.gstr1_taxable - row.books_taxable,
+        diff_igst: row.gstr1_igst - row.books_igst,
+        diff_cgst: row.gstr1_cgst - row.books_cgst,
+        diff_sgst: row.gstr1_sgst - row.books_sgst,
+        diff_cess: row.gstr1_cess - row.books_cess,
+        diff_total: (row.gstr1_taxable + row.gstr1_igst + row.gstr1_cgst + row.gstr1_sgst + row.gstr1_cess)
+          - (row.books_taxable + row.books_igst + row.books_cgst + row.books_sgst + row.books_cess),
+        status: Math.abs(row.gstr1_taxable - row.books_taxable) < 1
+          && Math.abs(row.gstr1_igst - row.books_igst) < 1
+          && Math.abs(row.gstr1_cgst - row.books_cgst) < 1
+          && Math.abs(row.gstr1_sgst - row.books_sgst) < 1
+          && Math.abs(row.gstr1_cess - row.books_cess) < 1
+          ? 'matched'
+          : 'variance',
+      };
+    }).sort((left, right) => (left.pos_label || left.pos || '').localeCompare(right.pos_label || right.pos || ''));
+
+    res.json({ success: true, data: { records } });
+  } catch (error) {
+    console.error('B2C tagged error:', error);
     res.status(500).json({ success: false, message: 'Server error.' });
   }
 });

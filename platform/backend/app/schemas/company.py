@@ -220,6 +220,7 @@ class LedgerTaxMappingUpdate(BaseModel):
 
 class GstinCreate(BaseModel):
     gstin: str
+    book_id: Optional[int] = None
     state_name: Optional[str] = None
     registration_type: Optional[str] = None
     gstn_username: Optional[str] = None
@@ -228,6 +229,7 @@ class GstinCreate(BaseModel):
 
 
 class GstinUpdate(BaseModel):
+    book_id: Optional[int] = None
     state_name: Optional[str] = None
     registration_type: Optional[str] = None
     gstn_username: Optional[str] = None
@@ -239,6 +241,7 @@ class GstinUpdate(BaseModel):
 class GstinOut(BaseModel):
     id: int
     entity_id: int
+    book_id: Optional[int] = None
     gstin: str
     pan: str
     state_code: Optional[str] = None

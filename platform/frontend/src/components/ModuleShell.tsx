@@ -16,6 +16,15 @@ type Company = {
   is_active: boolean;
 };
 
+type EntityGstin = {
+  id: number;
+  entity_id: number;
+  gstin: string;
+  state_code: string | null;
+  state_name: string | null;
+  is_active: boolean;
+};
+
 type Book = {
   id: number;
   entity_id: number;
@@ -67,27 +76,57 @@ type ModuleShellProps = {
   headerAddon?: ReactNode;
   secondaryNavMode?: "default" | "hidden";
   showBookSelector?: boolean;
+  showGstinSelector?: boolean;
 };
 
 const SELECTED_COMPANY_KEY = "selected_company_id";
 const SELECTED_COMPANY_EVENT = "selected-company-id-change";
+const SELECTED_ENTITY_GSTIN_KEY = "selected_entity_gstin_id";
+const SELECTED_ENTITY_GSTIN_COMPANY_KEY = "selected_entity_gstin_company_id";
+const SELECTED_ENTITY_GSTIN_VALIDATION_KEY = "selected_entity_gstin_validated";
+const SELECTED_ENTITY_GSTIN_EVENT = "selected-entity-gstin-id-change";
 const SELECTED_BOOK_KEY = "selected_book_id";
 const SELECTED_BOOK_EVENT = "selected-book-id-change";
 const ENTITIES_UPDATED_EVENT = "entities-updated";
 const SECONDARY_NAV_MODE_PREFIX = "secondary-nav-mode";
 
-function getStoredCompanyId(): number | null {
-  const raw = localStorage.getItem(SELECTED_COMPANY_KEY);
+function parseStoredPositiveInt(raw: string | null): number | null {
   if (!raw) return null;
   const parsed = Number(raw);
   return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
 }
 
+function getStoredCompanyId(): number | null {
+  return parseStoredPositiveInt(localStorage.getItem(SELECTED_COMPANY_KEY));
+}
+
+function entityGstinScopedKey(companyId: number) {
+  return `${SELECTED_ENTITY_GSTIN_KEY}:${companyId}`;
+}
+
+function entityGstinValidationValue(companyId: number, gstinId: number) {
+  return `${companyId}:${gstinId}`;
+}
+
+function clearCurrentEntityGstinStorage() {
+  localStorage.removeItem(SELECTED_ENTITY_GSTIN_KEY);
+  localStorage.removeItem(SELECTED_ENTITY_GSTIN_COMPANY_KEY);
+  localStorage.removeItem(SELECTED_ENTITY_GSTIN_VALIDATION_KEY);
+}
+
+function getStoredEntityGstinId(companyId: number | null): number | null {
+  if (companyId) {
+    const scoped = parseStoredPositiveInt(localStorage.getItem(entityGstinScopedKey(companyId)));
+    if (scoped) return scoped;
+
+    const selectedCompanyId = parseStoredPositiveInt(localStorage.getItem(SELECTED_ENTITY_GSTIN_COMPANY_KEY));
+    if (selectedCompanyId !== companyId) return null;
+  }
+  return parseStoredPositiveInt(localStorage.getItem(SELECTED_ENTITY_GSTIN_KEY));
+}
+
 function getStoredBookId(): number | null {
-  const raw = localStorage.getItem(SELECTED_BOOK_KEY);
-  if (!raw) return null;
-  const parsed = Number(raw);
-  return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
+  return parseStoredPositiveInt(localStorage.getItem(SELECTED_BOOK_KEY));
 }
 
 function pathMatches(pathname: string, to: string) {
@@ -128,6 +167,20 @@ function readSecondaryPinnedPreference(userId?: number) {
   return true;
 }
 
+function gstinStateCode(row: EntityGstin): string {
+  const explicit = String(row.state_code || "").trim();
+  if (explicit) return explicit;
+  return String(row.gstin || "").trim().slice(0, 2);
+}
+
+function formatGstinLabel(company: Company | null, row: EntityGstin): string {
+  const companyName = String(company?.display_name || company?.tally_company_name || "").trim();
+  const stateCode = gstinStateCode(row);
+  const gstin = String(row.gstin || "").trim().toUpperCase();
+  const prefix = companyName ? `${companyName}${stateCode ? ` (${stateCode})` : ""}` : stateCode ? `GSTIN (${stateCode})` : "GSTIN";
+  return `${prefix} - ${gstin}`;
+}
+
 export default function ModuleShell({
   appTitle,
   appSubtitle,
@@ -138,7 +191,8 @@ export default function ModuleShell({
   showCompanySelector = false,
   headerAddon = null,
   secondaryNavMode = "default",
-  showBookSelector = false
+  showBookSelector = false,
+  showGstinSelector = false
 }: ModuleShellProps) {
   const { user, logout, selectedLicenseId, setSelectedLicenseId } = useAuth();
   const navigate = useNavigate();
@@ -155,13 +209,19 @@ export default function ModuleShell({
 
   const [loadingCompanies, setLoadingCompanies] = useState(true);
   const [loadingBooks, setLoadingBooks] = useState(false);
+  const [loadingGstins, setLoadingGstins] = useState(false);
   const [companies, setCompanies] = useState<Company[]>([]);
   const [books, setBooks] = useState<Book[]>([]);
+  const [entityGstins, setEntityGstins] = useState<EntityGstin[]>([]);
   const [selectedCompanyId, setSelectedCompanyId] = useState<number | null>(getStoredCompanyId());
+  const [selectedEntityGstinId, setSelectedEntityGstinId] = useState<number | null>(() => getStoredEntityGstinId(getStoredCompanyId()));
   const [selectedBookId, setSelectedBookId] = useState<number | null>(getStoredBookId());
+  const isGstPortalRoute = location.pathname.startsWith("/module/gst-portal");
   const isGstComplianceRoute = location.pathname.startsWith("/module/compliance/gst");
   const isTdsComplianceRoute = location.pathname.startsWith("/module/compliance/tds");
   const shouldShowBookSelector = showCompanySelector && showBookSelector;
+  const shouldShowGstinSelector =
+    showCompanySelector && showGstinSelector && (isGstPortalRoute || isGstComplianceRoute);
 
   const moduleMenuRef = useRef<HTMLDivElement | null>(null);
   const profileMenuRef = useRef<HTMLDivElement | null>(null);
@@ -189,6 +249,16 @@ export default function ModuleShell({
     () => books.find((book) => book.id === selectedBookId) || null,
     [books, selectedBookId]
   );
+  const activeEntityGstins = useMemo(
+    () => entityGstins.filter((gstin) => gstin.is_active !== false),
+    [entityGstins]
+  );
+  const selectedEntityGstin = useMemo(
+    () => activeEntityGstins.find((gstin) => gstin.id === selectedEntityGstinId) || null,
+    [activeEntityGstins, selectedEntityGstinId]
+  );
+  const shouldRenderGstinSelector =
+    shouldShowGstinSelector && (loadingGstins || activeEntityGstins.length !== 1);
 
   const accessibleLicenses = useMemo<AccessibleLicense[]>(
     () => user?.accessible_licenses || [],
@@ -350,6 +420,44 @@ export default function ModuleShell({
     }
   }
 
+  async function loadEntityGstins(entityId: number | null) {
+    if (!shouldShowGstinSelector) return;
+    if (!entityId || !selectedCompanyIsAvailable) {
+      setEntityGstins([]);
+      setSelectedEntityGstinId(null);
+      clearCurrentEntityGstinStorage();
+      return;
+    }
+
+    const storedGstinId = getStoredEntityGstinId(entityId);
+    setLoadingGstins(true);
+    setEntityGstins([]);
+    setSelectedEntityGstinId(null);
+    clearCurrentEntityGstinStorage();
+
+    try {
+      const response = await api.get<EntityGstin[]>(`/companies/${entityId}/gstins`);
+      const rows = Array.isArray(response.data) ? response.data : [];
+      setEntityGstins(rows);
+      const activeRows = rows.filter((row) => row.is_active !== false && row.entity_id === entityId);
+      const storedGstinIsAvailable = Boolean(storedGstinId && activeRows.some((row) => row.id === storedGstinId));
+      if (storedGstinId && !storedGstinIsAvailable) {
+        localStorage.removeItem(entityGstinScopedKey(entityId));
+      }
+      const nextGstinId =
+        storedGstinId && storedGstinIsAvailable
+          ? storedGstinId
+          : activeRows[0]?.id || null;
+      setSelectedEntityGstinId(nextGstinId);
+    } catch {
+      setEntityGstins([]);
+      setSelectedEntityGstinId(null);
+      clearCurrentEntityGstinStorage();
+    } finally {
+      setLoadingGstins(false);
+    }
+  }
+
   useEffect(() => {
     loadCompanies();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -427,6 +535,18 @@ export default function ModuleShell({
   }, [selectedCompanyId, shouldShowBookSelector, loadingCompanies, selectedCompanyIsAvailable]);
 
   useEffect(() => {
+    if (!shouldShowGstinSelector) return;
+    if (loadingCompanies) return;
+    if (!selectedCompanyIsAvailable) {
+      setEntityGstins([]);
+      setSelectedEntityGstinId(null);
+      return;
+    }
+    loadEntityGstins(selectedCompanyId);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedCompanyId, shouldShowGstinSelector, loadingCompanies, selectedCompanyIsAvailable]);
+
+  useEffect(() => {
     if (!shouldShowBookSelector) return;
     if (selectedBookId) {
       localStorage.setItem(SELECTED_BOOK_KEY, String(selectedBookId));
@@ -436,6 +556,33 @@ export default function ModuleShell({
     localStorage.removeItem(SELECTED_BOOK_KEY);
     window.dispatchEvent(new CustomEvent(SELECTED_BOOK_EVENT, { detail: { bookId: null } }));
   }, [selectedBookId, shouldShowBookSelector]);
+
+  useEffect(() => {
+    if (!shouldShowGstinSelector) return;
+    const selectedGstinIsAvailable = Boolean(
+      selectedCompanyId &&
+        selectedEntityGstinId &&
+        activeEntityGstins.some((gstin) => gstin.id === selectedEntityGstinId && gstin.entity_id === selectedCompanyId)
+    );
+    if (selectedCompanyId && selectedEntityGstinId && selectedGstinIsAvailable) {
+      localStorage.setItem(SELECTED_ENTITY_GSTIN_KEY, String(selectedEntityGstinId));
+      localStorage.setItem(SELECTED_ENTITY_GSTIN_COMPANY_KEY, String(selectedCompanyId));
+      localStorage.setItem(entityGstinScopedKey(selectedCompanyId), String(selectedEntityGstinId));
+      localStorage.setItem(SELECTED_ENTITY_GSTIN_VALIDATION_KEY, entityGstinValidationValue(selectedCompanyId, selectedEntityGstinId));
+      window.dispatchEvent(
+        new CustomEvent(SELECTED_ENTITY_GSTIN_EVENT, {
+          detail: { companyId: selectedCompanyId, entityGstinId: selectedEntityGstinId },
+        })
+      );
+      return;
+    }
+    clearCurrentEntityGstinStorage();
+    window.dispatchEvent(
+      new CustomEvent(SELECTED_ENTITY_GSTIN_EVENT, {
+        detail: { companyId: selectedCompanyId, entityGstinId: null },
+      })
+    );
+  }, [activeEntityGstins, selectedCompanyId, selectedEntityGstinId, shouldShowGstinSelector]);
 
   useEffect(() => {
     if (!showCompanySelector) return;
@@ -642,7 +789,15 @@ export default function ModuleShell({
             {showCompanySelector && (
               <select
                 value={selectedCompanyId ?? ""}
-                onChange={(event) => setSelectedCompanyId(event.target.value ? Number(event.target.value) : null)}
+                onChange={(event) => {
+                  const nextCompanyId = event.target.value ? Number(event.target.value) : null;
+                  if (nextCompanyId !== selectedCompanyId) {
+                    setEntityGstins([]);
+                    setSelectedEntityGstinId(null);
+                    clearCurrentEntityGstinStorage();
+                  }
+                  setSelectedCompanyId(nextCompanyId);
+                }}
                 className="h-8 min-w-[280px] px-3 rounded-lg border border-slate-200 bg-slate-50 text-xs text-slate-700 focus:outline-none focus:ring-2 focus:ring-primary-500/40"
                 disabled={loadingCompanies || companies.length === 0}
                 title={selectedCompany?.display_name || selectedCompany?.tally_company_name}
@@ -653,6 +808,26 @@ export default function ModuleShell({
                   companies.map((company) => (
                     <option key={company.id} value={company.id}>
                       {company.display_name || company.tally_company_name}
+                    </option>
+                  ))
+                )}
+              </select>
+            )}
+
+            {shouldRenderGstinSelector && (
+              <select
+                value={selectedEntityGstinId ?? ""}
+                onChange={(event) => setSelectedEntityGstinId(event.target.value ? Number(event.target.value) : null)}
+                className="h-8 min-w-[320px] max-w-[420px] px-3 rounded-lg border border-slate-200 bg-slate-50 text-xs text-slate-700 focus:outline-none focus:ring-2 focus:ring-primary-500/40"
+                disabled={!selectedCompanyId || loadingGstins || activeEntityGstins.length === 0}
+                title={selectedEntityGstin ? formatGstinLabel(selectedCompany, selectedEntityGstin) : ""}
+              >
+                {activeEntityGstins.length === 0 ? (
+                  <option value="">{loadingGstins ? "Loading GSTINs..." : "No active GSTINs"}</option>
+                ) : (
+                  activeEntityGstins.map((gstin) => (
+                    <option key={gstin.id} value={gstin.id}>
+                      {formatGstinLabel(selectedCompany, gstin)}
                     </option>
                   ))
                 )}

@@ -19,7 +19,7 @@ internal sealed class CollectorService : IDisposable
     public CollectorState State { get; } = new();
     public event Action? StateChanged;
 
-    private const string CollectorVersion = "3.2";
+    private const string CollectorVersion = "3.5";
     private string _backendBaseUrl;
     private readonly List<string> _backendCandidates;
     private readonly List<string> _bootstrapUrlCandidates;
@@ -41,6 +41,7 @@ internal sealed class CollectorService : IDisposable
     private readonly int _backendTimeoutSec = Math.Max(30, ParseInt("COLLECTOR_BACKEND_TIMEOUT_SEC", 180));
     private readonly int _backendPushTimeoutSec = ParseInt("COLLECTOR_PUSH_TIMEOUT_SEC", 900);
     private readonly bool _allowUnfilteredFallback = ParseBool("COLLECTOR_ALLOW_UNFILTERED_FALLBACK", false);
+    private readonly string _voucherFetchMode = ParseVoucherFetchMode("COLLECTOR_VOUCHER_FETCH_MODE", "legacy");
 
     public CollectorService()
     {
@@ -124,11 +125,13 @@ internal sealed class CollectorService : IDisposable
     private async Task RunLoopAsync()
     {
         Log($"Collector started as {_agentId}");
+        Log($"Collector version: {CollectorVersion}");
         var clock = DateTimeOffset.Now;
         Log($"Collector PC clock: local={clock:yyyy-MM-dd HH:mm:ss zzz}; utc={clock.UtcDateTime:yyyy-MM-dd HH:mm:ss}Z");
         Log($"Backend endpoint (initial): {_backendBaseUrl}");
         Log($"Tally endpoint: http://{_tallyHost}:{_tallyPort}");
         Log($"Timeouts => backend={_backendTimeoutSec}s push={_backendPushTimeoutSec}s tally={_tallyTimeoutSec}s");
+        Log($"Voucher fetch mode: {_voucherFetchMode}");
         if (_forcePairing)
         {
             Log("COLLECTOR_FORCE_PAIRING=true; forcing new pair code flow.");
@@ -235,14 +238,20 @@ internal sealed class CollectorService : IDisposable
             var includeCostCentres = job.IncludeCostCentres ?? false;
             var module = (job.Module ?? "vouchers").Trim().ToLowerInvariant();
             Log($"Job module: {module}; extraction flags: include_stock={includeStock}; include_cost_centres={includeCostCentres}");
-            await RunTallyPrecheckAsync(job.Id, companyName, includeStock, includeCostCentres, module);
+            var precheck = await RunTallyPrecheckAsync(job.Id, companyName, includeStock, includeCostCentres, module);
 
             var processed = 0;
             var failed = 0;
 
             if (module is "masters" or "all")
             {
-                var masterTotals = await RunMastersAsync(job.Id, companyName, includeStock, includeCostCentres);
+                var masterTotals = await RunMastersAsync(
+                    job.Id,
+                    companyName,
+                    includeStock,
+                    includeCostCentres,
+                    precheck.UseActiveCompanyContextForMasters
+                );
                 processed = masterTotals.TotalProcessed;
                 failed = masterTotals.TotalFailed;
             }
@@ -356,15 +365,61 @@ internal sealed class CollectorService : IDisposable
         return true;
     }
 
-    private async Task<BatchResponse> RunMastersAsync(int jobId, string companyName, bool includeStock, bool includeCostCentres)
+    private async Task<BatchResponse> RunMastersAsync(
+        int jobId,
+        string companyName,
+        bool includeStock,
+        bool includeCostCentres,
+        bool useActiveCompanyContext
+    )
     {
         var last = new BatchResponse();
+        async Task<string> FetchMasterForRunAsync(string masterType)
+        {
+            var rawXml = await FetchMasterXmlAsync(
+                companyName,
+                masterType,
+                _cts.Token,
+                includeCurrentCompany: !useActiveCompanyContext
+            );
+            var count = EstimateMasterCount(rawXml, masterType);
+            if (count <= 0 && RequiresRealMasterRows(masterType) && !useActiveCompanyContext)
+            {
+                Log($"Master {masterType} returned 0 real records with SVCurrentCompany; retrying with active Tally company context.");
+                var activeXml = await FetchMasterXmlAsync(
+                    companyName,
+                    masterType,
+                    _cts.Token,
+                    includeCurrentCompany: false
+                );
+                var activeCount = EstimateMasterCount(activeXml, masterType);
+                if (activeCount > 0)
+                {
+                    useActiveCompanyContext = true;
+                    Log($"Master {masterType} active-context retry returned {activeCount:N0} real records; using active Tally context for remaining masters.");
+                    return activeXml;
+                }
+            }
+            return rawXml;
+        }
+
         async Task PushMasterAsync(string masterType, string rawXml, string? lookupXml = null)
         {
             var approx = EstimateMasterCount(rawXml, masterType);
+            if (RequiresRealMasterRows(masterType) && approx <= 0)
+            {
+                throw new InvalidOperationException(
+                    $"Tally returned 0 real {masterType.Replace("_", " ")} records for '{companyName}'. "
+                    + "The response only contained summary data. Open the exact book in Tally and retry."
+                );
+            }
             UpdateState(message: $"Pushing {masterType.Replace("_", " ")} ({approx:N0} records)");
             Log($"Pushing master {masterType}; xml_len={rawXml.Length}; approx_records={approx}");
             last = await PushMastersBatchAsync(jobId, masterType, rawXml, lookupXml);
+            if (last.TotalFailed > 0)
+            {
+                throw new InvalidOperationException($"Backend reported master import failure after {masterType}: total_failed={last.TotalFailed}");
+            }
             UpdateState(
                 processed: last.TotalProcessed,
                 failed: last.TotalFailed,
@@ -376,16 +431,16 @@ internal sealed class CollectorService : IDisposable
         UpdateState(message: "Fetching masters from Tally");
         await SendHeartbeatLenientAsync(jobId, "before masters");
 
-        await PushMasterAsync("ledgers", await FetchMasterXmlAsync(companyName, "ledgers", _cts.Token));
-        await PushMasterAsync("groups", await FetchMasterXmlAsync(companyName, "groups", _cts.Token));
-        await PushMasterAsync("voucher_types", await FetchMasterXmlAsync(companyName, "voucher_types", _cts.Token));
+        await PushMasterAsync("ledgers", await FetchMasterForRunAsync("ledgers"));
+        await PushMasterAsync("groups", await FetchMasterForRunAsync("groups"));
+        await PushMasterAsync("voucher_types", await FetchMasterForRunAsync("voucher_types"));
 
         if (includeStock)
         {
-            var stockGroupsXml = await FetchMasterXmlAsync(companyName, "stock_groups", _cts.Token);
-            await PushMasterAsync("stock_items", await FetchMasterXmlAsync(companyName, "stock_items", _cts.Token), stockGroupsXml);
-            await PushMasterAsync("godowns", await FetchMasterXmlAsync(companyName, "godowns", _cts.Token));
-            await PushMasterAsync("units", await FetchMasterXmlAsync(companyName, "units", _cts.Token));
+            var stockGroupsXml = await FetchMasterForRunAsync("stock_groups");
+            await PushMasterAsync("stock_items", await FetchMasterForRunAsync("stock_items"), stockGroupsXml);
+            await PushMasterAsync("godowns", await FetchMasterForRunAsync("godowns"));
+            await PushMasterAsync("units", await FetchMasterForRunAsync("units"));
         }
         else
         {
@@ -394,7 +449,7 @@ internal sealed class CollectorService : IDisposable
 
         if (includeCostCentres)
         {
-            await PushMasterAsync("cost_centres", await FetchMasterXmlAsync(companyName, "cost_centres", _cts.Token));
+            await PushMasterAsync("cost_centres", await FetchMasterForRunAsync("cost_centres"));
         }
         else
         {
@@ -404,14 +459,33 @@ internal sealed class CollectorService : IDisposable
         return last;
     }
 
-    private async Task RunTallyPrecheckAsync(int jobId, string companyName, bool includeStock, bool includeCostCentres, string module)
+    private async Task<TallyPrecheckResult> RunTallyPrecheckAsync(int jobId, string companyName, bool includeStock, bool includeCostCentres, string module)
     {
         UpdateState(message: $"Checking Tally company: {companyName}");
         Log($"Tally pre-check started for '{companyName}' module={module}");
         await SendHeartbeatLenientAsync(jobId, "before Tally pre-check");
 
+        var useActiveCompanyContextForMasters = false;
         var ledgersXml = await FetchMasterProbeXmlAsync(companyName, "ledgers", _cts.Token);
         var ledgerCount = EstimateMasterCount(ledgersXml, "ledgers");
+        if (ledgerCount <= 0)
+        {
+            Log($"Tally pre-check found 0 real ledgers with SVCurrentCompany '{companyName}'; retrying with active Tally company context.");
+            var activeLedgersXml = await FetchMasterProbeXmlAsync(
+                companyName,
+                "ledgers",
+                _cts.Token,
+                includeCurrentCompany: false
+            );
+            var activeLedgerCount = EstimateMasterCount(activeLedgersXml, "ledgers");
+            if (activeLedgerCount > 0)
+            {
+                ledgersXml = activeLedgersXml;
+                ledgerCount = activeLedgerCount;
+                useActiveCompanyContextForMasters = true;
+                Log($"Tally pre-check active-context retry OK: {ledgerCount:N0} ledgers found for '{companyName}'.");
+            }
+        }
         if (ledgerCount <= 0)
         {
             throw new InvalidOperationException(
@@ -422,17 +496,31 @@ internal sealed class CollectorService : IDisposable
 
         if (includeStock)
         {
-            var stockXml = await FetchMasterProbeXmlAsync(companyName, "stock_items", _cts.Token);
+            var stockXml = await FetchMasterProbeXmlAsync(
+                companyName,
+                "stock_items",
+                _cts.Token,
+                includeCurrentCompany: !useActiveCompanyContextForMasters
+            );
             Log($"Tally stock pre-check: {EstimateMasterCount(stockXml, "stock_items"):N0} stock items visible");
         }
 
         if (includeCostCentres)
         {
-            var costCentreXml = await FetchMasterProbeXmlAsync(companyName, "cost_centres", _cts.Token);
+            var costCentreXml = await FetchMasterProbeXmlAsync(
+                companyName,
+                "cost_centres",
+                _cts.Token,
+                includeCurrentCompany: !useActiveCompanyContextForMasters
+            );
             Log($"Tally cost centre pre-check: {EstimateMasterCount(costCentreXml, "cost_centres"):N0} cost centres visible");
         }
 
         UpdateState(message: $"Tally pre-check passed for {companyName}");
+        return new TallyPrecheckResult
+        {
+            UseActiveCompanyContextForMasters = useActiveCompanyContextForMasters,
+        };
     }
 
     private async Task<BatchResponse> PushMastersBatchAsync(int jobId, string masterType, string rawXml, string? lookupXml = null)
@@ -1226,7 +1314,12 @@ internal sealed class CollectorService : IDisposable
         return result;
     }
 
-    private async Task<string> FetchMasterProbeXmlAsync(string companyName, string masterType, CancellationToken cancellationToken)
+    private async Task<string> FetchMasterProbeXmlAsync(
+        string companyName,
+        string masterType,
+        CancellationToken cancellationToken,
+        bool includeCurrentCompany = true
+    )
     {
         var (collectionId, tallyType) = masterType switch
         {
@@ -1237,13 +1330,18 @@ internal sealed class CollectorService : IDisposable
         };
 
         return await PostTallyXmlAsync(
-            BuildMasterCollectionXml(companyName, collectionId, tallyType, "NAME"),
+            BuildMasterCollectionXml(companyName, collectionId, tallyType, "NAME", includeCurrentCompany),
             $"checking {masterType.Replace("_", " ")} in Tally company '{companyName}'",
             cancellationToken
         );
     }
 
-    private async Task<string> FetchMasterXmlAsync(string companyName, string masterType, CancellationToken cancellationToken)
+    private async Task<string> FetchMasterXmlAsync(
+        string companyName,
+        string masterType,
+        CancellationToken cancellationToken,
+        bool includeCurrentCompany = true
+    )
     {
         var (collectionId, tallyType, fetchFields) = masterType switch
         {
@@ -1259,22 +1357,37 @@ internal sealed class CollectorService : IDisposable
         };
 
         UpdateState(message: $"Fetching {masterType.Replace("_", " ")} from Tally");
-        Log($"Fetching master {masterType}");
+        Log(includeCurrentCompany
+            ? $"Fetching master {masterType}"
+            : $"Fetching master {masterType} using active Tally company context");
         return await PostTallyXmlAsync(
-            BuildMasterCollectionXml(companyName, collectionId, tallyType, fetchFields),
-            $"fetching {masterType.Replace("_", " ")} from Tally company '{companyName}'",
+            BuildMasterCollectionXml(companyName, collectionId, tallyType, fetchFields, includeCurrentCompany),
+            includeCurrentCompany
+                ? $"fetching {masterType.Replace("_", " ")} from Tally company '{companyName}'"
+                : $"fetching {masterType.Replace("_", " ")} from active Tally company for '{companyName}'",
             cancellationToken
         );
     }
 
-    private static string BuildMasterCollectionXml(string companyName, string collectionId, string tallyType, string fetchFields)
-        => $"""
+    private static string BuildMasterCollectionXml(
+        string companyName,
+        string collectionId,
+        string tallyType,
+        string fetchFields,
+        bool includeCurrentCompany = true
+    )
+    {
+        var currentCompanyLine = includeCurrentCompany
+            ? $"  <SVCURRENTCOMPANY>{Escape(companyName)}</SVCURRENTCOMPANY>{Environment.NewLine}"
+            : string.Empty;
+
+        return $"""
 <ENVELOPE>
 <HEADER><VERSION>1</VERSION><TALLYREQUEST>Export</TALLYREQUEST><TYPE>Collection</TYPE><ID>{Escape(collectionId)}</ID></HEADER>
 <BODY><DESC>
 <STATICVARIABLES>
   <SVEXPORTFORMAT>$$SysName:XML</SVEXPORTFORMAT>
-  <SVCURRENTCOMPANY>{Escape(companyName)}</SVCURRENTCOMPANY>
+{currentCompanyLine}
 </STATICVARIABLES>
 <TDL><TDLMESSAGE>
   <COLLECTION NAME="{Escape(collectionId)}" ISMODIFY="No">
@@ -1284,6 +1397,7 @@ internal sealed class CollectorService : IDisposable
 </TDLMESSAGE></TDL>
 </DESC></BODY></ENVELOPE>
 """;
+    }
 
     private static int EstimateMasterCount(string rawXml, string masterType)
     {
@@ -1303,10 +1417,42 @@ internal sealed class CollectorService : IDisposable
             "units" => "UNIT",
             _ => "",
         };
-        return string.IsNullOrWhiteSpace(tag)
-            ? 0
-            : Regex.Matches(rawXml, $@"<{tag}\b[\s\S]*?</{tag}>", RegexOptions.IgnoreCase).Count;
+        if (string.IsNullOrWhiteSpace(tag))
+        {
+            return 0;
+        }
+
+        var count = 0;
+        var matches = Regex.Matches(rawXml, $@"<{tag}\b[\s\S]*?</{tag}>", RegexOptions.IgnoreCase);
+        foreach (Match match in matches)
+        {
+            if (LooksLikeRealMasterElement(match.Value, masterType))
+            {
+                count++;
+            }
+        }
+        return count;
     }
+
+    private static bool LooksLikeRealMasterElement(string elementXml, string masterType)
+    {
+        if (string.IsNullOrWhiteSpace(elementXml))
+        {
+            return false;
+        }
+
+        if (Regex.IsMatch(elementXml, @"\bNAME\s*=", RegexOptions.IgnoreCase)
+            || Regex.IsMatch(elementXml, @"<NAME(?:\s[^>]*)?>\s*[^<\s]", RegexOptions.IgnoreCase))
+        {
+            return true;
+        }
+
+        return masterType == "units"
+            && Regex.IsMatch(elementXml, @"<SYMBOL(?:\s[^>]*)?>\s*[^<\s]", RegexOptions.IgnoreCase);
+    }
+
+    private static bool RequiresRealMasterRows(string masterType)
+        => masterType is "ledgers" or "groups" or "voucher_types";
 
     private async Task<string> FetchVouchersXmlAsync(
         string companyName,
@@ -1318,6 +1464,17 @@ internal sealed class CollectorService : IDisposable
     )
     {
         var fetchFields = BuildFetchFields(includeStock, includeCostCentres);
+        if (_voucherFetchMode is "legacy" or "legacy_first")
+        {
+            Log($"Voucher fetch using built-in Voucher Register first ({fromDate:yyyy-MM-dd} to {toDate:yyyy-MM-dd})");
+            var legacyFirst = await FetchVoucherRegisterXmlAsync(companyName, fromDate, toDate, cancellationToken);
+            if (_voucherFetchMode == "legacy" || EstimateVoucherCount(legacyFirst) > 0)
+            {
+                return legacyFirst;
+            }
+            Log("Voucher Register returned 0 vouchers; trying collection export because mode=legacy_first");
+        }
+
         var filtered = await PostTallyXmlAsync(
             BuildCollectionXml(companyName, fromDate, toDate, fetchFields),
             $"fetching vouchers from '{companyName}' ({fromDate:yyyy-MM-dd} to {toDate:yyyy-MM-dd})",
@@ -1330,11 +1487,7 @@ internal sealed class CollectorService : IDisposable
 
         Log("Collection export returned 0 vouchers; retrying with Voucher Register");
 
-        var legacy = await PostTallyXmlAsync(
-            BuildLegacyXml(companyName, fromDate, toDate),
-            $"fetching voucher register from '{companyName}' ({fromDate:yyyy-MM-dd} to {toDate:yyyy-MM-dd})",
-            cancellationToken
-        );
+        var legacy = await FetchVoucherRegisterXmlAsync(companyName, fromDate, toDate, cancellationToken);
         if (EstimateVoucherCount(legacy) > 0 || !_allowUnfilteredFallback)
         {
             return legacy;
@@ -1415,20 +1568,62 @@ internal sealed class CollectorService : IDisposable
 """;
     }
 
-    private static string BuildLegacyXml(string companyName, DateOnly fromDate, DateOnly toDate)
+    private async Task<string> FetchVoucherRegisterXmlAsync(
+        string companyName,
+        DateOnly fromDate,
+        DateOnly toDate,
+        CancellationToken cancellationToken
+    )
     {
+        try
+        {
+            return await PostTallyXmlAsync(
+                BuildLegacyXml(companyName, fromDate, toDate),
+                $"fetching voucher register from '{companyName}' ({fromDate:yyyy-MM-dd} to {toDate:yyyy-MM-dd})",
+                cancellationToken
+            );
+        }
+        catch (InvalidOperationException ex) when (IsCurrentCompanySetError(ex))
+        {
+            Log($"Voucher Register could not set SVCurrentCompany to '{companyName}'; retrying with active Tally company context.");
+            return await PostTallyXmlAsync(
+                BuildLegacyXml(companyName, fromDate, toDate, includeCurrentCompany: false),
+                $"fetching voucher register from active Tally company for '{companyName}' ({fromDate:yyyy-MM-dd} to {toDate:yyyy-MM-dd})",
+                cancellationToken
+            );
+        }
+    }
+
+    private static string BuildLegacyXml(
+        string companyName,
+        DateOnly fromDate,
+        DateOnly toDate,
+        bool includeCurrentCompany = true
+    )
+    {
+        var currentCompanyLine = includeCurrentCompany
+            ? $"  <SVCURRENTCOMPANY>{Escape(companyName)}</SVCURRENTCOMPANY>{Environment.NewLine}"
+            : string.Empty;
+
         return $"""
 <ENVELOPE>
 <HEADER><VERSION>1</VERSION><TALLYREQUEST>Export</TALLYREQUEST><TYPE>Data</TYPE><ID>Voucher Register</ID></HEADER>
 <BODY><DESC>
 <STATICVARIABLES>
   <SVEXPORTFORMAT>$$SysName:XML</SVEXPORTFORMAT>
-  <SVCURRENTCOMPANY>{Escape(companyName)}</SVCURRENTCOMPANY>
-  <SVFROMDATE>{fromDate:yyyyMMdd}</SVFROMDATE>
+{currentCompanyLine}  <SVFROMDATE>{fromDate:yyyyMMdd}</SVFROMDATE>
   <SVTODATE>{toDate:yyyyMMdd}</SVTODATE>
 </STATICVARIABLES>
 </DESC></BODY></ENVELOPE>
 """;
+    }
+
+    private static bool IsCurrentCompanySetError(Exception ex)
+    {
+        var message = ex.ToString();
+        return message.Contains("SVCurrentCompany", StringComparison.OrdinalIgnoreCase)
+            || (message.Contains("Could not set", StringComparison.OrdinalIgnoreCase)
+                && message.Contains("CurrentCompany", StringComparison.OrdinalIgnoreCase));
     }
 
     private async Task<string> PostTallyXmlAsync(string xml, string operation, CancellationToken cancellationToken)
@@ -1612,6 +1807,18 @@ internal sealed class CollectorService : IDisposable
             "0" or "false" or "no" => false,
             _ => fallback,
         };
+
+    private static string ParseVoucherFetchMode(string envVar, string fallback)
+    {
+        var raw = (Environment.GetEnvironmentVariable(envVar) ?? string.Empty).Trim().ToLowerInvariant();
+        return raw switch
+        {
+            "legacy" or "voucher_register" or "safe" => "legacy",
+            "legacy_first" or "safe_first" => "legacy_first",
+            "tdl_first" or "collection" or "custom" => "tdl_first",
+            _ => fallback,
+        };
+    }
 
     private static DateOnly? ParseDate(string? raw)
         => DateOnly.TryParse(raw, out var value) ? value : null;
@@ -1825,5 +2032,10 @@ internal sealed class CollectorService : IDisposable
 
         [JsonPropertyName("total_failed")]
         public int TotalFailed { get; set; }
+    }
+
+    private sealed class TallyPrecheckResult
+    {
+        public bool UseActiveCompanyContextForMasters { get; set; }
     }
 }

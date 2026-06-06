@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import hashlib
 from io import BytesIO
 import json
@@ -20,6 +20,7 @@ from app.core.database import get_db
 from app.core.security import LocalAuthUser, get_current_user
 from app.models.automation_agent import (
     BrowserAutomationAgent,
+    BrowserAutomationAgentPairing,
     BrowserAutomationJob,
     BrowserAutomationJobEvent,
 )
@@ -54,6 +55,22 @@ class NextJobRequest(BaseModel):
     agent_id: str
     capacity: dict[str, Any] | None = None
     modules: list[str] = Field(default_factory=list)
+
+
+class PairStartRequest(BaseModel):
+    agent_id: str
+    version: str | None = None
+    machine: dict[str, Any] | None = None
+    capabilities: dict[str, Any] | None = None
+
+
+class PairPollRequest(BaseModel):
+    agent_id: str
+    pair_code: str
+
+
+class PairCompleteRequest(BaseModel):
+    pair_code: str
 
 
 class JobCreateRequest(BaseModel):
@@ -104,6 +121,36 @@ def _now() -> datetime:
 
 def _clean_token(value: str | None) -> str:
     return str(value or "").strip()
+
+
+def _normalize_pair_code(value: str | None) -> str:
+    return str(value or "").strip().upper().replace("-", "").replace(" ", "")
+
+
+def _generate_pair_code() -> str:
+    alphabet = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
+    return "".join(secrets.choice(alphabet) for _ in range(8))
+
+
+def _resolve_api_base_url(request: Request) -> str:
+    configured = _clean_token(getattr(settings, "BROWSER_AGENT_PUBLIC_API_BASE_URL", ""))
+    if not configured:
+        configured = _clean_token(getattr(settings, "COLLECTOR_PUBLIC_API_BASE_URL", ""))
+    if configured:
+        return configured.rstrip("/")
+    return f"{str(request.base_url).rstrip('/')}/api"
+
+
+def _expire_stale_pairings(db: Session) -> None:
+    now_utc = _now()
+    touched = (
+        db.query(BrowserAutomationAgentPairing)
+        .filter(BrowserAutomationAgentPairing.status == "pending")
+        .filter(BrowserAutomationAgentPairing.expires_at < now_utc)
+        .update({"status": "expired"}, synchronize_session=False)
+    )
+    if touched:
+        db.commit()
 
 
 def _request_agent_id(request: Request, fallback: str | None = None) -> str:
@@ -170,6 +217,20 @@ def _agent_out(agent: BrowserAutomationAgent) -> dict[str, Any]:
         "last_seen_at": agent.last_seen_at,
         "created_at": agent.created_at,
         "updated_at": agent.updated_at,
+    }
+
+
+def _pairing_out(pairing: BrowserAutomationAgentPairing) -> dict[str, Any]:
+    return {
+        "pair_code": pairing.pair_code,
+        "agent_id": pairing.agent_id,
+        "status": pairing.status,
+        "version": pairing.version,
+        "machine": _json_loads(pairing.machine_json, {}),
+        "capabilities": _json_loads(pairing.capabilities_json, {}),
+        "expires_at": pairing.expires_at,
+        "completed_at": pairing.completed_at,
+        "claimed_at": pairing.claimed_at,
     }
 
 
@@ -271,6 +332,157 @@ def download_browser_automation_agent():
     response.headers["Pragma"] = "no-cache"
     response.headers["Expires"] = "0"
     return response
+
+
+@router.post("/pair/start")
+def start_browser_automation_agent_pairing(payload: PairStartRequest, db: Session = Depends(get_db)):
+    agent_id = _clean_token(payload.agent_id)
+    if len(agent_id) < 3 or len(agent_id) > 120:
+        raise HTTPException(status_code=400, detail="Invalid agent_id")
+
+    _expire_stale_pairings(db)
+    now_utc = _now()
+    existing = (
+        db.query(BrowserAutomationAgentPairing)
+        .filter(BrowserAutomationAgentPairing.agent_id == agent_id)
+        .filter(BrowserAutomationAgentPairing.status == "pending")
+        .filter(BrowserAutomationAgentPairing.expires_at > now_utc)
+        .order_by(BrowserAutomationAgentPairing.id.desc())
+        .first()
+    )
+    if existing:
+        return {
+            "success": True,
+            "pair_code": existing.pair_code,
+            "status": existing.status,
+            "expires_at": existing.expires_at,
+            "poll_interval_ms": DEFAULT_POLL_INTERVAL_MS,
+            "verify_hint": "Enter this code in Edox > External Connectors > Browser Agent.",
+        }
+
+    pair_code = ""
+    for _ in range(12):
+        candidate = _generate_pair_code()
+        conflict = db.query(BrowserAutomationAgentPairing.id).filter(BrowserAutomationAgentPairing.pair_code == candidate).first()
+        if not conflict:
+            pair_code = candidate
+            break
+    if not pair_code:
+        raise HTTPException(status_code=500, detail="Failed to allocate browser agent pair code")
+
+    pairing = BrowserAutomationAgentPairing(
+        pair_code=pair_code,
+        agent_id=agent_id,
+        version=_clean_token(payload.version) or None,
+        machine_json=_json_dumps(payload.machine or {}),
+        capabilities_json=_json_dumps(payload.capabilities or {}),
+        status="pending",
+        expires_at=now_utc + timedelta(minutes=15),
+    )
+    db.add(pairing)
+    db.commit()
+    db.refresh(pairing)
+    return {
+        "success": True,
+        "pair_code": pairing.pair_code,
+        "status": pairing.status,
+        "expires_at": pairing.expires_at,
+        "poll_interval_ms": DEFAULT_POLL_INTERVAL_MS,
+        "verify_hint": "Enter this code in Edox > External Connectors > Browser Agent.",
+    }
+
+
+@router.post("/pair/poll")
+def poll_browser_automation_agent_pairing(payload: PairPollRequest, request: Request, db: Session = Depends(get_db)):
+    _expire_stale_pairings(db)
+    pair_code = _normalize_pair_code(payload.pair_code)
+    agent_id = _clean_token(payload.agent_id)
+    pairing = db.query(BrowserAutomationAgentPairing).filter(BrowserAutomationAgentPairing.pair_code == pair_code).first()
+    if not pairing or pairing.agent_id != agent_id:
+        raise HTTPException(status_code=404, detail="Pairing code not found")
+
+    now_utc = _now()
+    if pairing.status == "pending":
+        if pairing.expires_at <= now_utc:
+            pairing.status = "expired"
+            db.commit()
+        return {
+            "success": True,
+            "status": pairing.status,
+            "expires_at": pairing.expires_at,
+            "poll_interval_ms": DEFAULT_POLL_INTERVAL_MS,
+            "detail": "Waiting for approval in web app",
+        }
+
+    if pairing.status == "completed":
+        token = _clean_token(pairing.issued_agent_token)
+        if not token:
+            raise HTTPException(status_code=409, detail="Pairing completed without token")
+        pairing.status = "claimed"
+        pairing.claimed_at = now_utc
+        pairing.issued_agent_token = None
+        db.commit()
+        return {
+            "success": True,
+            "status": "paired",
+            "expires_at": pairing.expires_at,
+            "api_base_url": _resolve_api_base_url(request),
+            "agent_token": token,
+            "poll_interval_ms": DEFAULT_POLL_INTERVAL_MS,
+            "detail": "Pairing complete",
+        }
+
+    return {
+        "success": True,
+        "status": pairing.status,
+        "expires_at": pairing.expires_at,
+        "poll_interval_ms": DEFAULT_POLL_INTERVAL_MS,
+        "detail": "Pairing is no longer active",
+    }
+
+
+@router.post("/pair/complete")
+def complete_browser_automation_agent_pairing(
+    payload: PairCompleteRequest,
+    db: Session = Depends(get_db),
+    current_user: LocalAuthUser = Depends(get_current_user),
+):
+    _expire_stale_pairings(db)
+    pair_code = _normalize_pair_code(payload.pair_code)
+    pairing = db.query(BrowserAutomationAgentPairing).filter(BrowserAutomationAgentPairing.pair_code == pair_code).first()
+    if not pairing:
+        raise HTTPException(status_code=404, detail="Pairing code not found")
+    if pairing.status != "pending":
+        raise HTTPException(status_code=400, detail=f"Pairing code is {pairing.status}")
+    if pairing.expires_at <= _now():
+        pairing.status = "expired"
+        db.commit()
+        raise HTTPException(status_code=400, detail="Pairing code expired")
+
+    plain_token = generate_session_token()
+    token_hash = hash_session_token(plain_token)
+    agent = db.query(BrowserAutomationAgent).filter(BrowserAutomationAgent.agent_id == pairing.agent_id).first()
+    if not agent:
+        agent = BrowserAutomationAgent(agent_id=pairing.agent_id, token_hash=token_hash, status="active")
+        db.add(agent)
+    agent.token_hash = token_hash
+    agent.status = "active"
+    agent.version = pairing.version
+    agent.machine_json = pairing.machine_json
+    agent.capabilities_json = pairing.capabilities_json
+    agent.last_seen_at = _now()
+
+    pairing.status = "completed"
+    pairing.issued_agent_token = plain_token
+    pairing.workspace_id = getattr(current_user, "workspace_id", None)
+    pairing.completed_by_user_id = current_user.id
+    pairing.completed_at = _now()
+    db.commit()
+    db.refresh(pairing)
+    return {
+        "success": True,
+        "pairing": _pairing_out(pairing),
+    }
 
 
 @router.get("/workflows/{module_key}/{action}/manifest")

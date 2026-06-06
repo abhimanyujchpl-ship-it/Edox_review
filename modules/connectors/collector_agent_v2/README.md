@@ -30,6 +30,7 @@ Environment variables can still override saved settings if needed:
 - `COLLECTOR_FORCE_PAIRING` (`true`/`false`, default `false`; force fresh pair-code flow)
 - `COLLECTOR_BACKEND_TIMEOUT_SEC` (default: `180`; timeout for heartbeat/register/poll calls)
 - `COLLECTOR_PUSH_TIMEOUT_SEC` (default: `900`; timeout for XML chunk upload calls)
+- `COLLECTOR_VOUCHER_FETCH_MODE` (default: `legacy`; use built-in Voucher Register for maximum Tally stability. Other values: `legacy_first`, `tdl_first`)
 - `TALLY_HOST` (default: `localhost`)
 - `TALLY_PORT` (default: `9000`)
 - `AGENT_ID` (default: machine name)
@@ -43,6 +44,8 @@ Environment variables can still override saved settings if needed:
 - Shows backend polling diagnostics when no compatible queued job is available.
 - Runs a Tally pre-check before each job to verify the exact company/book returns ledgers. Stock and cost-centre visibility checks run when those extraction flags are enabled.
 - Pulls masters from Tally for Masters and Full Sync jobs.
-- Pulls vouchers from Tally in small chunks to reduce Tally freeze risk on high volume.
+- Pulls vouchers from Tally in small chunks to reduce Tally freeze risk on high volume. By default it uses Tally's built-in Voucher Register export because some Tally/Edit Log builds can crash on custom field-heavy Collection exports.
+  If Tally rejects `SVCurrentCompany` for Voucher Register, the collector retries using Tally's active company context; keep the same book active in the local Tally session before retrying.
+- Master exports ignore Tally `CMPINFO` summary counters when counting records. If the selected company name returns only summary data, the collector retries master exports using Tally's active company context and the backend rejects required master batches that still parse to zero real records.
 - Respects backend extraction flags: stock masters/inventory are skipped when stock extraction is disabled, and cost centres are skipped when cost-centre extraction is disabled.
 - Sends heartbeat and updates progress visible in Sync tab and tray window.

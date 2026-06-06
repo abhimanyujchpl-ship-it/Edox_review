@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type MouseEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { FileText, X } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 
@@ -77,6 +77,10 @@ type DownloadRecord = {
   format: string;
   status: string;
   file_path: string;
+  local_file_path?: string;
+  cloud_file_path?: string;
+  cloud_file_available?: boolean;
+  cloud_file_id?: string | number;
   file_name: string;
   file_exists?: boolean;
   download_date: string;
@@ -217,6 +221,10 @@ const GST_PORTAL_HISTORY_CACHE_LIMIT = 150;
 const GST_FILTERS_STORAGE_KEY = "edox:gst:filters:v1";
 const SELECTED_COMPANY_EVENT = "selected-company-id-change";
 const SELECTED_COMPANY_KEY = "selected_company_id";
+const SELECTED_ENTITY_GSTIN_EVENT = "selected-entity-gstin-id-change";
+const SELECTED_ENTITY_GSTIN_KEY = "selected_entity_gstin_id";
+const SELECTED_ENTITY_GSTIN_COMPANY_KEY = "selected_entity_gstin_company_id";
+const SELECTED_ENTITY_GSTIN_VALIDATION_KEY = "selected_entity_gstin_validated";
 const FETCH_RETURN_TYPES: BaseReturnType[] = ["GSTR1", "GSTR2A", "GSTR2B", "GSTR3B"];
 const RETURN_TYPE_TABS: { key: ReturnTypeTab; label: string; mappedReturnType: BaseReturnType }[] = [
   { key: "EINVOICE", label: "E-Invoice", mappedReturnType: "GSTR1" },
@@ -336,6 +344,44 @@ function getSelectedCompanyId(): number | null {
   return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
 }
 
+function parsePositiveStorageValue(value: string | null): number | null {
+  const parsed = Number(value);
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
+}
+
+function entityGstinScopedKey(companyId: number) {
+  return `${SELECTED_ENTITY_GSTIN_KEY}:${companyId}`;
+}
+
+function entityGstinValidationValue(companyId: number, gstinId: number) {
+  return `${companyId}:${gstinId}`;
+}
+
+function getSelectedEntityGstinId(companyId: number | null = getSelectedCompanyId()): number | null {
+  if (!companyId) return null;
+  const validationValue = String(localStorage.getItem(SELECTED_ENTITY_GSTIN_VALIDATION_KEY) || "").trim();
+  const selectedCompanyId = parsePositiveStorageValue(localStorage.getItem(SELECTED_ENTITY_GSTIN_COMPANY_KEY));
+  const selectedGstinId = parsePositiveStorageValue(localStorage.getItem(SELECTED_ENTITY_GSTIN_KEY));
+  if (
+    selectedCompanyId === companyId &&
+    selectedGstinId &&
+    validationValue === entityGstinValidationValue(companyId, selectedGstinId)
+  ) {
+    return selectedGstinId;
+  }
+  const scopedGstinId = parsePositiveStorageValue(localStorage.getItem(entityGstinScopedKey(companyId)));
+  if (scopedGstinId && validationValue === entityGstinValidationValue(companyId, scopedGstinId)) {
+    return scopedGstinId;
+  }
+  return null;
+}
+
+function historyCacheKey(): string {
+  const companyId = getSelectedCompanyId();
+  const gstinId = getSelectedEntityGstinId(companyId);
+  return `${GST_PORTAL_HISTORY_CACHE_KEY}:${companyId || "none"}:${gstinId || "default"}`;
+}
+
 function normalizeDownloadRecord(raw: unknown): DownloadRecord {
   const row = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
   return {
@@ -345,6 +391,10 @@ function normalizeDownloadRecord(raw: unknown): DownloadRecord {
     format: asText(row.format, "-"),
     status: asText(row.status, "-"),
     file_path: asText(row.file_path, ""),
+    local_file_path: asText(row.local_file_path ?? row.localFilePath, ""),
+    cloud_file_path: asText(row.cloud_file_path ?? row.cloudFilePath, ""),
+    cloud_file_available: asOptionalBoolean(row.cloud_file_available ?? row.cloudFileAvailable),
+    cloud_file_id: asText(row.cloud_file_id ?? row.cloudFileId, ""),
     file_name: asText(row.file_name, ""),
     file_exists: asOptionalBoolean(row.file_exists ?? row.fileExists),
     download_date: asText(row.download_date, new Date().toISOString()),
@@ -391,8 +441,14 @@ function normalizeAutomationRun(raw: unknown): AutomationRun {
   };
 }
 
+function effectiveDownloadRecordPath(record: Pick<DownloadRecord, "file_path" | "cloud_file_path" | "cloud_file_available">): string {
+  const cloudPath = String(record.cloud_file_path || "").trim();
+  if (cloudPath && record.cloud_file_available !== false) return cloudPath;
+  return String(record.file_path || "").trim();
+}
+
 function downloadRecordKey(record: DownloadRecord): string {
-  const filePath = record.file_path.trim();
+  const filePath = effectiveDownloadRecordPath(record);
   if (filePath) return `file:${filePath}`;
   return [
     "record",
@@ -456,21 +512,9 @@ function mergeAutomationRuns(...groups: AutomationRun[][]): AutomationRun[] {
     .slice(0, GST_PORTAL_HISTORY_CACHE_LIMIT);
 }
 
-function readCachedHistoryRuns(): AutomationRun[] {
+function writeCachedHistoryRuns(rows: AutomationRun[], cacheKey = historyCacheKey()) {
   try {
-    const raw = localStorage.getItem(GST_PORTAL_HISTORY_CACHE_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    return parsed.map((item) => normalizeAutomationRun(item)).filter((item) => Boolean(item.id));
-  } catch {
-    return [];
-  }
-}
-
-function writeCachedHistoryRuns(rows: AutomationRun[]) {
-  try {
-    localStorage.setItem(GST_PORTAL_HISTORY_CACHE_KEY, JSON.stringify(rows.slice(0, GST_PORTAL_HISTORY_CACHE_LIMIT)));
+    localStorage.setItem(cacheKey, JSON.stringify(rows.slice(0, GST_PORTAL_HISTORY_CACHE_LIMIT)));
   } catch {
     // Cache is only for UI stability; failed writes should never block fetching.
   }
@@ -714,13 +758,14 @@ function generatedMonthStatusText(summary: MonthCardSummary): string {
   return "File Generated";
 }
 
-function recordFileMissing(record: Pick<DownloadRecord, "file_path" | "file_exists" | "status">): boolean {
+function recordFileMissing(record: Pick<DownloadRecord, "file_path" | "file_exists" | "status" | "cloud_file_path" | "cloud_file_available">): boolean {
   const status = String(record.status || "").trim().toLowerCase();
-  return Boolean(record.file_path) && (record.file_exists === false || status === "missing_file" || status.includes("missing file"));
+  const cloudUsable = Boolean(record.cloud_file_path) && record.cloud_file_available !== false;
+  return Boolean(effectiveDownloadRecordPath(record)) && !cloudUsable && (record.file_exists === false || status === "missing_file" || status.includes("missing file"));
 }
 
-function recordHasUsableFile(record: Pick<DownloadRecord, "file_path" | "file_exists" | "status">): boolean {
-  return Boolean(record.file_path) && !recordFileMissing(record) && isSuccessfulRecordStatus(record.status);
+function recordHasUsableFile(record: Pick<DownloadRecord, "file_path" | "file_exists" | "status" | "cloud_file_path" | "cloud_file_available">): boolean {
+  return Boolean(effectiveDownloadRecordPath(record)) && !recordFileMissing(record) && isSuccessfulRecordStatus(record.status);
 }
 
 function returnHistoryFileUsable(file: Pick<ReturnHistoryFile, "filePath" | "fileExists" | "status">): boolean {
@@ -750,17 +795,18 @@ function recordLooksLikeEinvoice(item: AutomationRun, record: DownloadRecord): b
   const recordType = normalizeSupportedReturnType(record.return_type);
   const runType = normalizeSupportedReturnType(item.return_type);
   const format = String(record.format || "").trim().toUpperCase();
-  const fileText = `${record.file_name || ""} ${record.file_path || ""} ${record.message || ""}`.toLowerCase();
+  const recordPath = record.local_file_path || record.file_path || record.cloud_file_path || "";
+  const fileText = `${record.file_name || ""} ${recordPath} ${record.message || ""}`.toLowerCase();
 
   if (fileText.includes("einvoice") || fileText.includes("e-invoice") || fileText.includes("e invoice")) return true;
-  if (/\beinv[_\-\s]/i.test(record.file_name || "") || /\beinv[_\-\s]/i.test(record.file_path || "")) return true;
+  if (/\beinv[_\-\s]/i.test(record.file_name || "") || /\beinv[_\-\s]/i.test(recordPath)) return true;
 
   // Legacy E-Invoice downloads were stored as GSTR1 Excel files. Real GSTR1 generated JSON is ZIP/JSON.
   return (recordType === "GSTR1" || runType === "GSTR1") && ["EXCEL", "XLSX", "XLS"].includes(format);
 }
 
 function resolveRecordReturnType(item: AutomationRun, record: DownloadRecord): SupportedReturnType | null {
-  const pathReturnType = extractReturnTypeFromPath(record.file_path);
+  const pathReturnType = extractReturnTypeFromPath(record.local_file_path || record.file_path || record.cloud_file_path || "");
   if (pathReturnType === "EINVOICE" || recordLooksLikeEinvoice(item, record)) {
     return "EINVOICE";
   }
@@ -821,15 +867,19 @@ function collectReturnHistoryFiles(
   const collected: ReturnHistoryFile[] = [];
 
   for (const item of filteredRuns) {
-    const records = (item.download_records || []).length
+    const records: DownloadRecord[] = (item.download_records || []).length
       ? (item.download_records || [])
-      : item.downloaded_files.map((filePath) => ({
+      : item.downloaded_files.map((filePath): DownloadRecord => ({
           quarter: "-",
           month: "",
           return_type: item.return_type || "",
           format: "-",
           status: "downloaded",
           file_path: filePath,
+          local_file_path: "",
+          cloud_file_path: "",
+          cloud_file_available: undefined,
+          cloud_file_id: "",
           file_name: fileNameFromPath(filePath),
           file_exists: undefined,
           download_date: item.updated_at || item.created_at,
@@ -840,26 +890,28 @@ function collectReturnHistoryFiles(
       const recordReturnType = resolveRecordReturnType(item, record);
       if (recordReturnType !== targetReturnType) continue;
 
-      const month = normalizeMonthName(record.month) || extractMonthFromPath(record.file_path);
+      const effectiveFilePath = effectiveDownloadRecordPath(record);
+      const sourceFilePath = record.local_file_path || record.file_path || effectiveFilePath;
+      const month = normalizeMonthName(record.month) || extractMonthFromPath(sourceFilePath);
       if (!month) continue;
       const statusOnlyGenerated = shouldShowGeneratedStatusOnMonthCard(targetReturnType) && isGeneratedRecordStatus(record.status);
-      if (record.file_path) {
+      if (effectiveFilePath) {
         if (!recordHasUsableFile(record)) continue;
       } else if (!statusOnlyGenerated) {
         continue;
       }
 
-      const fileName = record.file_name || fileNameFromPath(record.file_path);
+      const fileName = record.file_name || fileNameFromPath(sourceFilePath || effectiveFilePath);
       const importedAt = record.download_date || item.updated_at || item.created_at;
       collected.push({
-        id: `${item.id}::${record.file_path || record.status || record.message}::${month}::${importedAt}`,
+        id: `${item.id}::${effectiveFilePath || record.status || record.message}::${month}::${importedAt}`,
         month,
-        filePath: record.file_path,
+        filePath: effectiveFilePath,
         fileName,
-        fileExists: record.file_exists,
+        fileExists: record.cloud_file_path && record.cloud_file_available !== false ? true : record.file_exists,
         importedAt,
         status: record.status || item.status || "-",
-        fileFormat: inferFileFormat(record.format, fileName, record.file_path),
+        fileFormat: inferFileFormat(record.format, fileName, sourceFilePath || effectiveFilePath),
         message: record.message || "",
         runId: item.id,
         runCreatedAt: item.created_at,
@@ -1020,7 +1072,7 @@ export default function GstPortalReturnsPage() {
   });
   const [selectedEinvoice, setSelectedEinvoice] = useState(true);
   const [activeReturnTypeTab, setActiveReturnTypeTab] = useState<ReturnTypeTab>("EINVOICE");
-  const [automationMode, setAutomationMode] = useState<AutomationMode>("portal_window");
+  const [automationMode, setAutomationMode] = useState<AutomationMode>("in_app_captcha");
   const [captchaSessionId, setCaptchaSessionId] = useState("");
   const [captchaImage, setCaptchaImage] = useState("");
   const [captchaInput, setCaptchaInput] = useState("");
@@ -1028,6 +1080,7 @@ export default function GstPortalReturnsPage() {
   const [captchaLogs, setCaptchaLogs] = useState<string[]>([]);
   const [captchaError, setCaptchaError] = useState("");
   const [captchaBusy, setCaptchaBusy] = useState(false);
+  const [captchaSessionAuthenticated, setCaptchaSessionAuthenticated] = useState(false);
   const [usernameStatus, setUsernameStatus] = useState("Unknown");
   const [passwordStatus, setPasswordStatus] = useState("Unknown");
   const [selectedMonths, setSelectedMonths] = useState<Record<MonthName, boolean>>(
@@ -1046,8 +1099,12 @@ export default function GstPortalReturnsPage() {
   const [returnModalAnchor, setReturnModalAnchor] = useState<ReturnModalAnchor | null>(null);
   const [modalActionMessage, setModalActionMessage] = useState("");
   const [fileSizeByPath, setFileSizeByPath] = useState<Record<string, number | null>>({});
+  const historyLoadTokenRef = useRef(0);
+  const scopeTokenRef = useRef(0);
 
   async function loadHistory(showErrorToast = false) {
+    const loadToken = ++historyLoadTokenRef.current;
+    const cacheKey = historyCacheKey();
     setHistoryLoading(true);
     try {
       const response = await api.get<AutomationRun[]>("/compliance/gst/automation/history", {
@@ -1055,14 +1112,18 @@ export default function GstPortalReturnsPage() {
       });
       const rows = Array.isArray(response.data) ? response.data.map((item) => normalizeAutomationRun(item)) : [];
       const scopedRows = mergeAutomationRuns(rows);
+      if (loadToken !== historyLoadTokenRef.current) return;
       setHistoryRuns(scopedRows);
-      writeCachedHistoryRuns(scopedRows);
+      writeCachedHistoryRuns(scopedRows, cacheKey);
     } catch (err: any) {
+      if (loadToken !== historyLoadTokenRef.current) return;
       if (showErrorToast) {
         toast.error(err?.response?.data?.detail || "Failed to load download history.");
       }
     } finally {
-      setHistoryLoading(false);
+      if (loadToken === historyLoadTokenRef.current) {
+        setHistoryLoading(false);
+      }
     }
   }
 
@@ -1120,6 +1181,13 @@ export default function GstPortalReturnsPage() {
 
   useEffect(() => {
     const handleCompanyChange = () => {
+      const currentCaptchaSessionId = captchaSessionId;
+      if (currentCaptchaSessionId) {
+        void api.post("/compliance/gst/session/cancel", { sessionId: currentCaptchaSessionId }).catch(() => undefined);
+      }
+      scopeTokenRef.current += 1;
+      historyLoadTokenRef.current += 1;
+      const scopeToken = scopeTokenRef.current;
       setRun(null);
       setFetching(false);
       setHistoryRuns([]);
@@ -1131,17 +1199,20 @@ export default function GstPortalReturnsPage() {
       setCaptchaLogs([]);
       setCaptchaError("");
       setCaptchaBusy(false);
+      setCaptchaSessionAuthenticated(false);
       setUsernameStatus("Unknown");
       setPasswordStatus("Unknown");
       writeCachedHistoryRuns([]);
-      void loadFinancialYears();
+      void loadFinancialYears(() => scopeTokenRef.current !== scopeToken);
       void loadHistory();
     };
     window.addEventListener(SELECTED_COMPANY_EVENT, handleCompanyChange);
+    window.addEventListener(SELECTED_ENTITY_GSTIN_EVENT, handleCompanyChange);
     return () => {
       window.removeEventListener(SELECTED_COMPANY_EVENT, handleCompanyChange);
+      window.removeEventListener(SELECTED_ENTITY_GSTIN_EVENT, handleCompanyChange);
     };
-  }, [loadFinancialYears]);
+  }, [captchaSessionId, loadFinancialYears]);
 
   useEffect(() => {
     if (automationMode === "in_app_captcha") return;
@@ -1152,9 +1223,11 @@ export default function GstPortalReturnsPage() {
   useEffect(() => {
     if (!run?.id || ["completed", "failed"].includes(run.status)) return;
 
+    const scopeToken = scopeTokenRef.current;
     const timer = window.setInterval(async () => {
       try {
         const response = await api.get<AutomationRun>(`/compliance/gst/automation/runs/${run.id}`);
+        if (scopeToken !== scopeTokenRef.current) return;
         const nextRun = normalizeAutomationRun(response.data);
         if (nextRun.status === "failed" && nextRun.error?.includes("not found")) {
           setRun(nextRun);
@@ -1163,6 +1236,11 @@ export default function GstPortalReturnsPage() {
             writeCachedHistoryRuns(merged);
             return merged;
           });
+          if (automationMode === "in_app_captcha") {
+            setCaptchaSessionId("");
+            setCaptchaImage("");
+            setCaptchaSessionAuthenticated(false);
+          }
           setFetching(false);
           window.clearInterval(timer);
           return;
@@ -1180,12 +1258,18 @@ export default function GstPortalReturnsPage() {
           window.clearInterval(timer);
         }
         if (nextRun.status === "failed") {
+          if (automationMode === "in_app_captcha") {
+            setCaptchaSessionId("");
+            setCaptchaImage("");
+            setCaptchaSessionAuthenticated(false);
+          }
           setFetching(false);
           toast.error(nextRun.error || "GST portal automation failed.");
           void loadHistory();
           window.clearInterval(timer);
         }
       } catch (err: any) {
+        if (scopeToken !== scopeTokenRef.current) return;
         const status = err?.response?.status;
         const detail = err?.response?.data?.detail || "";
         const isTimeout =
@@ -1223,13 +1307,18 @@ export default function GstPortalReturnsPage() {
             : current,
         );
         setFetching(false);
+        if (automationMode === "in_app_captcha") {
+          setCaptchaSessionId("");
+          setCaptchaImage("");
+          setCaptchaSessionAuthenticated(false);
+        }
         void loadHistory();
         window.clearInterval(timer);
       }
     }, 1500);
 
     return () => window.clearInterval(timer);
-  }, [run?.id, run?.status, toast]);
+  }, [automationMode, run?.id, run?.status, toast]);
 
   const hasFinancialYears = financialYears.length > 0;
   const selectedFinancialYearLabel = useMemo(() => {
@@ -1489,6 +1578,7 @@ export default function GstPortalReturnsPage() {
   async function startInAppCaptchaSession() {
     setCaptchaBusy(true);
     setCaptchaError("");
+    setCaptchaSessionAuthenticated(false);
     setCaptchaLogs(["Preparing GST login session", "Filling saved username and password"]);
     try {
       const response = await api.post<GstCaptchaSessionResponse>("/compliance/gst/session/start-captcha", {
@@ -1552,6 +1642,7 @@ export default function GstPortalReturnsPage() {
       const nextImage = asText(response.data?.captchaImage, "");
       if (nextImage) setCaptchaImage(nextImage);
       setCaptchaInput("");
+      setCaptchaSessionAuthenticated(false);
       appendCaptchaLogs(["Captcha refreshed", ...(Array.isArray(response.data?.messages) ? response.data?.messages : [])]);
     } catch (error: unknown) {
       const message = (error as any)?.response?.data?.detail || asText((error as any)?.message, "Failed to refresh captcha.");
@@ -1577,6 +1668,7 @@ export default function GstPortalReturnsPage() {
       setCaptchaGstin("");
       setCaptchaLogs([]);
       setCaptchaError("");
+      setCaptchaSessionAuthenticated(false);
       setUsernameStatus("Unknown");
       setPasswordStatus("Unknown");
     }
@@ -1685,8 +1777,8 @@ export default function GstPortalReturnsPage() {
         await startInAppCaptchaSession();
         return;
       }
-      const captchaValue = captchaInput.trim();
-      if (!captchaValue) {
+      const captchaValue = captchaSessionAuthenticated ? "" : captchaInput.trim();
+      if (!captchaSessionAuthenticated && !captchaValue) {
         const message = "Enter GST captcha.";
         setCaptchaError(message);
         toast.error(message);
@@ -1705,6 +1797,7 @@ export default function GstPortalReturnsPage() {
           workflow: "returns",
           subWorkflow: resolveReturnsSubWorkflow(),
           payload,
+          keepSession: true,
         });
         appendCaptchaLogs(response.data?.messages);
         const invalidCaptcha = Boolean(response.data?.captchaInvalid);
@@ -1716,6 +1809,11 @@ export default function GstPortalReturnsPage() {
           setCaptchaError(message);
           toast.error(message);
           setCaptchaInput("");
+          setCaptchaSessionAuthenticated(false);
+          if (message.toLowerCase().includes("session")) {
+            setCaptchaSessionId("");
+            setCaptchaImage("");
+          }
           return;
         }
         const runId = asText(response.data?.runId, "");
@@ -1727,17 +1825,23 @@ export default function GstPortalReturnsPage() {
         setFetching(true);
         setCaptchaError("");
         setCaptchaInput("");
+        setCaptchaImage("");
+        setCaptchaSessionAuthenticated(true);
         setHistoryRuns((current) => {
           const merged = mergeAutomationRuns([nextRun], current);
           writeCachedHistoryRuns(merged);
           return merged;
         });
         toast.info(responseMessage || "Captcha submitted. Running selected workflow in background.");
-        setCaptchaSessionId("");
       } catch (err: any) {
         const detail = err?.response?.data?.detail || "Failed to submit captcha and start workflow.";
         setCaptchaError(detail);
         toast.error(detail);
+        if (String(detail || "").toLowerCase().includes("session")) {
+          setCaptchaSessionId("");
+          setCaptchaImage("");
+          setCaptchaSessionAuthenticated(false);
+        }
       } finally {
         setCaptchaBusy(false);
       }
@@ -2050,13 +2154,17 @@ export default function GstPortalReturnsPage() {
     if (!run) return [];
     return run.download_records?.length
       ? run.download_records
-      : run.downloaded_files.map((filePath) => ({
+      : run.downloaded_files.map((filePath): DownloadRecord => ({
           quarter: "-",
           month: "-",
           return_type: run.return_type,
           format: "-",
           status: "downloaded",
           file_path: filePath,
+          local_file_path: "",
+          cloud_file_path: "",
+          cloud_file_available: undefined,
+          cloud_file_id: "",
           file_name: fileNameFromPath(filePath),
           file_exists: undefined,
           download_date: run.updated_at,
@@ -2272,7 +2380,9 @@ export default function GstPortalReturnsPage() {
                     ? "Processing..."
                     : automationMode === "in_app_captcha"
                       ? captchaSessionId
-                        ? "Search / Fetch / GO"
+                        ? captchaSessionAuthenticated
+                          ? "Fetch With Active Session"
+                          : "Search / Fetch / GO"
                         : "Load GST Captcha"
                       : "Fetch Data From GST Portal"}
               </button>
@@ -2291,6 +2401,8 @@ export default function GstPortalReturnsPage() {
                     <div className="h-20 w-52 overflow-hidden rounded border border-slate-200 bg-slate-50 flex items-center justify-center">
                       {captchaImage ? (
                         <img src={captchaImage} alt="GST captcha" className="max-h-full max-w-full object-contain" />
+                      ) : captchaSessionAuthenticated ? (
+                        <span className="text-[11px] text-emerald-700">GST session active</span>
                       ) : (
                         <span className="text-[11px] text-slate-500">Captcha not loaded</span>
                       )}
@@ -2299,21 +2411,22 @@ export default function GstPortalReturnsPage() {
                       value={captchaInput}
                       onChange={(event) => setCaptchaInput(event.target.value)}
                       placeholder="Enter GST captcha"
+                      disabled={captchaSessionAuthenticated}
                       className="h-9 w-full rounded-lg border border-slate-200 px-3 text-sm"
                     />
                     <div className="flex flex-wrap gap-2">
                       <button
                         type="button"
                         onClick={() => void fetchDataFromGstPortal()}
-                        disabled={captchaBusy || !captchaSessionId || !captchaInput.trim()}
+                        disabled={captchaBusy || !captchaSessionId || (!captchaSessionAuthenticated && !captchaInput.trim())}
                         className="h-8 rounded-lg bg-primary-600 px-3 text-xs font-medium text-white hover:bg-primary-700 disabled:opacity-60"
                       >
-                        Submit
+                        {captchaSessionAuthenticated ? "Fetch" : "Submit"}
                       </button>
                       <button
                         type="button"
                         onClick={() => void refreshInAppCaptcha()}
-                        disabled={captchaBusy}
+                        disabled={captchaBusy || captchaSessionAuthenticated}
                         className="h-8 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-60"
                       >
                         Refresh Captcha
@@ -2799,7 +2912,8 @@ export default function GstPortalReturnsPage() {
                   </thead>
                   <tbody>
                     {runSummaryRecords.map((record, index) => {
-                      const file = record.file_path;
+                      const file = effectiveDownloadRecordPath(record);
+                      const displayPath = record.local_file_path || record.file_path || file;
                       const usableFile = recordHasUsableFile(record);
                       return (
                         <tr key={`${file}-${index}`} className="border-t border-slate-100">
@@ -2809,7 +2923,7 @@ export default function GstPortalReturnsPage() {
                           <td className="px-3 py-2 text-slate-600">{record.month || "-"}</td>
                           <td className="px-3 py-2 text-slate-600">{record.return_type || "-"}</td>
                           <td className="px-3 py-2 text-slate-600">{record.format || "-"}</td>
-                          <td className="px-3 py-2 text-slate-600">{record.file_name || fileNameFromPath(file)}</td>
+                          <td className="px-3 py-2 text-slate-600">{record.file_name || fileNameFromPath(displayPath)}</td>
                           <td className="px-3 py-2 text-slate-600">{formatAutomationStatus(record.status)}</td>
                           <td className="px-3 py-2 text-right text-slate-600">
                             <div className="flex items-center justify-end gap-2">

@@ -174,6 +174,9 @@ const formatReturnPeriod = (period) => {
 
 // Check if a record matches (values are equal within tolerance)
 const isMatched = (item, type) => {
+  if (type === 'sales' && item?.action_bucket) {
+    return item.action_bucket === 'matched';
+  }
   const prefix = type === 'einvoice' ? 'einvoice' : (type === 'sales' ? 'gstr1' : 'gstr2b');
   
   if (item[`${prefix}_taxable`] !== undefined && item.books_taxable !== undefined) {
@@ -339,7 +342,14 @@ DiffChip.displayName = 'DiffChip';
 const StatusBadge = memo(({ status, score, isConfirmed }) => {
   const configs = {
     matched: { label: 'Matched', color: '#10b981', icon: MatchedIcon },
+    matched_amended: { label: 'Matched - Amended', color: '#0f766e', icon: MatchedIcon },
     mismatched: { label: 'Mismatched', color: '#f59e0b', icon: MismatchedIcon },
+    need_amendment: { label: 'Need Amendment', color: '#f59e0b', icon: MismatchedIcon },
+    need_further_amendment: { label: 'Need Further Amendment', color: '#f97316', icon: MismatchedIcon },
+    classification_issue: { label: 'Classification Issue', color: '#d97706', icon: MismatchedIcon },
+    invoice_to_add: { label: 'Invoice to be Added', color: '#ef4444', icon: MissingOutIcon },
+    delete_from_gstr1: { label: 'Delete / Amend', color: '#0ea5e9', icon: MissingInIcon },
+    review_required: { label: 'Review Required', color: '#64748b', icon: PendingIcon },
     pending: { label: 'Pending', color: '#6366f1', icon: PendingIcon },
     manual: { label: 'Manual', color: '#8b5cf6', icon: LinkIcon },
   };
@@ -544,6 +554,7 @@ const TaggingModal = ({
     const totalBooks = summary?.totalBooks ?? summary?.booksTotal ?? 0;
     const matched = matchedRecords.length;
     const mismatched = mismatchedRecords.length;
+    const classificationIssues = taggedRecords.filter((record) => record.action_bucket === 'classification_issue').length;
     const totalTagged = matched + mismatched;
     const missingInGst = untaggedBooks.length;
     const missingInBooks = untaggedGst.length;
@@ -554,20 +565,24 @@ const TaggingModal = ({
       totalBooks,
       matched,
       mismatched,
+      classificationIssues,
       totalTagged,
       missingInGst,
       missingInBooks,
       progressPercent,
     };
-  }, [summary, matchedRecords, mismatchedRecords, untaggedGst, untaggedBooks]);
+  }, [summary, matchedRecords, mismatchedRecords, taggedRecords, untaggedGst, untaggedBooks]);
 
   // Build tab configuration - add All Transactions and B2C tabs for sales type
   const tabConfig = useMemo(() => {
+    const mismatchLabel = type === 'sales' ? 'Need Amendment' : 'Mismatched';
+    const missingGstLabel = type === 'sales' ? 'Invoice to Add' : `Missing in ${gstLabel}`;
+    const missingBooksLabel = type === 'sales' ? 'Delete / Amend GSTR-1' : `Missing in ${booksLabel}`;
     const baseTabs = [
       { id: 'matched', label: 'Matched', icon: MatchedIcon, color: '#10b981', count: stats.matched },
-      { id: 'mismatched', label: 'Mismatched', icon: MismatchedIcon, color: '#f59e0b', count: stats.mismatched },
-      { id: 'missing-gst', label: `Missing in ${gstLabel}`, icon: MissingOutIcon, color: '#ef4444', count: stats.missingInGst },
-      { id: 'missing-books', label: `Missing in ${booksLabel}`, icon: MissingInIcon, color: '#8b5cf6', count: stats.missingInBooks },
+      { id: 'mismatched', label: mismatchLabel, icon: MismatchedIcon, color: '#f59e0b', count: stats.mismatched },
+      { id: 'missing-gst', label: missingGstLabel, icon: MissingOutIcon, color: '#ef4444', count: stats.missingInGst },
+      { id: 'missing-books', label: missingBooksLabel, icon: MissingInIcon, color: '#8b5cf6', count: stats.missingInBooks },
       { id: 'manual', label: 'Manual Tagging', icon: LinkIcon, color: '#6366f1', count: null },
     ];
     
@@ -679,11 +694,18 @@ const TaggingModal = ({
           return_period: gst.return_period,
           dateMismatch: item.dateMismatch,
           differences: item.differences,
+          reconciliation_status: item.reconciliation_status,
+          action_bucket: item.action_bucket,
+          action_label: item.action_label,
+          reason_codes: item.reason_codes || [],
+          requires_action: item.requires_action,
         };
       };
       
       // Apply date-only mismatch promotion (same as PurchaseReconciliation page)
-      const { promoted, remaining } = splitDateOnlyMismatches(reconData.mismatched || [], gstKey);
+      const { promoted, remaining } = type === 'sales'
+        ? { promoted: [], remaining: reconData.mismatched || [] }
+        : splitDateOnlyMismatches(reconData.mismatched || [], gstKey);
       const allMatched = [...(reconData.matched || []), ...promoted];
       
       const matchedRecords = allMatched.map(item => transformRecord(item, true));
@@ -800,6 +822,7 @@ const TaggingModal = ({
       .replace(/^_+|_+$/g, '');
 
     const getStatusLabel = (item) => {
+      if (item.action_label) return item.action_label;
       if (item.match_type === 'manual') return 'Manual';
       return isMatched(item, type) ? 'Matched' : 'Mismatched';
     };
@@ -976,13 +999,30 @@ const TaggingModal = ({
     const booksSgst = parseFloat(item.books_sgst) || 0;
     
     const matched = isMatched(item, type);
-    const status = item.match_type === 'manual' ? 'manual' : (matched ? 'matched' : 'mismatched');
+    const status = item.reconciliation_status || (item.match_type === 'manual' ? 'manual' : (matched ? 'matched' : 'mismatched'));
 
     return (
       <TableRow key={item.id} hover sx={{ '& td': { py: 0.5, whiteSpace: 'nowrap' } }}>
         <TableCell>
           <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
             <StatusBadge status={status} score={item.match_score} isConfirmed={item.is_confirmed} />
+            {item.action_label && !['matched', 'matched_amended'].includes(status) && (
+              <Tooltip title={(item.reason_codes || []).join(', ') || item.action_label}>
+                <Chip
+                  label={item.action_label}
+                  size="small"
+                  sx={{
+                    height: 20,
+                    fontSize: '0.58rem',
+                    fontWeight: 700,
+                    bgcolor: '#f59e0b15',
+                    color: '#b45309',
+                    border: '1px solid #f59e0b30',
+                    maxWidth: 150,
+                  }}
+                />
+              </Tooltip>
+            )}
             {item.dateMismatch && (
               <Tooltip
                 arrow
@@ -1073,6 +1113,11 @@ const TaggingModal = ({
         <TableCell align="right"><Typography fontSize="0.65rem">{formatTax(cgst)}</Typography></TableCell>
         <TableCell align="right"><Typography fontSize="0.65rem">{formatTax(sgst)}</Typography></TableCell>
         <TableCell align="right"><Typography fontSize="0.65rem" fontWeight={500}>{formatTax(igst + cgst + sgst)}</Typography></TableCell>
+        {type === 'sales' && (
+          <TableCell>
+            <StatusBadge status={item.reconciliation_status || 'review_required'} />
+          </TableCell>
+        )}
       </TableRow>
     );
   };
@@ -1198,9 +1243,9 @@ const TaggingModal = ({
                 <Box sx={{ display: 'flex', gap: 1.5, mb: 2, flexWrap: 'wrap' }}>
                   <SummaryCard icon={TrendingUpIcon} title={`Total ${gstLabel}`} value={stats.totalGst} color="#6366f1" />
                   <SummaryCard icon={MatchedIcon} title="Matched" value={stats.matched} subtitle="Values matching" color="#10b981" onClick={() => setActiveTab(0)} active={activeTab === 0} />
-                  <SummaryCard icon={MismatchedIcon} title="Mismatched" value={stats.mismatched} subtitle="Value differences" color="#f59e0b" onClick={() => setActiveTab(1)} active={activeTab === 1} />
-                  <SummaryCard icon={MissingOutIcon} title={`Missing in ${gstLabel}`} value={stats.missingInGst} color="#ef4444" onClick={() => setActiveTab(2)} active={activeTab === 2} />
-                  <SummaryCard icon={MissingInIcon} title={`Missing in ${booksLabel}`} value={stats.missingInBooks} color="#8b5cf6" onClick={() => setActiveTab(3)} active={activeTab === 3} />
+                  <SummaryCard icon={MismatchedIcon} title={type === 'sales' ? 'Need Amendment' : 'Mismatched'} value={stats.mismatched} subtitle={type === 'sales' ? 'Tagged action items' : 'Value differences'} color="#f59e0b" onClick={() => setActiveTab(1)} active={activeTab === 1} />
+                  <SummaryCard icon={MissingOutIcon} title={type === 'sales' ? 'Invoice to Add' : `Missing in ${gstLabel}`} value={stats.missingInGst} color="#ef4444" onClick={() => setActiveTab(2)} active={activeTab === 2} />
+                  <SummaryCard icon={MissingInIcon} title={type === 'sales' ? 'Delete / Amend' : `Missing in ${booksLabel}`} value={stats.missingInBooks} color="#8b5cf6" onClick={() => setActiveTab(3)} active={activeTab === 3} />
                 </Box>
                 
                 <Box sx={{ display: 'flex', alignItems: 'center', gap: 2 }}>
@@ -1333,7 +1378,7 @@ const TaggingModal = ({
                 <Box sx={{ flex: 1, overflow: 'hidden', display: 'flex', flexDirection: 'column' }}>
                   <Box sx={{ p: 1, borderBottom: '1px solid #e2e8f0', display: 'flex', alignItems: 'center', gap: 2 }}>
                     <Alert severity="warning" sx={{ flex: 1, py: 0.25 }} icon={<MismatchedIcon />}>
-                      <strong>{stats.mismatched}</strong> tagged records with value differences.
+                      <strong>{stats.mismatched}</strong> {type === 'sales' ? 'tagged records requiring amendment or correction.' : 'tagged records with value differences.'}
                     </Alert>
                     <TextField
                       size="small"
@@ -1380,7 +1425,7 @@ const TaggingModal = ({
                 <Box sx={{ flex: 1, overflow: 'hidden', display: 'flex', flexDirection: 'column' }}>
                   <Box sx={{ p: 1, borderBottom: '1px solid #e2e8f0', display: 'flex', alignItems: 'center', gap: 2 }}>
                     <Alert severity="error" sx={{ flex: 1, py: 0.25 }} icon={<MissingOutIcon />}>
-                      <strong>{stats.missingInGst}</strong> {booksLabel} records not found in {gstLabel}.
+                      <strong>{stats.missingInGst}</strong> {type === 'sales' ? 'Books records to add into GSTR-1.' : `${booksLabel} records not found in ${gstLabel}.`}
                     </Alert>
                     <TextField
                       size="small"
@@ -1409,6 +1454,7 @@ const TaggingModal = ({
                               <SortableHeaderCell label="CGST" sortKey="cgst" sortConfig={sortConfig} onSort={handleSort} align="right" sx={{ bgcolor: '#fef2f2' }} />
                               <SortableHeaderCell label="SGST" sortKey="sgst" sortConfig={sortConfig} onSort={handleSort} align="right" sx={{ bgcolor: '#fef2f2' }} />
                               <SortableHeaderCell label="Total Tax" sortKey="igst" sortConfig={sortConfig} onSort={handleSort} align="right" sx={{ bgcolor: '#fef2f2' }} />
+                              {type === 'sales' && <TableCell sx={{ fontWeight: 600, fontSize: '0.7rem', bgcolor: '#fef2f2' }}>Action</TableCell>}
                             </TableRow>
                           </TableHead>
                           <TableBody>
@@ -1426,7 +1472,7 @@ const TaggingModal = ({
                 <Box sx={{ flex: 1, overflow: 'hidden', display: 'flex', flexDirection: 'column' }}>
                   <Box sx={{ p: 1, borderBottom: '1px solid #e2e8f0', display: 'flex', alignItems: 'center', gap: 2 }}>
                     <Alert severity="info" sx={{ flex: 1, py: 0.25, bgcolor: '#f5f3ff', '& .MuiAlert-icon': { color: '#8b5cf6' } }} icon={<MissingInIcon />}>
-                      <strong>{stats.missingInBooks}</strong> {gstLabel} records not found in {booksLabel}.
+                      <strong>{stats.missingInBooks}</strong> {type === 'sales' ? 'GSTR-1 records to delete, amend, or verify against Books.' : `${gstLabel} records not found in ${booksLabel}.`}
                     </Alert>
                     <TextField
                       size="small"
@@ -1455,6 +1501,7 @@ const TaggingModal = ({
                               <SortableHeaderCell label="CGST" sortKey="cgst" sortConfig={sortConfig} onSort={handleSort} align="right" sx={{ bgcolor: '#f5f3ff' }} />
                               <SortableHeaderCell label="SGST" sortKey="sgst" sortConfig={sortConfig} onSort={handleSort} align="right" sx={{ bgcolor: '#f5f3ff' }} />
                               <SortableHeaderCell label="Total Tax" sortKey="igst" sortConfig={sortConfig} onSort={handleSort} align="right" sx={{ bgcolor: '#f5f3ff' }} />
+                              {type === 'sales' && <TableCell sx={{ fontWeight: 600, fontSize: '0.7rem', bgcolor: '#f5f3ff' }}>Action</TableCell>}
                             </TableRow>
                           </TableHead>
                           <TableBody>

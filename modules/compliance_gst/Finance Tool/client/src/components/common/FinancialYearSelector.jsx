@@ -100,45 +100,23 @@ const FinancialYearSelector = ({
       const response = await financialYearAPI.getByClient(clientId);
       const fyList = response.data?.data?.financialYears || response.data?.financialYears || [];
       setFinancialYears(fyList);
-      
-      // Filter to only active years for auto-select
-      const activeYears = fyList.filter(fy => fy.is_active !== false);
-      
-      // Auto-select: restore from localStorage, or pick first active FY
-      if (!selectedFinancialYear && activeYears.length > 0) {
-        const saved = localStorage.getItem('selectedFinancialYear');
-        if (saved) {
-          try {
-            const parsed = JSON.parse(saved);
-            const found = activeYears.find(f => f.id === parsed.id);
-            if (found) { onFinancialYearChange(found); return; }
-          } catch (e) { /* ignore */ }
-        }
-        onFinancialYearChange(activeYears[0]);
-      }
+
       const selectedInList = selectedFinancialYear
         ? fyList.find((f) => f.id === selectedFinancialYear.id)
         : null;
 
       // If selected FY doesn't exist for this client, reset FY + return period
-      if (selectedFinancialYear && !fyList.find((f) => f.id === selectedFinancialYear.id)) {
+      if (selectedFinancialYear && !selectedInList) {
         onFinancialYearChange(null);
         handleReturnPeriodChange('');
         return;
       }
 
-      // If a saved FY is now inactive, move to the first active FY so the
-      // dropdown and report filters cannot remain on a hidden year.
+      // If a saved FY is now inactive, clear the selection instead of
+      // silently moving the user to another financial year.
       if (selectedFinancialYear && selectedInList?.is_active === false) {
-        const nextFy = activeYears[0] || null;
-        onFinancialYearChange(nextFy);
-        if (nextFy) {
-          const startDate = nextFy.year_start || nextFy.start_date;
-          const startYear = new Date(startDate).getFullYear();
-          handleReturnPeriodChange(getSuggestedReturnPeriod({ startYear, endYear: startYear + 1 }));
-        } else {
-          handleReturnPeriodChange('');
-        }
+        onFinancialYearChange(null);
+        handleReturnPeriodChange('');
       }
     } catch (error) {
       console.error('Error fetching financial years:', error);
@@ -243,7 +221,9 @@ const FinancialYearSelector = ({
   };
 
   const returnPeriods = getReturnPeriods();
-  const selectedFyValue = financialYears.some((f) => f.id === selectedFinancialYear?.id)
+  // Filter to show only active years in the dropdown
+  const activeYears = financialYears.filter(fy => fy.is_active !== false);
+  const selectedFyValue = activeYears.some((f) => f.id === selectedFinancialYear?.id)
     ? selectedFinancialYear?.id
     : '';
   const selectedPeriodValue = returnPeriods.some((p) => p.value === effectiveReturnPeriod)
@@ -286,9 +266,6 @@ const FinancialYearSelector = ({
     setRangeDialogOpen(false);
   };
 
-  // Filter to show only active years in the dropdown
-  const activeYears = financialYears.filter(fy => fy.is_active !== false);
-
   return (
     <Box sx={{ display: 'flex', gap: 2, alignItems: 'center', flexWrap: 'wrap' }}>
       <FormControl sx={{ minWidth: 200 }} size="small">
@@ -310,6 +287,9 @@ const FinancialYearSelector = ({
           label="Financial Year"
           disabled={loading}
         >
+          <MenuItem value="" disabled>
+            <em>Select financial year</em>
+          </MenuItem>
           {activeYears.map((fy) => (
             <MenuItem key={fy.id} value={fy.id}>
               <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', width: '100%' }}>
@@ -317,6 +297,11 @@ const FinancialYearSelector = ({
               </Box>
             </MenuItem>
           ))}
+          {activeYears.length === 0 && (
+            <MenuItem value="__no_active_years" disabled>
+              <em>No active financial years</em>
+            </MenuItem>
+          )}
         </Select>
       </FormControl>
 

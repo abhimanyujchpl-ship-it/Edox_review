@@ -24,6 +24,7 @@ try {
         "package-lock.json",
         ".env.example",
         "docs",
+        "node_modules",
         "src",
         "workflows"
     ) | Where-Object { Test-Path (Join-Path $agentRoot $_) }

@@ -35,6 +35,7 @@ import {
   Receipt as ReceiptIcon,
   Login as LoginIcon,
   History as HistoryIcon,
+  CloudDownload as PortalImportIcon,
   ExpandMore as ExpandMoreIcon,
   ExpandLess as ExpandLessIcon,
 } from '@mui/icons-material';
@@ -50,6 +51,7 @@ import { formatReturnPeriodMMMYY } from '../../utils/dateUtils';
 import { buildColumnVisibilityStyles, getVisibleColumns } from '../../utils/columnVisibility';
 import { downloadCsv } from '../../utils/csv';
 import UploadsDrawer from '../../components/common/UploadsDrawer';
+import PortalImportDialog from '../../components/modals/PortalImportDialog';
 import { useScorecardCollapse } from '../../hooks/useScorecardCollapse';
 
 const GSTN_LOGIN_URL = 'https://services.gst.gov.in/services/login';
@@ -100,6 +102,7 @@ const EInvoiceImport = () => {
   const [viewDialogOpen, setViewDialogOpen] = useState(false);
   const [selectedRecord, setSelectedRecord] = useState(null);
   const [uploadsDrawerOpen, setUploadsDrawerOpen] = useState(false);
+  const [portalImportOpen, setPortalImportOpen] = useState(false);
   const [scorecardCollapsed, toggleScorecardCollapse] = useScorecardCollapse('einvoice');
 
   // Pagination state
@@ -530,6 +533,16 @@ const EInvoiceImport = () => {
                 <HistoryIcon />
               </IconButton>
             </Tooltip>
+            <Tooltip title='Import from GST Portal downloads' arrow>
+              <span>
+                <IconButton
+                  onClick={() => setPortalImportOpen(true)}
+                  disabled={!selectedFinancialYear?.id}
+                >
+                  <PortalImportIcon />
+                </IconButton>
+              </span>
+            </Tooltip>
             <Tooltip title='GSTN Login' arrow>
               <IconButton onClick={handleGstnLogin}>
                 <LoginIcon />
@@ -809,6 +822,13 @@ const EInvoiceImport = () => {
           <Button onClick={() => setViewDialogOpen(false)} sx={{ textTransform: 'none', borderRadius: 2 }}>Close</Button>
         </DialogActions>
       </Dialog>
+
+      <PortalImportDialog
+        open={portalImportOpen}
+        onClose={() => setPortalImportOpen(false)}
+        returnType="EINVOICE"
+        onSuccess={fetchData}
+      />
 
       <UploadsDrawer
         open={uploadsDrawerOpen}

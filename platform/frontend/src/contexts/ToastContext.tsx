@@ -31,6 +31,7 @@ type ToastContextShape = {
 const ToastContext = createContext<ToastContextShape | null>(null);
 
 const DEFAULT_DURATION_MS = 2600;
+const KYC_ACTION_RE = /\sOpen (Review (?:vendor|customer) KYC): (\/module\/kyc\/(?:vendors|customers)\?[^\s]+)\s*$/i;
 
 export function ToastProvider({ children }: { children: ReactNode }) {
   const [toasts, setToasts] = useState<ToastItem[]>([]);
@@ -90,6 +91,10 @@ export function ToastProvider({ children }: { children: ReactNode }) {
 }
 
 function ToastCard({ toast, onClose }: { toast: ToastItem; onClose: (id: number) => void }) {
+  const actionMatch = toast.message.match(KYC_ACTION_RE);
+  const message = actionMatch ? toast.message.slice(0, actionMatch.index ?? toast.message.length).trim() : toast.message;
+  const actionLabel = actionMatch?.[1];
+  const actionHref = actionMatch?.[2];
   const icon =
     toast.type === "success" ? (
       <CheckCircle2 className="w-4 h-4" />
@@ -115,7 +120,17 @@ function ToastCard({ toast, onClose }: { toast: ToastItem; onClose: (id: number)
     >
       <div className="flex items-start gap-2">
         <div className="mt-0.5">{icon}</div>
-        <p className="text-xs leading-relaxed flex-1">{toast.message}</p>
+        <div className="flex-1">
+          <p className="text-xs leading-relaxed">{message}</p>
+          {actionLabel && actionHref ? (
+            <a
+              href={actionHref}
+              className="mt-2 inline-flex rounded-md border border-current/20 bg-white/60 px-2 py-1 text-[11px] font-semibold hover:bg-white"
+            >
+              {actionLabel}
+            </a>
+          ) : null}
+        </div>
         <button
           onClick={() => onClose(toast.id)}
           className="rounded-md p-0.5 text-current/70 hover:text-current hover:bg-black/5"

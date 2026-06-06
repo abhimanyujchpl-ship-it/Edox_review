@@ -112,6 +112,74 @@ class AdjTallyLogic1Tests(unittest.TestCase):
         self.assertEqual(plan.planned_allocations[0].reason, "L1 Ref Match")
         self.assertEqual(plan.planned_allocations[0].allocation_value, Decimal("-75376.00"))
 
+    def test_detail_export_quantity_uses_three_decimals(self) -> None:
+        self.assertEqual(svc._detail_export_qty(Decimal("12.345")), 12.345)
+        self.assertEqual(svc._detail_export_num(Decimal("12.346")), 12.35)
+
+    def test_annual_detail_export_uses_weighted_sources_and_closing_row(self) -> None:
+        rows = svc._detail_export_rows_from_explain(
+            report_row={
+                "item_name": "Item A",
+                "godown": "Godown 1",
+                "unit": "Kgs",
+            },
+            explain={
+                "meta": {
+                    "method_label": "Weighted Avg Annual",
+                    "item_name": "Item A",
+                    "godown": "Godown 1",
+                    "date_to": "2026-03-31",
+                },
+                "summary": {
+                    "opening": {"qty": 10, "rate": 20, "value": 200},
+                    "closing": {"qty": 5, "rate": 30, "value": 150, "residual_value": 0},
+                },
+                "period_events": [
+                    {
+                        "voucher_date": "2026-03-01",
+                        "voucher_type": "Sales",
+                        "voucher_number": "S-1",
+                        "particulars": "Excluded from annual source",
+                        "direction": "out",
+                        "qty": 1,
+                        "input_rate": 99,
+                        "input_value": 99,
+                    }
+                ],
+                "weighted_closing_sources": [
+                    {
+                        "source_kind": "opening",
+                        "source_date": "2025-03-31",
+                        "voucher_type": "Opening Balance",
+                        "particulars": "Opening Balance",
+                        "qty_considered": 10,
+                        "rate_considered": 20,
+                        "value_considered": 200,
+                    },
+                    {
+                        "source_kind": "value_only_adjustment",
+                        "source_date": "2026-01-01",
+                        "voucher_type": "Journal",
+                        "voucher_number": "J-1",
+                        "particulars": "Value only",
+                        "qty_considered": 0,
+                        "rate_considered": 0,
+                        "value_considered": 25,
+                    },
+                ],
+            },
+            method="weighted_rolling_annual",
+            adjusted=False,
+            with_godowns=True,
+        )
+
+        self.assertEqual([row["Vch Type"] for row in rows], ["Opening Balance", "Journal", "Closing Stock"])
+        self.assertEqual(rows[0]["Reference"], "Item A - Godown 1")
+        self.assertIsNone(rows[1]["Rate"])
+        self.assertEqual(rows[2]["Qty"], 5.0)
+        self.assertEqual(rows[2]["Value"], 150.0)
+        self.assertEqual(rows[2]["_row_style"], "closing_stock")
+
     def test_adj_tally_report_ignores_cross_item_allocations(self) -> None:
         self.assertFalse(
             _allocation_counts_for_adjusted_value(
@@ -888,6 +956,59 @@ class AdjTallyLogic1Tests(unittest.TestCase):
         self.assertEqual(plan.planned_allocations, [])
         self.assertEqual(plan.suggestions_by_source_hash[source.signature_hash]["stage"], "Future Purchase")
 
+    def test_prior_same_item_ignore_godown_wins_before_future_item_godown_block(self) -> None:
+        source = _line(
+            line_id=1,
+            voucher_id=10,
+            voucher_date=date(2026, 3, 30),
+            voucher_type="U-5 Discount Debitnote",
+            voucher_number="741",
+            reference_number="",
+            narration="Discount without purchase ref",
+            item="Item A",
+            godown="Godown 1",
+            amount=Decimal("-100.00"),
+        )
+        future_same_godown = _line(
+            line_id=2,
+            voucher_id=20,
+            voucher_date=date(2026, 4, 1),
+            voucher_type="U-5 Purchases",
+            voucher_number="P-741-FUT",
+            reference_number="P-741-FUT",
+            narration="",
+            item="Item A",
+            godown="Godown 1",
+            qty=Decimal("1.000"),
+            amount=Decimal("1000.00"),
+            kind="purchase",
+        )
+        prior_same_item_other_godown = _line(
+            line_id=3,
+            voucher_id=21,
+            voucher_date=date(2026, 3, 29),
+            voucher_type="U-5 Purchases",
+            voucher_number="P-741-OLD",
+            reference_number="P-741-OLD",
+            narration="",
+            item="Item A",
+            godown="Godown 2",
+            qty=Decimal("1.000"),
+            amount=Decimal("900.00"),
+            kind="purchase",
+        )
+
+        plan = _plan_stock_value_adjustment_adj_tally_allocations(
+            [source],
+            [future_same_godown, prior_same_item_other_godown],
+        )
+
+        self.assertEqual(len(plan.planned_allocations), 1)
+        self.assertEqual(plan.planned_allocations[0].target.line_id, 3)
+        self.assertEqual(plan.planned_allocations[0].reason, "L4 Ignore Godown")
+        self.assertEqual(int(plan.counters["logic4_ignore_godown_pairs"]), 1)
+        self.assertEqual(int(plan.counters["only_future_purchase_found"]), 0)
+
     def test_apply_adj_tally_only_deactivates_stale_and_duplicate_tags(self) -> None:
         db = self._session_with_adjustment_tables()
         source = _line(
@@ -1262,7 +1383,7 @@ class CalendarWeightedValueOnlyTests(unittest.TestCase):
         self.assertEqual(info["weighted_value"], Decimal("39.34"))
         self.assertEqual(info["rate"], Decimal("262.2666666666666666666666667"))
 
-    def test_annual_weighted_rate_uses_period_inwards_before_opening(self) -> None:
+    def test_annual_weighted_rate_includes_opening_and_period_inwards(self) -> None:
         purchase = self._movement(
             voucher_id=1,
             voucher_date=date(2026, 3, 6),
@@ -1283,11 +1404,12 @@ class CalendarWeightedValueOnlyTests(unittest.TestCase):
         )
 
         self.assertIsNotNone(info)
-        self.assertEqual(info["rate_source"], "annual_inward")
-        self.assertEqual(info["weighted_qty"], Decimal("10"))
-        self.assertEqual(info["weighted_value"], Decimal("500"))
-        self.assertEqual(info["rate"], Decimal("50"))
-        self.assertEqual(info["closing_value"], Decimal("250"))
+        self.assertEqual(info["rate_source"], "annual_opening_and_inward")
+        self.assertEqual(info["weighted_qty"], Decimal("30"))
+        self.assertEqual(info["weighted_value"], Decimal("700"))
+        self.assertEqual(info["rate"], Decimal("700") / Decimal("30"))
+        self.assertEqual(info["closing_value"], (Decimal("700") / Decimal("30")) * Decimal("5"))
+        self.assertEqual([row["source_kind"] for row in info["rows"]], ["opening", "transaction"])
 
     def test_annual_weighted_excludes_stock_journal_source_rows(self) -> None:
         purchase = self._movement(
@@ -1561,6 +1683,332 @@ class CalendarWeightedValueOnlyTests(unittest.TestCase):
 
 
 class DetailExportRowsTests(unittest.TestCase):
+    def test_adjusted_fifo_detail_export_uses_reduced_rows_and_allocated_reference_sheet(self) -> None:
+        source = _line(
+            line_id=1,
+            voucher_id=10,
+            voucher_date=date(2026, 3, 5),
+            voucher_type="U-5 Discount Debitnote",
+            voucher_number="D-1",
+            reference_number="",
+            narration="Discount note",
+            item="Aluminium Coil",
+            amount=Decimal("-10.00"),
+        )
+        purchase = _line(
+            line_id=2,
+            voucher_id=20,
+            voucher_date=date(2026, 3, 6),
+            voucher_type="U-5 Purchases",
+            voucher_number="P-1",
+            reference_number="P-1",
+            narration="",
+            item="Aluminium Coil",
+            qty=Decimal("5.000"),
+            amount=Decimal("100.00"),
+            kind="purchase",
+        )
+        allocation = SimpleNamespace(
+            id=99,
+            source_signature_hash=source.signature_hash,
+            source_signature=source.signature,
+            target_signature_hash=purchase.signature_hash,
+            target_signature=purchase.signature,
+            allocation_value=Decimal("-10.00"),
+            mode="adj_tally",
+        )
+        raw_detail_rows = [
+            {
+                "Reference": "Aluminium Coil",
+                "Item": "Aluminium Coil",
+                "Godown": "All Godowns",
+                "Method": "FIFO Periodic (Adjusted)",
+                "Valuation Scope": "Without Godowns",
+                "Vch Date": "2026-03-01",
+                "Vch Type": "Opening Balance",
+                "Vch Ref": "",
+                "Particulars": "Opening Balance",
+                "Direction": "",
+                "Opening Qty": 0.0,
+                "Opening Rate": 0.0,
+                "Opening Value": 0.0,
+                "Value Only": False,
+            },
+            {
+                "Reference": "Aluminium Coil",
+                "Item": "Aluminium Coil",
+                "Godown": "All Godowns",
+                "Method": "FIFO Periodic (Adjusted)",
+                "Valuation Scope": "Without Godowns",
+                "Vch Date": "2026-03-06",
+                "Vch Type": "U-5 Purchases",
+                "Vch Ref": "P-1",
+                "Particulars": "Supplier",
+                "Direction": "IN",
+                "Inwards Before Adj Qty": 5.0,
+                "Inwards Before Adj Rate": 20.0,
+                "Inwards Before Adj Value": 100.0,
+                "Inwards After Adj Qty": 5.0,
+                "Inwards After Adj Rate": 18.0,
+                "Inwards After Adj Value": 90.0,
+                "Comp. Qty": 5.0,
+                "Comp. Rate": 18.0,
+                "Comp. Value": 90.0,
+                "Line ID": 2,
+                "Value Only": False,
+            },
+            {
+                "Reference": "Aluminium Coil",
+                "Item": "Aluminium Coil",
+                "Godown": "All Godowns",
+                "Method": "FIFO Periodic (Adjusted)",
+                "Valuation Scope": "Without Godowns",
+                "Vch Date": "2026-03-05",
+                "Vch Type": "U-5 Discount Debitnote",
+                "Vch Ref": "D-1",
+                "Particulars": "Discount note",
+                "Direction": "IN",
+                "Qty": 0.0,
+                "Value": -10.0,
+                "Line ID": 1,
+                "Value Only": True,
+            },
+            {
+                "Reference": "Aluminium Coil",
+                "Item": "Aluminium Coil",
+                "Godown": "All Godowns",
+                "Method": "FIFO Periodic (Adjusted)",
+                "Valuation Scope": "Without Godowns",
+                "Vch Date": "2026-03-10",
+                "Vch Type": "Sales",
+                "Vch Ref": "S-1",
+                "Particulars": "Customer",
+                "Direction": "OUT",
+                "Outwards Qty": 1.0,
+                "Value Only": False,
+            },
+            {
+                "Reference": "Aluminium Coil",
+                "Item": "Aluminium Coil",
+                "Godown": "All Godowns",
+                "Method": "FIFO Periodic (Adjusted)",
+                "Valuation Scope": "Without Godowns",
+                "Vch Date": "2026-03-31",
+                "Vch Type": "Closing Valuation",
+                "Vch Ref": "",
+                "Particulars": "Final item-level closing valuation",
+                "Direction": "CLOSING",
+                "Closing Qty": 5.0,
+                "Closing Rate": 18.0,
+                "Closing Value": 90.0,
+                "Value Only": False,
+            },
+        ]
+        report = {
+            "rows": [
+                {
+                    "item_name": "Aluminium Coil",
+                    "godown": "All Godowns",
+                    "unit": "KGS",
+                    "opening_qty": 0.0,
+                    "opening_rate": 0.0,
+                    "opening_value": 0.0,
+                    "inward_qty": 5.0,
+                    "inward_rate": 20.0,
+                    "inward_value": 100.0,
+                    "adjusted_inward_rate": 18.0,
+                    "adjusted_inward_value": 90.0,
+                    "allocated_value_only_inward": -10.0,
+                    "outward_qty": 0.0,
+                    "outward_rate": 0.0,
+                    "outward_value": 0.0,
+                    "adjusted_methods": {
+                        "fifo": {
+                            "outward": {"qty": 0, "rate": 0, "value": 0},
+                            "closing": {"qty": 5, "rate": 18, "value": 90, "residual_value": 0},
+                        }
+                    },
+                }
+            ],
+            "detail_export_rows": raw_detail_rows,
+            "totals": {
+                "adjusted_methods": {
+                    "fifo": {
+                        "outward": {"qty": 0, "rate": 0, "value": 0},
+                        "closing": {"qty": 5, "rate": 18, "value": 90, "residual_value": 0},
+                    }
+                }
+            },
+        }
+
+        with patch.object(svc, "compute_stock_valuation_adjusted_report", return_value=report):
+            with patch.object(svc, "_collect_candidates", return_value=([source], [purchase])):
+                with patch.object(svc, "_allocations_for_company", return_value=[allocation]):
+                    export = svc.build_stock_valuation_adjusted_detail_export(
+                        None,
+                        1,
+                        "2026-03-01",
+                        "2026-03-31",
+                        method="fifo",
+                        adjusted=True,
+                        allocation_modes="adj_tally",
+                    )
+
+        rows = export["rows"]
+        self.assertEqual([row["Vch Type"] for row in rows], ["Opening Balance", "U-5 Purchases", "Closing Stock"])
+        self.assertEqual(rows[1]["Allocated Value"], -10.0)
+        self.assertEqual(rows[1]["Allocated Reference"], "AR-000001")
+        self.assertEqual(rows[1]["Value (after adj)"], 90.0)
+        self.assertEqual(rows[2]["Qty (after adj)"], 5.0)
+        self.assertEqual(rows[2]["_row_style"], "closing_stock")
+        self.assertEqual(export["item_summary_rows"][0]["Reference"], "Aluminium Coil")
+        self.assertEqual(export["item_summary_rows"][0]["Closing Value"], 90.0)
+
+        allocated_rows = export["allocated_reference_rows"]
+        self.assertEqual(len(allocated_rows), 1)
+        self.assertEqual(allocated_rows[0]["Allocated Ref"], "AR-000001")
+        self.assertEqual(allocated_rows[0]["Vch Ref"], "D-1")
+        self.assertEqual(allocated_rows[0]["Value"], -10.0)
+        self.assertEqual(allocated_rows[0]["Allocated value"], -10.0)
+
+    def test_adjusted_fifo_xlsx_has_reduced_columns_and_allocated_reference_sheet(self) -> None:
+        from io import BytesIO
+
+        from openpyxl import load_workbook
+
+        from app.modules.connectors.api.reports import _stock_valuation_detail_xlsx_response
+
+        export = {
+            "meta": {
+                "method": "fifo",
+                "method_label": "FIFO Periodic",
+                "adjusted": True,
+                "with_godowns": False,
+                "date_from": "2026-03-01",
+                "date_to": "2026-03-31",
+            },
+            "item_summary_rows": [
+                {
+                    "Reference": "Aluminium Coil",
+                    "Item": "Aluminium Coil",
+                    "Godown": "All Godowns",
+                    "Method": "FIFO Periodic (Adjusted)",
+                    "Valuation Scope": "Without Godowns",
+                    "Closing Qty": 5.0,
+                    "Closing Rate": 18.0,
+                    "Closing Value": 90.0,
+                }
+            ],
+            "rows": [
+                {
+                    "Reference": "Aluminium Coil",
+                    "Item": "Aluminium Coil",
+                    "Godown": "All Godowns",
+                    "Method": "FIFO Periodic (Adjusted)",
+                    "Valuation Scope": "Without Godowns",
+                    "Vch Date": "2026-03-06",
+                    "Vch Type": "U-5 Purchases",
+                    "Vch Ref": "P-1",
+                    "Particulars": "Supplier",
+                    "Qty (before adj)": 5.0,
+                    "Rate (before adj)": 20.0,
+                    "Value (before adj)": 100.0,
+                    "Allocated Value": -10.0,
+                    "Allocated Reference": "AR-000001",
+                    "Qty (after adj)": 5.0,
+                    "Rate (after adj)": 18.0,
+                    "Value (after adj)": 90.0,
+                    "Comp. Qty": 5.0,
+                    "Comp. Rate": 18.0,
+                    "Comp. Value": 90.0,
+                },
+                {
+                    "Reference": "Aluminium Coil",
+                    "Item": "Aluminium Coil",
+                    "Godown": "All Godowns",
+                    "Method": "FIFO Periodic (Adjusted)",
+                    "Valuation Scope": "Without Godowns",
+                    "Vch Date": "2026-03-31",
+                    "Vch Type": "Closing Stock",
+                    "Particulars": "Closing Stock",
+                    "Qty (after adj)": 5.0,
+                    "Rate (after adj)": 18.0,
+                    "Value (after adj)": 90.0,
+                    "_row_style": "closing_stock",
+                },
+            ],
+            "allocated_reference_rows": [
+                {
+                    "Allocated Ref": "AR-000001",
+                    "Vch Date": "2026-03-05",
+                    "Vch Type": "U-5 Discount Debitnote",
+                    "Vch Ref": "D-1",
+                    "Particulars": "Discount note",
+                    "Value": -10.0,
+                    "Allocated value": -10.0,
+                }
+            ],
+        }
+
+        response = _stock_valuation_detail_xlsx_response(
+            export=export,
+            company_name="Metalco",
+            filename_prefix="test",
+        )
+        wb = load_workbook(BytesIO(response.body), read_only=True)
+
+        self.assertEqual(wb.sheetnames, ["Summary", "Details", "Allocated reference"])
+        self.assertEqual(
+            next(wb["Summary"].iter_rows(values_only=True)),
+            (
+                "Reference",
+                "Item",
+                "Godown",
+                "Method",
+                "Valuation Scope",
+                "Closing Qty",
+                "Closing Rate",
+                "Closing Value",
+            ),
+        )
+        self.assertEqual(
+            next(wb["Details"].iter_rows(values_only=True)),
+            (
+                "Reference",
+                "Item",
+                "Godown",
+                "Method",
+                "Valuation Scope",
+                "Vch Date",
+                "Vch Type",
+                "Vch Ref",
+                "Particulars",
+                "Qty (before adj)",
+                "Rate (before adj)",
+                "Value (before adj)",
+                "Allocated Value",
+                "Allocated Reference",
+                "Qty (after adj)",
+                "Rate (after adj)",
+                "Value (after adj)",
+                "Comp. Qty",
+                "Comp. Rate",
+                "Comp. Value",
+            ),
+        )
+        self.assertEqual(
+            next(wb["Allocated reference"].iter_rows(values_only=True)),
+            (
+                "Allocated Ref",
+                "Vch Date",
+                "Vch Type",
+                "Vch Ref",
+                "Particulars",
+                "Value",
+                "Allocated value",
+            ),
+        )
+
     def test_detail_export_flattens_adjusted_calculation_columns(self) -> None:
         rows = svc._detail_export_rows_from_explain(
             report_row={
@@ -1822,8 +2270,8 @@ class DetailExportRowsTests(unittest.TestCase):
             report_row={"item_name": "Aluminium Coil", "godown": "All Godowns", "unit": "KGS"},
             explain={
                 "meta": {
-                    "method": "weighted_rolling_annual",
-                    "method_label": "Weighted Avg Annual",
+                    "method": "weighted_rolling_3m",
+                    "method_label": "Weighted Avg 3 Month",
                     "item_name": "Aluminium Coil",
                     "godown": "All Godowns",
                     "date_from": "2026-03-01",
@@ -1871,7 +2319,7 @@ class DetailExportRowsTests(unittest.TestCase):
                     }
                 ],
             },
-            method="weighted_rolling_annual",
+            method="weighted_rolling_3m",
             adjusted=True,
             with_godowns=False,
         )

@@ -34,7 +34,7 @@ async function main() {
   }
 
   if (!setup.configured) {
-    throw new Error("Browser agent is not configured. Run in an interactive terminal or set EDOX_AGENT_API_BASE and EDOX_AGENT_TOKEN.");
+    throw new Error("Browser agent is not configured. Run in an interactive terminal or set EDOX_AGENT_API_BASE.");
   }
 
   const api = new ApiClient({

@@ -98,7 +98,7 @@ async function ensureGatewayTenantContext(req) {
   const clientName = clientId
     ? sanitizeDisplayName(readHeader(req, 'x-company-name'), `Entity ${clientId}`)
     : null;
-  const companyGstin = normalizeGstin(readHeader(req, 'x-company-gstin') || readHeader(req, 'x-selected-gstin'));
+  const companyGstin = normalizeGstin(readHeader(req, 'x-selected-gstin') || readHeader(req, 'x-company-gstin'));
 
   const headerEmail = normalizeEmail(readHeader(req, 'x-user-email'));
   const fallbackToken = toEmailLocalToken(readHeader(req, 'x-user-id') || readHeader(req, 'x-user-name'));
@@ -206,6 +206,7 @@ async function ensureGatewayTenantContext(req) {
         workspaceName,
         clientId,
         clientName,
+        selectedGstin: companyGstin,
         role: memberRole,
       },
     };

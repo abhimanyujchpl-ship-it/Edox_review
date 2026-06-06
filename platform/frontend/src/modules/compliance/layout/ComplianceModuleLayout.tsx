@@ -63,6 +63,7 @@ const PRIMARY_ITEMS: PrimaryNavItem[] = [
       { to: "/module/compliance/gst/gstr3b", label: "GSTR-3B", icon: FileText },
       { to: "/module/compliance/gst/einvoice", label: "E-Invoice", icon: ReceiptIndianRupee },
       { to: "/module/compliance/gst/books-sales", label: "Books Sales", icon: BookOpen },
+      { to: "/module/compliance/gst/file-gstr1", label: "File GSTR-1", icon: FileText },
       { to: "/module/compliance/gst/books-purchases", label: "Books Purchases", icon: BookOpen },
       { to: "/module/compliance/gst/reconciliation/sales", label: "Sales vs GSTR-1", icon: BookCheck },
       { to: "/module/compliance/gst/reconciliation/einvoice", label: "E-Invoice vs Sales", icon: BookCheck },
@@ -107,6 +108,7 @@ export default function ComplianceModuleLayout() {
       primaryItems={visiblePrimaryItems}
       moduleOptions={MODULE_OPTIONS}
       showCompanySelector
+      showGstinSelector
     />
   );
 }

@@ -11,8 +11,8 @@ const PRIMARY_ITEMS: PrimaryNavItem[] = [
     label: "Workspace",
     icon: Building2,
     items: [
-      { to: "/module/gst-portal/workspace/companies-branches", label: "Companies&Branches", icon: Building2 },
-      { to: "/module/gst-portal/workspace/financial-years", label: "FinancialYears", icon: CalendarRange },
+      { to: "/module/gst-portal/workspace/companies-branches", label: "Companies & Branches", icon: Building2 },
+      { to: "/module/gst-portal/workspace/financial-years", label: "Financial Years", icon: CalendarRange },
     ],
   },
   {
@@ -55,6 +55,7 @@ export default function GstPortalModuleLayout() {
         primaryItems={PRIMARY_ITEMS}
         moduleOptions={MODULE_OPTIONS}
         showCompanySelector
+        showGstinSelector
         headerAddon={<BrowserAutomationAgentDownload compact />}
       />
     </div>

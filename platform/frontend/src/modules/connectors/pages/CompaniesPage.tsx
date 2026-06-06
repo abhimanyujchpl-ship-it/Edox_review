@@ -1,11 +1,29 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Building2, Edit2, GitBranch, Layers, Plus, RefreshCw, Save, Trash2, X } from "lucide-react";
+import { useLocation, useNavigate } from "react-router-dom";
+import {
+  BookOpen,
+  Building2,
+  CalendarRange,
+  Edit2,
+  GitBranch,
+  Landmark,
+  Layers,
+  Link2,
+  Plus,
+  RefreshCw,
+  Save,
+  Trash2,
+  Users,
+  X,
+} from "lucide-react";
+import type { LucideIcon } from "lucide-react";
 
 import api from "../../../lib/api";
 import { useToast } from "../../../contexts/ToastContext";
 import ConfirmDialog from "../components/ConfirmDialog";
 
 type TabKey = "groups" | "entities" | "branches" | "gstins" | "books" | "mappings";
+type WorkspaceTabKey = TabKey | "financial-years";
 
 type License = {
   id: number;
@@ -65,6 +83,7 @@ type GroupForm = {
 type Gstin = {
   id: number;
   entity_id: number;
+  book_id: number | null;
   gstin: string;
   pan: string;
   state_code: string | null;
@@ -139,6 +158,7 @@ type BranchForm = {
 
 type GstinForm = {
   gstin: string;
+  book_id: string;
   state_name: string;
   registration_type: string;
   gstn_username: string;
@@ -154,13 +174,14 @@ type BookForm = {
   is_primary: boolean;
 };
 
-const TABS: Array<{ key: TabKey; label: string }> = [
-  { key: "groups", label: "Groups" },
-  { key: "entities", label: "Entities" },
-  { key: "branches", label: "Branches" },
-  { key: "gstins", label: "GSTINs" },
-  { key: "books", label: "Books" },
-  { key: "mappings", label: "Mappings" }
+const TABS: Array<{ key: WorkspaceTabKey; label: string; icon: LucideIcon }> = [
+  { key: "groups", label: "Groups", icon: Users },
+  { key: "entities", label: "Entities", icon: Building2 },
+  { key: "branches", label: "Branches", icon: GitBranch },
+  { key: "gstins", label: "GSTINs", icon: Landmark },
+  { key: "books", label: "Books", icon: BookOpen },
+  { key: "mappings", label: "Mappings", icon: Link2 },
+  { key: "financial-years", label: "Financial Years", icon: CalendarRange },
 ];
 const ENTITIES_UPDATED_EVENT = "entities-updated";
 
@@ -201,6 +222,7 @@ const EMPTY_BRANCH_FORM: BranchForm = {
 
 const EMPTY_GSTIN_FORM: GstinForm = {
   gstin: "",
+  book_id: "",
   state_name: "",
   registration_type: "",
   gstn_username: "",
@@ -218,6 +240,8 @@ const EMPTY_BOOK_FORM: BookForm = {
 
 export default function CompaniesPage() {
   const toast = useToast();
+  const navigate = useNavigate();
+  const location = useLocation();
   const [activeTab, setActiveTab] = useState<TabKey>("groups");
 
   const [license, setLicense] = useState<License | null>(null);
@@ -248,6 +272,7 @@ export default function CompaniesPage() {
 
   const [showBranchModal, setShowBranchModal] = useState(false);
   const [selectedEntityId, setSelectedEntityId] = useState<number | null>(null);
+  const [editingBranch, setEditingBranch] = useState<Branch | null>(null);
   const [branchForm, setBranchForm] = useState<BranchForm>(EMPTY_BRANCH_FORM);
   const [branchSaving, setBranchSaving] = useState(false);
   const [branchError, setBranchError] = useState("");
@@ -280,6 +305,18 @@ export default function CompaniesPage() {
     () => entities.find((entity) => entity.id === selectedEntityId) || null,
     [entities, selectedEntityId]
   );
+  const activeBooks = useMemo(
+    () => books.filter((book) => book.is_active),
+    [books]
+  );
+  const defaultGstinBookId = activeBooks.length === 1 ? String(activeBooks[0].id) : "";
+  const bookNameById = useMemo(() => {
+    const out = new Map<number, string>();
+    for (const book of books) {
+      out.set(book.id, book.tally_company_name ? `${book.book_name} (${book.tally_company_name})` : book.book_name);
+    }
+    return out;
+  }, [books]);
 
   const groupEntityCount = useMemo(() => {
     const counts = new Map<number, number>();
@@ -664,19 +701,37 @@ export default function CompaniesPage() {
       toast.warning("Select an entity in Branches tab first.");
       return;
     }
+    setEditingBranch(null);
     setBranchError("");
     setBranchForm(EMPTY_BRANCH_FORM);
     setShowBranchModal(true);
   }
 
+  function openEditBranchModal(branch: Branch) {
+    if (!selectedEntityId) {
+      toast.warning("Select an entity in Branches tab first.");
+      return;
+    }
+    setEditingBranch(branch);
+    setBranchError("");
+    setBranchForm({
+      branch_name: branch.branch_name || "",
+      branch_code: branch.branch_code || "",
+      is_primary: Boolean(branch.is_primary),
+      is_active: Boolean(branch.is_active)
+    });
+    setShowBranchModal(true);
+  }
+
   function closeBranchModal() {
     setShowBranchModal(false);
+    setEditingBranch(null);
     setBranchSaving(false);
     setBranchError("");
     setBranchForm(EMPTY_BRANCH_FORM);
   }
 
-  async function createBranch() {
+  async function saveBranch() {
     if (!selectedEntityId) return;
     setBranchSaving(true);
     setBranchError("");
@@ -691,15 +746,19 @@ export default function CompaniesPage() {
         setBranchError("Branch name is required.");
         return;
       }
-      await api.post(`/companies/${selectedEntityId}/branches`, payload);
+      if (editingBranch) {
+        await api.put(`/companies/${selectedEntityId}/branches/${editingBranch.id}`, payload);
+      } else {
+        await api.post(`/companies/${selectedEntityId}/branches`, payload);
+      }
       closeBranchModal();
       await Promise.all([refreshSelectedEntityData(selectedEntityId), loadBaseData()]);
       notifyEntitiesUpdated();
-      toast.success("Branch created.");
+      toast.success(editingBranch ? "Branch updated." : "Branch created.");
     } catch (err: unknown) {
       const detail =
         (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail ||
-        "Failed to create branch.";
+        (editingBranch ? "Failed to update branch." : "Failed to create branch.");
       setBranchError(detail);
       toast.error(detail);
     } finally {
@@ -759,7 +818,7 @@ export default function CompaniesPage() {
     setEditingGstin(null);
     setShowGstinPassword(false);
     setGstinError("");
-    setGstinForm(EMPTY_GSTIN_FORM);
+    setGstinForm({ ...EMPTY_GSTIN_FORM, book_id: defaultGstinBookId });
     setShowGstinModal(true);
   }
 
@@ -773,6 +832,7 @@ export default function CompaniesPage() {
     setGstinError("");
     setGstinForm({
       gstin: gstin.gstin || "",
+      book_id: gstin.book_id ? String(gstin.book_id) : defaultGstinBookId,
       state_name: gstin.state_name || "",
       registration_type: gstin.registration_type || "",
       gstn_username: gstin.gstn_username || "",
@@ -793,22 +853,28 @@ export default function CompaniesPage() {
 
   async function saveGstin() {
     if (!selectedEntityId) return;
-    setGstinSaving(true);
     setGstinError("");
+    const gstinValue = gstinForm.gstin.trim().toUpperCase();
+    if (!gstinValue) {
+      setGstinError("GSTIN is required.");
+      return;
+    }
+    if (activeBooks.length > 1 && !gstinForm.book_id) {
+      setGstinError("Select a Book for this GSTIN.");
+      return;
+    }
+    setGstinSaving(true);
     try {
       const gstnPasswordTrimmed = gstinForm.gstn_password.trim();
       const payload = {
-        gstin: gstinForm.gstin.trim().toUpperCase(),
+        gstin: gstinValue,
+        book_id: gstinForm.book_id ? Number(gstinForm.book_id) : null,
         state_name: gstinForm.state_name.trim() || null,
         registration_type: gstinForm.registration_type.trim() || null,
         gstn_username: gstinForm.gstn_username.trim() || null,
         ...(gstnPasswordTrimmed ? { gstn_password: gstnPasswordTrimmed } : {}),
         ...(editingGstin ? { clear_gstn_password: gstinForm.clear_gstn_password } : {}),
       };
-      if (!payload.gstin) {
-        setGstinError("GSTIN is required.");
-        return;
-      }
       const existingGstin = gstins.find((item) => item.gstin.trim().toUpperCase() === payload.gstin);
       if (editingGstin || existingGstin) {
         await api.put(`/companies/${selectedEntityId}/gstins/${(editingGstin || existingGstin)?.id}`, {
@@ -971,6 +1037,17 @@ export default function CompaniesPage() {
     }
   }
 
+  function openWorkspaceTab(tabKey: WorkspaceTabKey) {
+    if (tabKey === "financial-years") {
+      const targetPath = location.pathname.startsWith("/module/gst-portal")
+        ? "/module/gst-portal/workspace/financial-years"
+        : "/module/admin/masters/financial-years";
+      navigate(targetPath);
+      return;
+    }
+    setActiveTab(tabKey);
+  }
+
   return (
     <div className="space-y-4 max-w-7xl">
       <div className="flex items-center justify-between gap-2">
@@ -1010,19 +1087,23 @@ export default function CompaniesPage() {
 
       <div className="bg-white rounded-xl border border-slate-200">
         <div className="border-b border-slate-100 px-3 py-2 flex flex-wrap gap-2">
-          {TABS.map((tab) => (
-            <button
-              key={tab.key}
-              onClick={() => setActiveTab(tab.key)}
-              className={`h-8 px-3 rounded-lg text-xs font-medium transition ${
-                activeTab === tab.key
-                  ? "bg-slate-900 text-white"
-                  : "bg-slate-100 text-slate-600 hover:bg-slate-200"
-              }`}
-            >
-              {tab.label}
-            </button>
-          ))}
+          {TABS.map((tab) => {
+            const Icon = tab.icon;
+            return (
+              <button
+                key={tab.key}
+                onClick={() => openWorkspaceTab(tab.key)}
+                className={`h-8 px-3 rounded-lg text-xs font-medium transition inline-flex items-center gap-1.5 ${
+                  activeTab === tab.key
+                    ? "bg-slate-900 text-white"
+                    : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                }`}
+              >
+                <Icon className="w-3.5 h-3.5" />
+                {tab.label}
+              </button>
+            );
+          })}
         </div>
 
         <div className="p-3">
@@ -1232,6 +1313,13 @@ export default function CompaniesPage() {
                               </button>
                             )}
                             <button
+                              onClick={() => openEditBranchModal(branch)}
+                              className="p-1.5 rounded-lg hover:bg-primary-50 text-slate-400 hover:text-primary-600 transition"
+                              title="Edit branch"
+                            >
+                              <Edit2 className="w-3.5 h-3.5" />
+                            </button>
+                            <button
                               onClick={() => deleteBranch(branch.id)}
                               className="p-1.5 rounded-lg hover:bg-red-50 text-slate-400 hover:text-red-500 transition"
                               title="Delete branch"
@@ -1286,6 +1374,7 @@ export default function CompaniesPage() {
                       <th className="text-left py-2 px-3 font-semibold">PAN</th>
                       <th className="text-left py-2 px-3 font-semibold">State</th>
                       <th className="text-left py-2 px-3 font-semibold">Registration Type</th>
+                      <th className="text-left py-2 px-3 font-semibold">Linked Book</th>
                       <th className="text-left py-2 px-3 font-semibold">GSTN Username</th>
                       <th className="text-left py-2 px-3 font-semibold">GSTN Password</th>
                       <th className="text-left py-2 px-3 font-semibold">Status</th>
@@ -1299,6 +1388,7 @@ export default function CompaniesPage() {
                         <td className="py-2 px-3 text-slate-600">{row.pan}</td>
                         <td className="py-2 px-3 text-slate-600">{row.state_name || row.state_code || "-"}</td>
                         <td className="py-2 px-3 text-slate-600">{row.registration_type || "-"}</td>
+                        <td className="py-2 px-3 text-slate-600">{row.book_id ? bookNameById.get(row.book_id) || `Book #${row.book_id}` : "-"}</td>
                         <td className="py-2 px-3 text-slate-600">{row.gstn_username || "-"}</td>
                         <td className="py-2 px-3 text-slate-600">{row.has_gstn_password ? "Saved" : "Not Set"}</td>
                         <td className="py-2 px-3 text-slate-600">{row.is_active ? "Active" : "Inactive"}</td>
@@ -1650,7 +1740,7 @@ export default function CompaniesPage() {
       )}
 
       {showBranchModal && (
-        <Modal title="Create Branch" onClose={closeBranchModal}>
+        <Modal title={editingBranch ? "Edit Branch" : "Create Branch"} onClose={closeBranchModal}>
           {branchError && <ErrorStrip message={branchError} />}
           <div className="space-y-3">
             <Field label="Branch Name">
@@ -1672,9 +1762,10 @@ export default function CompaniesPage() {
                 <input
                   type="checkbox"
                   checked={branchForm.is_primary}
+                  disabled={Boolean(editingBranch?.is_primary)}
                   onChange={(event) => setBranchForm((prev) => ({ ...prev, is_primary: event.target.checked }))}
                 />
-                Set as Primary
+                {editingBranch ? "Primary Branch" : "Set as Primary"}
               </label>
               <label className="flex items-center gap-1.5 text-xs text-slate-600">
                 <input
@@ -1688,8 +1779,8 @@ export default function CompaniesPage() {
           </div>
           <ModalFooter
             saving={branchSaving}
-            saveLabel="Create"
-            onSave={createBranch}
+            saveLabel={editingBranch ? "Update" : "Create"}
+            onSave={saveBranch}
             onCancel={closeBranchModal}
           />
         </Modal>
@@ -1705,6 +1796,22 @@ export default function CompaniesPage() {
                 onChange={(event) => setGstinForm((prev) => ({ ...prev, gstin: event.target.value.toUpperCase() }))}
                 className={inputClass}
               />
+            </Field>
+            <Field label="Linked Book">
+              <select
+                value={gstinForm.book_id}
+                onChange={(event) => setGstinForm((prev) => ({ ...prev, book_id: event.target.value }))}
+                required={activeBooks.length > 1}
+                className={inputClass}
+              >
+                <option value="">{activeBooks.length > 1 ? "Select Book" : "No Book selected"}</option>
+                {activeBooks.map((book) => (
+                  <option key={book.id} value={book.id}>
+                    {book.book_name}
+                    {book.tally_company_name ? ` (${book.tally_company_name})` : ""}
+                  </option>
+                ))}
+              </select>
             </Field>
             <Field label="State Name">
               <input

@@ -41,6 +41,7 @@ import {
   CheckCircle as CheckIcon,
   Cancel as CancelIcon,
   History as HistoryIcon,
+  CloudDownload as PortalImportIcon,
 } from '@mui/icons-material';
 import toast from 'react-hot-toast';
 import { gstr2bAPI } from '../../services/api';
@@ -54,6 +55,7 @@ import { formatReturnPeriodMMMYY } from '../../utils/dateUtils';
 import { buildColumnVisibilityStyles, getVisibleColumns } from '../../utils/columnVisibility';
 import { downloadCsv } from '../../utils/csv';
 import UploadsDrawer from '../../components/common/UploadsDrawer';
+import PortalImportDialog from '../../components/modals/PortalImportDialog';
 import { useScorecardCollapse } from '../../hooks/useScorecardCollapse';
 
 // Define all document types with their display names
@@ -185,6 +187,7 @@ const GSTR2BImport = () => {
   const [uploading, setUploading] = useState(false);
   const [activeTab, setActiveTab] = useState(0);
   const [activeDocFilter, setActiveDocFilter] = useState('ALL');
+  const [portalImportOpen, setPortalImportOpen] = useState(false);
   const [summary, setSummary] = useState({
     totalInvoices: 0,
     totalTaxableValue: 0,
@@ -749,6 +752,16 @@ const GSTR2BImport = () => {
               <HistoryIcon />
             </IconButton>
           </Tooltip>
+          <Tooltip title="Import from GST Portal downloads" arrow>
+            <span>
+              <IconButton
+                onClick={() => setPortalImportOpen(true)}
+                disabled={!selectedFinancialYear?.id}
+              >
+                <PortalImportIcon />
+              </IconButton>
+            </span>
+          </Tooltip>
           <Tooltip title="Export CSV" arrow>
             <span>
               <IconButton
@@ -1077,6 +1090,13 @@ const GSTR2BImport = () => {
           <Button onClick={() => setViewDialogOpen(false)}>Close</Button>
         </DialogActions>
       </Dialog>
+
+      <PortalImportDialog
+        open={portalImportOpen}
+        onClose={() => setPortalImportOpen(false)}
+        returnType="GSTR2B"
+        onSuccess={fetchData}
+      />
 
       <UploadsDrawer
         open={uploadsDrawerOpen}

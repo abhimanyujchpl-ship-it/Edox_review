@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from typing import Dict, Tuple
+import json
+from typing import Any, Dict, Tuple
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
@@ -14,6 +15,7 @@ from app.core.permissions import require_entity_access
 from app.core.security import LocalAuthUser, get_current_user
 from app.models.company import Company
 from app.models.tenancy import WorkspaceLicense
+from app.services.kyc_party import assert_kyc_parties_usable, seed_kyc_party
 
 router = APIRouter(prefix="/api/compliance/tds", tags=["Compliance - TDS"])
 
@@ -132,6 +134,169 @@ def _filter_query_params(request: Request) -> list[tuple[str, str]]:
     return [(key, value) for key, value in request.query_params.multi_items() if key.lower() != "company_id"]
 
 
+def _json_body(body: bytes, content_type: str | None) -> dict[str, Any] | None:
+    if not body:
+        return None
+    if content_type and "json" not in content_type.lower():
+        return None
+    try:
+        parsed = json.loads(body.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+def _iter_tds_party_rows(value: Any, *, limit: int = 3000):
+    seen = 0
+
+    def walk(node: Any):
+        nonlocal seen
+        if seen >= limit:
+            return
+        if isinstance(node, list):
+            for item in node:
+                yield from walk(item)
+            return
+        if not isinstance(node, dict):
+            return
+        has_party_key = any(
+            key in node
+            for key in (
+                "vendor_name",
+                "vendor",
+                "party_name",
+                "deductee_name",
+                "customer_name",
+                "name",
+                "pan",
+                "vendor_pan",
+                "party_pan",
+                "deductee_pan",
+            )
+        )
+        if has_party_key:
+            seen += 1
+            yield node
+        for child in node.values():
+            if isinstance(child, (dict, list)):
+                yield from walk(child)
+
+    yield from walk(value)
+
+
+def _seed_tds_kyc_from_rows(
+    db: Session,
+    *,
+    company: Company,
+    rows: list[dict[str, Any]],
+    party_type: str,
+    source: str,
+    block_usage: bool,
+    usage_label: str,
+) -> None:
+    if not rows or not getattr(company, "workspace_id", None):
+        return
+    seeded = []
+    seen: set[tuple[str, str, str, str]] = set()
+    for row in rows:
+        if party_type == "customer":
+            name = row.get("customer_name") or row.get("name") or row.get("party_name")
+        else:
+            name = (
+                row.get("vendor_name")
+                or row.get("vendor")
+                or row.get("party_name")
+                or row.get("deductee_name")
+                or row.get("name")
+            )
+        pan = row.get("vendor_pan") or row.get("party_pan") or row.get("deductee_pan") or row.get("pan")
+        gstin = row.get("vendor_gstin") or row.get("party_gstin") or row.get("customer_gstin") or row.get("gstin")
+        if not any((name, pan, gstin)):
+            continue
+        key = (party_type, str(name or "").strip().lower(), str(pan or "").strip().upper(), str(gstin or "").strip().upper())
+        if key in seen:
+            continue
+        seen.add(key)
+        seeded_row = seed_kyc_party(
+            db,
+            workspace_id=int(company.workspace_id),
+            entity_id=int(company.id),
+            party_type=party_type,
+            legal_name=name or pan or gstin,
+            gstin=gstin,
+            pan=pan,
+            tan=row.get("tan") or row.get("vendor_tan") or row.get("deductee_tan"),
+            state=row.get("state") or row.get("place_of_supply"),
+            address=row.get("address"),
+            email=row.get("email"),
+            mobile=row.get("mobile") or row.get("phone"),
+            contact_person=row.get("contact_person"),
+            source=source,
+            source_reference=f"{source}:{row.get('record_key') or row.get('transaction_key') or row.get('voucher_no') or ''}"[:255],
+            extra_details={
+                "source_module": source,
+                "tds_section": row.get("section") or row.get("tds_section"),
+                "financial_year": row.get("financial_year"),
+            },
+        )
+        if seeded_row is not None:
+            seeded.append(seeded_row)
+    db.commit()
+    if block_usage:
+        assert_kyc_parties_usable(db, usage_label=usage_label, parties=seeded)
+
+
+def _kyc_seed_from_tds_request(
+    db: Session,
+    *,
+    company: Company,
+    target_path: str,
+    body: bytes,
+    content_type: str | None,
+) -> None:
+    path = target_path.strip("/").lower()
+    payload = _json_body(body, content_type)
+    if not payload:
+        return
+
+    rows: list[dict[str, Any]] = []
+    party_type = "vendor"
+    source = "tds_master"
+    block_usage = False
+    usage_label = "TDS usage"
+
+    if path.startswith("masters/vendor/") or path.startswith("masters/deductee/"):
+        rows = [row for row in _iter_tds_party_rows(payload.get("rows") or payload.get("payload") or payload) if isinstance(row, dict)]
+        party_type = "vendor"
+        source = "tds_master"
+    elif path.startswith("masters/customer/"):
+        rows = [row for row in _iter_tds_party_rows(payload.get("rows") or payload.get("payload") or payload) if isinstance(row, dict)]
+        party_type = "customer"
+        source = "tds_master"
+    elif path.endswith("/commit") and path.startswith(("ingestion/transactions/", "ingestion/tds_working/", "ingestion/ledger/")):
+        rows = [row for row in _iter_tds_party_rows(payload.get("rows") or payload) if isinstance(row, dict)]
+        party_type = "vendor"
+        source = "tds_consol"
+        block_usage = True
+        usage_label = "TDS ingestion commit"
+    elif path == "traces/save":
+        rows = [row for row in _iter_tds_party_rows(payload.get("structured_data") or payload) if isinstance(row, dict)]
+        party_type = "vendor"
+        source = "tds_traces"
+        block_usage = True
+        usage_label = "TRACES TDS import"
+
+    _seed_tds_kyc_from_rows(
+        db,
+        company=company,
+        rows=rows,
+        party_type=party_type,
+        source=source,
+        block_usage=block_usage,
+        usage_label=usage_label,
+    )
+
+
 async def _forward_request(
     request: Request,
     target_path: str,
@@ -144,6 +309,13 @@ async def _forward_request(
     headers = _build_forward_headers(request, user, company, workspace)
     params = _filter_query_params(request)
     body = await request.body()
+    _kyc_seed_from_tds_request(
+        db,
+        company=company,
+        target_path=target_path,
+        body=body,
+        content_type=request.headers.get("content-type"),
+    )
 
     base_url = settings.COMPLIANCE_TDS_BASE_URL.rstrip("/")
     relative = target_path.strip("/")

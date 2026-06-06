@@ -48,6 +48,7 @@ RAW_XML_STORAGE=db
 ALLOWED_ORIGINS=https://your-platform-frontend.vercel.app
 ALLOWED_ORIGIN_REGEX=
 COLLECTOR_PUBLIC_API_BASE_URL=https://your-platform-api.onrender.com/api
+BROWSER_AGENT_PUBLIC_API_BASE_URL=https://your-platform-api.onrender.com/api
 LOG_LEVEL=INFO
 ```
 

@@ -1,13 +1,13 @@
 from datetime import date
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.core.auth_utils import hash_password
 from app.core.database import get_db
-from app.core.permissions import MODULE_KEYS, get_user_permissions
+from app.core.permissions import MODULE_KEYS, get_user_direct_permissions, get_user_permissions
 from app.core.security import LocalAuthUser, require_roles
 from app.models.company import Company
 from app.models.permissions import Permission, UserPermission, UserRole
@@ -24,6 +24,7 @@ MODULE_LABELS: dict[str, str] = {
     "gst_portal": "GST Portal",
     "finance_reporting": "Finance Reporting",
     "books_closure": "Books Closure",
+    "kyc": "KYC",
     "tracker": "Tracker",
     "books": "Books",
 }
@@ -128,6 +129,21 @@ def _module_permissions(module: str) -> set[str]:
     return {f"{module_key}.view", f"{module_key}.open"}
 
 
+def _modules_from_permissions(permissions: list[str] | set[str]) -> list[str]:
+    return sorted({code.split(".", 1)[0] for code in permissions if "." in code})
+
+
+def _user_permission_payload(db: Session, user_id: int) -> dict[str, list[str]]:
+    direct_permissions = sorted(get_user_direct_permissions(db, user_id))
+    effective_permissions = sorted(get_user_permissions(db, user_id))
+    return {
+        "permissions": direct_permissions,
+        "modules": _modules_from_permissions(direct_permissions),
+        "effective_permissions": effective_permissions,
+        "effective_modules": _modules_from_permissions(effective_permissions),
+    }
+
+
 @router.get("/dashboard")
 def dashboard_metrics(
     _: LocalAuthUser = Depends(_master_admin_only),
@@ -149,11 +165,18 @@ def dashboard_metrics(
 
 @router.get("/licenses")
 def list_licenses(
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=200, ge=1, le=500),
     _: LocalAuthUser = Depends(_master_admin_only),
     db: Session = Depends(get_db),
 ) -> dict:
-    items = db.query(WorkspaceLicense).order_by(WorkspaceLicense.created_at.desc()).limit(100).all()
+    query = db.query(WorkspaceLicense)
+    total = query.count()
+    items = query.order_by(WorkspaceLicense.created_at.desc()).offset((page - 1) * page_size).limit(page_size).all()
     return {
+        "total": total,
+        "page": page,
+        "page_size": page_size,
         "items": [
             {
                 "id": item.id,
@@ -214,6 +237,8 @@ def update_license(
 @router.get("/users")
 def list_users(
     search: str | None = None,
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=200, ge=1, le=500),
     _: LocalAuthUser = Depends(_master_admin_only),
     db: Session = Depends(get_db),
 ) -> dict:
@@ -226,20 +251,23 @@ def list_users(
             | func.lower(GlobalUser.full_name).like(like)
         )
 
-    items = query.order_by(GlobalUser.created_at.desc()).limit(200).all()
+    total = query.count()
+    items = query.order_by(GlobalUser.created_at.desc()).offset((page - 1) * page_size).limit(page_size).all()
     return {
+        "total": total,
+        "page": page,
+        "page_size": page_size,
         "items": [
-            (lambda perms: {
+            (lambda permission_payload: {
                 "id": item.id,
                 "username": item.username,
                 "email": item.email,
                 "full_name": item.full_name,
                 "role": item.role,
                 "is_active": item.is_active,
-                "permissions": perms,
-                "modules": sorted({code.split(".", 1)[0] for code in perms if "." in code}),
                 "created_at": item.created_at,
-            })(sorted(get_user_permissions(db, item.id)))
+                **permission_payload,
+            })(_user_permission_payload(db, item.id))
             for item in items
         ]
     }
@@ -304,6 +332,7 @@ def get_user(
     item = db.query(GlobalUser).filter(GlobalUser.id == user_id).first()
     if not item:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found.")
+    permission_payload = _user_permission_payload(db, item.id)
     return {
         "id": item.id,
         "username": item.username,
@@ -312,8 +341,7 @@ def get_user(
         "role": item.role,
         "phone": item.phone,
         "is_active": item.is_active,
-        "permissions": sorted(get_user_permissions(db, item.id)),
-        "modules": sorted({code.split(".", 1)[0] for code in get_user_permissions(db, item.id) if "." in code}),
+        **permission_payload,
     }
 
 
@@ -493,7 +521,8 @@ def get_user_permissions_api(
     user = db.query(GlobalUser).filter(GlobalUser.id == user_id).first()
     if not user:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found.")
-    return {"user_id": user_id, "permissions": sorted(get_user_permissions(db, user_id))}
+    payload = _user_permission_payload(db, user_id)
+    return {"user_id": user_id, **payload}
 
 
 @router.put("/users/{user_id}/permissions")
@@ -530,7 +559,7 @@ def set_user_permissions_api(
             db.add(UserPermission(user_id=user_id, permission_id=permission_id))
 
     db.commit()
-    return {"message": "Permissions updated.", "permissions": sorted(get_user_permissions(db, user_id))}
+    return {"message": "Permissions updated.", **_user_permission_payload(db, user_id)}
 
 
 @router.post("/users/{user_id}/permissions")
@@ -545,7 +574,7 @@ def add_user_permissions_api(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found.")
     requested = {_normalize_permission(code) for code in payload.permissions if _normalize_permission(code)}
     if not requested:
-        return {"message": "No permissions provided.", "permissions": sorted(get_user_permissions(db, user_id))}
+        return {"message": "No permissions provided.", **_user_permission_payload(db, user_id)}
     by_code = {item.code.lower(): item for item in db.query(Permission).filter(Permission.is_active.is_(True)).all()}
     for code in requested:
         permission = by_code.get(code)
@@ -555,7 +584,7 @@ def add_user_permissions_api(
         if not exists:
             db.add(UserPermission(user_id=user_id, permission_id=permission.id))
     db.commit()
-    return {"message": "Permissions assigned.", "permissions": sorted(get_user_permissions(db, user_id))}
+    return {"message": "Permissions assigned.", **_user_permission_payload(db, user_id)}
 
 
 @router.delete("/users/{user_id}/permissions")
@@ -570,7 +599,7 @@ def remove_user_permissions_api(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found.")
     requested = {_normalize_permission(code) for code in payload.permissions if _normalize_permission(code)}
     if not requested:
-        return {"message": "No permissions provided.", "permissions": sorted(get_user_permissions(db, user_id))}
+        return {"message": "No permissions provided.", **_user_permission_payload(db, user_id)}
     by_code = {item.code.lower(): item for item in db.query(Permission).filter(Permission.is_active.is_(True)).all()}
     for code in requested:
         permission = by_code.get(code)
@@ -578,16 +607,23 @@ def remove_user_permissions_api(
             continue
         db.query(UserPermission).filter(UserPermission.user_id == user_id, UserPermission.permission_id == permission.id).delete()
     db.commit()
-    return {"message": "Permissions removed.", "permissions": sorted(get_user_permissions(db, user_id))}
+    return {"message": "Permissions removed.", **_user_permission_payload(db, user_id)}
 
 
 @router.get("/organizations")
 def list_organizations(
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=200, ge=1, le=500),
     _: LocalAuthUser = Depends(_master_admin_only),
     db: Session = Depends(get_db),
 ) -> dict:
-    items = db.query(Company).order_by(Company.id.desc()).limit(200).all()
+    query = db.query(Company)
+    total = query.count()
+    items = query.order_by(Company.id.desc()).offset((page - 1) * page_size).limit(page_size).all()
     return {
+        "total": total,
+        "page": page,
+        "page_size": page_size,
         "items": [
             {
                 "id": item.id,

@@ -148,8 +148,8 @@ app.use(cors({
   },
   credentials: true,
 }));
-app.use(express.json());
-app.use(express.urlencoded({ extended: true }));
+app.use(express.json({ limit: '25mb' }));
+app.use(express.urlencoded({ extended: true, limit: '25mb' }));
 app.use(cookieParser());
 app.use(session({
   secret: sessionSecret,
@@ -185,6 +185,7 @@ const uploadsRoutes = require('./routes/uploads');
 const taggingRoutes = require('./routes/tagging');
 const filingReportsRoutes = require('./routes/filingReports');
 const booksImportRoutes = require('./routes/booksImport');
+const portalImportRoutes = require('./routes/portalImport');
 const reconciliationOptimizedRoutes = require('./routes/reconciliationOptimized');
 const ledgersRoutes = require('./routes/ledgers');
 const imsRoutes = require('./routes/ims');
@@ -209,6 +210,7 @@ app.use('/api/uploads', uploadsRoutes);
 app.use('/api/tagging', taggingRoutes);
 app.use('/api/reports', filingReportsRoutes);
 app.use('/api/books-import', booksImportRoutes);
+app.use('/api/portal-import', portalImportRoutes);
 app.use('/api/reconciliation-v2', reconciliationOptimizedRoutes); // Optimized pagination routes
 app.use('/api/ledgers', ledgersRoutes);
 app.use('/api/ims', imsRoutes);

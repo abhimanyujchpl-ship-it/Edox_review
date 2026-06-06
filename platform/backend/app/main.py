@@ -1,3 +1,4 @@
+import json
 import logging
 import re
 import time
@@ -23,11 +24,13 @@ from app.models import (  # noqa: F401
     adjustment,
     automation_agent,
     audit,
+    books_closure,
     company,
     disclosure,
     document,
     external_connectors as external_connectors_models,
     financial,
+    kyc,
     mapping,
     masters,
     metalco_mis,
@@ -47,6 +50,8 @@ from app.models.user import GlobalUser, ROLE_ADMIN, ROLE_MASTER_ADMIN
 from app.models.permissions import Permission, Role, RolePermission, UserPermission, UserRole
 
 settings = get_settings()
+
+KYC_MODULE_KEY = "kyc"
 
 logging.basicConfig(
     level=getattr(logging, settings.LOG_LEVEL.upper(), logging.INFO),
@@ -362,6 +367,8 @@ def apply_schema_migrations() -> None:
             company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
             status VARCHAR(30) NOT NULL DEFAULT 'queued',
             agent_id VARCHAR(120),
+            target_agent_id VARCHAR(120),
+            requested_by_user_id INTEGER REFERENCES global_users(id) ON DELETE SET NULL,
             date_from VARCHAR(10),
             date_to VARCHAR(10),
             payload TEXT,
@@ -413,12 +420,13 @@ def apply_schema_migrations() -> None:
             fy_year VARCHAR(20) NOT NULL,
             start_date DATE NOT NULL,
             end_date DATE NOT NULL,
-            is_active BOOLEAN NOT NULL DEFAULT TRUE,
+            is_active BOOLEAN NOT NULL DEFAULT FALSE,
             created_at TIMESTAMPTZ DEFAULT NOW(),
             updated_at TIMESTAMPTZ DEFAULT NOW()
         )
         """,
         "ALTER TABLE admin_financial_years ADD COLUMN IF NOT EXISTS workspace_id INTEGER REFERENCES workspace_licenses(id) ON DELETE CASCADE",
+        "ALTER TABLE admin_financial_years ALTER COLUMN is_active SET DEFAULT FALSE",
         "UPDATE admin_financial_years SET workspace_id = (SELECT id FROM workspace_licenses ORDER BY id LIMIT 1) WHERE workspace_id IS NULL",
         "CREATE INDEX IF NOT EXISTS ix_admin_financial_years_workspace_id ON admin_financial_years (workspace_id)",
         "ALTER TABLE admin_financial_years DROP CONSTRAINT IF EXISTS ix_admin_financial_years_fy_year",
@@ -620,6 +628,7 @@ def apply_schema_migrations() -> None:
         """
         CREATE TABLE IF NOT EXISTS entity_gstins (
             id SERIAL PRIMARY KEY,
+            workspace_id INTEGER REFERENCES workspace_licenses(id) ON DELETE CASCADE,
             entity_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
             gstin VARCHAR(20) NOT NULL,
             pan VARCHAR(15) NOT NULL,
@@ -633,11 +642,22 @@ def apply_schema_migrations() -> None:
             updated_at TIMESTAMPTZ DEFAULT NOW()
         )
         """,
+        "ALTER TABLE entity_gstins ADD COLUMN IF NOT EXISTS workspace_id INTEGER REFERENCES workspace_licenses(id) ON DELETE CASCADE",
+        """
+        UPDATE entity_gstins eg
+        SET workspace_id = c.workspace_id
+        FROM companies c
+        WHERE eg.entity_id = c.id
+          AND c.workspace_id IS NOT NULL
+          AND (eg.workspace_id IS NULL OR eg.workspace_id <> c.workspace_id)
+        """,
         "ALTER TABLE entity_gstins ADD COLUMN IF NOT EXISTS gstn_username VARCHAR(150)",
         "ALTER TABLE entity_gstins ADD COLUMN IF NOT EXISTS gstn_password_encrypted TEXT",
         "ALTER TABLE entity_gstins DROP CONSTRAINT IF EXISTS ux_entity_gstins_gstin_ci",
         "DROP INDEX IF EXISTS ux_entity_gstins_gstin_ci",
         "CREATE INDEX IF NOT EXISTS ix_entity_gstins_gstin_ci ON entity_gstins (lower(gstin))",
+        "CREATE UNIQUE INDEX IF NOT EXISTS ux_entity_gstins_workspace_gstin_ci ON entity_gstins (workspace_id, lower(gstin)) WHERE workspace_id IS NOT NULL",
+        "CREATE INDEX IF NOT EXISTS ix_entity_gstins_workspace_id ON entity_gstins (workspace_id)",
         "CREATE INDEX IF NOT EXISTS ix_entity_gstins_entity_id ON entity_gstins (entity_id)",
         """
         CREATE TABLE IF NOT EXISTS entity_books (
@@ -656,6 +676,14 @@ def apply_schema_migrations() -> None:
         """,
         "CREATE UNIQUE INDEX IF NOT EXISTS ux_entity_books_entity_book_name_ci ON entity_books (entity_id, lower(book_name))",
         "CREATE INDEX IF NOT EXISTS ix_entity_books_entity_id ON entity_books (entity_id)",
+        "ALTER TABLE sync_agent_jobs ADD COLUMN IF NOT EXISTS entity_book_id INTEGER REFERENCES entity_books(id) ON DELETE SET NULL",
+        "ALTER TABLE sync_agent_jobs ADD COLUMN IF NOT EXISTS target_agent_id VARCHAR(120)",
+        "ALTER TABLE sync_agent_jobs ADD COLUMN IF NOT EXISTS requested_by_user_id INTEGER REFERENCES global_users(id) ON DELETE SET NULL",
+        "CREATE INDEX IF NOT EXISTS ix_sync_agent_jobs_entity_book_id ON sync_agent_jobs (entity_book_id)",
+        "CREATE INDEX IF NOT EXISTS ix_sync_agent_jobs_target_agent_id ON sync_agent_jobs (target_agent_id)",
+        "CREATE INDEX IF NOT EXISTS ix_sync_agent_jobs_requested_by_user_id ON sync_agent_jobs (requested_by_user_id)",
+        "ALTER TABLE entity_gstins ADD COLUMN IF NOT EXISTS book_id INTEGER REFERENCES entity_books(id) ON DELETE SET NULL",
+        "CREATE INDEX IF NOT EXISTS ix_entity_gstins_book_id ON entity_gstins (book_id)",
         """
         CREATE TABLE IF NOT EXISTS branch_gstin_mappings (
             id SERIAL PRIMARY KEY,
@@ -915,6 +943,124 @@ def apply_schema_migrations() -> None:
         "CREATE INDEX IF NOT EXISTS ix_tds_records_company_type_record_key_not_deleted ON compliance_tds_records (company_id, record_type, record_key) WHERE status <> 'deleted'",
         "CREATE INDEX IF NOT EXISTS ix_tds_records_company_type_updated_not_deleted ON compliance_tds_records (company_id, record_type, updated_at DESC, id DESC) WHERE status <> 'deleted'",
         "CREATE INDEX IF NOT EXISTS ix_tds_records_company_type_id_updated ON compliance_tds_records (company_id, record_type, id DESC, updated_at DESC)",
+        """
+        CREATE TABLE IF NOT EXISTS kyc_registrations (
+            id SERIAL PRIMARY KEY,
+            workspace_id INTEGER NOT NULL REFERENCES workspace_licenses(id) ON DELETE CASCADE,
+            entity_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+            registration_type VARCHAR(60) NOT NULL,
+            display_name VARCHAR(255),
+            registration_number VARCHAR(120),
+            issuing_authority VARCHAR(255),
+            login_id VARCHAR(255),
+            effective_date DATE,
+            expiry_date DATE,
+            is_active BOOLEAN NOT NULL DEFAULT TRUE,
+            remarks TEXT,
+            attachments JSON NOT NULL DEFAULT '[]'::json,
+            extra_details JSON NOT NULL DEFAULT '{}'::json,
+            source VARCHAR(40) NOT NULL DEFAULT 'manual',
+            created_by INTEGER REFERENCES global_users(id) ON DELETE SET NULL,
+            updated_by INTEGER REFERENCES global_users(id) ON DELETE SET NULL,
+            created_at TIMESTAMPTZ DEFAULT NOW(),
+            updated_at TIMESTAMPTZ DEFAULT NOW()
+        )
+        """,
+        "CREATE INDEX IF NOT EXISTS ix_kyc_registrations_workspace_id ON kyc_registrations (workspace_id)",
+        "CREATE INDEX IF NOT EXISTS ix_kyc_registrations_entity_id ON kyc_registrations (entity_id)",
+        "CREATE INDEX IF NOT EXISTS ix_kyc_registrations_entity_type ON kyc_registrations (entity_id, registration_type)",
+        """
+        DO $$
+        BEGIN
+            IF NOT EXISTS (
+                SELECT 1 FROM pg_constraint
+                WHERE conname = 'uq_kyc_registration_entity_type_number'
+            ) THEN
+                ALTER TABLE kyc_registrations
+                ADD CONSTRAINT uq_kyc_registration_entity_type_number
+                UNIQUE (entity_id, registration_type, registration_number);
+            END IF;
+        END $$;
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS kyc_parties (
+            id SERIAL PRIMARY KEY,
+            workspace_id INTEGER NOT NULL REFERENCES workspace_licenses(id) ON DELETE CASCADE,
+            entity_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+            party_type VARCHAR(20) NOT NULL,
+            legal_name VARCHAR(255) NOT NULL,
+            trade_name VARCHAR(255),
+            gstin VARCHAR(20),
+            pan VARCHAR(15),
+            tan VARCHAR(15),
+            state VARCHAR(100),
+            address TEXT,
+            email VARCHAR(255),
+            mobile VARCHAR(40),
+            contact_person VARCHAR(255),
+            is_non_party BOOLEAN NOT NULL DEFAULT FALSE,
+            is_non_gst BOOLEAN NOT NULL DEFAULT FALSE,
+            msme_status VARCHAR(80),
+            tds_applicable BOOLEAN NOT NULL DEFAULT FALSE,
+            gst_status VARCHAR(80),
+            bank_name VARCHAR(255),
+            bank_account_number VARCHAR(80),
+            bank_ifsc VARCHAR(20),
+            payment_terms VARCHAR(120),
+            credit_terms VARCHAR(120),
+            source VARCHAR(60) NOT NULL DEFAULT 'manual',
+            source_reference VARCHAR(255),
+            last_transaction_date DATE,
+            reviewed_at TIMESTAMPTZ,
+            is_active BOOLEAN NOT NULL DEFAULT TRUE,
+            remarks TEXT,
+            attachments JSON NOT NULL DEFAULT '[]'::json,
+            extra_details JSON NOT NULL DEFAULT '{}'::json,
+            created_by INTEGER REFERENCES global_users(id) ON DELETE SET NULL,
+            updated_by INTEGER REFERENCES global_users(id) ON DELETE SET NULL,
+            created_at TIMESTAMPTZ DEFAULT NOW(),
+            updated_at TIMESTAMPTZ DEFAULT NOW()
+        )
+        """,
+        "CREATE INDEX IF NOT EXISTS ix_kyc_parties_workspace_id ON kyc_parties (workspace_id)",
+        "ALTER TABLE kyc_parties ADD COLUMN IF NOT EXISTS is_non_party BOOLEAN NOT NULL DEFAULT FALSE",
+        "ALTER TABLE kyc_parties ALTER COLUMN is_non_party SET DEFAULT FALSE",
+        "UPDATE kyc_parties SET is_non_party = FALSE WHERE is_non_party IS NULL",
+        "ALTER TABLE kyc_parties ADD COLUMN IF NOT EXISTS is_non_gst BOOLEAN NOT NULL DEFAULT FALSE",
+        "ALTER TABLE kyc_parties ALTER COLUMN is_non_gst SET DEFAULT FALSE",
+        "UPDATE kyc_parties SET is_non_gst = FALSE WHERE is_non_gst IS NULL",
+        "CREATE INDEX IF NOT EXISTS ix_kyc_parties_entity_id ON kyc_parties (entity_id)",
+        "CREATE INDEX IF NOT EXISTS ix_kyc_parties_party_type ON kyc_parties (party_type)",
+        "CREATE INDEX IF NOT EXISTS ix_kyc_parties_entity_type_status ON kyc_parties (entity_id, party_type, is_active)",
+        "CREATE INDEX IF NOT EXISTS ix_kyc_parties_entity_gstin ON kyc_parties (entity_id, gstin)",
+        "CREATE INDEX IF NOT EXISTS ix_kyc_parties_entity_pan ON kyc_parties (entity_id, pan)",
+        """
+        CREATE TABLE IF NOT EXISTS kyc_contacts (
+            id SERIAL PRIMARY KEY,
+            workspace_id INTEGER NOT NULL REFERENCES workspace_licenses(id) ON DELETE CASCADE,
+            entity_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+            contact_type VARCHAR(40) NOT NULL,
+            linked_party_id INTEGER REFERENCES kyc_parties(id) ON DELETE SET NULL,
+            linked_user_id INTEGER REFERENCES global_users(id) ON DELETE SET NULL,
+            name VARCHAR(255) NOT NULL,
+            designation VARCHAR(255),
+            department VARCHAR(255),
+            mobile VARCHAR(40),
+            email VARCHAR(255),
+            is_active BOOLEAN NOT NULL DEFAULT TRUE,
+            remarks TEXT,
+            extra_details JSON NOT NULL DEFAULT '{}'::json,
+            created_by INTEGER REFERENCES global_users(id) ON DELETE SET NULL,
+            updated_by INTEGER REFERENCES global_users(id) ON DELETE SET NULL,
+            created_at TIMESTAMPTZ DEFAULT NOW(),
+            updated_at TIMESTAMPTZ DEFAULT NOW()
+        )
+        """,
+        "CREATE INDEX IF NOT EXISTS ix_kyc_contacts_workspace_id ON kyc_contacts (workspace_id)",
+        "CREATE INDEX IF NOT EXISTS ix_kyc_contacts_entity_id ON kyc_contacts (entity_id)",
+        "CREATE INDEX IF NOT EXISTS ix_kyc_contacts_linked_party_id ON kyc_contacts (linked_party_id)",
+        "CREATE INDEX IF NOT EXISTS ix_kyc_contacts_linked_user_id ON kyc_contacts (linked_user_id)",
+        "CREATE INDEX IF NOT EXISTS ix_kyc_contacts_entity_type ON kyc_contacts (entity_id, contact_type)",
         """
         CREATE TABLE IF NOT EXISTS external_connectors (
             id SERIAL PRIMARY KEY,
@@ -1235,6 +1381,8 @@ def seed_permissions_and_roles() -> None:
             "finance_reporting.open",
             "books_closure.view",
             "books_closure.open",
+            "kyc.view",
+            "kyc.open",
             "tracker.view",
             "tracker.open",
             "books.view",
@@ -1275,6 +1423,278 @@ def seed_permissions_and_roles() -> None:
     except Exception as exc:
         db.rollback()
         logging.getLogger(__name__).warning("Permission seed skipped: %s", exc)
+    finally:
+        db.close()
+
+
+def _license_feature_keys(raw: object) -> list[str]:
+    parsed = raw
+    if isinstance(raw, str):
+        try:
+            parsed = json.loads(raw)
+        except json.JSONDecodeError:
+            parsed = [part.strip() for part in raw.split(",")]
+    if isinstance(parsed, dict):
+        values = [key for key, enabled in parsed.items() if enabled]
+    elif isinstance(parsed, list):
+        values = parsed
+    else:
+        values = []
+
+    keys: list[str] = []
+    seen: set[str] = set()
+    for value in values:
+        key = str(value or "").strip().lower().replace("-", "_")
+        if not key or key in seen:
+            continue
+        keys.append(key)
+        seen.add(key)
+    return keys
+
+
+def _access_payload(raw: object) -> dict[str, object]:
+    parsed = raw
+    if isinstance(raw, str):
+        try:
+            parsed = json.loads(raw)
+        except json.JSONDecodeError:
+            parsed = [part.strip() for part in raw.split(",")]
+
+    if isinstance(parsed, list):
+        return {"modules": _license_feature_keys(parsed), "entities": {}}
+
+    if not isinstance(parsed, dict):
+        return {"modules": [], "entities": {}}
+
+    modules = _license_feature_keys(parsed.get("modules"))
+    raw_entities = parsed.get("entities")
+    entities = raw_entities if isinstance(raw_entities, dict) else {}
+    return {"modules": modules, "entities": entities}
+
+
+def _append_module_to_access(access_payload: dict[str, object], module_key: str) -> bool:
+    modules = _license_feature_keys(access_payload.get("modules"))
+    if not modules or module_key in modules:
+        access_payload["modules"] = modules
+        return False
+    modules.append(module_key)
+    access_payload["modules"] = modules
+    return True
+
+
+@app.on_event("startup")
+def seed_kyc_business_license_access() -> None:
+    """Expose newly added KYC module to existing active licenses with module access."""
+    db = SessionLocal()
+    try:
+        rows = db.execute(
+            text(
+                """
+                SELECT id, allowed_features
+                FROM licenses
+                WHERE is_active = TRUE
+                  AND lower(COALESCE(status, 'active')) = 'active'
+                """
+            )
+        ).fetchall()
+
+        dialect_name = (db.bind.dialect.name if db.bind else "").lower()
+        update_sql = (
+            """
+            UPDATE licenses
+            SET allowed_features = CAST(:allowed_features AS jsonb),
+                permission_version = COALESCE(permission_version, 1) + 1,
+                updated_at = now()
+            WHERE id = :license_id
+            """
+            if dialect_name == "postgresql"
+            else """
+            UPDATE licenses
+            SET allowed_features = :allowed_features,
+                permission_version = COALESCE(permission_version, 1) + 1,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE id = :license_id
+            """
+        )
+
+        updated_count = 0
+        for row in rows:
+            feature_keys = _license_feature_keys(row.allowed_features)
+            if not feature_keys or KYC_MODULE_KEY in feature_keys:
+                continue
+            feature_keys.append(KYC_MODULE_KEY)
+            db.execute(
+                text(update_sql),
+                {
+                    "license_id": int(row.id),
+                    "allowed_features": json.dumps(feature_keys),
+                },
+            )
+            updated_count += 1
+
+        user_rows = db.execute(
+            text(
+                """
+                SELECT user_id, allowed_access, effective_access
+                FROM user_allowed_access
+                """
+            )
+        ).fetchall()
+
+        feature_insert_sql = (
+            """
+            INSERT INTO user_allowed_features (user_id, feature_key)
+            VALUES (:user_id, :feature_key)
+            ON CONFLICT (user_id, feature_key) DO NOTHING
+            """
+            if dialect_name == "postgresql"
+            else """
+            INSERT OR IGNORE INTO user_allowed_features (user_id, feature_key)
+            VALUES (:user_id, :feature_key)
+            """
+        )
+        user_access_update_sql = (
+            """
+            UPDATE user_allowed_access
+            SET allowed_access = CAST(:allowed_access AS jsonb),
+                effective_access = CAST(:effective_access AS jsonb),
+                updated_at = now()
+            WHERE user_id = :user_id
+            """
+            if dialect_name == "postgresql"
+            else """
+            UPDATE user_allowed_access
+            SET allowed_access = :allowed_access,
+                effective_access = :effective_access,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE user_id = :user_id
+            """
+        )
+
+        updated_user_count = 0
+        for row in user_rows:
+            allowed_access = _access_payload(row.allowed_access)
+            effective_access = _access_payload(row.effective_access)
+            access_modules = set(_license_feature_keys(allowed_access.get("modules")))
+            access_modules.update(_license_feature_keys(effective_access.get("modules")))
+            if "admin" not in access_modules:
+                continue
+
+            allowed_updated = _append_module_to_access(allowed_access, KYC_MODULE_KEY)
+            effective_updated = _append_module_to_access(effective_access, KYC_MODULE_KEY)
+            if not allowed_updated and not effective_updated:
+                continue
+
+            db.execute(
+                text(user_access_update_sql),
+                {
+                    "user_id": int(row.user_id),
+                    "allowed_access": json.dumps(allowed_access),
+                    "effective_access": json.dumps(effective_access),
+                },
+            )
+            db.execute(
+                text(feature_insert_sql),
+                {
+                    "user_id": int(row.user_id),
+                    "feature_key": KYC_MODULE_KEY,
+                },
+            )
+            updated_user_count += 1
+
+        feature_only_rows = db.execute(
+            text(
+                """
+                SELECT DISTINCT admin_features.user_id
+                FROM user_allowed_features admin_features
+                LEFT JOIN user_allowed_features kyc_features
+                  ON kyc_features.user_id = admin_features.user_id
+                 AND lower(kyc_features.feature_key) = :kyc_module
+                WHERE lower(admin_features.feature_key) = 'admin'
+                  AND kyc_features.id IS NULL
+                """
+            ),
+            {"kyc_module": KYC_MODULE_KEY},
+        ).fetchall()
+
+        updated_feature_count = 0
+        for row in feature_only_rows:
+            db.execute(
+                text(feature_insert_sql),
+                {
+                    "user_id": int(row.user_id),
+                    "feature_key": KYC_MODULE_KEY,
+                },
+            )
+            updated_feature_count += 1
+
+        assignment_rows = db.execute(
+            text(
+                """
+                SELECT bua.id, bua.module_keys
+                FROM business_user_assignments bua
+                JOIN licenses l ON l.id = bua.license_id
+                WHERE bua.status IN ('pending', 'invited', 'active')
+                  AND l.is_active = TRUE
+                  AND lower(COALESCE(l.status, 'active')) = 'active'
+                """
+            )
+        ).fetchall()
+        assignment_update_sql = (
+            """
+            UPDATE business_user_assignments
+            SET module_keys = CAST(:module_keys AS jsonb),
+                updated_at = now()
+            WHERE id = :assignment_id
+            """
+            if dialect_name == "postgresql"
+            else """
+            UPDATE business_user_assignments
+            SET module_keys = :module_keys,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE id = :assignment_id
+            """
+        )
+
+        updated_assignment_count = 0
+        for row in assignment_rows:
+            module_keys = _license_feature_keys(row.module_keys)
+            if "admin" not in module_keys or KYC_MODULE_KEY in module_keys:
+                continue
+            module_keys.append(KYC_MODULE_KEY)
+            db.execute(
+                text(assignment_update_sql),
+                {
+                    "assignment_id": int(row.id),
+                    "module_keys": json.dumps(module_keys),
+                },
+            )
+            updated_assignment_count += 1
+
+        db.commit()
+        if updated_count:
+            logging.getLogger(__name__).info(
+                "KYC module added to %s active business license(s).",
+                updated_count,
+            )
+        if updated_user_count:
+            logging.getLogger(__name__).info(
+                "KYC module added to %s admin user access override(s).",
+                updated_user_count,
+            )
+        if updated_feature_count:
+            logging.getLogger(__name__).info(
+                "KYC module added to %s admin feature override(s).",
+                updated_feature_count,
+            )
+        if updated_assignment_count:
+            logging.getLogger(__name__).info(
+                "KYC module added to %s admin assignment(s).",
+                updated_assignment_count,
+            )
+    except Exception as exc:
+        db.rollback()
+        logging.getLogger(__name__).warning("KYC license access seed skipped: %s", exc)
     finally:
         db.close()
 

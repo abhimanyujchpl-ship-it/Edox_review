@@ -334,7 +334,51 @@ async function createBooksImportSchema() {
     `);
 
     // ================================================
-    // 5. Import Audit Log - Track all operations
+    // 5. Transfer Items Table (GST-only transfer vouchers)
+    // ================================================
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS books_import_transfer_items (
+        id SERIAL PRIMARY KEY,
+        batch_id INTEGER REFERENCES books_import_batches(id) ON DELETE CASCADE,
+        module VARCHAR(20) NOT NULL CHECK (module IN ('sales', 'purchases')),
+        row_number INTEGER,
+        voucher_id INTEGER,
+        voucher_number VARCHAR(100),
+        voucher_date DATE,
+        effective_date DATE,
+        voucher_type VARCHAR(100),
+        reference_number VARCHAR(100),
+        party_name VARCHAR(255),
+        debit_total DECIMAL(18, 2) DEFAULT 0,
+        credit_total DECIMAL(18, 2) DEFAULT 0,
+        difference DECIMAL(18, 2) DEFAULT 0,
+        tolerance DECIMAL(18, 2) DEFAULT 0,
+        classification_status VARCHAR(32) DEFAULT 'balanced',
+        transfer_reason TEXT,
+        needs_ledger_mapping BOOLEAN DEFAULT FALSE,
+        unknown_ledgers JSONB DEFAULT '[]'::jsonb,
+        debit_ledgers JSONB DEFAULT '[]'::jsonb,
+        credit_ledgers JSONB DEFAULT '[]'::jsonb,
+        ledger_lines JSONB DEFAULT '[]'::jsonb,
+        source_details JSONB DEFAULT '{}'::jsonb,
+        validation_warnings JSONB DEFAULT '[]'::jsonb,
+        decision VARCHAR(50) DEFAULT 'pending',
+        decision_reason TEXT,
+        decision_by INTEGER REFERENCES users(id),
+        decision_at TIMESTAMP,
+        final_status VARCHAR(50),
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+      );
+    `);
+    console.log('âœ… books_import_transfer_items table created');
+
+    await pool.query(`
+      CREATE INDEX IF NOT EXISTS idx_books_import_transfer_batch
+      ON books_import_transfer_items(batch_id, classification_status, decision);
+    `);
+
+    // ================================================
+    // 6. Import Audit Log - Track all operations
     // ================================================
     await pool.query(`
       CREATE TABLE IF NOT EXISTS books_import_audit_log (

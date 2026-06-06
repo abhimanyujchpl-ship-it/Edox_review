@@ -2,9 +2,9 @@ import unittest
 
 from fastapi import HTTPException
 
-from app.core.permissions import _required_permission_for_request, evaluate_access, has_permission
+from app.core.permissions import _required_permission_for_request, evaluate_access, has_entity_access, has_permission
 from app.core.security import LocalAuthUser
-from app.core.user_access import normalize_license_allowed_access, normalize_strict_allowed_access
+from app.core.user_access import _derive_assignment_access, normalize_license_allowed_access, normalize_strict_allowed_access
 
 
 class PermissionCoreTests(unittest.TestCase):
@@ -48,6 +48,67 @@ class PermissionCoreTests(unittest.TestCase):
                 "tracker": ["task_tracker", "compliance_tracker", "notice_tracker"],
             },
         )
+
+    def test_legacy_compliance_gst_returns_entity_normalizes_to_gst(self):
+        access = normalize_license_allowed_access(
+            {
+                "modules": ["compliance"],
+                "entities": {"compliance": ["gst_returns"]},
+            },
+            ["compliance"],
+        )
+        self.assertEqual(access, {"modules": ["compliance"], "entities": {"compliance": ["gst"]}})
+
+        user = LocalAuthUser(
+            id=6,
+            username="gst-user",
+            email="gst-user@example.com",
+            full_name="GST User",
+            role="USER",
+            is_active=True,
+            license_id=101,
+            license_is_active=True,
+            workspace_role="viewer",
+            effective_access={"modules": ["compliance"], "entities": {"compliance": ["gst_returns"]}},
+        )
+        self.assertTrue(has_entity_access(user, "compliance", "gst"))
+        evaluate_access(user, "compliance", "view", entity="gst")
+
+    def test_assignment_module_without_entity_scope_inherits_license_entities(self):
+        access = _derive_assignment_access(
+            ["compliance", "external_connectors"],
+            {},
+            {
+                "modules": ["compliance", "external_connectors"],
+                "entities": {
+                    "compliance": ["tds", "gst"],
+                    "external_connectors": ["traces"],
+                },
+            },
+        )
+
+        self.assertEqual(
+            access,
+            {
+                "modules": ["compliance", "external_connectors"],
+                "entities": {
+                    "compliance": ["tds", "gst"],
+                    "external_connectors": ["traces"],
+                },
+            },
+        )
+
+    def test_assignment_entity_scope_still_restricts_selected_entities(self):
+        access = _derive_assignment_access(
+            ["compliance"],
+            {"compliance": ["gst"]},
+            {
+                "modules": ["compliance"],
+                "entities": {"compliance": ["tds", "gst"]},
+            },
+        )
+
+        self.assertEqual(access, {"modules": ["compliance"], "entities": {"compliance": ["gst"]}})
 
     def test_user_without_permission_is_denied(self):
         user = LocalAuthUser(
@@ -250,6 +311,50 @@ class PermissionCoreTests(unittest.TestCase):
             evaluate_access(user, "finance_reporting", "create")
         self.assertEqual(context.exception.status_code, 403)
         self.assertEqual(context.exception.detail, "Role does not allow this action.")
+
+    def test_assignment_permissions_deny_role_allowed_action(self):
+        user = LocalAuthUser(
+            id=7,
+            username="assigned-editor",
+            email="assigned-editor@example.com",
+            full_name="Assigned Editor",
+            role="USER",
+            is_active=True,
+            permissions=[],
+            license_id=101,
+            license_is_active=True,
+            workspace_role="editor",
+            is_assigned_user=True,
+            assignment_permissions={"create": False, "view": True},
+            effective_access={"modules": ["finance_reporting"], "entities": {}},
+        )
+
+        with self.assertRaises(HTTPException) as context:
+            evaluate_access(user, "finance_reporting", "create")
+        self.assertEqual(context.exception.status_code, 403)
+        self.assertEqual(context.exception.detail, "Assignment permissions do not allow this action.")
+        self.assertFalse(has_permission(user, "finance_reporting.create"))
+
+    def test_assignment_permissions_allow_action_within_assigned_module_scope(self):
+        user = LocalAuthUser(
+            id=8,
+            username="assigned-viewer",
+            email="assigned-viewer@example.com",
+            full_name="Assigned Viewer",
+            role="USER",
+            is_active=True,
+            permissions=[],
+            license_id=101,
+            license_is_active=True,
+            workspace_role="viewer",
+            is_assigned_user=True,
+            assignment_permissions={"create": True, "view": True},
+            effective_access={"modules": ["finance_reporting"], "entities": {}},
+        )
+
+        evaluate_access(user, "finance_reporting", "create")
+        self.assertTrue(has_permission(user, "finance_reporting.create"))
+        self.assertFalse(has_permission(user, "connectors.create"))
 
     def test_entity_scope_denial_returns_precise_message(self):
         user = LocalAuthUser(

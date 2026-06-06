@@ -9,6 +9,10 @@ class FinancialYearCreate(BaseModel):
     end_date: date
 
 
+class FinancialYearUpdate(BaseModel):
+    is_active: bool | None = None
+
+
 class FinancialYearOut(BaseModel):
     id: int
     workspace_id: int
@@ -102,6 +106,7 @@ class AdminAssignmentUpdateRequest(BaseModel):
     entity_ids: list[int] | None = None
     permissions: dict[str, bool] | None = None
     status: str | None = None
+    send_access_email: bool | None = None
 
 
 class AdminAssignmentStatusRequest(BaseModel):

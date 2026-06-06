@@ -22,13 +22,15 @@ If `dist\EdoxBrowserAutomationAgent.exe` exists, `run_agent.bat` opens the Windo
 
 The GUI shows connection settings, Start/Stop controls, current status, and live logs. It starts the worker automatically when opened and keeps running from the system tray when closed.
 
-On first launch, enter the API base URL and agent token, then click Save or Start. The values are saved under the local agent work directory. For your current LAN setup, enter the API base as:
+On first launch, enter the API base URL, then click Save or Start. If no token is saved, the agent shows a pair code in the GUI. Enter that code in the Edox web app from the Browser Agent control in External Connectors. The issued token is saved under the local agent work directory.
+
+For your current LAN setup, enter the API base as:
 
 ```text
 http://192.168.10.42:8016/api
 ```
 
-Use the backend `AGENT_SHARED_TOKEN` value as the agent token. If you have not changed it yet in local development, the default is `change-me-agent-token`.
+The token field is for manual recovery only. Normal users should leave it blank and use the pair-code flow.
 
 To change saved configuration later:
 
@@ -63,7 +65,7 @@ Build it with:
 npm run build:exe
 ```
 
-The EXE is a Windows GUI bootstrapper. It extracts the current agent runtime to `%LOCALAPPDATA%\Edox\BrowserAutomationAgent\runtime`, uses the bundled Node.js runtime, installs Node dependencies if needed, ensures Playwright Chromium is installed, and starts/stops the worker from the GUI. A separate Node.js installation is not required for normal user machines.
+The EXE is a Windows GUI bootstrapper. It extracts the current agent runtime to `%LOCALAPPDATA%\Edox\BrowserAutomationAgent\runtime`, uses the bundled Node.js runtime and packaged Node dependencies, uses installed Microsoft Edge by default, and starts/stops the worker from the GUI. A separate Node.js installation is not required for normal user machines.
 
 Until that EXE exists, `/api/automation-agent/download` returns a ZIP of this scaffold for development review.
 
@@ -72,8 +74,8 @@ Until that EXE exists, `/api/automation-agent/download` returns a ZIP of this sc
 Copy `.env.example` to `.env` and set:
 
 - `EDOX_AGENT_API_BASE`: deployed Edox API base, for example `https://app.example.com/api`.
-- `EDOX_AGENT_TOKEN`: pairing/agent token issued by the backend.
-- `EDOX_AGENT_PAIRING_CODE`: optional first-run pairing code.
+- `EDOX_AGENT_TOKEN`: optional persisted agent token issued by the backend. Leave blank for pair-code setup.
+- `EDOX_AGENT_PAIRING_CODE`: legacy/manual pairing code fallback.
 - `EDOX_AGENT_WORK_DIR`: optional local runtime directory. Defaults to `%LOCALAPPDATA%\Edox\BrowserAutomationAgent` on Windows.
 - `EDOX_AGENT_VISIBLE_CONCURRENCY`: keep this `1` for manual CAPTCHA/OTP browser jobs.
 - `EDOX_AGENT_HEADLESS_CONCURRENCY`: safe initial value is `2`.
@@ -85,6 +87,9 @@ Copy `.env.example` to `.env` and set:
 The platform backend provides the initial job queue endpoints:
 
 - `POST /api/automation-agent/register`
+- `POST /api/automation-agent/pair/start`
+- `POST /api/automation-agent/pair/poll`
+- `POST /api/automation-agent/pair/complete`
 - `POST /api/automation-agent/heartbeat`
 - `POST /api/automation-agent/jobs/next`
 - `POST /api/automation-agent/jobs/{job_id}/status`

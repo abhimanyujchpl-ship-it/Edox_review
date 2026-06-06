@@ -27,6 +27,7 @@ export default function AdminFinancialYearsPage() {
   const [rows, setRows] = useState<FinancialYear[]>([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [statusSavingId, setStatusSavingId] = useState<number | null>(null);
   const [error, setError] = useState("");
   const [name, setName] = useState("");
   const [fromDate, setFromDate] = useState("");
@@ -71,13 +72,29 @@ export default function AdminFinancialYearsPage() {
       setFromDate("");
       setToDate("");
       await loadFinancialYears();
-      toast.success("Financial year created.");
+      toast.success("Financial year created. Activate it when it should be available in GST pages.");
     } catch (err: any) {
       const detail = err?.response?.data?.detail || "Failed to create financial year.";
       setError(detail);
       toast.error(detail);
     } finally {
       setSaving(false);
+    }
+  }
+
+  async function toggleFinancialYearStatus(row: FinancialYear) {
+    setStatusSavingId(row.id);
+    setError("");
+    try {
+      await api.patch(`/admin/financial-years/${row.id}`, { is_active: !row.is_active });
+      await loadFinancialYears();
+      toast.success(row.is_active ? "Financial year deactivated." : "Financial year activated.");
+    } catch (err: any) {
+      const detail = err?.response?.data?.detail || "Failed to update financial year.";
+      setError(detail);
+      toast.error(detail);
+    } finally {
+      setStatusSavingId(null);
     }
   }
 
@@ -177,18 +194,36 @@ export default function AdminFinancialYearsPage() {
                     <td className="py-2 px-3 text-slate-600">{row.end_date}</td>
                     <td className="py-2 px-3 text-slate-600">{row.fy_year}</td>
                     <td className="py-2 px-3">
-                      <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-50 text-emerald-700">
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
+                          row.is_active ? "bg-emerald-50 text-emerald-700" : "bg-slate-100 text-slate-600"
+                        }`}
+                      >
                         {row.is_active ? "Active" : "Inactive"}
                       </span>
                     </td>
                     <td className="py-2 px-3 text-right">
-                      <button
-                        onClick={() => deleteFinancialYear(row.id)}
-                        className="p-1.5 rounded-lg hover:bg-red-50 text-slate-400 hover:text-red-500 transition"
-                        title="Delete financial year"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
+                      <div className="flex items-center justify-end gap-2">
+                        <button
+                          type="button"
+                          onClick={() => toggleFinancialYearStatus(row)}
+                          disabled={statusSavingId === row.id}
+                          className={`h-7 rounded-lg border px-2 text-[11px] font-semibold transition disabled:opacity-60 disabled:cursor-not-allowed ${
+                            row.is_active
+                              ? "border-amber-200 bg-amber-50 text-amber-700 hover:bg-amber-100"
+                              : "border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100"
+                          }`}
+                        >
+                          {statusSavingId === row.id ? "Saving..." : row.is_active ? "Deactivate" : "Activate"}
+                        </button>
+                        <button
+                          onClick={() => deleteFinancialYear(row.id)}
+                          className="p-1.5 rounded-lg hover:bg-red-50 text-slate-400 hover:text-red-500 transition"
+                          title="Delete financial year"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 ))}

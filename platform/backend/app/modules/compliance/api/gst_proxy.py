@@ -21,7 +21,9 @@ from app.core.license_access import resolve_user_workspace
 from app.core.security import LocalAuthUser, get_current_user
 from app.models.admin import AdminFinancialYear
 from app.models.company import Company
-from app.models.tenancy import EntityGstin
+from app.models.tenancy import EntityBook, EntityGstin
+from app.modules.compliance.services.gst_books_connector import build_tally_connector_books_stage
+from app.services.kyc_party import assert_kyc_parties_usable, seed_kyc_party
 
 router = APIRouter(prefix="/api/compliance/gst", tags=["Compliance - GST"])
 
@@ -50,6 +52,10 @@ SCOPE_CACHE_TTL_SECONDS = 15.0
 SCOPE_CACHE_MAX_ITEMS = 1024
 RESPONSE_CACHE_TTL_SECONDS = 5.0
 RESPONSE_CACHE_MAX_ITEMS = 2048
+GENERATED_RECONCILIATION_PARTY_RE = re.compile(
+    r"^\s*\d+\s*(?:books|gstr\s*-?\s*1)\s+row\(s\)\s*$",
+    re.IGNORECASE,
+)
 
 
 @dataclass(frozen=True)
@@ -273,6 +279,46 @@ def _resolve_scope(db: Session, request: Request, user: LocalAuthUser) -> ScopeS
     )
     _cache_set_scope(cache_key, snapshot)
     return snapshot
+
+
+def _resolve_connector_book_id(db: Session, scope: ScopeSnapshot, explicit_book_id: int | None) -> int | None:
+    if explicit_book_id:
+        book = (
+            db.query(EntityBook)
+            .filter(EntityBook.id == explicit_book_id, EntityBook.entity_id == scope.company_id)
+            .first()
+        )
+        if not book:
+            raise HTTPException(status_code=400, detail="Selected Book does not belong to selected entity.")
+        if not book.is_active:
+            raise HTTPException(status_code=400, detail="Selected Book is inactive.")
+        return int(book.id)
+
+    if scope.entity_gstin_id:
+        gstin_row = (
+            db.query(EntityGstin)
+            .filter(EntityGstin.id == scope.entity_gstin_id, EntityGstin.entity_id == scope.company_id)
+            .first()
+        )
+        linked_book_id = _parse_positive_int(str(getattr(gstin_row, "book_id", "") or "")) if gstin_row else None
+        if linked_book_id:
+            book = (
+                db.query(EntityBook)
+                .filter(EntityBook.id == linked_book_id, EntityBook.entity_id == scope.company_id)
+                .first()
+            )
+            if book and book.is_active:
+                return int(book.id)
+
+    active_books = (
+        db.query(EntityBook)
+        .filter(EntityBook.entity_id == scope.company_id, EntityBook.is_active == True)  # noqa: E712
+        .order_by(EntityBook.is_primary.desc(), EntityBook.id.asc())
+        .all()
+    )
+    if len(active_books) == 1:
+        return int(active_books[0].id)
+    return None
 
 
 def _normalize_company_role(role: str | None) -> str:
@@ -523,10 +569,228 @@ def _filter_platform_context_financial_years(
     if not filtered_years:
         return content
 
-    active_year = next((year for year in filtered_years if year.get("is_active")), None) or filtered_years[0]
     data["financialYears"] = filtered_years
-    data["activeFinancialYearId"] = active_year.get("id")
+    data["activeFinancialYearId"] = None
     return json.dumps(payload, separators=(",", ":")).encode("utf-8")
+
+
+def _json_body(body: bytes, content_type: str | None) -> dict[str, Any] | None:
+    if not body:
+        return None
+    if content_type and "json" not in content_type.lower():
+        return None
+    try:
+        parsed = json.loads(body.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+def _iter_party_like_rows(value: Any, *, limit: int = 3000):
+    seen = 0
+
+    def is_generated_party_label(raw: Any) -> bool:
+        return bool(GENERATED_RECONCILIATION_PARTY_RE.match(str(raw or "").strip()))
+
+    def is_generated_party_row(node: dict[str, Any]) -> bool:
+        invoice_type = str(node.get("invoice_type") or "").strip().lower()
+        if invoice_type == "b2c tagged":
+            return True
+        return any(
+            is_generated_party_label(node.get(key))
+            for key in (
+                "customer_name",
+                "receiver_name",
+                "supplier_name",
+                "trade_name",
+                "party_name",
+                "name",
+            )
+        )
+
+    def walk(node: Any):
+        nonlocal seen
+        if seen >= limit:
+            return
+        if isinstance(node, list):
+            for item in node:
+                yield from walk(item)
+            return
+        if not isinstance(node, dict):
+            return
+        has_party_key = any(
+            key in node
+            for key in (
+                "customer_name",
+                "customer_gstin",
+                "receiver_name",
+                "receiver_gstin",
+                "party_gstin",
+                "supplier_name",
+                "supplier_gstin",
+                "trade_name",
+            )
+        )
+        if has_party_key and not is_generated_party_row(node):
+            seen += 1
+            yield node
+        for child in node.values():
+            if isinstance(child, (dict, list)):
+                yield from walk(child)
+
+    yield from walk(value)
+
+
+def _seed_gst_kyc_from_rows(
+    db: Session,
+    *,
+    scope: ScopeSnapshot,
+    rows: list[dict[str, Any]],
+    default_party_type: str | None,
+    source: str,
+    block_usage: bool,
+    usage_label: str,
+) -> None:
+    if not rows:
+        return
+    seeded = []
+    seen: set[tuple[str, str, str, str]] = set()
+    for row in rows:
+        supplier_gstin = row.get("supplier_gstin")
+        supplier_name = row.get("supplier_name") or row.get("trade_name")
+        customer_gstin = row.get("customer_gstin") or row.get("receiver_gstin") or row.get("party_gstin")
+        customer_name = row.get("customer_name") or row.get("receiver_name")
+        if supplier_gstin or supplier_name:
+            party_type = "vendor"
+            name = supplier_name
+            gstin = supplier_gstin
+        elif customer_gstin or customer_name:
+            party_type = "customer"
+            name = customer_name
+            gstin = customer_gstin
+        elif default_party_type:
+            party_type = default_party_type
+            name = row.get("party_name") or row.get("name")
+            gstin = row.get("gstin") or row.get("party_gstin")
+        else:
+            continue
+        if default_party_type and party_type != default_party_type and not (supplier_gstin or customer_gstin):
+            party_type = default_party_type
+        if not any((name, gstin)):
+            continue
+        if GENERATED_RECONCILIATION_PARTY_RE.match(str(name or "").strip()):
+            continue
+        key = (party_type, str(name or "").strip().lower(), str(gstin or "").strip().upper(), source)
+        if key in seen:
+            continue
+        seen.add(key)
+        seeded_row = seed_kyc_party(
+            db,
+            workspace_id=scope.workspace_id,
+            entity_id=scope.company_id,
+            party_type=party_type,
+            legal_name=name or gstin,
+            gstin=gstin,
+            state=row.get("place_of_supply") or row.get("pos"),
+            source=source,
+            source_reference=f"{source}:{row.get('invoice_number') or row.get('voucher_reference') or row.get('id') or ''}"[:255],
+            is_non_gst=bool(row.get("is_non_gst") or row.get("party_is_non_gst") or row.get("non_gst")),
+            extra_details={
+                "source_module": source,
+                "return_period": row.get("return_period"),
+                "invoice_number": row.get("invoice_number"),
+            },
+        )
+        if seeded_row is not None:
+            seeded.append(seeded_row)
+    db.commit()
+    if block_usage:
+        assert_kyc_parties_usable(db, usage_label=usage_label, parties=seeded)
+
+
+def _kyc_seed_from_gst_request(
+    db: Session,
+    *,
+    scope: ScopeSnapshot,
+    target_path: str,
+    body: bytes,
+    content_type: str | None,
+) -> None:
+    method_path = target_path.strip("/").lower()
+    if method_path != "books-import/stage-json":
+        return
+    payload = _json_body(body, content_type)
+    if not payload:
+        return
+    module = str(payload.get("module") or "").strip().lower()
+    default_party_type = "customer" if module == "sales" else "vendor" if module == "purchases" else None
+    source = "sales_import" if module == "sales" else "purchase_import" if module == "purchases" else "imported"
+    rows = [row for row in payload.get("rows") or [] if isinstance(row, dict)]
+    _seed_gst_kyc_from_rows(
+        db,
+        scope=scope,
+        rows=rows,
+        default_party_type=default_party_type,
+        source=source,
+        block_usage=False,
+        usage_label=f"Books {module.title() if module else 'GST'} staging",
+    )
+
+
+def _kyc_seed_from_gst_response(
+    db: Session,
+    *,
+    scope: ScopeSnapshot,
+    target_path: str,
+    content: bytes,
+    status_code: int,
+) -> None:
+    if status_code >= 400 or not content:
+        return
+    path = target_path.strip("/").lower()
+    source = ""
+    default_party_type: str | None = None
+    block_usage = False
+    usage_label = "GST usage"
+    if path.startswith("gstr1/"):
+        source = "gstr1"
+        default_party_type = "customer"
+    elif path.startswith("gstr2b/"):
+        source = "gstr2b"
+        default_party_type = "vendor"
+    elif path.startswith("books/") or path.startswith("books-import/"):
+        if "purchase" in path:
+            source = "purchase_import"
+            default_party_type = "vendor"
+        elif "sales" in path:
+            source = "sales_import"
+            default_party_type = "customer"
+    elif path.startswith("reconciliation/sales") or "gstr1-vs-books" in path:
+        source = "gstr1"
+        default_party_type = "customer"
+        block_usage = True
+        usage_label = "Sales GST reconciliation"
+    elif path.startswith("reconciliation/purchases") or "gstr2b-vs-books" in path:
+        source = "gstr2b"
+        default_party_type = "vendor"
+        block_usage = True
+        usage_label = "Purchase ITC reconciliation"
+    if not source:
+        return
+    try:
+        payload = json.loads(content.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return
+    rows = [row for row in _iter_party_like_rows(payload) if isinstance(row, dict)]
+    _seed_gst_kyc_from_rows(
+        db,
+        scope=scope,
+        rows=rows,
+        default_party_type=default_party_type,
+        source=source,
+        block_usage=block_usage,
+        usage_label=usage_label,
+    )
 
 
 async def _forward_request(
@@ -555,6 +819,13 @@ async def _forward_request(
     headers = _build_forward_headers(request, user, scope)
     params = _filter_query_params(request)
     body = await request.body()
+    _kyc_seed_from_gst_request(
+        db,
+        scope=scope,
+        target_path=target_path,
+        body=body,
+        content_type=request.headers.get("content-type"),
+    )
 
     response_cache_key = ""
     if _should_cache_response(request.method, target_path):
@@ -571,7 +842,7 @@ async def _forward_request(
     upstream_url = f"{base_url}/{relative}" if relative else base_url
 
     is_interactive = "fetch-portal-interactive" in target_path or "push-portal-interactive" in target_path
-    timeout = httpx.Timeout(900.0 if "push-portal-interactive" in target_path else 480.0 if is_interactive else settings.COMPLIANCE_GST_TIMEOUT_SECONDS)
+    timeout = httpx.Timeout(900.0 if is_interactive else settings.COMPLIANCE_GST_TIMEOUT_SECONDS)
     try:
         async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
             upstream = await client.request(
@@ -615,6 +886,13 @@ async def _forward_request(
             admin_years=context_admin_years,
             content=decoded_content,
         )
+    _kyc_seed_from_gst_response(
+        db,
+        scope=scope,
+        target_path=target_path,
+        content=decoded_content,
+        status_code=upstream.status_code,
+    )
     response_headers["content-encoding"] = "identity"
     response = Response(
         content=decoded_content,
@@ -670,6 +948,115 @@ async def gst_platform_entities(
     }
     return Response(
         content=upstream.content,
+        status_code=upstream.status_code,
+        headers=response_headers,
+    )
+
+
+@router.post("/books-import/from-connector")
+async def gst_books_import_from_connector(
+    payload: Dict[str, Any],
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> Response:
+    scope = _resolve_scope(db, request, user)
+    module = str(payload.get("module") or "").strip().lower()
+    client_id = _parse_positive_int(str(payload.get("clientId") or payload.get("client_id") or ""))
+    financial_year_id = _parse_positive_int(str(payload.get("financialYearId") or payload.get("financial_year_id") or ""))
+    entity_book_id = _resolve_connector_book_id(
+        db,
+        scope,
+        _parse_positive_int(str(payload.get("entityBookId") or payload.get("entity_book_id") or "")),
+    )
+    date_from = str(payload.get("dateFrom") or payload.get("date_from") or payload.get("startDate") or "").strip()
+    date_to = str(payload.get("dateTo") or payload.get("date_to") or payload.get("endDate") or "").strip()
+    period_type = str(payload.get("periodType") or payload.get("period_type") or "month").strip().lower()
+    return_period = str(payload.get("returnPeriod") or payload.get("return_period") or "").strip()
+    start_date = str(payload.get("startDate") or payload.get("start_date") or "").strip()
+    end_date = str(payload.get("endDate") or payload.get("end_date") or "").strip()
+    try:
+        transfer_tolerance = float(payload.get("transferTolerance") or payload.get("transfer_tolerance") or 0.01)
+    except (TypeError, ValueError):
+        transfer_tolerance = 0.01
+    transfer_tolerance = max(0.0, transfer_tolerance)
+
+    if not client_id or not financial_year_id:
+        raise HTTPException(status_code=400, detail="Client and financial year are required.")
+    if module not in {"sales", "purchases"}:
+        raise HTTPException(status_code=400, detail="Module must be sales or purchases.")
+    if not date_from or not date_to:
+        raise HTTPException(status_code=400, detail="Select a return period, date range, or financial year before fetching connector data.")
+    if not entity_book_id:
+        raise HTTPException(
+            status_code=400,
+            detail="Link a Book to the selected GSTIN in GSTIN master, or keep only one active Book for this entity.",
+        )
+
+    connector_stage = build_tally_connector_books_stage(
+        db,
+        company_id=scope.company_id,
+        module=module,
+        entity_gstin_id=scope.entity_gstin_id,
+        entity_book_id=entity_book_id,
+        date_from=date_from,
+        date_to=date_to,
+        transfer_tolerance=transfer_tolerance,
+    )
+
+    sidecar_payload = {
+        "clientId": client_id,
+        "financialYearId": financial_year_id,
+        "module": module,
+        "importMode": str(payload.get("importMode") or payload.get("import_mode") or "strict"),
+        "periodType": period_type,
+        "returnPeriod": return_period or None,
+        "startDate": start_date or None,
+        "endDate": end_date or None,
+        "gstinNumber": scope.entity_gstin or scope.company_gstin,
+        "sourceType": "tally_connector",
+        "sourceLabel": f"Tally Connector {module.title()} {date_from} to {date_to}",
+        "sourceMeta": connector_stage["meta"],
+        "rows": connector_stage["rows"],
+        "transferRows": connector_stage.get("transferRows") or [],
+        "transferTolerance": transfer_tolerance,
+    }
+
+    settings = get_settings()
+    headers = _build_forward_headers(request, user, scope)
+    base_url = settings.COMPLIANCE_GST_BASE_URL.rstrip("/")
+    upstream_url = f"{base_url}/books-import/stage-json"
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(settings.COMPLIANCE_GST_TIMEOUT_SECONDS), follow_redirects=True) as client:
+            upstream = await client.post(
+                url=upstream_url,
+                headers=headers,
+                json=sidecar_payload,
+            )
+    except httpx.TimeoutException as exc:
+        raise HTTPException(
+            status_code=status.HTTP_504_GATEWAY_TIMEOUT,
+            detail=f"GST sidecar timeout: {exc}",
+        ) from exc
+    except httpx.HTTPError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"GST sidecar request failed: {exc}",
+        ) from exc
+
+    response_headers = {
+        key: value
+        for key, value in upstream.headers.items()
+        if key.lower() in FORWARDED_RESPONSE_HEADERS
+    }
+    response_headers["cache-control"] = "no-store"
+    response_headers["content-encoding"] = "identity"
+    decoded_content = _decode_upstream_content(
+        upstream.content,
+        upstream.headers.get("content-encoding"),
+    )
+    return Response(
+        content=decoded_content,
         status_code=upstream.status_code,
         headers=response_headers,
     )

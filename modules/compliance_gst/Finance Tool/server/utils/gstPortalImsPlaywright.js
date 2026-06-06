@@ -4,6 +4,7 @@ const http = require('http');
 const https = require('https');
 const path = require('path');
 const JSZip = require('jszip');
+const XLSX = require('xlsx');
 const { normalizeImsStatus } = require('./imsStatus');
 
 const GST_ORIGIN = String(process.env.GST_PORTAL_BASE_URL || 'https://services.gst.gov.in').replace(/\/+$/, '');
@@ -27,6 +28,7 @@ const DEFAULT_USER_AGENT =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36';
 
 const DEFAULT_TIMEOUT_MS = 60000;
+const DEFAULT_USER_LOGIN_WAIT_MS = Math.min(toPositiveInt(process.env.GST_PORTAL_USER_LOGIN_WAIT_MS) || 600000, 780000);
 const DEFAULT_MAX_ATTEMPTS = 2;
 const CAPTCHA_SESSION_TTL_MS = 8 * 60 * 1000;
 
@@ -130,6 +132,28 @@ const DOC_TYPE_ALIASES = {
   IMPGSEZA: 'IMPGSEZA',
   B2BITCR: 'B2B-ITCR',
   B2BAITCR: 'B2BA-ITCR',
+  B2BCN: 'CDNR',
+  B2BDN: 'CDNR',
+  B2BCREDITNOTE: 'CDNR',
+  B2BDEBITNOTE: 'CDNR',
+  CREDITNOTE: 'CDNR',
+  CREDITNOTES: 'CDNR',
+  CREDITNOTEORIGINAL: 'CDNR',
+  CREDITNOTESORIGINAL: 'CDNR',
+  DEBITNOTE: 'CDNR',
+  DEBITNOTES: 'CDNR',
+  DEBITNOTEORIGINAL: 'CDNR',
+  DEBITNOTESORIGINAL: 'CDNR',
+  B2BCNA: 'CDNRA',
+  B2BDNA: 'CDNRA',
+  B2BCREDITNOTEAMENDMENT: 'CDNRA',
+  B2BCREDITNOTEAMENDMENTS: 'CDNRA',
+  B2BDEBITNOTEAMENDMENT: 'CDNRA',
+  B2BDEBITNOTEAMENDMENTS: 'CDNRA',
+  CREDITNOTEAMENDMENT: 'CDNRA',
+  CREDITNOTEAMENDMENTS: 'CDNRA',
+  DEBITNOTEAMENDMENT: 'CDNRA',
+  DEBITNOTEAMENDMENTS: 'CDNRA',
 };
 
 const RETRYABLE_CODES = new Set([
@@ -147,6 +171,7 @@ const captchaSessions = new Map();
 const IMS_PORTAL_DEBUG_LOG_MAX = toPositiveInt(process.env.GST_PORTAL_IMS_DEBUG_LOG_MAX) || 300;
 const imsPortalDebugLog = [];
 const IMS_OFFLINE_DOWNLOAD_MODES = new Set(['download_available', 'generate_latest']);
+const IMS_PORTAL_FILE_TYPES = new Set(['json', 'excel']);
 const IMS_PORTAL_PUSH_ACTIONS = new Set(['ACCEPTED', 'REJECTED', 'PENDING']);
 
 function sanitizeDebugPayload(value) {
@@ -244,6 +269,18 @@ function normalizeImsOfflineDownloadMode(value) {
     return 'generate_latest';
   }
   return 'download_available';
+}
+
+function normalizeImsPortalFileType(value) {
+  const raw = String(value || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[\s-]+/g, '_');
+  if (!raw) return 'json';
+  if (IMS_PORTAL_FILE_TYPES.has(raw)) return raw;
+  if (['xlsx', 'xls', 'excel_report', 'ims_report', 'report'].includes(raw)) return 'excel';
+  if (['zip', 'json_zip', 'offline_json', 'json_file'].includes(raw)) return 'json';
+  return 'json';
 }
 
 function normalizeWhitespace(value) {
@@ -452,6 +489,58 @@ async function downloadUrlViaPageFetch(page, href, options = {}) {
   };
 }
 
+async function downloadUrlViaContextRequest(page, href, options = {}) {
+  const timeoutMs = Math.min(toPositiveInt(options.timeoutMs) || 15000, 120000);
+  const maxBytes = toPositiveInt(options.maxBytes) || 100 * 1024 * 1024;
+  const startedAt = Date.now();
+  const userAgent = await page.evaluate(() => navigator.userAgent || '').catch(() => DEFAULT_USER_AGENT);
+  const headers = {
+    'User-Agent': String(userAgent || DEFAULT_USER_AGENT),
+    Accept: 'application/zip,application/octet-stream,application/json,text/plain,*/*',
+    Referer: page.url(),
+  };
+  const response = await page.context().request.get(href, {
+    headers,
+    maxRedirects: 5,
+    timeout: timeoutMs,
+  });
+  const buffer = await response.body();
+  if (buffer.length > maxBytes) {
+    throw new Error(`GST IMS download exceeded ${maxBytes} bytes.`);
+  }
+  return {
+    buffer,
+    status: response.status(),
+    headers: response.headers(),
+    finalUrl: response.url(),
+    elapsedMs: Date.now() - startedAt,
+  };
+}
+
+async function downloadUrlViaBrowserResponse(response, options = {}) {
+  const maxBytes = toPositiveInt(options.maxBytes) || 100 * 1024 * 1024;
+  const buffer = await response.body();
+  if (buffer.length > maxBytes) {
+    throw new Error(`GST IMS download exceeded ${maxBytes} bytes.`);
+  }
+  return {
+    buffer,
+    status: response.status(),
+    headers: response.headers(),
+    finalUrl: response.url(),
+  };
+}
+
+function urlsReferToSameDownload(actualUrl, expectedUrl) {
+  try {
+    const actual = new URL(actualUrl);
+    const expected = new URL(expectedUrl);
+    return actual.origin === expected.origin && actual.pathname === expected.pathname && actual.search === expected.search;
+  } catch (_error) {
+    return String(actualUrl || '') === String(expectedUrl || '');
+  }
+}
+
 function makeError(code, message, details = null) {
   const error = new Error(String(message || 'GST portal IMS fetch failed.'));
   error.code = String(code || 'GST_PORTAL_IMS_ERROR');
@@ -538,6 +627,24 @@ function responseLooksSessionExpired(payload) {
   );
 }
 
+function responseLooksPublicPortalShell(payload, gstin = '') {
+  if (!payload) return false;
+  const lowered = String(payload).toLowerCase();
+  const normalizedGstin = String(gstin || '').trim().toLowerCase();
+  if (lowered.includes('page not found')) return true;
+  if (lowered.includes('register login')) return true;
+  if (normalizedGstin && lowered.includes('login home services') && !lowered.includes(normalizedGstin)) return true;
+  return false;
+}
+
+function responseLooksUsableAuthenticatedPortal(payload, gstin = '') {
+  return (
+    !responseLooksRejected(payload) &&
+    !responseLooksSessionExpired(payload) &&
+    !responseLooksPublicPortalShell(payload, gstin)
+  );
+}
+
 function normalizeImsBasePathFromUrl(rawUrl) {
   const txt = String(rawUrl || '').trim();
   if (!txt) return null;
@@ -547,9 +654,15 @@ function normalizeImsBasePathFromUrl(rawUrl) {
   } catch (_error) {
     return null;
   }
-  if (!url.pathname || !url.pathname.toLowerCase().includes('ims')) return null;
-  if (!url.pathname.includes('/api/') && !url.pathname.includes('/taxpayerapi/')) return null;
-  return url.pathname.replace(/\/+$/, '');
+  let pathname = String(url.pathname || '').replace(/\/+$/, '');
+  const lowerPathname = pathname.toLowerCase();
+  if (!pathname || !lowerPathname.includes('ims')) return null;
+  if (!pathname.includes('/api/') && !pathname.includes('/taxpayerapi/')) return null;
+  if (lowerPathname.includes('/imsoffline/')) return null;
+  if (/\/(?:generatedoc|getcount|get2bgenstatus)$/i.test(pathname)) {
+    pathname = pathname.replace(/\/(?:generatedoc|getcount|get2bgenstatus)$/i, '');
+  }
+  return pathname;
 }
 
 function mergeImsBaseCandidates(dynamicCandidates = [], includeStatic = true) {
@@ -574,7 +687,16 @@ function inferImsActionFromBasePath(basePath) {
   const lower = String(basePath || '').trim().toLowerCase();
   if (!lower) return null;
   if (lower.endsWith('/getinv') || lower.endsWith('/get-inv') || lower.endsWith('/invoice')) return 'GETINV';
-  if (lower.endsWith('/getcnt') || lower.endsWith('/get-count') || lower.endsWith('/count') || lower.endsWith('/summary')) return 'GETCNT';
+  if (
+    lower.endsWith('/getcnt') ||
+    lower.endsWith('/getcount') ||
+    lower.endsWith('/get-count') ||
+    lower.endsWith('/get2bgenstatus') ||
+    lower.endsWith('/count') ||
+    lower.endsWith('/summary')
+  ) {
+    return 'GETCNT';
+  }
   return null;
 }
 
@@ -961,6 +1083,407 @@ function extractJsonRecords(payload, context = {}) {
   return rows;
 }
 
+function normalizeExcelHeaderKey(value) {
+  return String(value || '')
+    .replace(/\r?\n/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '');
+}
+
+function excelCellToText(value) {
+  if (value === null || value === undefined) return '';
+  if (value instanceof Date) return normalizeDateToken(value) || '';
+  return String(value).replace(/\s+/g, ' ').trim();
+}
+
+function excelDateCellToToken(value) {
+  if (value === null || value === undefined || value === '') return null;
+  if (value instanceof Date) return normalizeDateToken(value);
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    const parsed = XLSX.SSF.parse_date_code(value);
+    if (parsed?.y && parsed?.m && parsed?.d) {
+      return `${String(parsed.y).padStart(4, '0')}-${String(parsed.m).padStart(2, '0')}-${String(parsed.d).padStart(2, '0')}`;
+    }
+  }
+  return normalizeDateToken(value);
+}
+
+function excelColumnTarget(header) {
+  const key = normalizeExcelHeaderKey(header);
+  if (!key) return null;
+  if (key.includes('sourcereturnperiod') || key.includes('supplierfilingperiod')) return 'supplierFilingPeriod';
+  if (key.includes('supplierfilingdate')) return 'supplierFilingDate';
+  if (key.includes('returnperiod') || key.includes('taxperiod') || key === 'period' || key === 'rtnprd') return 'returnPeriod';
+  if (key.includes('doctype') || key.includes('documenttype') || key.includes('section') || key.includes('table')) return 'documentType';
+  if (key.includes('suppliergstin') || key.includes('gstinofsupplier') || key.includes('gstinofsupplier') || key === 'ctin' || key === 'stin') return 'supplierGstin';
+  if (key.includes('suppliername') || key.includes('legalname') || key.includes('tradename') || key.includes('nameofsupplier')) return 'supplierName';
+  if (key.includes('sourcereturn') || key === 'source') return 'sourceType';
+  if ((key.includes('invoicenumber') || key.includes('invoiceno') || key.includes('docnumber') || key.includes('documentnumber')) && !key.includes('original')) return 'invoiceNumber';
+  if ((key.includes('invoicedate') || key.includes('docdate') || key.includes('documentdate')) && !key.includes('original')) return 'invoiceDate';
+  if (key.includes('invoicetype') || key.includes('documentsupplytype')) return 'documentType';
+  if (key.includes('invoicevalue') || key.includes('documentvalue') || key.includes('totalvalue') || key.includes('notevalue')) return 'invoiceValue';
+  if (key.includes('taxablevalue') || key.includes('taxable')) return 'taxableValue';
+  if (key.includes('integratedtax') || key === 'igst' || key.includes('igstamount')) return 'igst';
+  if (key.includes('centraltax') || key === 'cgst' || key.includes('cgstamount')) return 'cgst';
+  if (key.includes('statetax') || key.includes('utgst') || key === 'sgst' || key.includes('sgstamount')) return 'sgst';
+  if (key.includes('cess')) return 'cess';
+  if (key.includes('placeofsupply') || key === 'pos') return 'placeOfSupply';
+  if (key.includes('reversecharge')) return 'reverseCharge';
+  if (key.includes('itcavailability') || key.includes('itcavailable')) return 'itcAvailability';
+  if (key.includes('reason') || key.includes('remark')) return 'reason';
+  if (key.includes('imsstatus') || key.includes('actionstatus') || key.includes('recipientaction') || key.includes('actiontaken') || key === 'status') return 'imsStatus';
+  if (key.includes('notetype') || key.includes('creditdebittype') || key.includes('creditnotesupplytype') || key.includes('debitnotesupplytype')) return 'noteType';
+  if (key.includes('notenumber') || key.includes('noteno')) return 'noteNumber';
+  if (key.includes('notedate')) return 'noteDate';
+  if (key.includes('originalinvoicenumber') || key.includes('originalinvoiceno')) return 'originalInvoiceNumber';
+  if (key.includes('originalinvoicedate')) return 'originalInvoiceDate';
+  if (key.includes('portcode')) return 'portCode';
+  if (key.includes('boenumber') || key.includes('billofentrynumber')) return 'boeNumber';
+  if (key.includes('boedate') || key.includes('billofentrydate')) return 'boeDate';
+  if (key.includes('irndate')) return 'irnDate';
+  if (key === 'irn' || key.includes('irnnumber')) return 'irn';
+  return null;
+}
+
+function scoreExcelHeaderRow(row) {
+  const targets = new Set((Array.isArray(row) ? row : []).map(excelColumnTarget).filter(Boolean));
+  let score = targets.size;
+  if (targets.has('supplierGstin')) score += 2;
+  if (targets.has('invoiceNumber') || targets.has('noteNumber') || targets.has('boeNumber')) score += 2;
+  if (targets.has('invoiceDate') || targets.has('noteDate') || targets.has('boeDate')) score += 1;
+  if (targets.has('taxableValue')) score += 1;
+  return score;
+}
+
+function fillExcelHeaderBlanks(row) {
+  const output = [];
+  let current = '';
+  const cells = Array.isArray(row) ? row : [];
+  for (let index = 0; index < cells.length; index += 1) {
+    const text = excelCellToText(cells[index]);
+    if (text) current = text;
+    output[index] = text || current || '';
+  }
+  return output;
+}
+
+function combineExcelHeaderRows(parentRow, childRow) {
+  const parent = fillExcelHeaderBlanks(parentRow);
+  const child = Array.isArray(childRow) ? childRow : [];
+  const width = Math.max(parent.length, child.length);
+  const combined = [];
+  for (let index = 0; index < width; index += 1) {
+    const parentText = excelCellToText(parent[index]);
+    const childText = excelCellToText(child[index]);
+    if (parentText && childText) {
+      combined[index] = `${parentText} ${childText}`;
+    } else {
+      combined[index] = childText || parentText || '';
+    }
+  }
+  return combined;
+}
+
+function dedupeExcelColumnTargets(mapped) {
+  const seen = new Set();
+  const keepFirstOnly = new Set([
+    'invoiceValue',
+    'taxableValue',
+    'igst',
+    'cgst',
+    'sgst',
+    'cess',
+    'returnPeriod',
+    'supplierFilingPeriod',
+    'supplierFilingDate',
+    'sourceType',
+  ]);
+  return (Array.isArray(mapped) ? mapped : []).map((target) => {
+    if (!target) return null;
+    if (!keepFirstOnly.has(target)) return target;
+    if (seen.has(target)) return null;
+    seen.add(target);
+    return target;
+  });
+}
+
+function findExcelHeaderSpec(rows) {
+  let best = { index: -1, headerRows: 1, score: 0, headers: [] };
+  const table = Array.isArray(rows) ? rows : [];
+  table.slice(0, 40).forEach((row, index) => {
+    const singleScore = scoreExcelHeaderRow(row);
+    if (singleScore > best.score) {
+      best = { index, headerRows: 1, score: singleScore, headers: row };
+    }
+
+    const nextRow = table[index + 1];
+    if (!nextRow) return;
+    const nextScore = scoreExcelHeaderRow(nextRow);
+    if (nextScore < 2) return;
+    const combined = combineExcelHeaderRows(row, nextRow);
+    const combinedScore = scoreExcelHeaderRow(combined);
+    if (combinedScore > best.score || (combinedScore === best.score && best.headerRows === 1)) {
+      best = { index, headerRows: 2, score: combinedScore, headers: combined };
+    }
+  });
+  return best.score >= 5 ? best : null;
+}
+
+function repairExcelWorksheetRange(sheet) {
+  if (!sheet || typeof sheet !== 'object') return sheet;
+  const cellKeys = Object.keys(sheet).filter((key) => /^[A-Z]+[0-9]+$/i.test(key));
+  if (cellKeys.length === 0) return sheet;
+  let minRow = Infinity;
+  let minCol = Infinity;
+  let maxRow = 0;
+  let maxCol = 0;
+  for (const key of cellKeys) {
+    const cell = XLSX.utils.decode_cell(key);
+    minRow = Math.min(minRow, cell.r);
+    minCol = Math.min(minCol, cell.c);
+    maxRow = Math.max(maxRow, cell.r);
+    maxCol = Math.max(maxCol, cell.c);
+  }
+  if (!Number.isFinite(minRow) || !Number.isFinite(minCol)) return sheet;
+  const actualRef = XLSX.utils.encode_range({
+    s: { r: minRow, c: minCol },
+    e: { r: maxRow, c: maxCol },
+  });
+  if (sheet['!ref'] !== actualRef) {
+    sheet['!ref'] = actualRef;
+  }
+  return sheet;
+}
+
+function inferExcelDocumentType(sheetName, headingText = '') {
+  const direct = normalizeDocTypeToken(sheetName);
+  if (direct) return direct;
+  const compact = String(`${sheetName || ''} ${headingText || ''}`)
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, '');
+  if (!compact) return null;
+  if (compact.includes('B2BA') && compact.includes('ITCR')) return 'B2BA-ITCR';
+  if (compact.includes('B2B') && compact.includes('ITCR')) return 'B2B-ITCR';
+  if (compact.includes('IMPGSEZA')) return 'IMPGSEZA';
+  if (compact.includes('IMPGSEZ')) return 'IMPGSEZ';
+  if (compact.includes('IMPGA')) return 'IMPGA';
+  if (compact.includes('IMPG')) return 'IMPG';
+  if (compact.includes('ISDA')) return 'ISDA';
+  if (compact.includes('ISD')) return 'ISD';
+  if (compact.includes('ECOA')) return 'ECOA';
+  if (compact.includes('ECO')) return 'ECO';
+  if (compact.includes('CDNRA') || compact.includes('AMENDMENT') || compact.includes('AMENDMENTS')) return 'CDNRA';
+  if (compact.includes('CDNR') || compact.includes('CREDITNOTE') || compact.includes('DEBITNOTE') || compact.includes('B2BCN') || compact.includes('B2BDN')) {
+    return 'CDNR';
+  }
+  if (compact.includes('B2BA')) return 'B2BA';
+  if (compact.includes('B2B')) return 'B2B';
+  return null;
+}
+
+function getBufferHeadHex(buffer, length = 16) {
+  if (!Buffer.isBuffer(buffer)) return '';
+  return buffer.subarray(0, Math.min(buffer.length, length)).toString('hex');
+}
+
+function getBufferTextSample(buffer, length = 220) {
+  if (!Buffer.isBuffer(buffer) || buffer.length === 0) return '';
+  return buffer
+    .subarray(0, Math.min(buffer.length, 1200))
+    .toString('utf8')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, length);
+}
+
+function readExcelWorkbookFromBuffer(buffer, filename = '') {
+  const lower = String(filename || '').toLowerCase();
+  const options = { cellDates: true, raw: true, nodim: true };
+  if (lower.endsWith('.csv')) {
+    return XLSX.read(buffer.toString('utf8'), { ...options, type: 'string' });
+  }
+  return XLSX.read(buffer, { ...options, type: 'buffer' });
+}
+
+function extractExcelRecordsFromWorkbook(workbook, filename = '', context = {}) {
+  const rows = [];
+  const dedupe = new Set();
+  for (const sheetName of workbook.SheetNames || []) {
+    const sheet = workbook.Sheets[sheetName];
+    if (!sheet) continue;
+    repairExcelWorksheetRange(sheet);
+    const table = XLSX.utils.sheet_to_json(sheet, { header: 1, raw: true, defval: '', blankrows: false });
+    const headerSpec = findExcelHeaderSpec(table);
+    if (!headerSpec) continue;
+    const mapped = dedupeExcelColumnTargets(headerSpec.headers.map(excelColumnTarget));
+    const headingText = table
+      .slice(0, headerSpec.index)
+      .map((row) => (Array.isArray(row) ? row.map(excelCellToText).filter(Boolean).join(' ') : ''))
+      .filter(Boolean)
+      .join(' ');
+    const inferredDocumentType = inferExcelDocumentType(sheetName, headingText);
+    for (const rawRow of table.slice(headerSpec.index + headerSpec.headerRows)) {
+      if (!Array.isArray(rawRow) || rawRow.every((cell) => excelCellToText(cell) === '')) continue;
+      const record = {
+        sourceType: 'IMS Portal Excel',
+        rawData: {
+          sheetName,
+          filename,
+          headerRows: headerSpec.headerRows,
+          headers: headerSpec.headers,
+          values: rawRow,
+        },
+      };
+      mapped.forEach((target, columnIndex) => {
+        if (!target) return;
+        const value = rawRow[columnIndex];
+        if (value === null || value === undefined || value === '') return;
+        if (['invoiceDate', 'noteDate', 'boeDate', 'originalInvoiceDate', 'irnDate', 'supplierFilingDate'].includes(target)) {
+          record[target] = excelDateCellToToken(value);
+        } else if (['invoiceValue', 'taxableValue', 'igst', 'cgst', 'sgst', 'cess'].includes(target)) {
+          const parsed = parseNumberToken(value);
+          if (record[target] === undefined || record[target] === null || record[target] === 0) {
+            record[target] = parsed;
+          }
+        } else if (target === 'documentType') {
+          const documentType = normalizeDocTypeToken(value);
+          if (documentType) record[target] = documentType;
+        } else if (target === 'supplierGstin') {
+          record[target] = normalizeGstin(value) || excelCellToText(value);
+        } else if (target === 'returnPeriod') {
+          record[target] = normalizeReturnPeriodToken(value) || excelCellToText(value);
+        } else if (target === 'supplierFilingPeriod') {
+          record[target] = normalizeReturnPeriodToken(value) || excelCellToText(value);
+        } else if (target === 'imsStatus') {
+          record[target] = normalizeImsStatus(value, 'NO_ACTION');
+        } else {
+          record[target] = excelCellToText(value);
+        }
+      });
+      if (!record.returnPeriod && context.returnPeriod) record.returnPeriod = context.returnPeriod;
+      if (!record.documentType) record.documentType = inferredDocumentType || null;
+      const invoice = normalizeInvoiceToken(record.invoiceNumber || record.noteNumber || record.boeNumber);
+      const supplier = normalizeGstin(record.supplierGstin);
+      const period = normalizeReturnPeriodToken(record.returnPeriod);
+      if (!invoice && !supplier) continue;
+      const key = [period || '', record.documentType || '', supplier || '', invoice || '', record.invoiceDate || record.noteDate || record.boeDate || ''].join('|');
+      if (dedupe.has(key)) continue;
+      dedupe.add(key);
+      rows.push(record);
+    }
+  }
+  pushImsPortalDebugLog('ims_excel_report_parsed', {
+    filename,
+    sheets: workbook.SheetNames?.length || 0,
+    rows: rows.length,
+  });
+  return rows;
+}
+
+function extractExcelRecordsFromBuffer(buffer, filename = '', context = {}) {
+  if (!Buffer.isBuffer(buffer) || buffer.length === 0) {
+    throw makeError('IMS_EXCEL_DOWNLOAD_EMPTY', 'Downloaded IMS Excel report was empty.');
+  }
+  const workbook = readExcelWorkbookFromBuffer(buffer, filename);
+  return extractExcelRecordsFromWorkbook(workbook, filename, context);
+}
+
+async function extractExcelReportFromBuffer(buffer, filename = '', context = {}) {
+  if (!Buffer.isBuffer(buffer) || buffer.length === 0) {
+    throw makeError('IMS_EXCEL_DOWNLOAD_EMPTY', 'Downloaded IMS Excel report was empty.');
+  }
+  try {
+    return {
+      rows: extractExcelRecordsFromBuffer(buffer, filename, context),
+      filename,
+      buffer,
+      unwrapped: false,
+      wrapperFilename: null,
+    };
+  } catch (directError) {
+    const lower = String(filename || '').toLowerCase();
+    if (!looksLikeZipBuffer(buffer) && !lower.endsWith('.zip')) {
+      throw makeError('IMS_EXCEL_DOWNLOAD_INVALID', 'Downloaded IMS report was not a readable Excel file.', {
+        filename,
+        bytes: buffer.length,
+        firstBytes: getBufferHeadHex(buffer),
+        sample: getBufferTextSample(buffer),
+        cause: String(directError?.message || directError).slice(0, 240),
+        portalFileType: 'excel',
+      });
+    }
+
+    let zip;
+    try {
+      zip = await JSZip.loadAsync(buffer);
+    } catch (zipError) {
+      throw makeError('IMS_EXCEL_DOWNLOAD_INVALID', 'Downloaded IMS report ZIP could not be opened.', {
+        filename,
+        bytes: buffer.length,
+        firstBytes: getBufferHeadHex(buffer),
+        sample: getBufferTextSample(buffer),
+        cause: String(zipError?.message || zipError).slice(0, 240),
+        portalFileType: 'excel',
+      });
+    }
+
+    const zipFiles = Object.values(zip.files || {}).filter((file) => !file.dir);
+    const entries = zipFiles.map((file) => String(file.name || '')).filter(Boolean);
+    const candidates = zipFiles.filter((file) => /\.(xlsx|xlsm|xls|csv)$/i.test(String(file.name || '')));
+    const parseErrors = [];
+    let firstParsed = null;
+    for (const file of candidates) {
+      const entryName = String(file.name || '').trim();
+      if (!entryName || /(^|\/)__macosx\//i.test(entryName)) continue;
+      try {
+        const entryBuffer = Buffer.from(await file.async('nodebuffer'));
+        const rows = extractExcelRecordsFromBuffer(entryBuffer, entryName, context);
+        const result = {
+          rows,
+          filename: path.basename(entryName) || entryName,
+          buffer: entryBuffer,
+          unwrapped: true,
+          wrapperFilename: filename,
+          wrapperEntries: entries.slice(0, 30),
+        };
+        if (rows.length > 0) {
+          pushImsPortalDebugLog('ims_excel_report_zip_unwrapped', {
+            filename,
+            entryName,
+            wrapperEntries: entries.slice(0, 12),
+            rows: rows.length,
+          });
+          return result;
+        }
+        if (!firstParsed) firstParsed = result;
+      } catch (entryError) {
+        parseErrors.push(`${entryName}: ${String(entryError?.message || entryError).slice(0, 160)}`);
+      }
+    }
+    if (firstParsed) {
+      pushImsPortalDebugLog('ims_excel_report_zip_unwrapped', {
+        filename,
+        entryName: firstParsed.filename,
+        wrapperEntries: entries.slice(0, 12),
+        rows: 0,
+      });
+      return firstParsed;
+    }
+
+    throw makeError('IMS_EXCEL_DOWNLOAD_INVALID', 'Downloaded IMS report ZIP did not contain a readable Excel workbook.', {
+      filename,
+      bytes: buffer.length,
+      firstBytes: getBufferHeadHex(buffer),
+      entries: entries.slice(0, 30),
+      parseErrors: parseErrors.slice(0, 8),
+      cause: String(directError?.message || directError).slice(0, 240),
+      portalFileType: 'excel',
+    });
+  }
+}
+
 function buildLaunchCandidates() {
   const envExecutablePath = String(process.env.GST_PORTAL_PLAYWRIGHT_EXECUTABLE_PATH || '').trim();
   const preferredChannel = String(process.env.GST_PORTAL_PLAYWRIGHT_CHANNEL || 'chrome').trim().toLowerCase();
@@ -1212,7 +1735,9 @@ async function runPortalRequestWithApiContext(requestContext, request) {
   const url = String(request?.url || '').trim();
   const payload = request?.payload || null;
   const isAbsoluteUrl = /^https?:\/\//i.test(url);
-  const targetUrl = isAbsoluteUrl ? url : `${GST_ORIGIN}${url}`;
+  const returnsRelative = /^\/(?:imsweb|returns|taxpayerapi)(?:\/|$)/i.test(url);
+  const targetOrigin = returnsRelative ? GST_RETURNS_ORIGIN : GST_ORIGIN;
+  const targetUrl = isAbsoluteUrl ? url : `${targetOrigin}${url}`;
 
   try {
     const headers = {
@@ -1231,6 +1756,8 @@ async function runPortalRequestWithApiContext(requestContext, request) {
       failOnStatusCode: false,
     });
     const text = await response.text();
+    const responseHeaders = response.headers();
+    const contentType = String(responseHeaders['content-type'] || responseHeaders['Content-Type'] || '');
     let data = null;
     try {
       data = JSON.parse(text);
@@ -1243,6 +1770,7 @@ async function runPortalRequestWithApiContext(requestContext, request) {
       url: targetUrl,
       text,
       data,
+      contentType,
     };
   } catch (error) {
     return {
@@ -1251,6 +1779,7 @@ async function runPortalRequestWithApiContext(requestContext, request) {
       url: targetUrl,
       text: '',
       data: null,
+      contentType: '',
       error: String(error?.message || error),
     };
   }
@@ -1342,6 +1871,7 @@ async function runPortalRequest(page, request) {
         body,
       });
       const text = await response.text();
+      const contentType = response.headers.get('content-type') || '';
       let data = null;
       try {
         data = JSON.parse(text);
@@ -1354,6 +1884,7 @@ async function runPortalRequest(page, request) {
         url: response.url,
         text,
         data,
+        contentType,
       };
     } catch (error) {
       return {
@@ -1362,6 +1893,7 @@ async function runPortalRequest(page, request) {
         url,
         text: '',
         data: null,
+        contentType: '',
         error: String(error?.message || error),
       };
     }
@@ -1416,6 +1948,120 @@ async function getPageBodySample(page, timeoutMs = 2000, maxChars = 240) {
     .innerText({ timeout: timeoutMs })
     .then((text) => String(text || '').replace(/\s+/g, ' ').trim().slice(0, limit))
     .catch(() => '');
+}
+
+async function dismissGstInformationPopups(page, timeoutMs, gstin, source = 'unknown') {
+  const maxPasses = 3;
+  const shortTimeoutMs = Math.min(toPositiveInt(timeoutMs) || DEFAULT_TIMEOUT_MS, 5000);
+  const clicked = [];
+  for (let pass = 1; pass <= maxPasses; pass += 1) {
+    const result = await page
+      .evaluate((popupSource) => {
+        const normalize = (value) => String(value || '').replace(/\s+/g, ' ').trim();
+        const lower = (value) => normalize(value).toLowerCase();
+        const isVisible = (node) => {
+          if (!node || !node.getBoundingClientRect) return false;
+          const style = window.getComputedStyle(node);
+          const rect = node.getBoundingClientRect();
+          return style.display !== 'none' && style.visibility !== 'hidden' && Number(style.opacity || '1') !== 0 && rect.width > 0 && rect.height > 0;
+        };
+        const modalSelector = [
+          '.modal.show',
+          '.modal.in',
+          '.modal[style*="display: block"]',
+          '.modal-dialog',
+          '.swal2-container',
+          '.sweet-alert',
+          '.bootbox',
+          '[role="dialog"]',
+          '[aria-modal="true"]',
+          '.alert',
+          '.toast',
+        ].join(',');
+        const actionSelector = 'button, input[type="button"], input[type="submit"], a, [role="button"], [ng-click], [data-ng-click], [onclick]';
+        const preferredButton = (container) => {
+          const buttons = Array.from(container.querySelectorAll(actionSelector)).filter(isVisible);
+          return (
+            buttons.find((button) => {
+              const text = lower(button.innerText || button.textContent || button.getAttribute?.('value') || button.getAttribute?.('aria-label') || button.getAttribute?.('title') || '');
+              return text === 'ok' || text === 'okay' || text === 'o k' || text === 'i understand' || text === 'continue';
+            }) ||
+            buttons.find((button) => {
+              const text = lower(button.innerText || button.textContent || button.getAttribute?.('value') || button.getAttribute?.('aria-label') || button.getAttribute?.('title') || '');
+              return text.includes('ok') || text.includes('okay') || text.includes('continue');
+            })
+          );
+        };
+        const modals = Array.from(document.querySelectorAll(modalSelector)).filter(isVisible);
+        for (const modal of modals) {
+          const text = lower(modal.innerText || modal.textContent || '');
+          if (!text) continue;
+          const looksInformational =
+            text.includes('information') ||
+            text.includes('info') ||
+            text.includes('important') ||
+            text.includes('attention') ||
+            text.includes('please note') ||
+            text.includes('kindly note') ||
+            text.includes('success') ||
+            text.includes('generated') ||
+            text.includes('generation') ||
+            text.includes('request') ||
+            text.includes('download');
+          const button = preferredButton(modal);
+          if (!button || !looksInformational) continue;
+          button.setAttribute('data-edox-gst-info-ok-clicked', popupSource);
+          button.click();
+          return {
+            clicked: true,
+            source: popupSource,
+            text: normalize(modal.innerText || modal.textContent || '').slice(0, 260),
+            button: normalize(button.innerText || button.textContent || button.getAttribute?.('value') || button.getAttribute?.('aria-label') || '').slice(0, 80),
+          };
+        }
+        const bodyText = lower(document.body?.innerText || document.body?.textContent || '');
+        const globalButton = Array.from(document.querySelectorAll(actionSelector)).filter(isVisible).find((button) => {
+          const text = lower(button.innerText || button.textContent || button.getAttribute?.('value') || button.getAttribute?.('aria-label') || button.getAttribute?.('title') || '');
+          return (
+            (text === 'ok' || text === 'okay' || text === 'o k') &&
+            (bodyText.includes('information') || bodyText.includes('please note') || bodyText.includes('kindly note'))
+          );
+        });
+        if (globalButton) {
+          globalButton.setAttribute('data-edox-gst-info-ok-clicked', popupSource);
+          globalButton.click();
+          return {
+            clicked: true,
+            source: popupSource,
+            text: normalize(document.body?.innerText || document.body?.textContent || '').slice(0, 260),
+            button: normalize(globalButton.innerText || globalButton.textContent || globalButton.getAttribute?.('value') || '').slice(0, 80),
+          };
+        }
+        return { clicked: false, source: popupSource };
+      }, source)
+      .catch((error) => ({ clicked: false, source, error: String(error?.message || error).slice(0, 160) }));
+    if (!result?.clicked) {
+      if (pass === 1 && result?.error) {
+        pushImsPortalDebugLog('ims_gst_information_popup_check_error', {
+          gstin,
+          source,
+          message: result.error,
+        });
+      }
+      break;
+    }
+    clicked.push(result);
+    pushImsPortalDebugLog('ims_gst_information_popup_dismissed', {
+      gstin,
+      source,
+      pass,
+      text: String(result.text || '').slice(0, 220),
+      button: String(result.button || '').slice(0, 80),
+    });
+    await page.waitForLoadState('networkidle', { timeout: shortTimeoutMs }).catch(() => {});
+    await page.waitForTimeout(500);
+  }
+  return clicked;
 }
 
 async function submitLoginFormInBrowser(page, context, input = {}) {
@@ -1520,6 +2166,7 @@ async function submitLoginFormInBrowser(page, context, input = {}) {
     .catch(() => {});
   await page.waitForLoadState('domcontentloaded', { timeout: shortTimeoutMs }).catch(() => {});
   await page.waitForTimeout(700);
+  await dismissGstInformationPopups(page, timeoutMs, gstin, 'ui_login_result');
 
   const currentUrl = page.url();
   const sample = await getPageBodySample(page, 2500);
@@ -1603,10 +2250,83 @@ async function getCookieDiagnostics(context) {
   }
 }
 
+function isAuthenticatedGstServicesUrl(url, loginOriginPrefix) {
+  const href = String(url || '').toLowerCase();
+  return href.startsWith(loginOriginPrefix) && !href.includes('/login') && !href.includes('/error/');
+}
+
+async function getContextPageUrls(context) {
+  const pages = typeof context?.pages === 'function' ? context.pages() : [];
+  const urls = [];
+  for (const candidate of pages || []) {
+    try {
+      urls.push({ page: candidate, url: String(candidate.url() || '') });
+    } catch (_) {}
+  }
+  return urls;
+}
+
+async function findAuthenticatedGstServicesPage(context, loginOriginPrefix) {
+  const pageUrls = await getContextPageUrls(context);
+  for (const entry of pageUrls) {
+    if (isAuthenticatedGstServicesUrl(entry.url, loginOriginPrefix)) {
+      return entry.page;
+    }
+  }
+  return null;
+}
+
+async function waitForAuthenticatedGstServicesPage(page, context, loginOriginPrefix, options = {}) {
+  const timeoutMs = Math.max(1000, Number(options.timeoutMs || 0) || 1000);
+  const gstin = options.gstin ? String(options.gstin) : '';
+  const eventPrefix = options.eventPrefix || 'ims_interactive';
+  const pollMs = Math.max(250, Math.min(1000, Number(options.pollMs || 500) || 500));
+  const deadline = Date.now() + timeoutMs;
+  let otpLogged = false;
+  let lastUrls = [];
+
+  while (Date.now() <= deadline) {
+    const authenticatedPage = await findAuthenticatedGstServicesPage(context, loginOriginPrefix);
+    if (authenticatedPage) {
+      return authenticatedPage;
+    }
+
+    lastUrls = await getContextPageUrls(context);
+    const otpUrl = lastUrls.find((entry) => String(entry.url || '').toLowerCase().includes('/otpforauth'))?.url || '';
+    if (otpUrl && !otpLogged) {
+      otpLogged = true;
+      pushImsPortalDebugLog(`${eventPrefix}_otp_detected`, { gstin, url: otpUrl });
+    }
+
+    const remainingMs = deadline - Date.now();
+    if (remainingMs <= 0) break;
+    await Promise.race([
+      new Promise((resolve) => setTimeout(resolve, Math.min(pollMs, remainingMs))),
+      context?.waitForEvent
+        ? context.waitForEvent('page', { timeout: Math.min(pollMs, remainingMs) }).catch(() => null)
+        : Promise.resolve(null),
+    ]);
+  }
+
+  const currentUrl = (() => {
+    try {
+      return String(page?.url?.() || '');
+    } catch (_) {
+      return '';
+    }
+  })();
+  const pageUrls = lastUrls.map((entry) => entry.url).filter(Boolean).slice(0, 8);
+  throw makeError(
+    'LOGIN_FAILED',
+    `Timed out waiting for GST login to complete in browser window. Current page: ${currentUrl || 'unknown'}. Context pages: ${pageUrls.join(' | ') || 'none'}`
+  );
+}
+
 async function bootstrapAuthenticatedServicesSession(page, context, timeoutMs, gstin) {
   const diagnostics = [];
   const currentUrlBeforeProbe = page.url();
   if (String(currentUrlBeforeProbe || '').toLowerCase().startsWith(`${GST_ORIGIN.toLowerCase()}/services/auth/`)) {
+    await dismissGstInformationPopups(page, timeoutMs, gstin, 'services_bootstrap_current');
     const sample = await getPageBodySample(page, 2500);
     const cookies = await getCookieDiagnostics(context);
     const currentDiagnostic = {
@@ -1640,6 +2360,7 @@ async function bootstrapAuthenticatedServicesSession(page, context, timeoutMs, g
       const response = await page.goto(url, { waitUntil: 'domcontentloaded', timeout: timeoutMs });
       await page.waitForLoadState('networkidle', { timeout: Math.min(timeoutMs, 10000) }).catch(() => {});
       await page.waitForTimeout(700);
+      await dismissGstInformationPopups(page, timeoutMs, gstin, 'services_bootstrap_probe');
       const status = Number(response?.status?.() || 0);
       const currentUrl = page.url();
       const sample = await page
@@ -1696,6 +2417,7 @@ async function openAuthenticatedReturnsPage(page, timeoutMs, gstin) {
     try {
       const response = await page.goto(url, { waitUntil: 'domcontentloaded', timeout: timeoutMs });
       await page.waitForTimeout(650);
+      await dismissGstInformationPopups(page, timeoutMs, gstin, 'returns_page_probe');
       const status = Number(response?.status?.() || 0);
       const currentUrl = page.url();
       const sample = await page
@@ -1716,7 +2438,7 @@ async function openAuthenticatedReturnsPage(page, timeoutMs, gstin) {
         sample: String(sample || '').slice(0, 180),
       });
       const onReturnsOrigin = currentUrl.toLowerCase().startsWith(`${GST_RETURNS_ORIGIN.toLowerCase()}/`);
-      if (onReturnsOrigin && status >= 200 && status < 400 && !responseLooksRejected(sample) && !responseLooksSessionExpired(sample)) {
+      if (onReturnsOrigin && status >= 200 && status < 400 && responseLooksUsableAuthenticatedPortal(sample, gstin)) {
         return {
           ok: true,
           url: currentUrl,
@@ -1758,17 +2480,19 @@ async function bridgeToReturnsPortal(page, context, timeoutMs, gstin) {
     const url = targetPage.url();
     if (!url.toLowerCase().startsWith(`${GST_RETURNS_ORIGIN.toLowerCase()}/`)) return false;
     const sample = await getPageBodySample(targetPage, 2000);
-    return !responseLooksRejected(sample) && !responseLooksSessionExpired(sample);
+    return responseLooksUsableAuthenticatedPortal(sample, gstin);
   }
 
   // After any click, check both same-tab navigation and new-tab opening.
   async function checkNavigationResult(waitMs = 2500) {
     await page.waitForTimeout(waitMs);
+    await dismissGstInformationPopups(page, timeoutMs, gstin, 'returns_navigation_check');
     // Check new tabs opened by the click
     const pages = context.pages();
     for (const p of pages) {
       if (p === page) continue;
       await p.waitForLoadState('domcontentloaded', { timeout: Math.min(timeoutMs, 8000) }).catch(() => {});
+      await dismissGstInformationPopups(p, timeoutMs, gstin, 'returns_navigation_new_tab');
       if (await isOnReturnsPortal(p)) {
         pushImsPortalDebugLog('ims_returns_new_tab_ok', { gstin, url: p.url() });
         return p;
@@ -1799,7 +2523,17 @@ async function bridgeToReturnsPortal(page, context, timeoutMs, gstin) {
         href: String(href || '').slice(0, 180),
       });
       const newTabPromise = context.waitForEvent('page', { timeout: 4000 }).catch(() => null);
-      await item.click({ timeout: Math.min(timeoutMs, 10000) });
+      try {
+        await item.click({ timeout: Math.min(timeoutMs, 10000), noWaitAfter: true });
+      } catch (error) {
+        pushImsPortalDebugLog('ims_returns_click_error', {
+          gstin,
+          label,
+          index,
+          message: String(error?.message || error).slice(0, 220),
+        });
+        continue;
+      }
       const newTab = await newTabPromise;
       if (newTab) {
         await newTab.waitForLoadState('domcontentloaded', { timeout: Math.min(timeoutMs, 10000) }).catch(() => {});
@@ -1921,6 +2655,7 @@ async function bridgeToReturnsPortal(page, context, timeoutMs, gstin) {
 
   // STEP 1: Snapshot all links from the CURRENT authenticated page (fowelcome) BEFORE
   // any navigation. This avoids breaking the Angular session state.
+  await dismissGstInformationPopups(page, timeoutMs, gstin, 'returns_fowelcome_before_links');
   const fowelcomeLinks = await page.evaluate(() =>
     Array.from(document.querySelectorAll('a[href]'))
       .map((a) => ({ text: (a.textContent || '').trim().replace(/\s+/g, ' ').slice(0, 60), href: a.href || '' }))
@@ -2039,9 +2774,11 @@ async function bridgeToReturnsPortal(page, context, timeoutMs, gstin) {
       await page.waitForLoadState('domcontentloaded', { timeout: Math.min(timeoutMs, 12000) }).catch(() => {});
       await page.waitForLoadState('networkidle', { timeout: Math.min(timeoutMs, 6000) }).catch(() => {});
       await page.waitForTimeout(1000);
+      await dismissGstInformationPopups(page, timeoutMs, gstin, 'returns_quicklinks_js_nav');
       const newTab = await newTabPromise;
       if (newTab) {
         await newTab.waitForLoadState('domcontentloaded', { timeout: Math.min(timeoutMs, 10000) }).catch(() => {});
+        await dismissGstInformationPopups(newTab, timeoutMs, gstin, 'returns_quicklinks_new_tab');
         if (await isOnReturnsPortal(newTab)) {
           pushImsPortalDebugLog('ims_returns_quicklinks_new_tab_ok', { gstin, url: newTab.url() });
           return newTab;
@@ -2158,7 +2895,7 @@ async function getImsOfflineDownloadAvailability(page) {
     if (!candidate) {
       return { available: false, pageText };
     }
-    candidate.node.setAttribute('target', '_self');
+    const originalTarget = candidate.node.getAttribute('target') || '';
     candidate.node.setAttribute('data-edox-ims-file-download', markerValue);
 
     let containerText = '';
@@ -2183,6 +2920,9 @@ async function getImsOfflineDownloadAvailability(page) {
       contextText: containerText || pageText,
       pageText,
       marker: markerValue,
+      target: candidate.node.getAttribute('target') || '',
+      originalTarget,
+      hasOnclick: typeof candidate.node.onclick === 'function' || candidate.node.hasAttribute('onclick'),
     };
   }, marker).catch(() => ({ available: false, pageText: '' }));
 
@@ -2194,11 +2934,14 @@ async function getImsOfflineDownloadAvailability(page) {
     contextText,
     generatedAtText: extractGeneratedAtTextFromSample(contextText),
     marker: raw?.marker || marker,
+    target: String(raw?.target || ''),
+    originalTarget: String(raw?.originalTarget || ''),
+    hasOnclick: Boolean(raw?.hasOnclick),
   };
 }
 
 async function triggerImsOfflineDownload(page, timeoutMs, gstin, options = {}) {
-  const downloadWaitMs = Math.min(timeoutMs, 12000);
+  const downloadWaitMs = Math.min(timeoutMs, 30000);
   const downloadMode = normalizeImsOfflineDownloadMode(options.downloadMode);
   const waitForDownload = (waitMs = downloadWaitMs) => page.waitForEvent('download', { timeout: waitMs }).catch(() => null);
   const clickWithDownloadWait = async (locator, eventName, waitMs = downloadWaitMs, metadata = {}) => {
@@ -2220,6 +2963,79 @@ async function triggerImsOfflineDownload(page, timeoutMs, gstin, options = {}) {
     return {
       clicked: true,
       download: download || null,
+      downloadMode,
+      downloadSource: metadata.downloadSource || null,
+      generatedAtText: metadata.generatedAtText || null,
+      availableFileText: metadata.availableFileText || null,
+    };
+  };
+  const clickWithDownloadOrResponseWait = async (locator, currentAvailability, waitMs = downloadWaitMs, metadata = {}) => {
+    const preCount = await locator.count().catch(() => 0);
+    if (preCount <= 0) return null;
+    const href = String(currentAvailability?.href || '');
+    const downloadPromise = waitForDownload(waitMs);
+    const popupPromise = page.waitForEvent('popup', { timeout: waitMs }).catch(() => null);
+    const popupDownloadPromise = popupPromise.then((popup) =>
+      popup ? popup.waitForEvent('download', { timeout: waitMs }).catch(() => null) : null
+    );
+    const popupResponsePromise = popupPromise.then((popup) =>
+      popup && href
+        ? popup.waitForResponse((response) => urlsReferToSameDownload(response.url(), href), { timeout: waitMs }).catch(() => null)
+        : null
+    );
+    const responsePromise = href
+      ? page.waitForResponse((response) => urlsReferToSameDownload(response.url(), href), { timeout: waitMs }).catch(() => null)
+      : Promise.resolve(null);
+    const clicked = await clickFirstVisible(locator, { timeoutMs: Math.min(timeoutMs, 10000) });
+    if (!clicked) return null;
+    const [currentDownload, currentResponse, popup, popupDownload, popupResponse] = await Promise.all([
+      downloadPromise,
+      responsePromise,
+      popupPromise,
+      popupDownloadPromise,
+      popupResponsePromise,
+    ]);
+    const download = currentDownload || popupDownload || null;
+    const response = currentResponse || popupResponse || null;
+    let popupUrl = null;
+    let popupSample = null;
+    if (popup) {
+      await popup.waitForLoadState('domcontentloaded', { timeout: Math.min(waitMs, 5000) }).catch(() => {});
+      popupUrl = String(popup.url() || '');
+      if (!download) {
+        popupSample = await getPageBodySample(popup, 1000, 1500).catch(() => '');
+        await popup.close().catch(() => {});
+      }
+    }
+    let responseResult = null;
+    let responseError = null;
+    if (response) {
+      try {
+        responseResult = await downloadUrlViaBrowserResponse(response, { maxBytes: 100 * 1024 * 1024 });
+      } catch (error) {
+        responseError = error;
+      }
+    }
+    pushImsPortalDebugLog('ims_offline_download_link_clicked', {
+      gstin,
+      downloaded: Boolean(download),
+      currentDownloadCaptured: Boolean(currentDownload),
+      popupOpened: Boolean(popup),
+      popupDownloadCaptured: Boolean(popupDownload),
+      popupUrl: popupUrl ? popupUrl.slice(0, 180) : null,
+      popupSample: popupSample ? String(popupSample).slice(0, 180) : null,
+      responseCaptured: Boolean(responseResult),
+      responseStatus: Number(responseResult?.status || response?.status?.() || 0),
+      responseBytes: responseResult?.buffer?.length || 0,
+      responseError: responseError ? String(responseError?.message || responseError).slice(0, 180) : null,
+      downloadMode,
+      downloadSource: metadata.downloadSource || null,
+      generatedAtText: metadata.generatedAtText || null,
+    });
+    return {
+      clicked: true,
+      download: download || null,
+      response: responseResult,
       downloadMode,
       downloadSource: metadata.downloadSource || null,
       generatedAtText: metadata.generatedAtText || null,
@@ -2263,6 +3079,48 @@ async function triggerImsOfflineDownload(page, timeoutMs, gstin, options = {}) {
           (looksLikeZipBuffer(buffer) || contentType.toLowerCase().includes('json') || String(filename || '').toLowerCase().endsWith('.json'))
         );
       };
+
+      let browserClickAttempted = false;
+      let browserClickResult = null;
+      for (const locator of getLinkLocators(currentAvailability)) {
+        browserClickAttempted = true;
+        const result = await clickWithDownloadOrResponseWait(locator, currentAvailability, downloadWaitMs, {
+          downloadSource: source,
+          generatedAtText: currentAvailability.generatedAtText || null,
+          availableFileText: currentAvailability.contextText || null,
+        });
+        if (result?.clicked) browserClickResult = result;
+        if (result?.download) return result;
+        if (result?.response) {
+          const disposition = String(result.response.headers?.['content-disposition'] || '');
+          const filename = filenameFromContentDisposition(disposition, currentAvailability.href.split('/').pop() || 'ims.zip');
+          const usable = isUsableDownload(result.response, filename);
+          pushImsPortalDebugLog('ims_offline_download_browser_response', {
+            gstin,
+            status: Number(result.response.status || 0),
+            bytes: result.response.buffer?.length || 0,
+            usable,
+            downloadMode,
+            downloadSource: source,
+            filename,
+            contentType: String(result.response.headers?.['content-type'] || '').slice(0, 120),
+            href: String(currentAvailability.href || '').slice(0, 180),
+          });
+          if (usable) {
+            return {
+              clicked: true,
+              download: null,
+              buffer: result.response.buffer,
+              filename,
+              downloadMode,
+              downloadSource: source,
+              generatedAtText: currentAvailability.generatedAtText || null,
+              availableFileText: currentAvailability.contextText || null,
+            };
+          }
+        }
+      }
+
       const pageFetchStartedAt = Date.now();
       try {
         const response = await downloadUrlViaPageFetch(page, currentAvailability.href, {
@@ -2305,6 +3163,70 @@ async function triggerImsOfflineDownload(page, timeoutMs, gstin, options = {}) {
           href: String(currentAvailability.href || '').slice(0, 180),
           message: String(error?.message || error).slice(0, 180),
         });
+      }
+
+      const contextStartedAt = Date.now();
+      try {
+        const response = await downloadUrlViaContextRequest(page, currentAvailability.href, {
+          timeoutMs: Math.min(timeoutMs, 20000),
+          maxBytes: 100 * 1024 * 1024,
+        });
+        const disposition = String(response.headers?.['content-disposition'] || '');
+        const filename = filenameFromContentDisposition(disposition, currentAvailability.href.split('/').pop() || 'ims.zip');
+        const usable = isUsableDownload(response, filename);
+        pushImsPortalDebugLog('ims_offline_download_context_request', {
+          gstin,
+          status: Number(response.status || 0),
+          bytes: response.buffer?.length || 0,
+          elapsedMs: Date.now() - contextStartedAt,
+          usable,
+          downloadMode,
+          downloadSource: source,
+          filename,
+          contentType: String(response.headers?.['content-type'] || '').slice(0, 120),
+          href: String(currentAvailability.href || '').slice(0, 180),
+        });
+        if (usable) {
+          return {
+            clicked: false,
+            download: null,
+            buffer: response.buffer,
+            filename,
+            downloadMode,
+            downloadSource: source,
+            generatedAtText: currentAvailability.generatedAtText || null,
+            availableFileText: currentAvailability.contextText || null,
+          };
+        }
+      } catch (error) {
+        pushImsPortalDebugLog('ims_offline_download_context_request_error', {
+          gstin,
+          elapsedMs: Date.now() - contextStartedAt,
+          downloadMode,
+          downloadSource: source,
+          href: String(currentAvailability.href || '').slice(0, 180),
+          message: String(error?.message || error).slice(0, 180),
+        });
+      }
+
+      if (browserClickAttempted) {
+        pushImsPortalDebugLog('ims_offline_download_browser_click_unusable', {
+          gstin,
+          downloadMode,
+          downloadSource: source,
+          clicked: Boolean(browserClickResult?.clicked),
+          responseCaptured: Boolean(browserClickResult?.response),
+          href: String(currentAvailability.href || '').slice(0, 180),
+        });
+        return browserClickResult || {
+          clicked: true,
+          download: null,
+          response: null,
+          downloadMode,
+          downloadSource: source,
+          generatedAtText: currentAvailability.generatedAtText || null,
+          availableFileText: currentAvailability.contextText || null,
+        };
       }
 
       const startedAt = Date.now();
@@ -2366,24 +3288,35 @@ async function triggerImsOfflineDownload(page, timeoutMs, gstin, options = {}) {
       }
     }
 
-    await page.evaluate(() => {
-      const clean = (value) => String(value || '').replace(/\s+/g, ' ').trim().toLowerCase();
-      Array.from(document.querySelectorAll('a[href]')).forEach((anchor) => {
-        const text = clean(anchor.innerText || anchor.textContent || anchor.getAttribute('aria-label') || '');
-        if (text.includes('click here to download file') || text === 'download file') {
-          anchor.setAttribute('target', '_self');
-        }
-      });
-    }).catch(() => {});
-    for (const locator of getLinkLocators(currentAvailability)) {
-      const result = await clickWithDownloadWait(locator, 'ims_offline_download_link_clicked', downloadWaitMs, {
-        downloadSource: source,
-        generatedAtText: currentAvailability.generatedAtText || null,
-        availableFileText: currentAvailability.contextText || null,
-      });
-      if (result?.download) return result;
-    }
     return null;
+  };
+
+  const retryAvailableAfterRefresh = async (source) => {
+    try {
+      await page.goto(IMS_OFFLINE_DOWNLOAD_URL, { waitUntil: 'domcontentloaded', timeout: Math.min(timeoutMs, 15000) });
+      await page.waitForLoadState('networkidle', { timeout: Math.min(timeoutMs, 6000) }).catch(() => {});
+      await page.waitForTimeout(800);
+    } catch (error) {
+      pushImsPortalDebugLog('ims_offline_download_refresh_error', {
+        gstin,
+        downloadMode,
+        downloadSource: source,
+        message: String(error?.message || error).slice(0, 180),
+      });
+      return null;
+    }
+    const refreshedAvailability = await getImsOfflineDownloadAvailability(page);
+    pushImsPortalDebugLog('ims_offline_available_file_refresh_probe', {
+      gstin,
+      downloadMode,
+      downloadSource: source,
+      available: refreshedAvailability.available,
+      href: String(refreshedAvailability.href || '').slice(0, 180),
+      text: String(refreshedAvailability.text || '').slice(0, 120),
+      generatedAtText: refreshedAvailability.generatedAtText || null,
+    });
+    if (!refreshedAvailability.available) return null;
+    return clickAvailableDownload(`${source}_refreshed`, refreshedAvailability);
   };
 
   const clickGenerate = async () => {
@@ -2400,6 +3333,8 @@ async function triggerImsOfflineDownload(page, timeoutMs, gstin, options = {}) {
     if (availability.available) {
       const availableDownload = await clickAvailableDownload('available_file');
       if (availableDownload) return availableDownload;
+      const refreshedAvailableDownload = await retryAvailableAfterRefresh('available_file');
+      if (refreshedAvailableDownload) return refreshedAvailableDownload;
       pushImsPortalDebugLog('ims_offline_available_file_download_failed_no_generate', {
         gstin,
         downloadMode,
@@ -2424,6 +3359,8 @@ async function triggerImsOfflineDownload(page, timeoutMs, gstin, options = {}) {
     });
     const afterGenerateDownload = await clickAvailableDownload('available_after_generate', availability);
     if (afterGenerateDownload) return afterGenerateDownload;
+    const refreshedAfterGenerateDownload = await retryAvailableAfterRefresh('available_after_generate');
+    if (refreshedAfterGenerateDownload) return refreshedAfterGenerateDownload;
     return null;
   }
 
@@ -2483,8 +3420,7 @@ async function clickAnchorNavigation(page, locator, timeoutMs, gstin, label) {
     const sample = await getPageBodySample(page, 1200);
     const reachedOfflineDownload =
       currentUrl.toLowerCase().startsWith(`${GST_RETURNS_ORIGIN.toLowerCase()}/imsweb/auth/imsoffline/download`) &&
-      !responseLooksRejected(sample) &&
-      !responseLooksSessionExpired(sample);
+      responseLooksUsableAuthenticatedPortal(sample, gstin);
     pushImsPortalDebugLog('ims_offline_nav_click_result', {
       gstin,
       label,
@@ -2630,6 +3566,13 @@ function looksLikeZipBuffer(buffer) {
   return Buffer.isBuffer(buffer) && buffer.length >= 4 && buffer[0] === 0x50 && buffer[1] === 0x4b;
 }
 
+function looksLikeExcelBuffer(buffer, filename = '') {
+  const lower = String(filename || '').toLowerCase();
+  if (lower.endsWith('.xlsx') || lower.endsWith('.xls')) return Buffer.isBuffer(buffer) && buffer.length > 0;
+  if (lower.endsWith('.csv')) return Buffer.isBuffer(buffer) && buffer.length > 0;
+  return looksLikeZipBuffer(buffer);
+}
+
 function filenameFromContentDisposition(disposition, fallback = '') {
   const raw = String(disposition || '');
   const utfMatch = /filename\*=UTF-8''([^;]+)/i.exec(raw);
@@ -2673,6 +3616,1191 @@ async function extractJsonPayloadsFromDownload(download) {
   return { ...extracted, buffer };
 }
 
+async function clickImsOnlineArea(page, timeoutMs, gstin) {
+  await page.waitForLoadState('networkidle', { timeout: Math.min(timeoutMs, 8000) }).catch(() => {});
+  await page.waitForTimeout(700);
+  await dismissGstInformationPopups(page, timeoutMs, gstin, 'ims_excel_online_area');
+  const alreadyOnline = await page.evaluate(() => {
+    const text = String(document.body?.innerText || document.body?.textContent || '').replace(/\s+/g, ' ').trim().toLowerCase();
+    return (
+      (text.includes('download ims report') || text.includes('download excel')) &&
+      (text.includes('inward supplies') || text.includes('invoice') || text.includes('ims'))
+    );
+  }).catch(() => false);
+  if (alreadyOnline) return true;
+
+  const marker = `edoxImsOnline${Date.now()}${Math.floor(Math.random() * 100000)}`;
+  const exposed = await page.evaluate((markerValue) => {
+    const normalize = (value) => String(value || '').replace(/\s+/g, ' ').trim();
+    const compact = (value) => normalize(value).toLowerCase();
+    const actionSelector = 'a, button, [role="button"], [ng-click], [data-ng-click], [onclick], input[type="button"], input[type="submit"]';
+    const candidates = Array.from(document.querySelectorAll(`${actionSelector}, div, span`));
+    const found = candidates.find((node) => {
+      const text = compact(node.innerText || node.textContent || node.getAttribute?.('title') || node.getAttribute?.('aria-label') || node.getAttribute?.('value') || '');
+      const href = compact(node.getAttribute?.('href') || node.href || '');
+      const haystack = `${text} ${href}`;
+      if (haystack.includes('offline') || haystack.includes('upload')) return false;
+      if (haystack.includes('online')) return true;
+      return haystack.includes('inward') && (haystack.includes('supplies') || haystack.includes('supply'));
+    });
+    if (!found) return null;
+    const clickable = found.closest(actionSelector) || found.querySelector?.(actionSelector) || found;
+    clickable.setAttribute('data-edox-ims-online', markerValue);
+    if (clickable.style) {
+      clickable.style.setProperty('display', 'inline-block', 'important');
+      clickable.style.setProperty('visibility', 'visible', 'important');
+      clickable.style.setProperty('opacity', '1', 'important');
+      clickable.style.setProperty('pointer-events', 'auto', 'important');
+    }
+    return {
+      text: normalize(clickable.innerText || clickable.textContent || found.innerText || found.textContent || ''),
+      href: normalize(clickable.getAttribute?.('href') || clickable.href || ''),
+    };
+  }, marker).catch(() => null);
+
+  if (!exposed) {
+    const openedByPushHelper = await openImsInwardSuppliesForPush(page, timeoutMs, gstin).catch(() => false);
+    if (openedByPushHelper) return true;
+    const sample = await getPageBodySample(page, 2400, 500);
+    pushImsPortalDebugLog('ims_excel_online_link_not_found', {
+      gstin,
+      currentUrl: page.url(),
+      sample: String(sample || '').slice(0, 260),
+    });
+    return false;
+  }
+
+  const beforeUrl = page.url();
+  const locator = page.locator(`[data-edox-ims-online="${marker}"]`).first();
+  await locator.click({ timeout: Math.min(timeoutMs, 10000) }).catch(async () => {
+    await page.evaluate((markerValue) => {
+      const node = document.querySelector(`[data-edox-ims-online="${markerValue}"]`);
+      if (node) node.click();
+    }, marker);
+  });
+  await page.waitForLoadState('networkidle', { timeout: Math.min(timeoutMs, 10000) }).catch(() => {});
+  await page.waitForTimeout(1500);
+  await dismissGstInformationPopups(page, timeoutMs, gstin, 'ims_excel_online_clicked');
+  const sample = await getPageBodySample(page, 2400, 500);
+  pushImsPortalDebugLog('ims_excel_online_clicked', {
+    gstin,
+    beforeUrl,
+    currentUrl: page.url(),
+    text: exposed.text || '',
+    href: exposed.href || '',
+    sample: String(sample || '').slice(0, 220),
+  });
+  return true;
+}
+
+function compactPortalOptionText(value) {
+  return String(value || '')
+    .replace(/\u00a0/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, '');
+}
+
+function buildImsPortalPeriodSelection(returnPeriod) {
+  const period = normalizeReturnPeriodToken(returnPeriod);
+  if (!/^\d{6}$/.test(period || '')) return null;
+  const monthNumber = period.slice(0, 2);
+  const yearNumber = Number(period.slice(2));
+  if (!yearNumber) return null;
+  const monthIndex = Number(monthNumber) - 1;
+  const monthShort = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'][monthIndex];
+  const monthLong = [
+    'JANUARY',
+    'FEBRUARY',
+    'MARCH',
+    'APRIL',
+    'MAY',
+    'JUNE',
+    'JULY',
+    'AUGUST',
+    'SEPTEMBER',
+    'OCTOBER',
+    'NOVEMBER',
+    'DECEMBER',
+  ][monthIndex];
+  if (!monthShort || !monthLong) return null;
+  const year = String(yearNumber);
+  const yy = year.slice(-2);
+  const fyStart = Number(monthNumber) >= 4 ? yearNumber : yearNumber - 1;
+  const fyEnd = fyStart + 1;
+  const fyEndShort = String(fyEnd).slice(-2);
+  const periodLabels = [
+    period,
+    `${monthNumber}${year}`,
+    `${monthNumber}-${year}`,
+    `${monthNumber}/${year}`,
+    `${monthNumber}${yy}`,
+    `${monthNumber}-${yy}`,
+    `${monthNumber}/${yy}`,
+    `${monthShort}${year}`,
+    `${monthShort}-${year}`,
+    `${monthShort} ${year}`,
+    `${monthShort}${yy}`,
+    `${monthShort}-${yy}`,
+    `${monthShort} ${yy}`,
+    `${monthLong}${year}`,
+    `${monthLong} ${year}`,
+    `${monthLong}-${year}`,
+    monthShort,
+    monthLong,
+  ];
+  const fyLabels = [
+    `${fyStart}-${fyEndShort}`,
+    `${fyStart} - ${fyEndShort}`,
+    `${fyStart}-${fyEnd}`,
+    `${fyStart} - ${fyEnd}`,
+    `${fyStart}${fyEndShort}`,
+    `${fyStart}${fyEnd}`,
+    `FY ${fyStart}-${fyEndShort}`,
+    `FY ${fyStart}-${fyEnd}`,
+    `Financial Year ${fyStart}-${fyEndShort}`,
+    `Financial Year ${fyStart}-${fyEnd}`,
+  ];
+  return {
+    period,
+    periodLabels,
+    fyLabels,
+    periodKeys: Array.from(new Set(periodLabels.map(compactPortalOptionText).filter(Boolean))),
+    fyKeys: Array.from(new Set(fyLabels.map(compactPortalOptionText).filter(Boolean))),
+  };
+}
+
+async function selectNativePortalOption(page, labelKeys, purpose) {
+  return page
+    .evaluate(
+      ({ keys, selectionPurpose }) => {
+        const compact = (value) =>
+          String(value || '')
+            .replace(/\u00a0/g, ' ')
+            .replace(/\s+/g, ' ')
+            .trim()
+            .toUpperCase()
+            .replace(/[^A-Z0-9]/g, '');
+        const keySet = new Set((Array.isArray(keys) ? keys : []).map(compact).filter(Boolean));
+        const matches = (value) => {
+          const compacted = compact(value);
+          if (!compacted) return false;
+          if (keySet.has(compacted)) return true;
+          for (const key of keySet) {
+            if (key.length >= 5 && compacted.length >= 5 && compacted.includes(key)) return true;
+            if (compacted.length >= 4 && key.includes(compacted) && !/^0+$/.test(compacted)) return true;
+          }
+          return false;
+        };
+        const selects = Array.from(document.querySelectorAll('select'));
+        const controls = [];
+        for (const select of selects) {
+          const options = Array.from(select.options || []);
+          const summary = {
+            id: select.id || '',
+            name: select.getAttribute('name') || '',
+            model: select.getAttribute('ng-model') || select.getAttribute('data-ng-model') || '',
+            selectedText: options[select.selectedIndex]?.textContent?.trim?.().slice(0, 80) || '',
+            optionTexts: options.map((option) => String(option.textContent || option.label || option.value || '').trim()).filter(Boolean).slice(0, 12),
+          };
+          controls.push(summary);
+          const matchedIndex = options.findIndex((option) =>
+            matches(`${option.textContent || ''} ${option.label || ''} ${option.value || ''}`)
+          );
+          if (matchedIndex < 0) continue;
+          const option = options[matchedIndex];
+          select.selectedIndex = matchedIndex;
+          select.value = option.value;
+          ['input', 'change', 'blur'].forEach((eventName) => {
+            select.dispatchEvent(new Event(eventName, { bubbles: true }));
+          });
+          select.setAttribute('data-edox-ims-selected-purpose', selectionPurpose);
+          return {
+            selected: true,
+            via: 'select',
+            purpose: selectionPurpose,
+            text: String(option.textContent || option.label || option.value || '').trim(),
+            value: String(option.value || ''),
+            control: summary,
+            controls,
+          };
+        }
+        return { selected: false, via: 'select', purpose: selectionPurpose, controls };
+      },
+      { keys: labelKeys, selectionPurpose: purpose }
+    )
+    .catch((error) => ({ selected: false, via: 'select', purpose, error: String(error?.message || error).slice(0, 180) }));
+}
+
+async function clickPortalOptionByText(page, labelKeys, purpose) {
+  return page
+    .evaluate(
+      ({ keys, selectionPurpose }) => {
+        const compact = (value) =>
+          String(value || '')
+            .replace(/\u00a0/g, ' ')
+            .replace(/\s+/g, ' ')
+            .trim()
+            .toUpperCase()
+            .replace(/[^A-Z0-9]/g, '');
+        const keySet = new Set((Array.isArray(keys) ? keys : []).map(compact).filter(Boolean));
+        const isIgnoredPortalOptionText = (value) => {
+          const normalized = String(value || '')
+            .replace(/\u00a0/g, ' ')
+            .replace(/\s+/g, ' ')
+            .trim()
+            .toUpperCase();
+          const compacted = compact(normalized);
+          return (
+            !compacted ||
+            normalized === 'A+' ||
+            normalized === 'A-' ||
+            normalized === 'A' ||
+            normalized === 'SKIP TO MAIN CONTENT' ||
+            compacted === 'GOODSSERVICESTAX'
+          );
+        };
+        const matches = (value) => {
+          const compacted = compact(value);
+          if (!compacted) return false;
+          if (keySet.has(compacted)) return true;
+          for (const key of keySet) {
+            if (key.length >= 5 && compacted.length >= 5 && compacted.includes(key)) return true;
+            if (compacted.length >= 4 && key.includes(compacted) && !/^0+$/.test(compacted)) return true;
+          }
+          return false;
+        };
+        const isVisible = (node) => {
+          const style = window.getComputedStyle(node);
+          const rect = node.getBoundingClientRect();
+          return style.visibility !== 'hidden' && style.display !== 'none' && rect.width > 0 && rect.height > 0;
+        };
+        const actionSelector =
+          'a, button, [role="button"], [role="option"], [aria-selected], [ng-click], [data-ng-click], [onclick], li, option, .dropdown-menu *, .select2-results *, .ui-select-choices-row, .ui-select-choices-row-inner';
+        const candidates = Array.from(document.querySelectorAll(actionSelector));
+        const isLikelySelectionOption = (node) => {
+          const role = String(node.getAttribute?.('role') || '').toLowerCase();
+          if (role === 'option') return true;
+          if (node.tagName === 'OPTION') return true;
+          if (
+            node.closest?.(
+              'select, option, [role="listbox"], .dropdown-menu, .select2-results, .select2-results__options, .ui-select-choices, .ui-select-choices-row, .ui-select-choices-row-inner'
+            )
+          ) {
+            return true;
+          }
+          const className = String(node.getAttribute?.('class') || '').toLowerCase();
+          return className.includes('select2') || className.includes('ui-select') || className.includes('dropdown-item');
+        };
+        const found = candidates.find((node) => {
+          if (!isVisible(node)) return false;
+          if (!isLikelySelectionOption(node)) return false;
+          const text = String(
+            node.innerText ||
+              node.textContent ||
+              node.getAttribute?.('title') ||
+              node.getAttribute?.('aria-label') ||
+              node.getAttribute?.('value') ||
+              ''
+          ).trim();
+          if (!text || text.length > 80) return false;
+          if (isIgnoredPortalOptionText(text)) return false;
+          return matches(text);
+        });
+        if (!found) return { selected: false, via: 'click', purpose: selectionPurpose };
+        const clickable =
+          found.closest('a, button, [role="button"], [role="option"], [aria-selected], [ng-click], [data-ng-click], [onclick], li, option') || found;
+        const clickText = String(
+          clickable.innerText ||
+            clickable.textContent ||
+            clickable.getAttribute?.('title') ||
+            clickable.getAttribute?.('aria-label') ||
+            clickable.getAttribute?.('value') ||
+            ''
+        ).trim();
+        if (isIgnoredPortalOptionText(clickText)) {
+          return { selected: false, via: 'click', purpose: selectionPurpose, ignoredText: clickText };
+        }
+        clickable.setAttribute('data-edox-ims-period-clicked', selectionPurpose);
+        clickable.click();
+        return {
+          selected: true,
+          via: 'click',
+          purpose: selectionPurpose,
+          text: String(found.innerText || found.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 120),
+          clickText: clickText.replace(/\s+/g, ' ').trim().slice(0, 120),
+        };
+      },
+      { keys: labelKeys, selectionPurpose: purpose }
+    )
+    .catch((error) => ({ selected: false, via: 'click', purpose, error: String(error?.message || error).slice(0, 180) }));
+}
+
+async function openPortalDropdownForPurpose(page, purpose) {
+  return page
+    .evaluate((selectionPurpose) => {
+      const normalize = (value) =>
+        String(value || '')
+          .replace(/\u00a0/g, ' ')
+          .replace(/\s+/g, ' ')
+          .trim();
+      const compact = (value) => normalize(value).toUpperCase().replace(/[^A-Z0-9]/g, '');
+      const isVisible = (node) => {
+        const style = window.getComputedStyle(node);
+        const rect = node.getBoundingClientRect();
+        return style.visibility !== 'hidden' && style.display !== 'none' && rect.width > 0 && rect.height > 0;
+      };
+      const ignoredText = (value) => {
+        const text = normalize(value).toUpperCase();
+        return text === 'A+' || text === 'A-' || text === 'A' || text === 'SKIP TO MAIN CONTENT';
+      };
+      const terms =
+        selectionPurpose === 'financial_year'
+          ? ['FINANCIALYEAR', 'FINYEAR', 'FISCALYEAR', 'YEAR', 'FY']
+          : ['RETURNPERIOD', 'TAXPERIOD', 'PERIOD', 'MONTH', 'RTPRD', 'RTNPRD', 'RETPERIOD'];
+      const selector = [
+        '[role="button"]',
+        '[role="combobox"]',
+        '[aria-haspopup="listbox"]',
+        '[aria-haspopup="true"]',
+        '[data-toggle="dropdown"]',
+        '.dropdown-toggle',
+        '.select2-choice',
+        '.select2-selection',
+        '.ui-select-match',
+        'button[id*="period" i]',
+        'button[id*="year" i]',
+        'button[name*="period" i]',
+        'button[name*="year" i]',
+        'button[class*="dropdown" i]',
+        'a[class*="dropdown" i]',
+        '[ng-click*="period" i]',
+        '[ng-click*="year" i]',
+        '[data-ng-click*="period" i]',
+        '[data-ng-click*="year" i]',
+        '[onclick*="period" i]',
+        '[onclick*="year" i]',
+        'input[readonly][id*="period" i]',
+        'input[readonly][id*="year" i]',
+        'input[readonly][name*="period" i]',
+        'input[readonly][name*="year" i]',
+      ].join(', ');
+      const nodes = Array.from(document.querySelectorAll(selector));
+      let best = null;
+      for (const node of nodes) {
+        if (!isVisible(node)) continue;
+        const text = normalize(
+          node.innerText ||
+            node.textContent ||
+            node.getAttribute?.('placeholder') ||
+            node.getAttribute?.('aria-label') ||
+            node.getAttribute?.('title') ||
+            node.getAttribute?.('value') ||
+            ''
+        );
+        if (ignoredText(text)) continue;
+        const attrs = normalize(
+          [
+            text,
+            node.id || '',
+            node.getAttribute?.('name') || '',
+            node.getAttribute?.('class') || '',
+            node.getAttribute?.('ng-model') || '',
+            node.getAttribute?.('data-ng-model') || '',
+            node.getAttribute?.('formcontrolname') || '',
+            node.getAttribute?.('aria-label') || '',
+            node.getAttribute?.('placeholder') || '',
+            node.closest?.('label')?.innerText || '',
+          ].join(' ')
+        );
+        const haystack = compact(attrs);
+        if (!haystack) continue;
+        let score = 0;
+        for (const term of terms) {
+          if (haystack.includes(term)) score += term.length >= 8 ? 6 : 3;
+        }
+        if (/select|dropdown|combobox|choice|ui-select|period|year/i.test(attrs)) score += 2;
+        if (score < 5) continue;
+        if (!best || score > best.score) best = { node, score, text: text.slice(0, 120) };
+      }
+      if (!best) return { opened: false, purpose: selectionPurpose };
+      best.node.setAttribute('data-edox-ims-dropdown-open', selectionPurpose);
+      best.node.click();
+      return {
+        opened: true,
+        purpose: selectionPurpose,
+        text: best.text,
+        score: best.score,
+      };
+    }, purpose)
+    .catch((error) => ({ opened: false, purpose, error: String(error?.message || error).slice(0, 180) }));
+}
+
+async function selectImsOnlineReturnPeriod(page, timeoutMs, gstin, returnPeriod) {
+  const target = buildImsPortalPeriodSelection(returnPeriod);
+  if (!target) {
+    pushImsPortalDebugLog('ims_excel_period_select_skipped', { gstin, returnPeriod: returnPeriod || null, reason: 'invalid_period' });
+    return { selected: false, reason: 'invalid_period' };
+  }
+
+  const fySelect = await selectNativePortalOption(page, target.fyKeys, 'financial_year');
+  if (fySelect.selected) {
+    await page.waitForLoadState('networkidle', { timeout: Math.min(timeoutMs, 6000) }).catch(() => {});
+    await page.waitForTimeout(500);
+  } else {
+    const fyOpen = await openPortalDropdownForPurpose(page, 'financial_year');
+    if (fyOpen.opened) {
+      await page.waitForLoadState('networkidle', { timeout: Math.min(timeoutMs, 4000) }).catch(() => {});
+      await page.waitForTimeout(350);
+      fySelect.dropdownOpen = fyOpen;
+    }
+    const fyClick = await clickPortalOptionByText(page, target.fyKeys, 'financial_year');
+    if (fyClick.selected) {
+      await page.waitForLoadState('networkidle', { timeout: Math.min(timeoutMs, 6000) }).catch(() => {});
+      await page.waitForTimeout(500);
+      fySelect.clickFallback = fyClick;
+    }
+  }
+
+  const periodSelect = await selectNativePortalOption(page, target.periodKeys, 'return_period');
+  if (periodSelect.selected) {
+    await page.waitForLoadState('networkidle', { timeout: Math.min(timeoutMs, 6000) }).catch(() => {});
+    await page.waitForTimeout(700);
+  } else {
+    const periodOpen = await openPortalDropdownForPurpose(page, 'return_period');
+    if (periodOpen.opened) {
+      await page.waitForLoadState('networkidle', { timeout: Math.min(timeoutMs, 4000) }).catch(() => {});
+      await page.waitForTimeout(350);
+      periodSelect.dropdownOpen = periodOpen;
+    }
+    const periodClick = await clickPortalOptionByText(page, target.periodKeys, 'return_period');
+    if (periodClick.selected) {
+      await page.waitForLoadState('networkidle', { timeout: Math.min(timeoutMs, 6000) }).catch(() => {});
+      await page.waitForTimeout(700);
+      periodSelect.clickFallback = periodClick;
+    }
+  }
+
+  const selected = Boolean(
+    fySelect.selected ||
+      fySelect.clickFallback?.selected ||
+      periodSelect.selected ||
+      periodSelect.clickFallback?.selected
+  );
+  const sample = await getPageBodySample(page, 1800, 500);
+  pushImsPortalDebugLog('ims_excel_period_select_result', {
+    gstin,
+    returnPeriod: target.period,
+    selected,
+    fy: {
+      selected: Boolean(fySelect.selected || fySelect.clickFallback?.selected),
+      via: fySelect.selected ? fySelect.via : fySelect.clickFallback?.via || fySelect.via,
+      text: fySelect.text || fySelect.clickFallback?.text || '',
+      clickText: fySelect.clickFallback?.clickText || '',
+      value: fySelect.value || '',
+      dropdown: fySelect.dropdownOpen || null,
+    },
+    period: {
+      selected: Boolean(periodSelect.selected || periodSelect.clickFallback?.selected),
+      via: periodSelect.selected ? periodSelect.via : periodSelect.clickFallback?.via || periodSelect.via,
+      text: periodSelect.text || periodSelect.clickFallback?.text || '',
+      clickText: periodSelect.clickFallback?.clickText || '',
+      value: periodSelect.value || '',
+      dropdown: periodSelect.dropdownOpen || null,
+    },
+    controls: {
+      fy: (fySelect.controls || []).slice(0, 6),
+      period: (periodSelect.controls || []).slice(0, 6),
+    },
+    sample: String(sample || '').slice(0, 220),
+  });
+  return { selected, target };
+}
+
+function resolvePortalHref(href, baseUrl) {
+  const raw = String(href || '').trim();
+  if (!raw || raw === '#' || /^javascript:/i.test(raw)) return '';
+  try {
+    return new URL(raw, baseUrl || GST_RETURNS_ORIGIN).toString();
+  } catch (_error) {
+    return raw;
+  }
+}
+
+function looksLikeImsExcelReportHref(href) {
+  const lower = String(href || '').toLowerCase();
+  if (!lower) return false;
+  if (lower.includes('tutorial.gst.gov.in') || lower.includes('/download/returns') || lower.includes('advanceruling')) {
+    return false;
+  }
+  const hasReportHint =
+    lower.includes('ims') ||
+    lower.includes('report') ||
+    lower.includes('excel') ||
+    lower.includes('xlsx') ||
+    lower.includes('xls') ||
+    lower.includes('csv');
+  if (!hasReportHint) return false;
+  if (/\.(xlsx|xlsm|xls|csv|zip)(?:[?#]|$)/i.test(lower)) return true;
+  return lower.includes('download') || lower.includes('report') || lower.includes('excel');
+}
+
+function filenameFromUrlPath(urlString, fallback = 'ims-report.xlsx') {
+  try {
+    const parsed = new URL(urlString);
+    const filename = parsed.pathname.split('/').filter(Boolean).pop();
+    return filename || fallback;
+  } catch (_error) {
+    const filename = String(urlString || '').split(/[/?#]/).filter(Boolean).pop();
+    return filename || fallback;
+  }
+}
+
+async function downloadImsExcelReportHref(page, href, timeoutMs, gstin) {
+  const resolvedHref = resolvePortalHref(href, page.url());
+  if (!looksLikeImsExcelReportHref(resolvedHref)) return null;
+  const isUsableReport = (response, filename) => {
+    const status = Number(response?.status || 0);
+    const buffer = response?.buffer;
+    return status >= 200 && status < 300 && Buffer.isBuffer(buffer) && buffer.length > 0 && looksLikeExcelBuffer(buffer, filename);
+  };
+  const attempts = [
+    ['page_fetch', () => downloadUrlViaPageFetch(page, resolvedHref, { timeoutMs: Math.min(timeoutMs, 20000), maxBytes: 100 * 1024 * 1024 })],
+    ['context_request', () => downloadUrlViaContextRequest(page, resolvedHref, { timeoutMs: Math.min(timeoutMs, 20000), maxBytes: 100 * 1024 * 1024 })],
+  ];
+  for (const [method, fetcher] of attempts) {
+    const startedAt = Date.now();
+    try {
+      const response = await fetcher();
+      const disposition = String(response.headers?.['content-disposition'] || '');
+      const filename = filenameFromContentDisposition(disposition, filenameFromUrlPath(response.finalUrl || resolvedHref));
+      const usable = isUsableReport(response, filename);
+      pushImsPortalDebugLog('ims_excel_report_href_fetch', {
+        gstin,
+        method,
+        href: resolvedHref.slice(0, 220),
+        status: Number(response.status || 0),
+        bytes: response.buffer?.length || 0,
+        elapsedMs: Date.now() - startedAt,
+        filename,
+        usable,
+        contentType: String(response.headers?.['content-type'] || '').slice(0, 120),
+      });
+      if (usable) {
+        return {
+          buffer: response.buffer,
+          filename,
+          downloadSource: 'online_excel_report',
+        };
+      }
+    } catch (error) {
+      pushImsPortalDebugLog('ims_excel_report_href_fetch_error', {
+        gstin,
+        method,
+        href: resolvedHref.slice(0, 220),
+        elapsedMs: Date.now() - startedAt,
+        message: String(error?.message || error).slice(0, 180),
+      });
+    }
+  }
+  return null;
+}
+
+async function exposeImsExcelReportDownloadCandidate(page, marker) {
+  return page
+    .evaluate((markerValue) => {
+      const normalize = (value) => String(value || '').replace(/\s+/g, ' ').trim();
+      const compact = (value) => normalize(value).toLowerCase();
+      const actionSelector =
+        'a, button, [role="button"], [ng-click], [data-ng-click], [onclick], input[type="button"], input[type="submit"]';
+      const isVisible = (node) => {
+        const style = window.getComputedStyle(node);
+        const rect = node.getBoundingClientRect();
+        return style.visibility !== 'hidden' && style.display !== 'none' && rect.width > 0 && rect.height > 0;
+      };
+      const isReadyFileText = (value) => {
+        const text = compact(value);
+        return text.includes('click here to download') || text.includes('download file') || /\bfile\s*\d+\b/.test(text);
+      };
+      const actionNodes = Array.from(document.querySelectorAll(actionSelector));
+      const readyTextNodes = Array.from(
+        document.querySelectorAll('a, button, [role="button"], [ng-click], [data-ng-click], [onclick], span, td, div, p, label, li')
+      ).filter((node) => {
+        if (!isVisible(node)) return false;
+        const text = normalize(
+          node.innerText ||
+            node.textContent ||
+            node.getAttribute?.('title') ||
+            node.getAttribute?.('aria-label') ||
+            node.getAttribute?.('value') ||
+            ''
+        );
+        return text.length > 0 && text.length <= 180 && isReadyFileText(text);
+      });
+      const nodes = Array.from(new Set([...actionNodes, ...readyTextNodes]));
+      const isDisabled = (node) => {
+        const disabledAttr =
+          node.disabled === true ||
+          node.getAttribute?.('disabled') != null ||
+          compact(node.getAttribute?.('aria-disabled') || '') === 'true';
+        const classes = compact(node.getAttribute?.('class') || '');
+        return disabledAttr || /\bdisabled\b/.test(classes);
+      };
+      const getActionText = (node) =>
+        compact(
+          [
+            node.getAttribute?.('onclick') || '',
+            node.getAttribute?.('ng-click') || '',
+            node.getAttribute?.('data-ng-click') || '',
+            node.getAttribute?.('data-url') || '',
+            node.getAttribute?.('data-href') || '',
+          ].join(' ')
+        );
+      const hrefIsUsable = (href) => {
+        const raw = String(href || '').trim();
+        return Boolean(raw && raw !== '#' && !/^javascript:/i.test(raw));
+      };
+      const scoreCandidate = ({ text, href, action, disabled }) => {
+        const haystack = `${text} ${href} ${action}`;
+        if (!haystack.includes('download')) return null;
+        if (haystack.includes('offline') || haystack.includes('json')) return null;
+        if (haystack.includes('tutorial.gst.gov.in') || haystack.includes('/download/returns') || haystack.includes('advanceruling')) {
+          return null;
+        }
+        if (haystack.includes('/services/auth/dashboard') || text === 'dashboard') return null;
+        const hasReportHint =
+          haystack.includes('ims') ||
+          haystack.includes('report') ||
+          haystack.includes('excel') ||
+          haystack.includes('xlsx') ||
+          haystack.includes('xls') ||
+          haystack.includes('csv');
+        const hasReadyDownloadFilePhrase = isReadyFileText(text);
+        const hasDownloadFilePhrase = hasReadyDownloadFilePhrase;
+        const reportLike =
+          hasReportHint ||
+          hasReadyDownloadFilePhrase ||
+          (hasDownloadFilePhrase &&
+            (href.includes('ims') || href.includes('report') || href.includes('excel') || action.includes('ims') || action.includes('report')));
+        if (!reportLike) return null;
+        const usableHref = hrefIsUsable(href);
+        let score = 0;
+        if (hasReadyDownloadFilePhrase) score += 260;
+        if (/\.(xlsx|xlsm|xls|csv|zip)(?:[?#]|$)/i.test(href)) score += 130;
+        if (usableHref && (href.includes('ims') || href.includes('download') || href.includes('report') || href.includes('excel'))) {
+          score += 90;
+        }
+        if (text.includes('download ims report')) score += 120;
+        if (text.includes('download report')) score += 90;
+        if (text.includes('click here to download') || text.includes('download file')) score += 80;
+        if (text.includes('ims report')) score += 70;
+        if (haystack.includes('xlsx') || haystack.includes('xls') || haystack.includes('excel')) score += 45;
+        if (haystack.includes('zip') || haystack.includes('csv')) score += 30;
+        if (text.includes('download ims details')) score -= 120;
+        if (text.includes('details')) score -= 30;
+        if (/\b(generate|request|latest|fresh)\b/.test(text)) score -= 90;
+        if (!usableHref) score -= 15;
+        if (disabled) score -= 1000;
+        return score;
+      };
+
+      const rows = [];
+      nodes.forEach((node, index) => {
+        const clickable = node.closest(actionSelector) || node.querySelector?.(actionSelector) || node;
+        const text = compact(
+          clickable.innerText ||
+            clickable.textContent ||
+            clickable.getAttribute?.('title') ||
+            clickable.getAttribute?.('aria-label') ||
+            clickable.getAttribute?.('value') ||
+            node.innerText ||
+            node.textContent ||
+            ''
+        );
+        const href = compact(clickable.getAttribute?.('href') || clickable.href || node.getAttribute?.('href') || node.href || '');
+        const action = getActionText(clickable) || getActionText(node);
+        const disabled = isDisabled(clickable) || isDisabled(node);
+        const score = scoreCandidate({ text, href, action, disabled });
+        if (score == null) return;
+        rows.push({
+          node: clickable,
+          index,
+          score,
+          text: normalize(
+            clickable.innerText ||
+              clickable.textContent ||
+              clickable.getAttribute?.('title') ||
+              clickable.getAttribute?.('aria-label') ||
+              clickable.getAttribute?.('value') ||
+              ''
+          ),
+          href: normalize(clickable.getAttribute?.('href') || clickable.href || ''),
+          action: normalize(action).slice(0, 220),
+          disabled,
+          tagName: String(clickable.tagName || '').toLowerCase(),
+          id: String(clickable.id || ''),
+          className: normalize(clickable.getAttribute?.('class') || '').slice(0, 160),
+        });
+      });
+
+      rows.sort((left, right) => right.score - left.score || left.index - right.index);
+      const selected = rows.find((row) => !row.disabled) || rows[0] || null;
+      if (!selected) {
+        return {
+          selected: null,
+          candidates: [],
+        };
+      }
+      selected.node.setAttribute('data-edox-ims-report-download', markerValue);
+      if (selected.node.style) {
+        selected.node.style.setProperty('display', 'inline-block', 'important');
+        selected.node.style.setProperty('visibility', 'visible', 'important');
+        selected.node.style.setProperty('opacity', '1', 'important');
+        selected.node.style.setProperty('pointer-events', 'auto', 'important');
+      }
+      const clean = ({ node: _node, ...row }) => row;
+      return {
+        selected: clean(selected),
+        candidates: rows.slice(0, 20).map(clean),
+      };
+    }, marker)
+    .catch(() => null);
+}
+
+function candidateLooksReadyImsExcelFile(candidate) {
+  const text = String(candidate?.text || '').replace(/\s+/g, ' ').trim().toLowerCase();
+  const href = String(candidate?.href || '').toLowerCase();
+  const action = String(candidate?.action || '').toLowerCase();
+  const haystack = `${text} ${href} ${action}`;
+  return (
+    text.includes('click here to download') ||
+    text.includes('download file') ||
+    /\bfile\s*\d+\b/.test(text) ||
+    (/\.(xlsx|xlsm|xls|csv|zip)(?:[?#]|$)/i.test(href) && !text.includes('download ims details')) ||
+    (href && haystack.includes('download') && !text.includes('download ims details'))
+  );
+}
+
+function candidateLooksImsGenerationButton(candidate) {
+  const text = String(candidate?.text || '').replace(/\s+/g, ' ').trim().toLowerCase();
+  const action = String(candidate?.action || '').toLowerCase();
+  return !candidateLooksReadyImsExcelFile(candidate) && (text.includes('download ims details') || action.includes('downloadimssummary'));
+}
+
+async function waitForReadyImsExcelReportCandidate(page, timeoutMs) {
+  const waitMs = Math.max(1000, Number(timeoutMs || 0) || 1000);
+  const deadline = Date.now() + waitMs;
+  let lastResult = null;
+  while (Date.now() <= deadline) {
+    const marker = `edoxImsReadyReport${Date.now()}${Math.floor(Math.random() * 100000)}`;
+    const result = await exposeImsExcelReportDownloadCandidate(page, marker);
+    lastResult = result;
+    const selected = result?.selected || null;
+    if (candidateLooksReadyImsExcelFile(selected)) {
+      return {
+        marker,
+        selected,
+        candidates: Array.isArray(result?.candidates) ? result.candidates : [],
+      };
+    }
+    await page.waitForTimeout(1000).catch(() => {});
+  }
+  return {
+    marker: null,
+    selected: null,
+    candidates: Array.isArray(lastResult?.candidates) ? lastResult.candidates : [],
+  };
+}
+
+async function triggerImsExcelReportDownload(page, timeoutMs, gstin) {
+  await dismissGstInformationPopups(page, timeoutMs, gstin, 'ims_excel_before_download');
+  const marker = `edoxImsReport${Date.now()}${Math.floor(Math.random() * 100000)}`;
+  const exposedResult = await exposeImsExcelReportDownloadCandidate(page, marker);
+  const exposed = exposedResult?.selected || null;
+  const candidateList = Array.isArray(exposedResult?.candidates) ? exposedResult.candidates : [];
+
+  if (!exposed) {
+    const sample = await getPageBodySample(page, 3000, 1000);
+    throw makeError('IMS_REPORT_DOWNLOAD_UNAVAILABLE', 'GST IMS online report download button was not available.', {
+      currentUrl: page.url(),
+      portalFileType: 'excel',
+      sample,
+    });
+  }
+
+  const waitMs = Math.min(Math.max(timeoutMs, 60000), 90000);
+  const exposedLooksReadyFile = candidateLooksReadyImsExcelFile(exposed);
+  const exposedLooksGenerationButton = candidateLooksImsGenerationButton(exposed);
+  const attemptWaitMs = exposedLooksGenerationButton && !exposedLooksReadyFile ? Math.min(waitMs, 12000) : waitMs;
+  const responseCandidates = [];
+  let openedPopup = null;
+  const beforeUrl = page.url();
+  const directReportHref = resolvePortalHref(exposed.href || '', beforeUrl);
+  if (looksLikeImsExcelReportHref(directReportHref)) {
+    const directReport = await downloadImsExcelReportHref(page, directReportHref, attemptWaitMs, gstin).catch(() => null);
+    if (directReport?.buffer?.length) {
+      pushImsPortalDebugLog('ims_excel_report_download_clicked', {
+        gstin,
+        beforeUrl,
+        currentUrl: page.url(),
+        text: exposed.text || '',
+        href: exposed.href || '',
+        directHref: directReportHref.slice(0, 220),
+        downloaded: false,
+        responseCaptured: false,
+        directFetched: true,
+        directPreClick: true,
+        responseStatus: 0,
+        responseBytes: 0,
+        responseCandidates,
+        candidates: candidateList,
+      });
+      return directReport;
+    }
+  }
+  const captureResponseCandidate = (response) => {
+    const url = String(response.url() || '');
+    const lowerUrl = url.toLowerCase();
+    const headers = response.headers?.() || {};
+    const contentType = String(headers['content-type'] || '').toLowerCase();
+    const disposition = String(headers['content-disposition'] || '');
+    const lowerDisposition = disposition.toLowerCase();
+    const status = Number(response.status?.() || 0);
+    const extensionLike = /\.(xlsx|xlsm|xls|csv|zip)(?:[?#]|$)/i.test(lowerUrl);
+    const binaryLike =
+      contentType.includes('spreadsheet') ||
+      contentType.includes('excel') ||
+      contentType.includes('zip') ||
+      contentType.includes('octet-stream') ||
+      contentType.includes('csv');
+    const attachmentLike = lowerDisposition.includes('attachment') || lowerDisposition.includes('filename');
+    const reportLike =
+      lowerUrl.includes('ims') &&
+      (lowerUrl.includes('download') ||
+        lowerUrl.includes('excel') ||
+        lowerUrl.includes('report') ||
+        lowerUrl.includes('xlsx') ||
+        lowerUrl.includes('xls') ||
+        lowerUrl.includes('zip'));
+    const candidate = {
+      url: url.slice(0, 260),
+      status,
+      contentType: contentType.slice(0, 120),
+      contentDisposition: disposition.slice(0, 180),
+    };
+    if ((binaryLike || attachmentLike || extensionLike) && (reportLike || attachmentLike || extensionLike)) {
+      if (responseCandidates.length < 12) responseCandidates.push(candidate);
+      return status >= 200 && status < 400;
+    }
+    if (reportLike && responseCandidates.length < 12) responseCandidates.push(candidate);
+    return false;
+  };
+
+  const never = () => new Promise(() => {});
+  const downloadPromise = page
+    .waitForEvent('download', { timeout: attemptWaitMs })
+    .then((download) => (download ? { download } : null))
+    .catch(() => never());
+  const popupDownloadPromise = page
+    .waitForEvent('popup', { timeout: attemptWaitMs })
+    .then(async (popup) => {
+      openedPopup = popup;
+      const popupDownload = await popup.waitForEvent('download', { timeout: attemptWaitMs }).catch(() => null);
+      return popupDownload ? { popupDownload } : never();
+    })
+    .catch(() => never());
+  const responsePromise = page
+    .waitForResponse(captureResponseCandidate, { timeout: attemptWaitMs })
+    .then((response) => (response ? { response } : null))
+    .catch(() => never());
+
+  const locator = page.locator(`[data-edox-ims-report-download="${marker}"]`).first();
+  await locator.click({ timeout: Math.min(timeoutMs, 10000) }).catch(async () => {
+    await page.evaluate((markerValue) => {
+      const node = document.querySelector(`[data-edox-ims-report-download="${markerValue}"]`);
+      if (node) node.click();
+    }, marker);
+  });
+  await dismissGstInformationPopups(page, timeoutMs, gstin, 'ims_excel_after_download_click');
+  const directHrefPromise = directReportHref
+    ? downloadImsExcelReportHref(page, directReportHref, attemptWaitMs, gstin)
+        .then((directReport) => (directReport ? { directReport } : never()))
+        .catch(() => never())
+    : never();
+
+  const eventResult = await Promise.race([
+    downloadPromise,
+    popupDownloadPromise,
+    responsePromise,
+    directHrefPromise,
+    new Promise((resolve) => setTimeout(() => resolve(null), attemptWaitMs + 500)),
+  ]);
+  const effectiveDownload = eventResult?.download || eventResult?.popupDownload || null;
+  const response = eventResult?.response || null;
+  const directReport = eventResult?.directReport || null;
+  let responseResult = null;
+  if (response) {
+    responseResult = await downloadUrlViaBrowserResponse(response, { maxBytes: 100 * 1024 * 1024 }).catch(() => null);
+  }
+  if (openedPopup && !eventResult?.popupDownload) {
+    await openedPopup.close().catch(() => {});
+  }
+
+  pushImsPortalDebugLog('ims_excel_report_download_clicked', {
+    gstin,
+    beforeUrl,
+    currentUrl: page.url(),
+    text: exposed.text || '',
+    href: exposed.href || '',
+    directHref: directReportHref ? directReportHref.slice(0, 220) : '',
+    downloaded: Boolean(effectiveDownload),
+    responseCaptured: Boolean(responseResult),
+    directFetched: Boolean(directReport),
+    responseStatus: Number(responseResult?.status || response?.status?.() || 0),
+    responseBytes: responseResult?.buffer?.length || 0,
+    responseCandidates,
+    candidates: candidateList,
+  });
+
+  if (effectiveDownload) {
+    const filename = String(effectiveDownload.suggestedFilename?.() || 'ims-report.xlsx').trim();
+    const buffer = await readDownloadBuffer(effectiveDownload, { timeoutMs: waitMs });
+    return { buffer, filename, downloadSource: 'online_excel_report' };
+  }
+  if (directReport?.buffer?.length) {
+    return directReport;
+  }
+  if (responseResult?.buffer?.length) {
+    const disposition = String(responseResult.headers?.['content-disposition'] || '');
+    const filename = filenameFromContentDisposition(disposition, 'ims-report.xlsx');
+    return { buffer: responseResult.buffer, filename, downloadSource: 'online_excel_report_response' };
+  }
+
+  if (!exposedLooksReadyFile) {
+    const readyCandidate = await waitForReadyImsExcelReportCandidate(page, Math.min(waitMs, 30000));
+    if (readyCandidate?.selected && readyCandidate?.marker) {
+      pushImsPortalDebugLog('ims_excel_ready_file_after_generation_found', {
+        gstin,
+        currentUrl: page.url(),
+        text: readyCandidate.selected.text || '',
+        href: readyCandidate.selected.href || '',
+        candidates: readyCandidate.candidates,
+      });
+
+      const readyResponseCandidates = [];
+      const readyCaptureResponseCandidate = (response) => {
+        const matched = captureResponseCandidate(response);
+        if (matched) {
+          try {
+            const headers = response.headers?.() || {};
+            readyResponseCandidates.push({
+              url: String(response.url?.() || '').slice(0, 260),
+              status: Number(response.status?.() || 0),
+              contentType: String(headers['content-type'] || '').slice(0, 120),
+              contentDisposition: String(headers['content-disposition'] || '').slice(0, 180),
+            });
+          } catch (_) {}
+        }
+        return matched;
+      };
+      const readyHref = resolvePortalHref(readyCandidate.selected.href || '', page.url());
+      const readyDirectReport = looksLikeImsExcelReportHref(readyHref)
+        ? await downloadImsExcelReportHref(page, readyHref, waitMs, gstin).catch(() => null)
+        : null;
+      if (readyDirectReport?.buffer?.length) {
+        pushImsPortalDebugLog('ims_excel_report_download_clicked', {
+          gstin,
+          beforeUrl,
+          currentUrl: page.url(),
+          text: readyCandidate.selected.text || '',
+          href: readyCandidate.selected.href || '',
+          directHref: readyHref ? readyHref.slice(0, 220) : '',
+          downloaded: false,
+          responseCaptured: false,
+          directFetched: true,
+          directPreClick: true,
+          responseStatus: 0,
+          responseBytes: 0,
+          responseCandidates: readyResponseCandidates,
+          candidates: readyCandidate.candidates,
+        });
+        return readyDirectReport;
+      }
+
+      let readyPopup = null;
+      const readyDownloadPromise = page
+        .waitForEvent('download', { timeout: waitMs })
+        .then((download) => (download ? { download } : null))
+        .catch(() => never());
+      const readyPopupDownloadPromise = page
+        .waitForEvent('popup', { timeout: waitMs })
+        .then(async (popup) => {
+          readyPopup = popup;
+          const popupDownload = await popup.waitForEvent('download', { timeout: waitMs }).catch(() => null);
+          return popupDownload ? { popupDownload } : never();
+        })
+        .catch(() => never());
+      const readyResponsePromise = page
+        .waitForResponse(readyCaptureResponseCandidate, { timeout: waitMs })
+        .then((response) => (response ? { response } : null))
+        .catch(() => never());
+      const readyLocator = page.locator(`[data-edox-ims-report-download="${readyCandidate.marker}"]`).first();
+      await readyLocator.click({ timeout: Math.min(timeoutMs, 10000) }).catch(async () => {
+        await page.evaluate((markerValue) => {
+          const node = document.querySelector(`[data-edox-ims-report-download="${markerValue}"]`);
+          if (node) node.click();
+        }, readyCandidate.marker);
+      });
+      await dismissGstInformationPopups(page, timeoutMs, gstin, 'ims_excel_after_ready_file_click');
+      const readyEventResult = await Promise.race([
+        readyDownloadPromise,
+        readyPopupDownloadPromise,
+        readyResponsePromise,
+        new Promise((resolve) => setTimeout(() => resolve(null), waitMs + 500)),
+      ]);
+      const readyDownload = readyEventResult?.download || readyEventResult?.popupDownload || null;
+      const readyResponse = readyEventResult?.response || null;
+      const readyResponseResult = readyResponse
+        ? await downloadUrlViaBrowserResponse(readyResponse, { maxBytes: 100 * 1024 * 1024 }).catch(() => null)
+        : null;
+      if (readyPopup && !readyEventResult?.popupDownload) {
+        await readyPopup.close().catch(() => {});
+      }
+      pushImsPortalDebugLog('ims_excel_report_download_clicked', {
+        gstin,
+        beforeUrl,
+        currentUrl: page.url(),
+        text: readyCandidate.selected.text || '',
+        href: readyCandidate.selected.href || '',
+        directHref: readyHref ? readyHref.slice(0, 220) : '',
+        downloaded: Boolean(readyDownload),
+        responseCaptured: Boolean(readyResponseResult),
+        directFetched: false,
+        responseStatus: Number(readyResponseResult?.status || readyResponse?.status?.() || 0),
+        responseBytes: readyResponseResult?.buffer?.length || 0,
+        responseCandidates: readyResponseCandidates,
+        candidates: readyCandidate.candidates,
+      });
+      if (readyDownload) {
+        const filename = String(readyDownload.suggestedFilename?.() || 'ims-report.xlsx').trim();
+        const buffer = await readDownloadBuffer(readyDownload, { timeoutMs: waitMs });
+        return { buffer, filename, downloadSource: 'online_excel_report' };
+      }
+      if (readyResponseResult?.buffer?.length) {
+        const disposition = String(readyResponseResult.headers?.['content-disposition'] || '');
+        const filename = filenameFromContentDisposition(disposition, 'ims-report.xlsx');
+        return { buffer: readyResponseResult.buffer, filename, downloadSource: 'online_excel_report_response' };
+      }
+    }
+  }
+
+  const sample = await getPageBodySample(page, 3000, 1000);
+  const lower = String(sample || '').toLowerCase();
+  if (
+    lower.includes('generation') ||
+    lower.includes('request accepted') ||
+    lower.includes('request for') ||
+    lower.includes('please try after') ||
+    lower.includes('try after some time') ||
+    lower.includes('under process')
+  ) {
+    throw makeError('IMS_REPORT_GENERATION_PENDING', 'GST portal accepted IMS Excel report generation. Retry fetch after some time to download it.', {
+      currentUrl: page.url(),
+      portalFileType: 'excel',
+      sample,
+    });
+  }
+  pushImsPortalDebugLog('ims_excel_report_generation_assumed_pending', {
+    gstin,
+    currentUrl: page.url(),
+    text: exposed.text || '',
+    href: exposed.href || '',
+  });
+  throw makeError('IMS_REPORT_GENERATION_PENDING', 'GST portal accepted or started IMS Excel report generation. Retry fetch after some time to download it.', {
+    currentUrl: page.url(),
+    portalFileType: 'excel',
+    sample,
+  });
+}
+
+async function fetchImsRowsViaExcelReport(page, context, timeoutMs, gstin, periods, options = {}) {
+  await ensureImsDashboardForPush(page, timeoutMs, gstin);
+  const onlineOpened = await clickImsOnlineArea(page, timeoutMs, gstin);
+  if (!onlineOpened) {
+    throw makeError('IMS_REPORT_DOWNLOAD_UNAVAILABLE', 'GST IMS online report page could not be opened.', {
+      portalFileType: 'excel',
+    });
+  }
+  if (periods.length === 1) {
+    await selectImsOnlineReturnPeriod(page, timeoutMs, gstin, periods[0]);
+  } else {
+    pushImsPortalDebugLog('ims_excel_period_select_skipped', {
+      gstin,
+      periodCount: periods.length,
+      reason: periods.length === 0 ? 'no_period_filter' : 'multiple_periods',
+    });
+  }
+
+  const report = await triggerImsExcelReportDownload(page, timeoutMs, gstin);
+  const originalFilename = String(report?.filename || 'ims-report.xlsx').trim();
+  const originalBuffer = Buffer.isBuffer(report?.buffer) ? report.buffer : Buffer.alloc(0);
+  pushImsPortalDebugLog('ims_excel_report_download_read', {
+    gstin,
+    filename: originalFilename,
+    bytes: originalBuffer.length,
+    firstBytes: getBufferHeadHex(originalBuffer),
+  });
+  const extractedReport = await extractExcelReportFromBuffer(originalBuffer, originalFilename, {
+    returnPeriod: periods.length === 1 ? periods[0] : null,
+  });
+  const filename = String(extractedReport?.filename || originalFilename || 'ims-report.xlsx').trim();
+  const buffer = Buffer.isBuffer(extractedReport?.buffer) ? extractedReport.buffer : originalBuffer;
+  if (!looksLikeExcelBuffer(buffer, filename)) {
+    throw makeError('IMS_EXCEL_DOWNLOAD_INVALID', 'Downloaded IMS report was not a usable Excel file.', {
+      filename,
+      bytes: buffer.length,
+      portalFileType: 'excel',
+    });
+  }
+  const parsedRows = Array.isArray(extractedReport?.rows) ? extractedReport.rows : [];
+  const periodSet = new Set(periods);
+  const filterByPeriod = periodSet.size > 0;
+  const rows = [];
+  for (const row of parsedRows) {
+    const rowPeriod = normalizeReturnPeriodToken(row.returnPeriod) || (periods.length === 1 ? periods[0] : null);
+    if (filterByPeriod && (!rowPeriod || !periodSet.has(rowPeriod))) continue;
+    rows.push({ ...row, returnPeriod: rowPeriod });
+  }
+  pushImsPortalDebugLog('ims_excel_report_download_parsed', {
+    gstin,
+    filename,
+    rows: rows.length,
+    periodCount: periods.length,
+    downloadSource: report.downloadSource || 'online_excel_report',
+    unwrapped: Boolean(extractedReport?.unwrapped),
+    wrapperFilename: extractedReport?.wrapperFilename || null,
+  });
+  return {
+    rows,
+    filename,
+    downloadMode: normalizeImsOfflineDownloadMode(options.downloadMode),
+    portalFileType: 'excel',
+    downloadSource: report.downloadSource || 'online_excel_report',
+    generatedAtText: null,
+    availableFileText: null,
+    downloadFile: {
+      buffer,
+      filename,
+      contentType: String(filename || '').toLowerCase().endsWith('.csv')
+        ? 'text/csv'
+        : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      bytes: buffer.length,
+    },
+    basePath: 'ims-online-excel-report',
+  };
+}
+
 async function fetchImsRowsViaOfflineDownload(page, timeoutMs, gstin, periods, options = {}) {
   const downloadMode = normalizeImsOfflineDownloadMode(options.downloadMode);
   let response = null;
@@ -2697,7 +4825,10 @@ async function fetchImsRowsViaOfflineDownload(page, timeoutMs, gstin, periods, o
     downloadMode,
     sample,
   });
-  if (!currentUrl.toLowerCase().startsWith(`${GST_RETURNS_ORIGIN.toLowerCase()}/`) || responseLooksRejected(sample) || responseLooksSessionExpired(sample)) {
+  if (
+    !currentUrl.toLowerCase().startsWith(`${GST_RETURNS_ORIGIN.toLowerCase()}/`) ||
+    !responseLooksUsableAuthenticatedPortal(sample, gstin)
+  ) {
     throw makeError('RETURNS_SESSION_UNAVAILABLE', 'GST IMS offline download page was not available after login.', {
       diagnostics: [{ url: IMS_OFFLINE_DOWNLOAD_URL, currentUrl, status, sample }],
     });
@@ -2870,7 +5001,7 @@ function buildImsProbeRequests(basePath, gstin, returnPeriod) {
 function isUsefulJsonResponse(result) {
   if (!result || result.ok !== true) return false;
   const status = Number(result.status || 0);
-  if (status < 200 || status >= 500) return false;
+  if (status < 200 || status >= 400) return false;
   if (result.data && typeof result.data === 'object') return true;
   const text = String(result.text || '').trim();
   if (!text) return false;
@@ -2909,13 +5040,57 @@ function looksLikeImsPayload(result) {
   return hasImsKey || hasKnownEnvelope;
 }
 
+function summarizePortalJsonPayload(data) {
+  if (!data || typeof data !== 'object') return null;
+  const keys = Object.keys(data).slice(0, 12);
+  const readString = (...names) => {
+    for (const name of names) {
+      const value = data?.[name];
+      if (value !== null && value !== undefined && String(value).trim() !== '') {
+        return String(value).slice(0, 120);
+      }
+    }
+    return null;
+  };
+  return {
+    keys,
+    status: readString('status', 'status_cd', 'successCode', 'successcode'),
+    errorCode: readString('errorCode', 'error_code', 'errorcode', 'code'),
+    message: readString('message', 'msg', 'error', 'errorMessage', 'error_message'),
+  };
+}
+
+function summarizePortalProbeAttempt(request, response) {
+  const url = String(request?.url || response?.url || '');
+  let path = url;
+  try {
+    const parsed = new URL(url, GST_RETURNS_ORIGIN);
+    path = `${parsed.pathname}${parsed.search}`.slice(0, 220);
+  } catch (_error) {
+    path = url.slice(0, 220);
+  }
+  return {
+    method: String(request?.method || 'GET').toUpperCase(),
+    path,
+    status: Number(response?.status || 0),
+    contentType: String(response?.contentType || '').slice(0, 80),
+    ok: Boolean(response?.ok),
+    data: summarizePortalJsonPayload(response?.data),
+    sample: String(response?.text || '').slice(0, 180),
+    error: response?.error ? String(response.error).slice(0, 160) : null,
+  };
+}
+
 async function detectWorkingImsBase(executeRequest, gstin, returnPeriod, baseCandidates = IMS_BASE_CANDIDATES) {
   const diagnostics = [];
-  const hasDynamicCandidates = Array.isArray(baseCandidates) && baseCandidates.length > 0;
-  for (const basePath of mergeImsBaseCandidates(baseCandidates, !hasDynamicCandidates)) {
+  for (const basePath of mergeImsBaseCandidates(baseCandidates, true)) {
     const attempts = buildImsProbeRequests(basePath, gstin, returnPeriod);
     let lastStatus = null;
     let lastSnippet = '';
+    let lastContentType = '';
+    let lastDataSummary = null;
+    let lastAttempt = null;
+    const attemptSummaries = [];
     let attemptedRequests = 0;
     let hadAuthDenied = false;
     let consecutiveAuthDenied = 0;
@@ -2924,6 +5099,10 @@ async function detectWorkingImsBase(executeRequest, gstin, returnPeriod, baseCan
       attemptedRequests += 1;
       lastStatus = Number(response?.status || 0);
       lastSnippet = String(response?.text || '').slice(0, 220);
+      lastContentType = String(response?.contentType || '');
+      lastDataSummary = summarizePortalJsonPayload(response?.data);
+      lastAttempt = summarizePortalProbeAttempt(attempt, response);
+      if (attemptSummaries.length < 6) attemptSummaries.push(lastAttempt);
       if (lastStatus === 401 || lastStatus === 403) {
         hadAuthDenied = true;
         consecutiveAuthDenied += 1;
@@ -2935,8 +5114,12 @@ async function detectWorkingImsBase(executeRequest, gstin, returnPeriod, baseCan
       }
       if (looksLikeImsPayload(response) && isUsefulJsonResponse(response)) {
         pushImsPortalDebugLog('ims_probe_success', {
+          gstin,
           basePath,
           status: lastStatus,
+          contentType: lastContentType.slice(0, 80),
+          data: lastDataSummary,
+          request: lastAttempt,
           attempts: attemptedRequests,
           authDenied: hadAuthDenied,
         });
@@ -2952,14 +5135,23 @@ async function detectWorkingImsBase(executeRequest, gstin, returnPeriod, baseCan
     diagnostics.push({
       basePath,
       status: lastStatus,
+      contentType: lastContentType,
+      data: lastDataSummary,
       sample: lastSnippet,
+      lastAttempt,
+      requestAttempts: attemptSummaries,
       attempts: attemptedRequests,
       authDenied: hadAuthDenied,
     });
     pushImsPortalDebugLog('ims_probe_base', {
+      gstin,
       basePath,
       status: lastStatus,
+      contentType: lastContentType.slice(0, 80),
+      data: lastDataSummary,
       sample: lastSnippet,
+      lastAttempt,
+      requestAttempts: attemptSummaries,
       attempts: attemptedRequests,
       authDenied: hadAuthDenied,
     });
@@ -3030,6 +5222,177 @@ async function fetchImsRowsForPeriod(executeRequest, gstin, returnPeriod, basePa
   }
 
   return rows;
+}
+
+function shouldFallbackOfflineDownloadToBrowserApi(error) {
+  const code = String(error?.code || '').trim().toUpperCase();
+  return [
+    'IMS_OFFLINE_DOWNLOAD_UNAVAILABLE',
+    'IMS_OFFLINE_DOWNLOAD_EMPTY',
+    'IMS_OFFLINE_JSON_NOT_FOUND',
+    'RETURNS_SESSION_UNAVAILABLE',
+  ].includes(code);
+}
+
+function shouldFallbackExcelReportToBrowserApi(error) {
+  const code = String(error?.code || '').trim().toUpperCase();
+  return [
+    'IMS_REPORT_DOWNLOAD_UNAVAILABLE',
+    'IMS_EXCEL_DOWNLOAD_INVALID',
+    'IMS_EXCEL_DOWNLOAD_EMPTY',
+  ].includes(code);
+}
+
+async function ensureReturnsPageForBrowserApi(page, context, timeoutMs, gstin) {
+  const diagnostics = [];
+
+  const currentUrl = String(page?.url?.() || '');
+  const currentSample = await getPageBodySample(page, 2000, 1500).catch(() => '');
+  const currentOnReturns = currentUrl.toLowerCase().startsWith(`${GST_RETURNS_ORIGIN.toLowerCase()}/`);
+  diagnostics.push({
+    url: currentUrl,
+    currentUrl,
+    status: currentOnReturns ? 200 : 0,
+    sample: String(currentSample || '').slice(0, 180),
+  });
+  if (currentOnReturns && !responseLooksRejected(currentSample) && !responseLooksSessionExpired(currentSample)) {
+    pushImsPortalDebugLog('ims_browser_api_returns_current', { gstin, currentUrl });
+    return page;
+  }
+
+  try {
+    const opened = await openAuthenticatedReturnsPage(page, Math.min(timeoutMs, 30000), gstin);
+    if (opened?.ok) {
+      pushImsPortalDebugLog('ims_browser_api_returns_reopened', { gstin, url: opened.url });
+      return page;
+    }
+  } catch (error) {
+    diagnostics.push(...(Array.isArray(error?.portalDetails?.diagnostics) ? error.portalDetails.diagnostics : []));
+    pushImsPortalDebugLog('ims_browser_api_returns_reopen_error', {
+      gstin,
+      code: String(error?.code || ''),
+      message: String(error?.message || error).slice(0, 180),
+    });
+  }
+
+  try {
+    await bootstrapAuthenticatedServicesSession(page, context, Math.min(timeoutMs, 30000), gstin);
+    const bridgedPage = await bridgeToReturnsPortal(page, context, Math.min(timeoutMs, 30000), gstin);
+    pushImsPortalDebugLog('ims_browser_api_returns_rebridged', { gstin, url: bridgedPage?.url?.() || '' });
+    return bridgedPage || page;
+  } catch (error) {
+    diagnostics.push(...(Array.isArray(error?.portalDetails?.diagnostics) ? error.portalDetails.diagnostics : []));
+    pushImsPortalDebugLog('ims_browser_api_returns_rebridge_error', {
+      gstin,
+      code: String(error?.code || ''),
+      message: String(error?.message || error).slice(0, 180),
+    });
+  }
+
+  throw makeError(
+    'RETURNS_SESSION_UNAVAILABLE',
+    'GST returns portal session was not available for IMS API fallback.',
+    { diagnostics }
+  );
+}
+
+async function fetchImsRowsViaBrowserApiFallback({
+  page,
+  context,
+  timeoutMs,
+  gstin,
+  periods,
+  discoveredImsBases = [],
+  sourceError = null,
+  downloadMode = null,
+}) {
+  const normalizedPeriods = Array.from(
+    new Set(
+      (Array.isArray(periods) ? periods : [])
+        .map((period) => String(period || '').trim())
+        .filter((period) => /^\d{6}$/.test(period))
+    )
+  );
+  if (normalizedPeriods.length === 0) {
+    throw makeError('MISSING_PERIODS', 'No return periods available for GST IMS API fallback.');
+  }
+
+  pushImsPortalDebugLog('ims_browser_api_fallback_start', {
+    gstin,
+    periodCount: normalizedPeriods.length,
+    periods: normalizedPeriods.slice(0, 24),
+    downloadMode,
+    sourceErrorCode: String(sourceError?.code || ''),
+  });
+
+  const apiPage = await ensureReturnsPageForBrowserApi(page, context, timeoutMs, gstin);
+  apiPage.setDefaultTimeout?.(timeoutMs);
+  const baseCandidates = Array.from(discoveredImsBases || []);
+  const requestExecutor = (request) => runPortalRequest(apiPage, request);
+  const detected = await detectWorkingImsBase(
+    requestExecutor,
+    gstin,
+    normalizedPeriods[0],
+    baseCandidates
+  );
+  if (!detected?.basePath) {
+    throw makeError(
+      'IMS_ENDPOINT_UNAVAILABLE',
+      'GST IMS offline download was blocked and the live IMS API endpoint was not available in the same session.',
+      {
+        diagnostics: detected?.diagnostics || [],
+        fallbackFrom: String(sourceError?.code || ''),
+      }
+    );
+  }
+
+  const allRows = [];
+  for (const period of normalizedPeriods) {
+    const periodRows = await fetchImsRowsForPeriod(requestExecutor, gstin, period, detected.basePath);
+    allRows.push(...periodRows);
+    pushImsPortalDebugLog('ims_browser_api_fallback_period', {
+      gstin,
+      period,
+      rows: periodRows.length,
+      basePath: detected.basePath,
+    });
+  }
+
+  const sourceErrorCode = String(sourceError?.code || '').trim().toUpperCase();
+  if (allRows.length === 0 && sourceErrorCode.startsWith('IMS_REPORT_')) {
+    pushImsPortalDebugLog('ims_browser_api_fallback_empty_pending', {
+      gstin,
+      basePath: detected.basePath,
+      periodCount: normalizedPeriods.length,
+      fallbackFrom: sourceErrorCode,
+    });
+    if (sourceError && typeof sourceError === 'object') {
+      sourceError.portalDetails = {
+        ...(sourceError.portalDetails || {}),
+        fallbackBasePath: detected.basePath,
+        fallbackRows: 0,
+      };
+    }
+    throw sourceError;
+  }
+
+  pushImsPortalDebugLog('ims_browser_api_fallback_ok', {
+    gstin,
+    basePath: detected.basePath,
+    rows: allRows.length,
+    periodCount: normalizedPeriods.length,
+  });
+
+  return {
+    rows: allRows,
+    basePath: detected.basePath,
+    filename: null,
+    downloadMode,
+    downloadSource: 'browser_api_fallback',
+    generatedAtText: null,
+    availableFileText: null,
+    downloadFile: null,
+  };
 }
 
 async function fetchPortalImsRowsViaApiContext({
@@ -3172,9 +5535,14 @@ async function fetchPortalImsRowsViaPlaywright({
   const timeoutMs = toPositiveInt(options.timeoutMs) || DEFAULT_TIMEOUT_MS;
   const maxAttempts = toPositiveInt(options.maxAttempts) || DEFAULT_MAX_ATTEMPTS;
   const headless = parseBoolean(options.headless, parseBoolean(process.env.GST_PORTAL_PLAYWRIGHT_HEADLESS, true));
+  const hasLiveCaptchaSession = Boolean(captchaSession?.browser && captchaSession?.context && captchaSession?.page);
+  const preferApiContextExplicit = Object.prototype.hasOwnProperty.call(options, 'preferApiContext');
+  const portalFileType = normalizeImsPortalFileType(options.portalFileType || options.fileType || options.downloadFormat);
   const preferApiContext = parseBoolean(
     options.preferApiContext,
-    parseBoolean(process.env.GST_PORTAL_PLAYWRIGHT_API_CONTEXT_FIRST, false)
+    portalFileType === 'excel' || (hasLiveCaptchaSession && !preferApiContextExplicit)
+      ? false
+      : parseBoolean(process.env.GST_PORTAL_PLAYWRIGHT_API_CONTEXT_FIRST, false)
   );
   const downloadMode = normalizeImsOfflineDownloadMode(options.downloadMode);
   pushImsPortalDebugLog('ims_fetch_start', {
@@ -3184,13 +5552,15 @@ async function fetchPortalImsRowsViaPlaywright({
     timeoutMs,
     maxAttempts,
     preferApiContext,
+    preferApiContextExplicit,
+    liveCaptchaSession: hasLiveCaptchaSession,
     headless,
     downloadMode,
+    portalFileType,
   });
 
   const runBrowserFlow = async () => {
     let lastError = null;
-    const hasLiveCaptchaSession = Boolean(captchaSession?.browser && captchaSession?.context && captchaSession?.page);
     const browserMaxAttempts = hasLiveCaptchaSession ? 1 : maxAttempts;
     for (let attempt = 1; attempt <= browserMaxAttempts; attempt += 1) {
       let browser = null;
@@ -3303,9 +5673,78 @@ async function fetchPortalImsRowsViaPlaywright({
           gstin: normalizedGstin,
           url: page.url(),
         });
-        const offlineResult = await fetchImsRowsViaOfflineDownload(page, timeoutMs, normalizedGstin, periods, {
-          downloadMode,
-        });
+        let offlineResult = null;
+        if (portalFileType === 'excel') {
+          try {
+            offlineResult = await fetchImsRowsViaExcelReport(page, context, timeoutMs, normalizedGstin, periods, {
+              downloadMode,
+            });
+          } catch (excelError) {
+            if (!shouldFallbackExcelReportToBrowserApi(excelError) || periods.length === 0) {
+              throw excelError;
+            }
+            pushImsPortalDebugLog('ims_browser_api_fallback_from_excel', {
+              attempt,
+              gstin: normalizedGstin,
+              code: String(excelError?.code || ''),
+              message: String(excelError?.message || excelError).slice(0, 180),
+            });
+            try {
+              offlineResult = await fetchImsRowsViaBrowserApiFallback({
+                page,
+                context,
+                timeoutMs,
+                gstin: normalizedGstin,
+                periods,
+                discoveredImsBases: Array.from(discoveredImsBases),
+                sourceError: excelError,
+                downloadMode,
+              });
+            } catch (fallbackError) {
+              excelError.portalDetails = {
+                ...(excelError.portalDetails || {}),
+                fallbackErrorCode: String(fallbackError?.code || ''),
+                fallbackErrorMessage: String(fallbackError?.message || fallbackError).slice(0, 240),
+              };
+              throw excelError;
+            }
+          }
+        } else {
+          try {
+            offlineResult = await fetchImsRowsViaOfflineDownload(page, timeoutMs, normalizedGstin, periods, {
+              downloadMode,
+            });
+          } catch (offlineError) {
+            if (!shouldFallbackOfflineDownloadToBrowserApi(offlineError) || periods.length === 0) {
+              throw offlineError;
+            }
+            pushImsPortalDebugLog('ims_browser_api_fallback_from_offline', {
+              attempt,
+              gstin: normalizedGstin,
+              code: String(offlineError?.code || ''),
+              message: String(offlineError?.message || offlineError).slice(0, 180),
+            });
+            try {
+              offlineResult = await fetchImsRowsViaBrowserApiFallback({
+                page,
+                context,
+                timeoutMs,
+                gstin: normalizedGstin,
+                periods,
+                discoveredImsBases: Array.from(discoveredImsBases),
+                sourceError: offlineError,
+                downloadMode,
+              });
+            } catch (fallbackError) {
+              fallbackError.portalDetails = {
+                ...(fallbackError.portalDetails || {}),
+                offlineErrorCode: String(offlineError?.code || ''),
+                offlineErrorMessage: String(offlineError?.message || offlineError).slice(0, 240),
+              };
+              throw fallbackError;
+            }
+          }
+        }
         const allRows = offlineResult.rows || [];
         pushImsPortalDebugLog('ims_browser_attempt_ok', {
           attempt,
@@ -3313,6 +5752,7 @@ async function fetchPortalImsRowsViaPlaywright({
           basePath: offlineResult.basePath,
           filename: offlineResult.filename || null,
           downloadMode: offlineResult.downloadMode || downloadMode,
+          portalFileType: offlineResult.portalFileType || portalFileType,
           downloadSource: offlineResult.downloadSource || null,
           generatedAtText: offlineResult.generatedAtText || null,
           rows: allRows.length,
@@ -3323,6 +5763,7 @@ async function fetchPortalImsRowsViaPlaywright({
           basePath: offlineResult.basePath,
           filename: offlineResult.filename || null,
           downloadMode: offlineResult.downloadMode || downloadMode,
+          portalFileType: offlineResult.portalFileType || portalFileType,
           downloadSource: offlineResult.downloadSource || null,
           generatedAtText: offlineResult.generatedAtText || null,
           availableFileText: offlineResult.availableFileText || null,
@@ -3367,7 +5808,7 @@ async function fetchPortalImsRowsViaPlaywright({
       maxAttempts,
     });
 
-  if (preferApiContext && periods.length > 0) {
+  if (portalFileType !== 'excel' && preferApiContext && periods.length > 0) {
     try {
       pushImsPortalDebugLog('ims_fetch_route', { route: 'api-first', gstin: normalizedGstin });
       return await runApiFlow();
@@ -3383,10 +5824,13 @@ async function fetchPortalImsRowsViaPlaywright({
   } catch (browserError) {
     const detail = String(browserError?.message || '').toLowerCase();
     const shouldFallbackToApi =
-      browserError?.code === 'PLAYWRIGHT_NAVIGATION_FAILED' ||
-      browserError?.code === 'PLAYWRIGHT_LAUNCH_FAILED' ||
-      detail.includes('err_network_access_denied') ||
-      detail.includes('err_name_not_resolved');
+      portalFileType !== 'excel' &&
+      (
+        browserError?.code === 'PLAYWRIGHT_NAVIGATION_FAILED' ||
+        browserError?.code === 'PLAYWRIGHT_LAUNCH_FAILED' ||
+        detail.includes('err_network_access_denied') ||
+        detail.includes('err_name_not_resolved')
+      );
     if (!shouldFallbackToApi || periods.length === 0) {
       throw browserError;
     }
@@ -3478,6 +5922,15 @@ function buildGstPortalImsErrorMessage(error, options = {}) {
   if (code === 'IMS_OFFLINE_DOWNLOAD_EMPTY' || code === 'IMS_OFFLINE_JSON_NOT_FOUND') {
     return 'GST IMS ZIP download completed, but no usable JSON file was found inside it.';
   }
+  if (code === 'IMS_REPORT_GENERATION_PENDING') {
+    return 'GST portal accepted IMS Excel report generation. Please retry Fetch from GST after some time to download the report.';
+  }
+  if (code === 'IMS_REPORT_DOWNLOAD_UNAVAILABLE') {
+    return 'GST IMS online report was not available for download. If generation was just requested, retry after some time.';
+  }
+  if (code === 'IMS_EXCEL_DOWNLOAD_EMPTY' || code === 'IMS_EXCEL_DOWNLOAD_INVALID') {
+    return 'GST IMS Excel report downloaded, but it was empty or not a usable Excel file.';
+  }
   if (code === 'IMS_ENDPOINT_UNAVAILABLE') {
     const diagnostics = Array.isArray(error?.portalDetails?.diagnostics) ? error.portalDetails.diagnostics : [];
     if (diagnostics.length > 0) {
@@ -3543,8 +5996,9 @@ async function fetchImsInteractiveBrowser({
   // Empty periods means "no period filter — download all available IMS data"
 
   const timeoutMs = toPositiveInt(options.timeoutMs) || DEFAULT_TIMEOUT_MS;
-  const userLoginWaitMs = toPositiveInt(options.userLoginWaitMs) || 240000;
+  const userLoginWaitMs = toPositiveInt(options.userLoginWaitMs) || DEFAULT_USER_LOGIN_WAIT_MS;
   const downloadMode = normalizeImsOfflineDownloadMode(options.downloadMode);
+  const portalFileType = normalizeImsPortalFileType(options.portalFileType || options.fileType || options.downloadFormat);
 
   pushImsPortalDebugLog('ims_interactive_start', {
     gstin: normalizedGstin,
@@ -3553,6 +6007,7 @@ async function fetchImsInteractiveBrowser({
     timeoutMs,
     userLoginWaitMs,
     downloadMode,
+    portalFileType,
   });
 
   let browser = null;
@@ -3571,10 +6026,14 @@ async function fetchImsInteractiveBrowser({
     page = await context.newPage();
     page.setDefaultTimeout(timeoutMs);
 
+    const discoveredImsBases = new Set();
     page.on('response', (response) => {
       try {
         const detectedBase = normalizeImsBasePathFromUrl(response?.url?.() || '');
-        if (detectedBase) pushImsPortalDebugLog('ims_interactive_base_discovered', { gstin: normalizedGstin, base: detectedBase });
+        if (detectedBase) {
+          discoveredImsBases.add(detectedBase);
+          pushImsPortalDebugLog('ims_interactive_base_discovered', { gstin: normalizedGstin, base: detectedBase });
+        }
       } catch (_) {}
     });
 
@@ -3603,39 +6062,16 @@ async function fetchImsInteractiveBrowser({
     });
 
     const loginOriginPrefix = `${GST_ORIGIN.toLowerCase()}/services/auth/`;
-    await page
-      .waitForFunction(
-        (prefix) => {
-          const href = String(window.location.href || '').toLowerCase();
-          return href.startsWith(prefix) && !href.includes('/login') && !href.includes('/error/');
-        },
-        loginOriginPrefix,
-        { timeout: userLoginWaitMs }
-      )
-      .catch(async (err) => {
-        const currentUrl = page?.url?.() || '';
-        if (String(currentUrl).toLowerCase().includes('/otpforauth')) {
-          pushImsPortalDebugLog('ims_interactive_otp_detected', { gstin: normalizedGstin, url: currentUrl });
-          await page
-            .waitForFunction(
-              (prefix) => {
-                const href = String(window.location.href || '').toLowerCase();
-                return href.startsWith(prefix) && !href.includes('/login') && !href.includes('/error/');
-              },
-              loginOriginPrefix,
-              { timeout: Math.min(userLoginWaitMs, 120000) }
-            )
-            .catch(() => {
-              throw makeError('LOGIN_FAILED', 'Timed out waiting for OTP/RBA verification to complete in browser window.');
-            });
-          return;
-        }
-        throw makeError('LOGIN_FAILED', `Timed out waiting for GST login to complete in browser window (${String(err?.message || err)})`);
-      });
+    page = await waitForAuthenticatedGstServicesPage(page, context, loginOriginPrefix, {
+      timeoutMs: userLoginWaitMs,
+      gstin: normalizedGstin,
+      eventPrefix: 'ims_interactive',
+    });
 
     pushImsPortalDebugLog('ims_interactive_login_detected', { gstin: normalizedGstin, url: page.url() });
     await page.waitForLoadState('domcontentloaded', { timeout: Math.min(timeoutMs, 10000) }).catch(() => {});
     await page.waitForTimeout(500);
+    await dismissGstInformationPopups(page, timeoutMs, normalizedGstin, 'interactive_login_detected');
 
     const servicesSession = await bootstrapAuthenticatedServicesSession(page, context, timeoutMs, normalizedGstin);
     pushImsPortalDebugLog('ims_services_session_ready', { gstin: normalizedGstin, url: servicesSession.url });
@@ -3643,15 +6079,83 @@ async function fetchImsInteractiveBrowser({
     page = await bridgeToReturnsPortal(page, context, timeoutMs, normalizedGstin);
     pushImsPortalDebugLog('ims_returns_session_ready', { gstin: normalizedGstin, url: page.url() });
 
-    const offlineResult = await fetchImsRowsViaOfflineDownload(page, timeoutMs, normalizedGstin, periods, {
-      downloadMode,
-    });
+    let offlineResult = null;
+    if (portalFileType === 'excel') {
+      try {
+        offlineResult = await fetchImsRowsViaExcelReport(page, context, timeoutMs, normalizedGstin, periods, {
+          downloadMode,
+        });
+      } catch (excelError) {
+        if (!shouldFallbackExcelReportToBrowserApi(excelError) || periods.length === 0) {
+          throw excelError;
+        }
+        pushImsPortalDebugLog('ims_browser_api_fallback_from_excel', {
+          gstin: normalizedGstin,
+          code: String(excelError?.code || ''),
+          message: String(excelError?.message || excelError).slice(0, 180),
+        });
+        try {
+          offlineResult = await fetchImsRowsViaBrowserApiFallback({
+            page,
+            context,
+            timeoutMs,
+            gstin: normalizedGstin,
+            periods,
+            discoveredImsBases: Array.from(discoveredImsBases),
+            sourceError: excelError,
+            downloadMode,
+          });
+        } catch (fallbackError) {
+          excelError.portalDetails = {
+            ...(excelError.portalDetails || {}),
+            fallbackErrorCode: String(fallbackError?.code || ''),
+            fallbackErrorMessage: String(fallbackError?.message || fallbackError).slice(0, 240),
+          };
+          throw excelError;
+        }
+      }
+    } else {
+      try {
+        offlineResult = await fetchImsRowsViaOfflineDownload(page, timeoutMs, normalizedGstin, periods, {
+          downloadMode,
+        });
+      } catch (offlineError) {
+        if (!shouldFallbackOfflineDownloadToBrowserApi(offlineError) || periods.length === 0) {
+          throw offlineError;
+        }
+        pushImsPortalDebugLog('ims_interactive_api_fallback_from_offline', {
+          gstin: normalizedGstin,
+          code: String(offlineError?.code || ''),
+          message: String(offlineError?.message || offlineError).slice(0, 180),
+        });
+        try {
+          offlineResult = await fetchImsRowsViaBrowserApiFallback({
+            page,
+            context,
+            timeoutMs,
+            gstin: normalizedGstin,
+            periods,
+            discoveredImsBases: Array.from(discoveredImsBases),
+            sourceError: offlineError,
+            downloadMode,
+          });
+        } catch (fallbackError) {
+          fallbackError.portalDetails = {
+            ...(fallbackError.portalDetails || {}),
+            offlineErrorCode: String(offlineError?.code || ''),
+            offlineErrorMessage: String(offlineError?.message || offlineError).slice(0, 240),
+          };
+          throw fallbackError;
+        }
+      }
+    }
     const allRows = offlineResult.rows || [];
     pushImsPortalDebugLog('ims_interactive_download_ok', {
       gstin: normalizedGstin,
       rows: allRows.length,
       filename: offlineResult.filename || null,
       downloadMode: offlineResult.downloadMode || downloadMode,
+      portalFileType: offlineResult.portalFileType || portalFileType,
       downloadSource: offlineResult.downloadSource || null,
       generatedAtText: offlineResult.generatedAtText || null,
     });
@@ -3661,6 +6165,7 @@ async function fetchImsInteractiveBrowser({
       basePath: offlineResult.basePath,
       filename: offlineResult.filename || null,
       downloadMode: offlineResult.downloadMode || downloadMode,
+      portalFileType: offlineResult.portalFileType || portalFileType,
       downloadSource: offlineResult.downloadSource || null,
       generatedAtText: offlineResult.generatedAtText || null,
       availableFileText: offlineResult.availableFileText || null,
@@ -3739,7 +6244,7 @@ async function ensureImsDashboardForPush(page, timeoutMs, gstin) {
       currentUrl: page.url(),
       sample: String(sample || '').slice(0, 240),
     });
-    if (!responseLooksRejected(sample) && !responseLooksSessionExpired(sample)) return;
+    if (responseLooksUsableAuthenticatedPortal(sample, gstin)) return;
   }
   if (currentUrl.includes('/imsweb/auth/inwardsupplies')) {
     await page.waitForLoadState('domcontentloaded', { timeout: Math.min(timeoutMs, 10000) }).catch(() => {});
@@ -3751,7 +6256,7 @@ async function ensureImsDashboardForPush(page, timeoutMs, gstin) {
       currentUrl: page.url(),
       sample: String(sample || '').slice(0, 240),
     });
-    if (!responseLooksRejected(sample) && !responseLooksSessionExpired(sample)) return;
+    if (responseLooksUsableAuthenticatedPortal(sample, gstin)) return;
   }
   if (currentUrl.includes('/imsweb/auth/imsdashboard')) {
     await page.waitForLoadState('domcontentloaded', { timeout: Math.min(timeoutMs, 10000) }).catch(() => {});
@@ -3763,7 +6268,7 @@ async function ensureImsDashboardForPush(page, timeoutMs, gstin) {
       currentUrl: page.url(),
       sample: String(sample || '').slice(0, 240),
     });
-    if (!responseLooksRejected(sample) && !responseLooksSessionExpired(sample)) return;
+    if (responseLooksUsableAuthenticatedPortal(sample, gstin)) return;
   }
   for (const url of IMS_PAGE_CANDIDATES) {
     try {
@@ -3779,8 +6284,7 @@ async function ensureImsDashboardForPush(page, timeoutMs, gstin) {
       });
       if (
         String(page.url() || '').toLowerCase().includes('/imsweb/auth/') &&
-        !responseLooksRejected(sample) &&
-        !responseLooksSessionExpired(sample)
+        responseLooksUsableAuthenticatedPortal(sample, gstin)
       ) {
         return;
       }
@@ -5504,7 +8008,7 @@ async function pushImsActionsInteractiveBrowser({
   }
 
   const timeoutMs = toPositiveInt(options.timeoutMs) || DEFAULT_TIMEOUT_MS;
-  const userLoginWaitMs = toPositiveInt(options.userLoginWaitMs) || 240000;
+  const userLoginWaitMs = toPositiveInt(options.userLoginWaitMs) || DEFAULT_USER_LOGIN_WAIT_MS;
   const remarks = String(options.remarks || '').trim();
   pushImsPortalDebugLog('ims_push_interactive_start', {
     gstin: normalizedGstin,
@@ -5553,31 +8057,11 @@ async function pushImsActionsInteractiveBrowser({
     });
 
     const loginOriginPrefix = `${GST_ORIGIN.toLowerCase()}/services/auth/`;
-    await page
-      .waitForFunction(
-        (prefix) => {
-          const href = String(window.location.href || '').toLowerCase();
-          return href.startsWith(prefix) && !href.includes('/login') && !href.includes('/error/');
-        },
-        loginOriginPrefix,
-        { timeout: userLoginWaitMs }
-      )
-      .catch(async (err) => {
-        const currentUrl = page?.url?.() || '';
-        if (String(currentUrl).toLowerCase().includes('/otpforauth')) {
-          pushImsPortalDebugLog('ims_push_otp_detected', { gstin: normalizedGstin, url: currentUrl });
-          await page.waitForFunction(
-            (prefix) => {
-              const href = String(window.location.href || '').toLowerCase();
-              return href.startsWith(prefix) && !href.includes('/login') && !href.includes('/error/');
-            },
-            loginOriginPrefix,
-            { timeout: Math.min(userLoginWaitMs, 120000) }
-          );
-          return;
-        }
-        throw makeError('LOGIN_FAILED', `Timed out waiting for GST login to complete in browser window (${String(err?.message || err)})`);
-      });
+    page = await waitForAuthenticatedGstServicesPage(page, context, loginOriginPrefix, {
+      timeoutMs: userLoginWaitMs,
+      gstin: normalizedGstin,
+      eventPrefix: 'ims_push',
+    });
 
     pushImsPortalDebugLog('ims_push_login_detected', { gstin: normalizedGstin, url: page.url() });
     await page.waitForLoadState('domcontentloaded', { timeout: Math.min(timeoutMs, 10000) }).catch(() => {});

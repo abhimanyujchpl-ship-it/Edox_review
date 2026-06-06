@@ -36,6 +36,7 @@ from app.schemas.admin import (
     AdminUserLicenseAccessOut,
     FinancialYearCreate,
     FinancialYearOut,
+    FinancialYearUpdate,
 )
 
 router = APIRouter(prefix="/api/admin", tags=["Admin"])
@@ -49,6 +50,7 @@ LICENSE_DISABLED_MESSAGE = "Your license is disabled. Please contact Master Admi
 WORKSPACE_FORBIDDEN_MESSAGE = "You do not have access to this workspace."
 EMAIL_SKIPPED_BY_REQUEST = "Notification email was skipped."
 MODULE_KEY_ALIASES = {
+    "gst_returns": "gst",
     "gstn": "gst",
 }
 EMAIL_PATTERN = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
@@ -823,6 +825,7 @@ def _validate_assignment_scope_against_license(
             raise HTTPException(status_code=422, detail=f"Module {module_key} is not allowed by your license.")
 
     licensed_entities = _normalized_license_entities(license_entities)
+    ordered_license_entities = _normalize_module_entities(license_entities if isinstance(license_entities, dict) else {})
     for module_key, selected_entities in normalized_module_entities.items():
         allowed_entities = licensed_entities.get(module_key, set())
         for entity_key in selected_entities:
@@ -832,7 +835,18 @@ def _validate_assignment_scope_against_license(
                     detail=f"Entity {entity_key} under {module_key} is not allowed by your license.",
                 )
 
-    return normalized_module_keys, normalized_module_entities
+    scoped_entities: dict[str, list[str]] = {}
+    for module_key in normalized_module_keys:
+        selected_entities = normalized_module_entities.get(module_key, [])
+        allowed_entities = licensed_entities.get(module_key, set())
+        if selected_entities:
+            scoped_values = [entity_key for entity_key in selected_entities if entity_key in allowed_entities]
+        else:
+            scoped_values = [entity_key for entity_key in ordered_license_entities.get(module_key, []) if entity_key in allowed_entities]
+        if scoped_values:
+            scoped_entities[module_key] = scoped_values
+
+    return normalized_module_keys, scoped_entities
 
 
 def _restrict_assignment_scope_to_license(
@@ -849,12 +863,14 @@ def _restrict_assignment_scope_to_license(
 
     scoped_entities: dict[str, list[str]] = {}
     licensed_entities = _normalized_license_entities(license_entities)
+    ordered_license_entities = _normalize_module_entities(license_entities if isinstance(license_entities, dict) else {})
     for module_key in scoped_module_keys:
         selected_entities = normalized_module_entities.get(module_key, [])
-        if not selected_entities:
-            continue
         allowed_entities = licensed_entities.get(module_key, set())
-        scoped_values = [entity_key for entity_key in selected_entities if entity_key in allowed_entities]
+        if selected_entities:
+            scoped_values = [entity_key for entity_key in selected_entities if entity_key in allowed_entities]
+        else:
+            scoped_values = [entity_key for entity_key in ordered_license_entities.get(module_key, []) if entity_key in allowed_entities]
         if scoped_values:
             scoped_entities[module_key] = scoped_values
 
@@ -1242,7 +1258,7 @@ def create_financial_year(
         fy_year=fy_year,
         start_date=payload.start_date,
         end_date=payload.end_date,
-        is_active=True,
+        is_active=False,
     )
     db.add(row)
     try:
@@ -1253,6 +1269,33 @@ def create_financial_year(
         if "admin_financial_years" in error_text and "fy_year" in error_text:
             raise HTTPException(status_code=400, detail=f"{fy_year} already exists.") from exc
         raise
+    db.refresh(row)
+    return FinancialYearOut.model_validate(row)
+
+
+@router.patch("/financial-years/{financial_year_id}", response_model=FinancialYearOut)
+def update_financial_year(
+    financial_year_id: int,
+    payload: FinancialYearUpdate,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: LocalAuthUser = Depends(require_workspace_admin),
+) -> FinancialYearOut:
+    workspace = resolve_user_workspace(db, current_user.id, request)
+    row = (
+        db.query(AdminFinancialYear)
+        .filter(AdminFinancialYear.id == financial_year_id)
+        .filter(AdminFinancialYear.workspace_id == workspace.id)
+        .first()
+    )
+    if not row:
+        raise HTTPException(status_code=404, detail="Financial year not found.")
+    if payload.is_active is None:
+        raise HTTPException(status_code=400, detail="is_active is required.")
+
+    row.is_active = bool(payload.is_active)
+    db.add(row)
+    db.commit()
     db.refresh(row)
     return FinancialYearOut.model_validate(row)
 
@@ -1547,7 +1590,16 @@ def update_assignment(
         desired_status=status_value,
     )
     db.commit()
-    return {"id": assignment_out_id, "detail": "Assignment updated."}
+    email_result = EmailSendResult(status="skipped", sent=False, detail=EMAIL_SKIPPED_BY_REQUEST, error_type="notification_disabled")
+    if payload.send_access_email:
+        email_result = _send_assignment_access_email(db, int(assignment_out_id))
+    return {
+        "id": assignment_out_id,
+        "detail": "Assignment updated.",
+        "email_sent": bool(email_result.sent),
+        "email_status": email_result.status,
+        "email_warning": None if email_result.sent else email_result.detail,
+    }
 
 
 @router.patch("/assignments/{assignment_id}/status")

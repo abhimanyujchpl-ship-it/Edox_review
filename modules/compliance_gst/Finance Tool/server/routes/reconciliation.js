@@ -3,6 +3,30 @@ const router = express.Router();
 const pool = require('../config/database');
 const authMiddleware = require('../middleware/auth');
 const { enforceClientAccess } = require('../middleware/clientAccess');
+const {
+  buildEffectiveGstr1Rows,
+  filterEffectiveGstr1Rows,
+} = require('../utils/gstr1Amendments');
+const {
+  compareSalesGstr1Invoices,
+  inferGstr1Section,
+  inferBooksSection,
+  classifySalesGstr1Pair,
+  classifyMissingBooksSales,
+  classifyMissingGstr1,
+  duplicateGroups,
+  classifyDuplicateReview,
+} = require('../utils/salesGstr1Classification');
+const {
+  comparePurchaseItcInvoices,
+  classifyPurchaseItcPair,
+  classifyMissingBooksPurchase,
+  classifyMissingGstr2b,
+  duplicateGroups: duplicatePurchaseGroups,
+  classifyDuplicatePurchaseReview,
+  isGstr2bItcAvailable,
+  isBooksItcClaimed,
+} = require('../utils/purchaseItcClassification');
 
 // Apply auth middleware to all routes
 router.use(authMiddleware);
@@ -35,6 +59,371 @@ const appendPeriodFilters = (
   return nextQuery;
 };
 
+const parsePositiveInt = (value) => {
+  const raw = String(value || '').trim();
+  if (!raw) return null;
+  const parsed = Number(raw);
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
+};
+
+const normalizeSelectedGstin = (value) => {
+  const raw = String(value || '').trim().toUpperCase();
+  return /^[0-9A-Z]{15}$/.test(raw) ? raw : '';
+};
+
+const resolveSelectedGstinScope = async (req, clientId) => {
+  const explicitGstinId = parsePositiveInt(req.query.gstin_id || req.query.gstinId);
+  if (explicitGstinId) {
+    const result = await pool.query(
+      `SELECT id, gstin FROM client_gstins WHERE id = $1 AND client_id = $2 LIMIT 1`,
+      [explicitGstinId, clientId]
+    );
+    if (result.rows[0]) {
+      return {
+        gstinId: Number(result.rows[0].id),
+        gstin: normalizeSelectedGstin(result.rows[0].gstin),
+      };
+    }
+  }
+
+  const selectedGstin = normalizeSelectedGstin(
+    req.query.gstin ||
+    req.query.selectedGstin ||
+    req.query.selected_gstin ||
+    req.headers['x-selected-gstin'] ||
+    req.headers['x-company-gstin'] ||
+    req.platformContext?.selectedGstin
+  );
+  if (!selectedGstin) return { gstinId: null, gstin: '' };
+
+  const result = await pool.query(
+    `SELECT id, gstin FROM client_gstins WHERE client_id = $1 AND UPPER(gstin) = $2 LIMIT 1`,
+    [clientId, selectedGstin]
+  );
+  if (!result.rows[0]) return { gstinId: null, gstin: selectedGstin };
+  return {
+    gstinId: Number(result.rows[0].id),
+    gstin: normalizeSelectedGstin(result.rows[0].gstin),
+  };
+};
+
+const appendGstinScope = (query, params, gstinScope, prefix = '') => {
+  if (!gstinScope?.gstinId) return query;
+  params.push(gstinScope.gstinId);
+  const column = prefix ? `${prefix}.gstin_id` : 'gstin_id';
+  return `${query} AND ${column} = $${params.length}`;
+};
+
+const isB2cSalesSection = (section) => section === 'B2C' || section === 'B2CL';
+
+const isRegularGstr1SalesRow = (row) => !isB2cSalesSection(inferGstr1Section(row));
+
+const isRegularBooksSalesRow = (row) => !isB2cSalesSection(inferBooksSection(row));
+
+const GST_STATE_CODE_TO_NAME = {
+  '01': 'Jammu and Kashmir',
+  '02': 'Himachal Pradesh',
+  '03': 'Punjab',
+  '04': 'Chandigarh',
+  '05': 'Uttarakhand',
+  '06': 'Haryana',
+  '07': 'Delhi',
+  '08': 'Rajasthan',
+  '09': 'Uttar Pradesh',
+  '10': 'Bihar',
+  '11': 'Sikkim',
+  '12': 'Arunachal Pradesh',
+  '13': 'Nagaland',
+  '14': 'Manipur',
+  '15': 'Mizoram',
+  '16': 'Tripura',
+  '17': 'Meghalaya',
+  '18': 'Assam',
+  '19': 'West Bengal',
+  '20': 'Jharkhand',
+  '21': 'Odisha',
+  '22': 'Chhattisgarh',
+  '23': 'Madhya Pradesh',
+  '24': 'Gujarat',
+  '26': 'Dadra and Nagar Haveli and Daman and Diu',
+  '27': 'Maharashtra',
+  '28': 'Andhra Pradesh (Old)',
+  '29': 'Karnataka',
+  '30': 'Goa',
+  '31': 'Lakshadweep',
+  '32': 'Kerala',
+  '33': 'Tamil Nadu',
+  '34': 'Puducherry',
+  '35': 'Andaman and Nicobar Islands',
+  '36': 'Telangana',
+  '37': 'Andhra Pradesh',
+  '38': 'Ladakh',
+  '96': 'Foreign Country',
+  '97': 'Other Territory',
+};
+
+const normalizeGstStateText = (value) =>
+  String(value || '')
+    .toLowerCase()
+    .replace(/&/g, 'and')
+    .replace(/\([^)]*\)/g, '')
+    .replace(/[^a-z0-9]+/g, '')
+    .trim();
+
+const GST_STATE_NAME_TO_CODE = Object.entries(GST_STATE_CODE_TO_NAME).reduce((acc, [code, name]) => {
+  acc[normalizeGstStateText(name)] = code;
+  return acc;
+}, {});
+
+const normalizeGstStateCode = (value) => {
+  const text = String(value || '').trim();
+  if (!text) return null;
+  const codeMatch = text.match(/^(\d{1,2})(?:\s*[-\u2013]\s*.*)?$/);
+  if (codeMatch) {
+    const code = codeMatch[1].padStart(2, '0');
+    if (GST_STATE_CODE_TO_NAME[code]) return code;
+  }
+  const normalized = normalizeGstStateText(text.replace(/^\d{1,2}\s*[-\u2013]\s*/, ''));
+  return GST_STATE_NAME_TO_CODE[normalized] || null;
+};
+
+const formatGstPlaceOfSupply = (value) => {
+  const text = String(value || '').trim();
+  const code = normalizeGstStateCode(text);
+  if (code) return `${code} - ${GST_STATE_CODE_TO_NAME[code]}`;
+  return text || '-';
+};
+
+const gstPlaceOfSupplyKey = (value) => {
+  const code = normalizeGstStateCode(value);
+  if (code) return `state:${code}`;
+  const text = normalizeGstStateText(value);
+  return text ? `text:${text}` : 'blank';
+};
+
+const toAmount = (value) => {
+  const parsed = parseFloat(value || 0);
+  return Number.isFinite(parsed) ? parsed : 0;
+};
+
+const totalTax = (row) =>
+  toAmount(row.igst) + toAmount(row.cgst) + toAmount(row.sgst) + toAmount(row.cess);
+
+const isB2cTaggedBucketMatched = (bucket) =>
+  Math.abs(bucket.gstr1.taxable_value - bucket.books.taxable_value) < 1 &&
+  Math.abs(bucket.gstr1.igst - bucket.books.igst) < 1 &&
+  Math.abs(bucket.gstr1.cgst - bucket.books.cgst) < 1 &&
+  Math.abs(bucket.gstr1.sgst - bucket.books.sgst) < 1 &&
+  Math.abs(bucket.gstr1.cess - bucket.books.cess) < 1;
+
+const addB2cAggregateSide = (side, row, prefix) => {
+  side.taxable_value += toAmount(row[`${prefix}_taxable_value`]);
+  side.igst += toAmount(row[`${prefix}_igst`]);
+  side.cgst += toAmount(row[`${prefix}_cgst`]);
+  side.sgst += toAmount(row[`${prefix}_sgst`]);
+  side.cess += toAmount(row[`${prefix}_cess`]);
+};
+
+const buildSalesB2cTaggedMatches = async ({ clientId, financialYearId, returnPeriod, startDate, endDate, gstinScope }) => {
+  const params = [clientId, financialYearId];
+  let query = `SELECT
+      t.id as tag_id,
+      t.match_type,
+      g.id as gstr1_id,
+      g.invoice_type as gstr1_invoice_type,
+      g.return_period as gstr1_return_period,
+      g.invoice_number as gstr1_invoice_number,
+      g.invoice_date as gstr1_invoice_date,
+      g.receiver_name as gstr1_receiver_name,
+      g.receiver_gstin as gstr1_receiver_gstin,
+      g.place_of_supply as gstr1_place_of_supply,
+      g.taxable_value as gstr1_taxable_value,
+      g.igst as gstr1_igst,
+      g.cgst as gstr1_cgst,
+      g.sgst as gstr1_sgst,
+      g.cess as gstr1_cess,
+      g.invoice_value as gstr1_invoice_value,
+      g.rate as gstr1_rate,
+      b.id as books_sales_id,
+      b.invoice_type as books_invoice_type,
+      b.return_period as books_return_period,
+      b.invoice_number as books_invoice_number,
+      b.invoice_date as books_invoice_date,
+      b.book_date as books_book_date,
+      b.customer_name as books_customer_name,
+      b.customer_gstin as books_customer_gstin,
+      b.place_of_supply as books_place_of_supply,
+      b.taxable_value as books_taxable_value,
+      b.igst as books_igst,
+      b.cgst as books_cgst,
+      b.sgst as books_sgst,
+      b.cess as books_cess,
+      b.invoice_value as books_invoice_value,
+      b.rate as books_rate
+    FROM gstr1_books_tags t
+    JOIN gstr1_data g ON t.gstr1_id = g.id
+    JOIN books_sales b ON t.books_sales_id = b.id
+    WHERE t.client_id = $1
+      AND t.financial_year_id = $2
+      AND t.is_confirmed = true
+      AND (
+        g.invoice_type IN ('B2CS', 'B2CL')
+        OR UPPER(COALESCE(b.invoice_type, '')) LIKE 'B2C%'
+        OR NULLIF(TRIM(COALESCE(b.customer_gstin, '')), '') IS NULL
+        OR UPPER(TRIM(COALESCE(b.customer_gstin, ''))) IN ('NA', 'B2C', 'URP', 'UNREGISTERED')
+      )`;
+  query = appendGstinScope(query, params, gstinScope, 'g');
+  query = appendGstinScope(query, params, gstinScope, 'b');
+  query = appendPeriodFilters(
+    query,
+    params,
+    returnPeriod,
+    startDate,
+    endDate,
+    'g',
+    `COALESCE(g.invoice_date, to_date(g.return_period, 'MMYYYY'))`
+  );
+
+  const result = await pool.query(query, params);
+  const buckets = new Map();
+  const getBucket = (rawPos) => {
+    const key = gstPlaceOfSupplyKey(rawPos);
+    if (!buckets.has(key)) {
+      const posLabel = formatGstPlaceOfSupply(rawPos);
+      buckets.set(key, {
+        pos: rawPos || '',
+        posLabel,
+        tagIds: [],
+        matchTypes: new Set(),
+        gstr1Ids: new Set(),
+        booksIds: new Set(),
+        gstr1: {
+          taxable_value: 0,
+          igst: 0,
+          cgst: 0,
+          sgst: 0,
+          cess: 0,
+          transactions: [],
+        },
+        books: {
+          taxable_value: 0,
+          igst: 0,
+          cgst: 0,
+          sgst: 0,
+          cess: 0,
+          transactions: [],
+        },
+      });
+    }
+    return buckets.get(key);
+  };
+
+  result.rows.forEach((row) => {
+    const rawPos = row.gstr1_place_of_supply || row.books_place_of_supply || '';
+    const bucket = getBucket(rawPos);
+    bucket.tagIds.push(row.tag_id);
+    bucket.matchTypes.add(row.match_type || 'manual');
+
+    if (!bucket.gstr1Ids.has(row.gstr1_id)) {
+      bucket.gstr1Ids.add(row.gstr1_id);
+      addB2cAggregateSide(bucket.gstr1, row, 'gstr1');
+      bucket.gstr1.transactions.push({
+        id: row.gstr1_id,
+        invoice_type: row.gstr1_invoice_type,
+        return_period: row.gstr1_return_period,
+        invoice_number: row.gstr1_invoice_number,
+        invoice_date: row.gstr1_invoice_date,
+        receiver_name: row.gstr1_receiver_name,
+        receiver_gstin: row.gstr1_receiver_gstin,
+        place_of_supply: row.gstr1_place_of_supply,
+        taxable_value: row.gstr1_taxable_value,
+        igst: row.gstr1_igst,
+        cgst: row.gstr1_cgst,
+        sgst: row.gstr1_sgst,
+        cess: row.gstr1_cess,
+        invoice_value: row.gstr1_invoice_value,
+        rate: row.gstr1_rate,
+      });
+    }
+
+    if (!bucket.booksIds.has(row.books_sales_id)) {
+      bucket.booksIds.add(row.books_sales_id);
+      addB2cAggregateSide(bucket.books, row, 'books');
+      bucket.books.transactions.push({
+        id: row.books_sales_id,
+        invoice_type: row.books_invoice_type,
+        return_period: row.books_return_period,
+        invoice_number: row.books_invoice_number,
+        invoice_date: row.books_invoice_date,
+        book_date: row.books_book_date,
+        customer_name: row.books_customer_name,
+        customer_gstin: row.books_customer_gstin,
+        place_of_supply: row.books_place_of_supply,
+        taxable_value: row.books_taxable_value,
+        igst: row.books_igst,
+        cgst: row.books_cgst,
+        sgst: row.books_sgst,
+        cess: row.books_cess,
+        invoice_value: row.books_invoice_value,
+        rate: row.books_rate,
+      });
+    }
+  });
+
+  return Array.from(buckets.values())
+    .filter(isB2cTaggedBucketMatched)
+    .map((bucket) => {
+      const gstr1Tax = totalTax(bucket.gstr1);
+      const booksTax = totalTax(bucket.books);
+      const gstr1Count = bucket.gstr1Ids.size;
+      const booksCount = bucket.booksIds.size;
+      return {
+        gstr1: {
+          id: Array.from(bucket.gstr1Ids).join(','),
+          invoice_number: `B2C ${bucket.posLabel}`,
+          invoice_type: 'B2C Tagged',
+          place_of_supply: bucket.posLabel,
+          receiver_name: `${gstr1Count} GSTR-1 row(s)`,
+          taxable_value: bucket.gstr1.taxable_value,
+          igst: bucket.gstr1.igst,
+          cgst: bucket.gstr1.cgst,
+          sgst: bucket.gstr1.sgst,
+          cess: bucket.gstr1.cess,
+          invoice_value: bucket.gstr1.taxable_value + gstr1Tax,
+          _transactions: bucket.gstr1.transactions,
+        },
+        books: {
+          id: Array.from(bucket.booksIds).join(','),
+          invoice_number: `B2C ${bucket.posLabel}`,
+          invoice_type: 'B2C Tagged',
+          place_of_supply: bucket.posLabel,
+          customer_name: `${booksCount} Books row(s)`,
+          taxable_value: bucket.books.taxable_value,
+          igst: bucket.books.igst,
+          cgst: bucket.books.cgst,
+          sgst: bucket.books.sgst,
+          cess: bucket.books.cess,
+          invoice_value: bucket.books.taxable_value + booksTax,
+          _books_details: bucket.books.transactions,
+        },
+        source_scope: 'b2c',
+        match_by: bucket.posLabel,
+        tag_type: Array.from(bucket.matchTypes).join(', '),
+        tagged_count: bucket.tagIds.length,
+        gstr1_count: gstr1Count,
+        books_count: booksCount,
+        differences: [],
+        tag_status: 'tagged',
+        reconciliation_status: 'matched',
+        action_bucket: 'matched',
+        action_label: 'B2C Tagged Matched',
+        reason_codes: [],
+        action_severity: 'success',
+        requires_action: false,
+      };
+    });
+};
+
 // ============================================
 // SALES RECONCILIATION (GSTR-1 vs Books Sales)
 // ============================================
@@ -55,29 +444,26 @@ router.get('/sales/:clientId', async (req, res) => {
       });
     }
 
+    const gstinScope = await resolveSelectedGstinScope(req, clientId);
+
     // Build all queries
     let gstr1Query = `SELECT id, invoice_number, invoice_date, return_period, receiver_gstin, receiver_name, party_gstin, place_of_supply,
-              invoice_type, taxable_value, COALESCE(tax_rate, rate) as tax_rate, igst, cgst, sgst, cess, invoice_value
+               invoice_type, taxable_value, COALESCE(tax_rate, rate) as tax_rate, igst, cgst, sgst, cess, invoice_value,
+               filing_date, created_at, supplier_gstin, raw_data
        FROM gstr1_data
        WHERE client_id = $1 AND financial_year_id = $2`;
     const gstr1Params = [clientId, financialYearId];
-    gstr1Query = appendPeriodFilters(
-      gstr1Query,
-      gstr1Params,
-      returnPeriod,
-      start_date,
-      end_date,
-      '',
-      `COALESCE(invoice_date, to_date(return_period, 'MMYYYY'))`
-    );
+    gstr1Query = appendGstinScope(gstr1Query, gstr1Params, gstinScope);
     gstr1Query += ` ORDER BY invoice_number`;
 
-    let booksQuery = `SELECT id, invoice_number, invoice_date, book_date, customer_gstin, place_of_supply,
-              taxable_value, COALESCE(tax_rate, rate) as tax_rate, igst, cgst, sgst, cess, invoice_value,
-              customer_name
+    let booksQuery = `SELECT id, invoice_number, invoice_date, book_date, return_period, customer_gstin, place_of_supply,
+               taxable_value, COALESCE(tax_rate, rate) as tax_rate, igst, cgst, sgst, cess, invoice_value,
+               customer_name, invoice_type, note_type
        FROM books_sales
-       WHERE client_id = $1 AND financial_year_id = $2`;
+       WHERE client_id = $1 AND financial_year_id = $2
+         AND COALESCE(is_ignored, false) = false`;
     const booksParams = [clientId, financialYearId];
+    booksQuery = appendGstinScope(booksQuery, booksParams, gstinScope);
     booksQuery = appendPeriodFilters(
       booksQuery,
       booksParams,
@@ -97,15 +483,8 @@ router.get('/sales/:clientId', async (req, res) => {
       WHERE t.client_id = $1 AND t.financial_year_id = $2 AND t.is_confirmed = true
     `;
     const tagsParams = [clientId, financialYearId];
-    tagsQuery = appendPeriodFilters(
-      tagsQuery,
-      tagsParams,
-      returnPeriod,
-      start_date,
-      end_date,
-      'g',
-      `COALESCE(g.invoice_date, to_date(g.return_period, 'MMYYYY'))`
-    );
+    tagsQuery = appendGstinScope(tagsQuery, tagsParams, gstinScope, 'g');
+    tagsQuery = appendGstinScope(tagsQuery, tagsParams, gstinScope, 'b');
     tagsQuery = appendPeriodFilters(
       tagsQuery,
       tagsParams,
@@ -123,16 +502,22 @@ router.get('/sales/:clientId', async (req, res) => {
       pool.query(tagsQuery, tagsParams)
     ]);
 
-    const gstr1Data = gstr1Result.rows;
+    const gstr1Data = filterEffectiveGstr1Rows(
+      buildEffectiveGstr1Rows(gstr1Result.rows),
+      { returnPeriod, startDate: start_date, endDate: end_date }
+    );
     const booksData = booksResult.rows;
+    const regularGstr1Data = gstr1Data.filter(isRegularGstr1SalesRow);
+    const regularBooksData = booksData.filter(isRegularBooksSalesRow);
 
     const gstr1ById = new Map();
-    gstr1Data.forEach((item) => {
+    regularGstr1Data.forEach((item) => {
       gstr1ById.set(item.id, item);
+      (item.superseded_gstr1_ids || []).forEach((id) => gstr1ById.set(id, item));
     });
 
     const booksById = new Map();
-    booksData.forEach((item) => {
+    regularBooksData.forEach((item) => {
       booksById.set(item.id, item);
     });
 
@@ -141,6 +526,11 @@ router.get('/sales/:clientId', async (req, res) => {
     const mismatched = [];
     const missingInGstr1 = [];
     const missingInBooks = [];
+    const needAmendment = [];
+    const invoiceToAdd = [];
+    const deleteFromGstr1 = [];
+    const classificationIssues = [];
+    const reviewRequired = [];
 
     const taggedGstr1Ids = new Set();
     const taggedBooksIds = new Set();
@@ -154,11 +544,12 @@ router.get('/sales/:clientId', async (req, res) => {
       taggedGstr1Ids.add(gstr1Item.id);
       taggedBooksIds.add(booksItem.id);
       
-      if (!gstr1TagsMap.has(tag.gstr1_id)) {
-        gstr1TagsMap.set(tag.gstr1_id, { gstr1: gstr1Item, booksItems: [], matchTypes: [] });
+      const tagGroupKey = gstr1Item.id;
+      if (!gstr1TagsMap.has(tagGroupKey)) {
+        gstr1TagsMap.set(tagGroupKey, { gstr1: gstr1Item, booksItems: [], matchTypes: [] });
       }
-      gstr1TagsMap.get(tag.gstr1_id).booksItems.push(booksItem);
-      gstr1TagsMap.get(tag.gstr1_id).matchTypes.push(tag.match_type);
+      gstr1TagsMap.get(tagGroupKey).booksItems.push(booksItem);
+      gstr1TagsMap.get(tagGroupKey).matchTypes.push(tag.match_type);
     });
 
     // Process grouped tags
@@ -183,92 +574,144 @@ router.get('/sales/:clientId', async (req, res) => {
         _books_details: booksItems,
       };
       
-      const differences = compareInvoices(gstr1, aggregatedBooks);
+      const differences = compareSalesGstr1Invoices(gstr1, aggregatedBooks);
+      const action = classifySalesGstr1Pair({
+        gstr1,
+        books: aggregatedBooks,
+        differences,
+        tagType: matchTypes.join(', '),
+        multipleBooks: booksItems.length > 1,
+      });
       const resultObj = {
         gstr1,
         books: aggregatedBooks,
         tag_type: matchTypes.join(', '),
         multiple_books: booksItems.length > 1,
         books_count: booksItems.length,
+        differences,
+        ...action,
       };
       
-      if (differences.length > 0) {
-        mismatched.push({ ...resultObj, differences });
-      } else {
+      if (action.action_bucket === 'matched') {
         matched.push(resultObj);
+      } else if (action.action_bucket === 'classification_issue') {
+        classificationIssues.push(resultObj);
+        mismatched.push(resultObj);
+      } else if (action.action_bucket === 'need_amendment') {
+        needAmendment.push(resultObj);
+        mismatched.push(resultObj);
+      } else {
+        reviewRequired.push(resultObj);
+        mismatched.push(resultObj);
       }
     });
 
     // Create lookup maps for untagged records only
     const gstr1Map = new Map();
-    gstr1Data.forEach((item) => {
+    regularGstr1Data.forEach((item) => {
       if (taggedGstr1Ids.has(item.id)) return;
       const key = normalizeInvoiceNumber(item.invoice_number);
       gstr1Map.set(key, item);
     });
 
     const booksMap = new Map();
-    booksData.forEach((item) => {
+    regularBooksData.forEach((item) => {
       if (taggedBooksIds.has(item.id)) return;
       const key = normalizeInvoiceNumber(item.invoice_number);
       booksMap.set(key, item);
     });
 
     // Compare Books with GSTR-1
-    booksData.forEach((booksItem) => {
+    regularBooksData.forEach((booksItem) => {
       if (taggedBooksIds.has(booksItem.id)) return;
       const key = normalizeInvoiceNumber(booksItem.invoice_number);
       const gstr1Item = gstr1Map.get(key);
 
       if (!gstr1Item) {
-        missingInGstr1.push({
+        const item = classifyMissingBooksSales({
           source: 'books',
           ...booksItem,
-          issue: 'Invoice present in Books but missing in GSTR-1',
         });
+        missingInGstr1.push(item);
+        invoiceToAdd.push(item);
       } else {
-        const differences = compareInvoices(gstr1Item, booksItem);
-        if (differences.length > 0) {
-          mismatched.push({
-            gstr1: gstr1Item,
-            books: booksItem,
-            differences,
-          });
+        const differences = compareSalesGstr1Invoices(gstr1Item, booksItem);
+        const action = classifySalesGstr1Pair({ gstr1: gstr1Item, books: booksItem, differences });
+        const resultObj = {
+          gstr1: gstr1Item,
+          books: booksItem,
+          differences,
+          ...action,
+        };
+        if (action.action_bucket === 'matched') {
+          matched.push(resultObj);
+        } else if (action.action_bucket === 'classification_issue') {
+          classificationIssues.push(resultObj);
+          mismatched.push(resultObj);
+        } else if (action.action_bucket === 'need_amendment') {
+          needAmendment.push(resultObj);
+          mismatched.push(resultObj);
         } else {
-          matched.push({
-            gstr1: gstr1Item,
-            books: booksItem,
-          });
+          reviewRequired.push(resultObj);
+          mismatched.push(resultObj);
         }
       }
     });
 
     // Find invoices in GSTR-1 but not in Books
-    gstr1Data.forEach((gstr1Item) => {
+    regularGstr1Data.forEach((gstr1Item) => {
       if (taggedGstr1Ids.has(gstr1Item.id)) return;
       const key = normalizeInvoiceNumber(gstr1Item.invoice_number);
       if (!booksMap.has(key)) {
-        missingInBooks.push({
+        const item = classifyMissingGstr1({
           source: 'gstr1',
           ...gstr1Item,
-          issue: 'Invoice present in GSTR-1 but missing in Books',
         });
+        missingInBooks.push(item);
+        deleteFromGstr1.push(item);
       }
     });
 
+    duplicateGroups(regularGstr1Data).forEach((group) => {
+      reviewRequired.push(classifyDuplicateReview({ source: 'gstr1', group }));
+    });
+    duplicateGroups(regularBooksData).forEach((group) => {
+      reviewRequired.push(classifyDuplicateReview({ source: 'books', group }));
+    });
+
+    const regularMatchedCount = matched.length;
+    const b2cTaggedMatched = await buildSalesB2cTaggedMatches({
+      clientId,
+      financialYearId,
+      returnPeriod,
+      startDate: start_date,
+      endDate: end_date,
+      gstinScope,
+    });
+    matched.push(...b2cTaggedMatched);
+
     // Calculate summary
     const summary = {
-      totalGstr1: gstr1Data.length,
-      totalBooks: booksData.length,
+      totalGstr1: regularGstr1Data.length,
+      totalBooks: regularBooksData.length,
+      b2cGstr1Excluded: gstr1Data.length - regularGstr1Data.length,
+      b2cBooksExcluded: booksData.length - regularBooksData.length,
+      regularMatched: regularMatchedCount,
+      b2cTaggedMatched: b2cTaggedMatched.length,
       matched: matched.length,
       mismatched: mismatched.length,
       missingInGstr1: missingInGstr1.length,
       missingInBooks: missingInBooks.length,
-      gstr1TaxableValue: gstr1Data.reduce((sum, item) => sum + parseFloat(item.taxable_value || 0), 0),
-      booksTaxableValue: booksData.reduce((sum, item) => sum + parseFloat(item.taxable_value || 0), 0),
-      gstr1TotalTax: gstr1Data.reduce((sum, item) => 
+      needAmendment: needAmendment.length,
+      invoiceToAdd: invoiceToAdd.length,
+      deleteFromGstr1: deleteFromGstr1.length,
+      classificationIssues: classificationIssues.length,
+      reviewRequired: reviewRequired.length,
+      gstr1TaxableValue: regularGstr1Data.reduce((sum, item) => sum + parseFloat(item.taxable_value || 0), 0),
+      booksTaxableValue: regularBooksData.reduce((sum, item) => sum + parseFloat(item.taxable_value || 0), 0),
+      gstr1TotalTax: regularGstr1Data.reduce((sum, item) => 
         sum + parseFloat(item.igst || 0) + parseFloat(item.cgst || 0) + parseFloat(item.sgst || 0), 0),
-      booksTotalTax: booksData.reduce((sum, item) => 
+      booksTotalTax: regularBooksData.reduce((sum, item) => 
         sum + parseFloat(item.igst || 0) + parseFloat(item.cgst || 0) + parseFloat(item.sgst || 0), 0),
     };
 
@@ -283,6 +726,11 @@ router.get('/sales/:clientId', async (req, res) => {
         mismatched,
         missingInGstr1,
         missingInBooks,
+        needAmendment,
+        invoiceToAdd,
+        deleteFromGstr1,
+        classificationIssues,
+        reviewRequired,
       },
     });
   } catch (error) {
@@ -311,6 +759,8 @@ router.get('/einvoice/:clientId', async (req, res) => {
       });
     }
 
+    const gstinScope = await resolveSelectedGstinScope(req, clientId);
+
     // Fetch E-Invoice data (including einvoice_status and irn)
     let einvoiceQuery = `SELECT id, invoice_number, invoice_date, return_period, receiver_gstin, receiver_name, place_of_supply,
               document_type, taxable_value, rate as tax_rate, igst, cgst, sgst, cess, invoice_value,
@@ -318,6 +768,7 @@ router.get('/einvoice/:clientId', async (req, res) => {
        FROM e_invoice_data
        WHERE client_id = $1 AND financial_year_id = $2`;
     const einvoiceParams = [clientId, financialYearId];
+    einvoiceQuery = appendGstinScope(einvoiceQuery, einvoiceParams, gstinScope);
     einvoiceQuery = appendPeriodFilters(
       einvoiceQuery,
       einvoiceParams,
@@ -337,6 +788,7 @@ router.get('/einvoice/:clientId', async (req, res) => {
        FROM books_sales
        WHERE client_id = $1 AND financial_year_id = $2`;
     const booksParams = [clientId, financialYearId];
+    booksQuery = appendGstinScope(booksQuery, booksParams, gstinScope);
     booksQuery = appendPeriodFilters(
       booksQuery,
       booksParams,
@@ -376,6 +828,8 @@ router.get('/einvoice/:clientId', async (req, res) => {
       WHERE t.client_id = $1 AND t.financial_year_id = $2 AND t.is_confirmed = true
     `;
     const tagsParams = [clientId, financialYearId];
+    tagsQuery = appendGstinScope(tagsQuery, tagsParams, gstinScope, 'e');
+    tagsQuery = appendGstinScope(tagsQuery, tagsParams, gstinScope, 'b');
     tagsQuery = appendPeriodFilters(
       tagsQuery,
       tagsParams,
@@ -532,13 +986,16 @@ router.get('/purchases/:clientId', async (req, res) => {
       });
     }
 
+    const gstinScope = await resolveSelectedGstinScope(req, clientId);
+
     // Build all queries
     let gstr2bQuery = `SELECT id, supplier_gstin, supplier_name, invoice_number, invoice_date, return_period,
-              place_of_supply, taxable_value, igst, cgst, sgst, cess,
-              itc_availability, reason, invoice_value
+              place_of_supply, reverse_charge, taxable_value, igst, cgst, sgst, cess,
+              itc_availability, reason, invoice_value, document_type, source_type, note_type, is_rejected
        FROM gstr2b_data
        WHERE client_id = $1 AND financial_year_id = $2`;
     const gstr2bParams = [clientId, financialYearId];
+    gstr2bQuery = appendGstinScope(gstr2bQuery, gstr2bParams, gstinScope);
     gstr2bQuery = appendPeriodFilters(
       gstr2bQuery,
       gstr2bParams,
@@ -550,12 +1007,14 @@ router.get('/purchases/:clientId', async (req, res) => {
     );
     gstr2bQuery += ` ORDER BY supplier_gstin, invoice_number`;
 
-    let booksQuery = `SELECT id, supplier_gstin, supplier_name, invoice_number, invoice_date, book_voucher_date,
-              place_of_supply, taxable_value, COALESCE(tax_rate, rate) as tax_rate, igst, cgst, sgst, cess,
+    let booksQuery = `SELECT id, supplier_gstin, supplier_name, invoice_number, invoice_date, book_voucher_date, return_period,
+              place_of_supply, reverse_charge, note_type, boe_number, boe_date,
+              taxable_value, COALESCE(tax_rate, rate) as tax_rate, igst, cgst, sgst, cess,
               itc_eligible, invoice_value
        FROM books_purchases
        WHERE client_id = $1 AND financial_year_id = $2`;
     const booksParams = [clientId, financialYearId];
+    booksQuery = appendGstinScope(booksQuery, booksParams, gstinScope);
     booksQuery = appendPeriodFilters(
       booksQuery,
       booksParams,
@@ -575,6 +1034,8 @@ router.get('/purchases/:clientId', async (req, res) => {
       WHERE t.client_id = $1 AND t.financial_year_id = $2 AND t.is_confirmed = true
     `;
     const tagsParams = [clientId, financialYearId];
+    tagsQuery = appendGstinScope(tagsQuery, tagsParams, gstinScope, 'g');
+    tagsQuery = appendGstinScope(tagsQuery, tagsParams, gstinScope, 'b');
     tagsQuery = appendPeriodFilters(
       tagsQuery,
       tagsParams,
@@ -620,6 +1081,11 @@ router.get('/purchases/:clientId', async (req, res) => {
     const missingIn2B = [];
     const missingInBooks = [];
     const itcMismatches = [];
+    const needCorrection = [];
+    const itcAtRisk = [];
+    const itcOpportunity = [];
+    const classificationIssues = [];
+    const reviewRequired = [];
 
     const taggedGstr2bIds = new Set();
     const taggedBooksIds = new Set();
@@ -663,31 +1129,37 @@ router.get('/purchases/:clientId', async (req, res) => {
         _books_details: booksItems,
       };
       
-      const itcIssue = checkItcMismatch(gstr2b, aggregatedBooks);
-      if (itcIssue) {
-        itcMismatches.push({
-          gstr2b,
-          books: aggregatedBooks,
-          issue: itcIssue,
-          tag_type: matchTypes.join(', '),
-          multiple_books: booksItems.length > 1,
-          books_count: booksItems.length,
-        });
-      }
-      
-      const differences = comparePurchaseInvoices(gstr2b, aggregatedBooks);
+      const tagType = matchTypes.join(', ');
+      const differences = comparePurchaseItcInvoices(gstr2b, aggregatedBooks);
+      const action = classifyPurchaseItcPair({
+        gstr2b,
+        books: aggregatedBooks,
+        differences,
+        tagType,
+        multipleBooks: booksItems.length > 1,
+      });
       const resultObj = {
         gstr2b,
         books: aggregatedBooks,
-        tag_type: matchTypes.join(', '),
+        tag_type: tagType,
         multiple_books: booksItems.length > 1,
         books_count: booksItems.length,
+        differences,
+        ...action,
       };
-      
-      if (differences.length > 0) {
-        mismatched.push({ ...resultObj, differences });
-      } else {
+
+      if (action.reason_codes?.some((code) => String(code).startsWith('ITC_'))) {
+        itcMismatches.push(resultObj);
+      }
+
+      if (action.action_bucket === 'matched') {
         matched.push(resultObj);
+      } else {
+        mismatched.push(resultObj);
+        if (action.action_bucket === 'classification_issue') classificationIssues.push(resultObj);
+        else if (action.action_bucket === 'itc_at_risk') itcAtRisk.push(resultObj);
+        else if (action.action_bucket === 'itc_opportunity') itcOpportunity.push(resultObj);
+        else needCorrection.push(resultObj);
       }
     });
 
@@ -713,35 +1185,35 @@ router.get('/purchases/:clientId', async (req, res) => {
       const gstr2bItem = gstr2bMap.get(key);
 
       if (!gstr2bItem) {
-        missingIn2B.push({
+        const item = classifyMissingBooksPurchase({
           source: 'books',
           ...booksItem,
-          issue: 'Invoice present in Books but missing in GSTR-2B (ITC may not be available)',
         });
+        missingIn2B.push(item);
+        itcAtRisk.push(item);
       } else {
-        const differences = comparePurchaseInvoices(gstr2bItem, booksItem);
-        
-        // Check ITC eligibility mismatch
-        const itcIssue = checkItcMismatch(gstr2bItem, booksItem);
-        if (itcIssue) {
-          itcMismatches.push({
-            gstr2b: gstr2bItem,
-            books: booksItem,
-            issue: itcIssue,
-          });
+        const differences = comparePurchaseItcInvoices(gstr2bItem, booksItem);
+        const action = classifyPurchaseItcPair({ gstr2b: gstr2bItem, books: booksItem, differences });
+
+        const resultObj = {
+          gstr2b: gstr2bItem,
+          books: booksItem,
+          differences,
+          ...action,
+        };
+
+        if (action.reason_codes?.some((code) => String(code).startsWith('ITC_'))) {
+          itcMismatches.push(resultObj);
         }
 
-        if (differences.length > 0) {
-          mismatched.push({
-            gstr2b: gstr2bItem,
-            books: booksItem,
-            differences,
-          });
+        if (action.action_bucket === 'matched') {
+          matched.push(resultObj);
         } else {
-          matched.push({
-            gstr2b: gstr2bItem,
-            books: booksItem,
-          });
+          mismatched.push(resultObj);
+          if (action.action_bucket === 'classification_issue') classificationIssues.push(resultObj);
+          else if (action.action_bucket === 'itc_at_risk') itcAtRisk.push(resultObj);
+          else if (action.action_bucket === 'itc_opportunity') itcOpportunity.push(resultObj);
+          else needCorrection.push(resultObj);
         }
       }
     });
@@ -751,22 +1223,30 @@ router.get('/purchases/:clientId', async (req, res) => {
       if (taggedGstr2bIds.has(gstr2bItem.id)) return;
       const key = `${normalizeGstin(gstr2bItem.supplier_gstin)}_${normalizeInvoiceNumber(gstr2bItem.invoice_number)}`;
       if (!booksMap.has(key)) {
-        missingInBooks.push({
+        const item = classifyMissingGstr2b({
           source: 'gstr2b',
           ...gstr2bItem,
-          issue: 'Invoice present in GSTR-2B but missing in Books (Potential ITC claim opportunity)',
         });
+        missingInBooks.push(item);
+        itcOpportunity.push(item);
       }
+    });
+
+    duplicatePurchaseGroups(gstr2bData).forEach((group) => {
+      reviewRequired.push(classifyDuplicatePurchaseReview({ source: 'gstr2b', group }));
+    });
+    duplicatePurchaseGroups(booksData).forEach((group) => {
+      reviewRequired.push(classifyDuplicatePurchaseReview({ source: 'books', group }));
     });
 
     // Calculate summary
     const gstr2bItcAvailable = gstr2bData
-      .filter((item) => ['Y', 'Yes', 'Available'].includes(item.itc_availability))
-      .reduce((sum, item) => sum + parseFloat(item.igst || 0) + parseFloat(item.cgst || 0) + parseFloat(item.sgst || 0), 0);
+      .filter((item) => isGstr2bItcAvailable(item.itc_availability))
+      .reduce((sum, item) => sum + parseFloat(item.igst || 0) + parseFloat(item.cgst || 0) + parseFloat(item.sgst || 0) + parseFloat(item.cess || 0), 0);
 
     const booksItcClaimed = booksData
-      .filter((item) => item.itc_eligible === true)
-      .reduce((sum, item) => sum + parseFloat(item.igst || 0) + parseFloat(item.cgst || 0) + parseFloat(item.sgst || 0), 0);
+      .filter((item) => isBooksItcClaimed(item.itc_eligible))
+      .reduce((sum, item) => sum + parseFloat(item.igst || 0) + parseFloat(item.cgst || 0) + parseFloat(item.sgst || 0) + parseFloat(item.cess || 0), 0);
 
     const summary = {
       totalGstr2b: gstr2bData.length,
@@ -776,6 +1256,11 @@ router.get('/purchases/:clientId', async (req, res) => {
       missingIn2B: missingIn2B.length,
       missingInBooks: missingInBooks.length,
       itcMismatches: itcMismatches.length,
+      needCorrection: needCorrection.length,
+      itcAtRisk: itcAtRisk.length,
+      itcOpportunity: itcOpportunity.length,
+      classificationIssues: classificationIssues.length,
+      reviewRequired: reviewRequired.length,
       gstr2bTaxableValue: gstr2bData.reduce((sum, item) => sum + parseFloat(item.taxable_value || 0), 0),
       booksTaxableValue: booksData.reduce((sum, item) => sum + parseFloat(item.taxable_value || 0), 0),
       gstr2bItcAvailable,
@@ -792,6 +1277,11 @@ router.get('/purchases/:clientId', async (req, res) => {
         missingIn2B,
         missingInBooks,
         itcMismatches,
+        needCorrection,
+        itcAtRisk,
+        itcOpportunity,
+        classificationIssues,
+        reviewRequired,
       },
     });
   } catch (error) {
