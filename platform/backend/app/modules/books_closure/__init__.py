@@ -1,0 +1,2 @@
+"""Books Closure module."""
+
