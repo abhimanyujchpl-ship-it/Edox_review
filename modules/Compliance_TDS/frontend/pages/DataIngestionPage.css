@@ -28,3 +28,10 @@
   line-height: 1.25rem;
   font-weight: 600;
 }
+
+.tds-data-ingest-page .tds-nonsticky-table thead,
+.tds-data-ingest-page .tds-nonsticky-table thead th {
+  position: static !important;
+  top: auto !important;
+  z-index: auto !important;
+}

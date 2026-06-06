@@ -185,6 +185,18 @@ class IncomeTaxEpayTaxContinueRequest(IncomeTaxBaseScopedRequest):
     selectedTitle: str | None = None
 
 
+class IncomeTaxEpayTaxChallanDownloadRequest(IncomeTaxBaseScopedRequest):
+    rowKey: str | None = None
+    portalRowKey: str | None = None
+    cin: str | None = None
+    crn: str | None = None
+    bankReferenceNumber: str | None = None
+    taxYear: str | None = None
+    amount: str | float | int | None = None
+    paymentDateTime: str | None = None
+    rowSelector: dict[str, Any] | None = None
+
+
 class IncomeTaxLoginTestRequest(IncomeTaxBaseScopedRequest):
     portalUserId: str = Field(..., min_length=1)
     portalPassword: str = Field(..., min_length=1)
@@ -1160,6 +1172,77 @@ def income_tax_epay_tax_continue(payload: IncomeTaxEpayTaxContinueRequest, curre
         return _income_tax_error(str(error), status_code=500, code="AUTOMATION_RUNNER_MISSING")
     except Exception as error:
         return _income_tax_error(f"Failed to continue e-Pay Tax selection: {error}", status_code=500, code="INTERNAL_ERROR")
+
+
+@router.post("/income-tax/epay-tax/challan/download")
+def income_tax_epay_tax_challan_download(payload: IncomeTaxEpayTaxChallanDownloadRequest, current_user: LocalAuthUser = Depends(get_current_user)) -> JSONResponse:
+    try:
+        scoped_entity_id = _require_income_tax_entity_id(payload)
+        workflow_type = _resolve_income_tax_workflow_type(payload)
+        _assert_income_tax_entity_access(scoped_entity_id, current_user.id)
+        income_tax_service_module.assert_income_tax_active_session(
+            user_id=current_user.id,
+            entity_id=scoped_entity_id,
+            workflow_type=workflow_type,
+        )
+
+        progress_steps: list[dict[str, Any]] = []
+
+        def _capture_progress(event: dict[str, Any]) -> None:
+            progress_steps.append({
+                "at": str(event.get("at") or ""),
+                "step": str(event.get("step") or event.get("status") or ""),
+            })
+
+        selector = getattr(payload, "rowSelector", None) if isinstance(getattr(payload, "rowSelector", None), dict) else {
+            "rowKey": str(getattr(payload, "rowKey", None) or "").strip(),
+            "portalRowKey": str(getattr(payload, "portalRowKey", None) or "").strip(),
+            "cin": str(getattr(payload, "cin", None) or "").strip(),
+            "crn": str(getattr(payload, "crn", None) or "").strip(),
+            "bankReferenceNumber": str(getattr(payload, "bankReferenceNumber", None) or "").strip(),
+            "taxYear": str(getattr(payload, "taxYear", None) or "").strip(),
+            "amount": str(getattr(payload, "amount", None) or "").strip(),
+            "paymentDateTime": str(getattr(payload, "paymentDateTime", None) or "").strip(),
+        }
+        result = income_tax_service_module.download_income_tax_epay_tax_challan(
+            user_id=current_user.id,
+            entity_id=scoped_entity_id,
+            workflow_type=workflow_type,
+            company_id=getattr(payload, "company_id", None),
+            row_selector=selector,
+            on_progress=_capture_progress,
+        )
+
+        if not bool(result.get("success", False)):
+            return _income_tax_error(
+                str(result.get("error") or "Failed to download e-Pay Tax challan."),
+                status_code=400,
+                code=str(result.get("code") or "EPAY_TAX_CHALLAN_DOWNLOAD_FAILED"),
+            )
+
+        return _income_tax_ok({
+            "status": str(result.get("status") or "completed").strip().lower(),
+            "workflowType": workflow_type,
+            "entity_id": scoped_entity_id,
+            "currentUrl": str(result.get("currentUrl") or ""),
+            "row": result.get("row") if isinstance(result.get("row"), dict) else {},
+            "file": result.get("file") if isinstance(result.get("file"), dict) else {},
+            "steps": progress_steps,
+        })
+    except PermissionError as error:
+        return _income_tax_error(str(error), status_code=403, code="ENTITY_ACCESS_DENIED")
+    except ValueError as error:
+        if _is_income_tax_session_busy_error(str(error)):
+            return _income_tax_error(str(error), status_code=409, code="SESSION_BUSY")
+        if _is_income_tax_session_inactive_error(str(error)):
+            return _income_tax_error(str(error), status_code=409, code="SESSION_REQUIRED")
+        if _is_income_tax_waiting_for_user_error(str(error)):
+            return _income_tax_error(str(error), status_code=409, code="WAITING_FOR_USER")
+        return _income_tax_error(str(error), status_code=400, code="INVALID_INPUT")
+    except FileNotFoundError as error:
+        return _income_tax_error(str(error), status_code=500, code="AUTOMATION_RUNNER_MISSING")
+    except Exception as error:
+        return _income_tax_error(f"Failed to download e-Pay Tax challan: {error}", status_code=500, code="INTERNAL_ERROR")
 
 
 @router.get("/income-tax/epay-tax/rows")

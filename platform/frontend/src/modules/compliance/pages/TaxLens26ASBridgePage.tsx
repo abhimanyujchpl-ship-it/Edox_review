@@ -1,5 +1,5 @@
 import "../../../../../../module/compliance_26AS/frontend/src/styles/app.css";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo } from "react";
 import { useLocation } from "react-router-dom";
 import { Card } from "../../../../../../module/compliance_26AS/frontend/src/components/Ui";
 import { screenRegistry } from "../../../../../../module/compliance_26AS/frontend/src/pages/screens";
@@ -18,55 +18,57 @@ const SELECTED_COMPANY_PAN_KEY = "selected_company_pan";
 const TAXLENS_ENTITY_CHANGED_EVENT = "taxlens-entity-changed";
 const TAXLENS_26AS_API_BASE =
   ((import.meta as any).env?.VITE_26AS_API_BASE_URL as string | undefined)?.trim() || "/api/compliance_26as";
+const ENTITY_ID_STORAGE_KEYS = [SELECTED_COMPANY_KEY, "selected_entity_id", "selectedCompanyId", "selectedEntityId"];
+const ENTITY_NAME_STORAGE_KEYS = [SELECTED_COMPANY_NAME_KEY, "selected_entity_name", "selectedCompanyName", "selectedEntityName"];
+const ENTITY_PAN_STORAGE_KEYS = [SELECTED_COMPANY_PAN_KEY, "selected_entity_pan", "selectedCompanyPan", "selectedEntityPan"];
 
 (globalThis as any).__TAXLENS_26AS_API__ = TAXLENS_26AS_API_BASE;
 
 function getSelectedCompanyId(): number | null {
-  const raw = localStorage.getItem(SELECTED_COMPANY_KEY);
-  if (!raw) return null;
-  const parsed = Number(raw);
-  return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
+  for (const key of ENTITY_ID_STORAGE_KEYS) {
+    const parsed = Number(localStorage.getItem(key) || "");
+    if (Number.isInteger(parsed) && parsed > 0) return parsed;
+  }
+  return null;
 }
 
 export default function TaxLens26ASBridgePage() {
   const { pathname } = useLocation();
-  const [entityName, setEntityName] = useState("No Entity Selected");
-  const [entityId, setEntityId] = useState<number | null>(getSelectedCompanyId());
 
   const slugToScreen: Record<string, string> = {
     "tax-hub": "Tax Hub Dashboard",
     "client-vault": "Tax Hub Dashboard",
+    "profile": "Profile",
     "data-dock": "Data Dock Upload",
-    "match-engine": "Match Engine",
-    "gap-finder": "Gap Finder List",
-    "tax-impact": "Tax Impact",
-    "action-desk": "Action Desk",
-    "report-studio": "Report Studio",
-    "review-flow": "Review Flow",
-    "control-panel": "Control Panel Settings",
+    "tds-receivables": "TDS Receivables",
+    "credilink": "Credilink",
+    "recon-hub": "ReconHub",
+    "report": "Report",
   };
 
   const key = pathname.split("/").pop() || "tax-hub";
   const screenName = slugToScreen[key] || "Tax Hub Dashboard";
-  const Screen = useMemo(() => screenRegistry[screenName], [screenName]);
+  const Screen = useMemo(() => {
+    return screenRegistry[screenName];
+  }, [screenName]);
 
   useEffect(() => {
     let mounted = true;
 
     function publishEntityContext(id: number | null, name: string | null, pan: string | null) {
       (globalThis as any).__TAXLENS_26AS_ENTITY__ = { id, name, pan };
-      if (name) localStorage.setItem(SELECTED_COMPANY_NAME_KEY, name);
-      else localStorage.removeItem(SELECTED_COMPANY_NAME_KEY);
-      if (pan) localStorage.setItem(SELECTED_COMPANY_PAN_KEY, pan);
-      else localStorage.removeItem(SELECTED_COMPANY_PAN_KEY);
+      if (id) ENTITY_ID_STORAGE_KEYS.forEach((key) => localStorage.setItem(key, String(id)));
+      else ENTITY_ID_STORAGE_KEYS.forEach((key) => localStorage.removeItem(key));
+      if (name) ENTITY_NAME_STORAGE_KEYS.forEach((key) => localStorage.setItem(key, name));
+      else ENTITY_NAME_STORAGE_KEYS.forEach((key) => localStorage.removeItem(key));
+      if (pan) ENTITY_PAN_STORAGE_KEYS.forEach((key) => localStorage.setItem(key, pan));
+      else ENTITY_PAN_STORAGE_KEYS.forEach((key) => localStorage.removeItem(key));
       window.dispatchEvent(new CustomEvent(TAXLENS_ENTITY_CHANGED_EVENT, { detail: { id, name, pan } }));
     }
 
     async function syncEntityContext() {
       const selectedId = getSelectedCompanyId();
-      setEntityId(selectedId);
       if (!selectedId) {
-        setEntityName("No Entity Selected");
         publishEntityContext(null, null, null);
         return;
       }
@@ -77,12 +79,10 @@ export default function TaxLens26ASBridgePage() {
         const company = (response.data || []).find((item) => item.id === selectedId);
         const nextName = company?.display_name || company?.tally_company_name || `Entity #${selectedId}`;
         const nextPan = company?.pan ? String(company.pan).trim().toUpperCase() : null;
-        setEntityName(nextName);
         publishEntityContext(selectedId, nextName, nextPan);
       } catch {
         if (!mounted) return;
         const fallbackName = `Entity #${selectedId}`;
-        setEntityName(fallbackName);
         publishEntityContext(selectedId, fallbackName, null);
       }
     }
@@ -102,13 +102,6 @@ export default function TaxLens26ASBridgePage() {
 
   return (
     <div className="panel">
-      <div className="card">
-        <div className="card-title">TaxLens 26AS</div>
-        <div className="card-value" style={{ fontSize: 28, marginTop: 4 }}>{screenName}</div>
-        <div style={{ marginTop: 8, fontSize: 13 }}>
-          <strong>Entity:</strong> {entityName} {entityId ? `(ID: ${entityId})` : ""}
-        </div>
-      </div>
       {Screen ? (
         <Screen />
       ) : (

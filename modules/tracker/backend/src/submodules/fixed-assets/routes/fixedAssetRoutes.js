@@ -3,6 +3,9 @@ import {
   addAsset,
   addGroup,
   addItem,
+  addVendor,
+  addLocation,
+  addCostCentre,
   addAssetAttachment,
   addUsefulLife,
   deleteAsset,
@@ -18,6 +21,9 @@ import {
   getFixedAssetTestController,
   getGroups,
   getItems,
+  getVendors,
+  getLocations,
+  getCostCentres,
   getMonthlyFARReport,
   getScheduleIIIReport,
   getUsefulLives,
@@ -62,5 +68,11 @@ router.post("/masters/items", addItem);
 router.get("/masters/items", getItems);
 router.put("/masters/items/:id", updateItemMaster);
 router.delete("/masters/items/:id", removeItem);
+router.post("/masters/vendors", addVendor);
+router.get("/masters/vendors", getVendors);
+router.post("/masters/locations", addLocation);
+router.get("/masters/locations", getLocations);
+router.post("/masters/cost-centres", addCostCentre);
+router.get("/masters/cost-centres", getCostCentres);
 
 export default router;

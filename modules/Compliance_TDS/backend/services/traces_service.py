@@ -4,6 +4,7 @@ import asyncio
 import base64
 import csv
 import io
+import json
 import math
 import mimetypes
 import os
@@ -22,7 +23,7 @@ from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
 from app.core.database import SessionLocal
-from ..models.pan_verification_tokens import PanVerificationTokenRecord
+from ..models.pan_verification_tokens import PanVerificationDownloadRecord, PanVerificationTokenRecord
 from ..models.session_store import TracesBrowserSession, TracesSessionStore, utcnow
 
 TRACES_LOGIN_URL = "https://traces.tdscpc.gov.in/auth/login/loginScreen"
@@ -33,6 +34,8 @@ INVALID_CAPTCHA_PATTERNS = (
     "captcha is not valid",
     "captcha mismatch",
     "enter valid captcha",
+    "verification code entered does not match with image data",
+    "verification code entered does not match",
 )
 INVALID_CREDENTIAL_PATTERNS = (
     "invalid user id",
@@ -120,6 +123,23 @@ TRACES_PAN_VERIFICATION_MENU_SELECTOR = (
     "flt-semantics[role='button'][tabindex]:has-text('Bulk PAN Verification'), "
     "flt-semantics[role='button']:has-text('Bulk PAN Verification')"
 )
+TRACES_COMPLIANCE_INCOME_TAX_1961_MENU_SELECTOR = (
+    "flt-semantics[role='button'][flt-tappable][tabindex]:has-text('Compliance under Income-tax Act, 1961'), "
+    "flt-semantics[role='button'][flt-tappable]:has-text('Compliance under Income-tax Act, 1961'), "
+    "flt-semantics[role='button'][tabindex]:has-text('Compliance under Income-tax Act, 1961'), "
+    "flt-semantics[role='button']:has-text('Compliance under Income-tax Act, 1961'), "
+    "flt-semantics[role='link']:has-text('Compliance under Income-tax Act, 1961'), "
+    "[role='button']:has-text('Compliance under Income-tax Act, 1961'), "
+    "a:has-text('Compliance under Income-tax Act, 1961')"
+)
+TRACES_COMPLIANCE_PROCEED_BUTTON_SELECTOR = (
+    "flt-semantics[role='button'][flt-tappable][tabindex]:has-text('Proceed'), "
+    "flt-semantics[role='button'][flt-tappable]:has-text('Proceed'), "
+    "flt-semantics[role='button'][tabindex]:has-text('Proceed'), "
+    "flt-semantics[role='button']:has-text('Proceed'), "
+    "[role='button']:has-text('Proceed'), "
+    "button:has-text('Proceed')"
+)
 TRACES_POST_LOGIN_NAVIGATION_MAX_ATTEMPTS = 4
 TRACES_PAN_UPLOAD_DROPZONE_SELECTOR = (
     "a[flt-tappable][aria-label*='drag and drop file' i], "
@@ -139,15 +159,48 @@ TRACES_VIEW_TOKEN_DETAILS_BUTTON_SELECTOR = (
     "flt-semantics[role='button'][tabindex]:has-text('View Token Details'), "
     "flt-semantics[role='button']:has-text('View Token Details')"
 )
+TRACES_TOKEN_NUMBER_INPUT_SELECTOR = (
+    "input[data-semantics-role='text-field'][aria-label*='Token Number' i], "
+    "input[data-semantics-role='text-field'][aria-label*='Enter Token No' i], "
+    "input[aria-label*='Token Number' i], "
+    "input[placeholder*='Token Number' i], "
+    "input[placeholder*='Token No' i]"
+)
+TRACES_TOKEN_SEARCH_BUTTON_STRICT_SELECTOR = "flt-semantics[role='button'][flt-tappable][tabindex]:has-text('Search')"
+TRACES_TOKEN_SEARCH_BUTTON_SELECTOR = (
+    "flt-semantics[role='button'][flt-tappable]:has-text('Search'), "
+    "flt-semantics[role='button'][tabindex]:has-text('Search'), "
+    "flt-semantics[role='button']:has-text('Search')"
+)
 TRACES_DOWNLOAD_FILE_BUTTON_STRICT_SELECTOR = "flt-semantics[role='button'][flt-tappable][tabindex]:has-text('Download File')"
 TRACES_DOWNLOAD_FILE_BUTTON_SELECTOR = (
     "flt-semantics[role='button'][flt-tappable]:has-text('Download File'), "
     "flt-semantics[role='button'][tabindex]:has-text('Download File'), "
     "flt-semantics[role='button']:has-text('Download File')"
 )
+TRACES_LOGOUT_BUTTON_SELECTOR = (
+    "flt-semantics[role='button'][flt-tappable]:has-text('Logout'), "
+    "flt-semantics[role='button'][tabindex]:has-text('Logout'), "
+    "flt-semantics[role='button']:has-text('Logout'), "
+    "flt-semantics[role='button'][flt-tappable]:has-text('Log Out'), "
+    "flt-semantics[role='button'][tabindex]:has-text('Log Out'), "
+    "flt-semantics[role='button']:has-text('Log Out')"
+)
+TRACES_ACCOUNT_MENU_SELECTOR = (
+    "flt-semantics[role='button'][flt-tappable]:has-text('Profile'), "
+    "flt-semantics[role='button'][tabindex]:has-text('Profile'), "
+    "flt-semantics[role='button']:has-text('Profile'), "
+    "flt-semantics[role='button'][flt-tappable]:has-text('Account'), "
+    "flt-semantics[role='button'][tabindex]:has-text('Account'), "
+    "flt-semantics[role='button']:has-text('Account'), "
+    "flt-semantics[role='button'][flt-tappable]:has-text('Welcome'), "
+    "flt-semantics[role='button'][tabindex]:has-text('Welcome'), "
+    "flt-semantics[role='button']:has-text('Welcome')"
+)
 TRACES_PAN_UPLOAD_MAX_ATTEMPTS = 3
 TRACES_PAN_SUBMIT_MAX_ATTEMPTS = 4
 TRACES_VIEW_TOKEN_MAX_ATTEMPTS = 3
+TRACES_TOKEN_SEARCH_MAX_ATTEMPTS = 3
 TRACES_DOWNLOAD_FILE_MAX_ATTEMPTS = 3
 TRACES_DOWNLOAD_TIMEOUT_MS = 45000
 TRACES_DOWNLOAD_BASE64_MAX_BYTES = 20 * 1024 * 1024
@@ -157,7 +210,7 @@ FIELD_SELECTOR_DISCOVERY_RETRIES = 1
 FLUTTER_FOCUS_TIMEOUT_MS = 500
 FLUTTER_TAB_PRESSES = 1
 FLUTTER_LABEL_CLICK_MAX_POINTS = 12
-FLUTTER_BOOTSTRAP_WAIT_MS = 2500
+FLUTTER_BOOTSTRAP_WAIT_MS = 1500
 FAST_INTERACTION_WAIT_MS = 60
 FAST_KEYBOARD_TYPE_DELAY_MS = 18
 FAST_SELECTOR_ATTEMPT_TIMEOUT_MS = 220
@@ -166,6 +219,8 @@ TRACES_TAB_TO_LOGIN_MAX_STEPS = 14
 TRACES_TABS_AFTER_USER_TO_PASSWORD = 2
 TRACES_TABS_AFTER_CAPTCHA_TO_LOGIN = 2
 TRACES_LOGIN_SUBMIT_MAX_ATTEMPTS = 8
+TRACES_LOGIN_ENABLE_TIMEOUT_MS = 2400
+TRACES_LOGIN_ENABLE_POLL_MS = 110
 CAPTCHA_REFRESH_CAPTURE_ATTEMPTS = 2
 CAPTCHA_REFRESH_CAPTURE_TIMEOUT_MS = 1500
 CAPTCHA_REFRESH_CAPTURE_PAUSE_MS = 120
@@ -191,7 +246,7 @@ TRACES_USER_FOCUS_Y = 191.0
 TRACES_PASSWORD_FOCUS_X = 193.0
 TRACES_PASSWORD_FOCUS_Y = 393.0
 ACTION_MARKER_DURATION_MS = 2400
-SERVICE_BUILD = "traces-service-2026-05-24v12"
+SERVICE_BUILD = "traces-service-2026-06-05v1"
 
 
 class TracesAutomationService:
@@ -220,6 +275,10 @@ class TracesAutomationService:
             "yes",
         }
         self._playwright_channel_fallbacks = self._resolve_playwright_channel_fallbacks()
+        preferred_channel = str(os.getenv("TRACES_PLAYWRIGHT_PREFERRED_CHANNEL", "") or "").strip()
+        if (not preferred_channel) and self._playwright_channel_fallbacks:
+            preferred_channel = str(self._playwright_channel_fallbacks[0] or "").strip()
+        self._playwright_preferred_channel = preferred_channel or None
         self._playwright_auto_install_chromium = os.getenv("TRACES_PLAYWRIGHT_AUTO_INSTALL_CHROMIUM", "true").strip().lower() not in {
             "0",
             "false",
@@ -234,8 +293,28 @@ class TracesAutomationService:
         self._user_data_root.mkdir(parents=True, exist_ok=True)
         self._cleanup_lock = asyncio.Lock()
         self._captcha_prefetch_tasks: dict[str, asyncio.Task[Any]] = {}
+        self._playwright_start_lock = asyncio.Lock()
+        self._shared_playwright: Any | None = None
 
-    async def start_session(self, tan: str, password: str, actor: str, show_browser: bool = False) -> dict[str, Any]:
+    async def warmup_browser_driver(self) -> dict[str, Any]:
+        started_at = time.perf_counter()
+        playwright = await self._ensure_playwright_driver(session=None)
+        elapsed_ms = int((time.perf_counter() - started_at) * 1000)
+        return {
+            "success": True,
+            "ready": bool(playwright),
+            "elapsedMs": elapsed_ms,
+            "serviceBuild": SERVICE_BUILD,
+        }
+
+    async def start_session(
+        self,
+        tan: str,
+        password: str,
+        actor: str,
+        show_browser: bool = False,
+        skip_captcha_capture: bool = False,
+    ) -> dict[str, Any]:
         await self.cleanup_expired_sessions()
         session = await self._session_store.get_or_create(actor=actor, tan=tan, user_data_root=self._user_data_root)
         desired_headless = not bool(show_browser)
@@ -244,6 +323,7 @@ class TracesAutomationService:
 
         async with session.lock:
             session.service_build = SERVICE_BUILD
+            session.suppress_captcha_capture = bool(skip_captcha_capture) and not desired_headless
             if session.headless is None:
                 session.headless = desired_headless
             elif session.headless != desired_headless:
@@ -274,50 +354,62 @@ class TracesAutomationService:
                     password=password,
                     session=session,
                     autofill_credentials=False,
+                    skip_captcha_capture=bool(skip_captcha_capture),
                 )
                 session.captcha_image = ""
 
-                self._push_session_event(session, state="capturing_captcha", message="Capturing captcha from TRACES login page.", page=page)
-                captcha_image: str | None = None
-                quick_capture_source = ""
-                quick_clip = await self._capture_flutter_semantics_captcha_region(page, session=session)
-                if quick_clip:
-                    quick_capture_source = "semantics"
-                if not quick_clip:
-                    quick_clip = await self._capture_fixed_captcha_region(page, session=session)
-                    if quick_clip:
-                        quick_capture_source = "fixed"
-                if quick_clip:
-                    captcha_image = f"data:image/png;base64,{base64.b64encode(quick_clip).decode('ascii')}"
-                    quick_capture_message = (
-                        "Captcha preview captured first from Flutter semantics image."
-                        if quick_capture_source == "semantics"
-                        else "Captcha preview captured quickly from fixed region."
-                    )
-                    self._push_session_event(
-                        session,
-                        state="capturing_captcha",
-                        message=quick_capture_message,
-                        page=page,
-                    )
-                if captcha_image:
-                    session.captcha_image = captcha_image
+                if bool(skip_captcha_capture) and not desired_headless:
                     self._push_session_event(
                         session,
                         state="awaiting_captcha",
-                        message="Captcha is ready. Enter captcha and continue authentication.",
+                        message=(
+                            "TRACES login page is ready. Read the captcha in the visible browser, "
+                            "enter it in EDOX, and click Login."
+                        ),
                         page=page,
                     )
                 else:
-                    # Do not block the API response on deep captcha scanning.
-                    # Return quickly and let background prefetch fetch/update image.
-                    self._push_session_event(
-                        session,
-                        state="awaiting_captcha",
-                        message="Captcha is loading on TRACES. You can refresh CAPTCHA and continue.",
-                        page=page,
-                    )
-                    self._schedule_captcha_prefetch(session.session_id)
+                    self._push_session_event(session, state="capturing_captcha", message="Capturing captcha from TRACES login page.", page=page)
+                    captcha_image: str | None = None
+                    quick_capture_source = ""
+                    quick_clip = await self._capture_flutter_semantics_captcha_region(page, session=session)
+                    if quick_clip:
+                        quick_capture_source = "semantics"
+                    if not quick_clip:
+                        quick_clip = await self._capture_fixed_captcha_region(page, session=session)
+                        if quick_clip:
+                            quick_capture_source = "fixed"
+                    if quick_clip:
+                        captcha_image = f"data:image/png;base64,{base64.b64encode(quick_clip).decode('ascii')}"
+                        quick_capture_message = (
+                            "Captcha preview captured first from Flutter semantics image."
+                            if quick_capture_source == "semantics"
+                            else "Captcha preview captured quickly from fixed region."
+                        )
+                        self._push_session_event(
+                            session,
+                            state="capturing_captcha",
+                            message=quick_capture_message,
+                            page=page,
+                        )
+                    if captcha_image:
+                        session.captcha_image = captcha_image
+                        self._push_session_event(
+                            session,
+                            state="awaiting_captcha",
+                            message="Captcha is ready. Enter captcha and continue authentication.",
+                            page=page,
+                        )
+                    else:
+                        # Do not block the API response on deep captcha scanning.
+                        # Return quickly and let background prefetch fetch/update image.
+                        self._push_session_event(
+                            session,
+                            state="awaiting_captcha",
+                            message="Captcha is loading on TRACES. You can refresh CAPTCHA and continue.",
+                            page=page,
+                        )
+                        self._schedule_captcha_prefetch(session.session_id)
                 session.authenticated = False
                 session.touch()
                 await self._session_store.update(session)
@@ -485,6 +577,11 @@ class TracesAutomationService:
                 "events": session.debug_events[-20:],
             }
             if not payload["success"]:
+                skip_failure_captcha_capture = (
+                    str(navigation_target or "").strip().lower().replace("-", "_")
+                    in {"conso", "conso_fetch", "tds_conso", "tds_conso_fetch"}
+                    and session.headless is False
+                )
                 if outcome_state == "captcha_invalid":
                     self._push_session_event(
                         session,
@@ -495,18 +592,28 @@ class TracesAutomationService:
                     refreshed = await self._click_captcha_refresh(page, session=session)
                     if refreshed:
                         await page.wait_for_timeout(1200)
-                        payload["message"] = "Invalid captcha. A new captcha is ready; please retry."
-                captcha_image = await self._capture_captcha_image(page, allow_missing=True, session=session)
-                if captcha_image:
-                    session.captcha_image = captcha_image
+                        payload["message"] = (
+                            "Invalid captcha. Read the refreshed captcha in the visible browser and click Login again."
+                            if skip_failure_captcha_capture
+                            else "Invalid captcha. Refresh CAPTCHA and click Login again."
+                        )
+                if skip_failure_captcha_capture:
+                    session.captcha_image = ""
                     session.touch()
                     await self._session_store.update(session)
-                    payload["captchaImage"] = captcha_image
+                    payload["captchaImage"] = ""
                 else:
-                    self._schedule_captcha_prefetch(session.session_id)
+                    captcha_image = await self._capture_captcha_image(page, allow_missing=True, session=session)
+                    if captcha_image:
+                        session.captcha_image = captcha_image
+                        session.touch()
+                        await self._session_store.update(session)
+                        payload["captchaImage"] = captcha_image
+                    else:
+                        self._schedule_captcha_prefetch(session.session_id)
             return payload
 
-    async def refresh_captcha(self, session_id: str, actor: str) -> dict[str, Any]:
+    async def refresh_captcha(self, session_id: str, actor: str, skip_captcha_capture: bool = False) -> dict[str, Any]:
         await self.cleanup_expired_sessions()
         session = await self._get_session_for_actor(session_id=session_id, actor=actor)
 
@@ -524,6 +631,29 @@ class TracesAutomationService:
                     page=page,
                 )
             await page.wait_for_timeout(CAPTCHA_REFRESH_CAPTURE_PAUSE_MS)
+
+            if bool(skip_captcha_capture) and session.headless is False:
+                session.captcha_image = ""
+                self._push_session_event(
+                    session,
+                    state="awaiting_captcha",
+                    message="Captcha refresh clicked in TRACES. Read the captcha in the visible browser and continue.",
+                    page=page,
+                )
+                session.touch()
+                await self._session_store.update(session)
+                return {
+                    "success": True,
+                    "sessionId": session.session_id,
+                    "captchaImage": session.captcha_image,
+                    "state": session.state,
+                    "message": session.message,
+                    "currentUrl": session.current_url,
+                    "updatedAt": session.updated_at.isoformat(),
+                    "browserVisible": not bool(session.headless),
+                    "serviceBuild": session.service_build or SERVICE_BUILD,
+                    "events": session.debug_events[-20:],
+                }
 
             captcha_image = await self._capture_captcha_after_refresh(
                 page=page,
@@ -825,13 +955,83 @@ class TracesAutomationService:
             if not opened:
                 raise HTTPException(status_code=502, detail="View Token Details button was not detected in portal.")
 
-            await page.wait_for_timeout(650)
-            portal_rows = await self._extract_pan_verification_token_rows(page=page, session=session)
+            query_token = self._normalize_token_number(token_number) or str(token_number or "").strip().upper()
+            if query_token:
+                token_search_clicked = await self._search_pan_verification_token_number(
+                    page=page,
+                    token_number=query_token,
+                    session=session,
+                )
+                if not token_search_clicked and session:
+                    self._push_session_event(
+                        session,
+                        state="selector_probe",
+                        message=(
+                            f"Token search click was not confirmed for {query_token}; "
+                            "continuing with token extraction."
+                        ),
+                        page=page,
+                    )
+
+            if session:
+                self._push_session_event(
+                    session,
+                    state="token_details_scan",
+                    message="Starting token rows extraction from View Token Details (attempts: 3).",
+                    page=page,
+                )
+            portal_rows: list[dict[str, Any]] = []
+            for attempt in range(1, 4):
+                await page.wait_for_timeout(760 + ((attempt - 1) * 320))
+                scanned_rows = await self._extract_pan_verification_token_rows(page=page, session=session)
+                portal_rows = self._merge_pan_token_rows(portal_rows, scanned_rows)
+                if portal_rows:
+                    try:
+                        await page.mouse.wheel(0, 960)
+                        await page.wait_for_timeout(380)
+                        post_scroll_rows = await self._extract_pan_verification_token_rows(page=page, session=session)
+                        portal_rows = self._merge_pan_token_rows(portal_rows, post_scroll_rows)
+                    except Exception:
+                        pass
+                    if session:
+                        self._push_session_event(
+                            session,
+                            state="token_details_scan",
+                            message=(
+                                f"Token rows detected on attempt {attempt}/3: "
+                                f"{len(portal_rows)} unique row(s) accumulated."
+                            ),
+                            page=page,
+                        )
+                    break
+                # Dynamic list virtualization sometimes paints rows after a scroll tick.
+                try:
+                    await page.mouse.wheel(0, 840 + ((attempt - 1) * 140))
+                    await page.wait_for_timeout(360)
+                except Exception:
+                    pass
+                if session:
+                    self._push_session_event(
+                        session,
+                        state="pan_token_details_empty",
+                        message=(
+                            f"Token rows not detected on attempt {attempt}/3. "
+                            "Waiting briefly and retrying extraction."
+                        ),
+                        page=page,
+                    )
             if not portal_rows:
                 self._push_session_event(
                     session,
                     state="pan_token_details_empty",
                     message="View Token Details opened, but no token rows were detected yet.",
+                    page=page,
+                )
+            elif session:
+                self._push_session_event(
+                    session,
+                    state="token_details_scan",
+                    message=f"Token extraction produced {len(portal_rows)} row(s) before DB sync.",
                     page=page,
                 )
 
@@ -891,6 +1091,7 @@ class TracesAutomationService:
         entity_id: int,
         actor: str,
         token_number: str = "",
+        token_available_at: str = "",
     ) -> dict[str, Any]:
         await self.cleanup_expired_sessions()
         session = await self._get_session_for_actor(session_id=session_id, actor=actor)
@@ -926,6 +1127,25 @@ class TracesAutomationService:
             if not opened:
                 raise HTTPException(status_code=502, detail="View Token Details button was not detected in portal.")
 
+            query_token = self._normalize_token_number(token_number) or str(token_number or "").strip().upper()
+            query_available_at = str(token_available_at or "").strip()
+            if query_token:
+                token_search_clicked = await self._search_pan_verification_token_number(
+                    page=page,
+                    token_number=query_token,
+                    session=session,
+                )
+                if not token_search_clicked and session:
+                    self._push_session_event(
+                        session,
+                        state="selector_probe",
+                        message=(
+                            f"Token search click was not confirmed for {query_token}; "
+                            "continuing with token download flow."
+                        ),
+                        page=page,
+                    )
+
             self._push_session_event(
                 session,
                 state="downloading_pan_verification_file",
@@ -936,10 +1156,22 @@ class TracesAutomationService:
             download_result = await self._download_pan_verification_file_from_portal(
                 page=page,
                 session=session,
-                token_number=token_number,
+                token_number=query_token,
             )
+            if query_token:
+                download_result["tokenNumber"] = query_token
+            if query_available_at:
+                download_result["tokenAvailableAt"] = query_available_at
+            persisted_download = self._upsert_pan_download_file_for_entity(
+                entity_id=resolved_entity_id,
+                session_id=session.session_id,
+                actor=actor,
+                download=download_result,
+            )
+            download_result["tokenNumber"] = str(persisted_download.get("tokenNumber") or query_token or "").strip().upper()
+            download_result["fetchedAt"] = str(persisted_download.get("fetchedAt") or "")
             rows = await self._extract_pan_verification_token_rows(page=page, session=session)
-            query_token = str(token_number or "").strip().upper()
+            downloaded_file_name = str(download_result.get("fileName") or "").strip()
             if query_token and not any(str(row.get("tokenNumber") or "").strip().upper() == query_token for row in rows):
                 iso_now = utcnow().isoformat()
                 rows.append(
@@ -949,9 +1181,30 @@ class TracesAutomationService:
                         "submittedAt": iso_now,
                         "availableAt": iso_now,
                         "canDownload": True,
-                        "context": "Download completed in portal.",
+                        "context": (
+                            f"Download completed in portal ({downloaded_file_name})."
+                            if downloaded_file_name
+                            else "Download completed in portal."
+                        ),
                     }
                 )
+            elif query_token:
+                iso_now = utcnow().isoformat()
+                for row in rows:
+                    token = str(row.get("tokenNumber") or "").strip().upper()
+                    if token != query_token:
+                        continue
+                    row["status"] = "available"
+                    row["canDownload"] = True
+                    row["availableAt"] = str(row.get("availableAt") or row.get("submittedAt") or iso_now)
+                    base_context = str(row.get("context") or "").strip()
+                    note = (
+                        f"Downloaded file: {downloaded_file_name}"
+                        if downloaded_file_name
+                        else "Downloaded file in portal."
+                    )
+                    row["context"] = "; ".join([segment for segment in [base_context, note] if segment])[:480]
+                    break
             synced_rows = self._sync_pan_token_rows_for_entity(
                 entity_id=resolved_entity_id,
                 session_id=session.session_id,
@@ -960,7 +1213,8 @@ class TracesAutomationService:
             )
 
             session.state = "pan_download_ready"
-            session.message = f"Download completed: {download_result['fileName']}"
+            downloaded_name = str(download_result.get("fileName") or "PAN file")
+            session.message = f"Download completed and stored: {downloaded_name}"
             session.authenticated = True
             session.touch()
             await self._session_store.update(session)
@@ -1011,6 +1265,261 @@ class TracesAutomationService:
             },
         }
 
+    async def list_pan_verification_consolidated_rows(
+        self,
+        *,
+        entity_id: int,
+        actor: str,
+    ) -> dict[str, Any]:
+        _ = actor  # Reserved for future entity-level access checks/auditing.
+        resolved_entity_id = self._normalize_entity_id(entity_id)
+
+        db = SessionLocal()
+        try:
+            token_records = (
+                db.query(PanVerificationTokenRecord)
+                .filter(PanVerificationTokenRecord.entity_id == resolved_entity_id)
+                .order_by(
+                    PanVerificationTokenRecord.last_updated_at.desc(),
+                    PanVerificationTokenRecord.updated_at.desc(),
+                    PanVerificationTokenRecord.id.desc(),
+                )
+                .all()
+            )
+            token_available_lookup: dict[str, str] = {}
+            for token_record in token_records:
+                token = self._normalize_token_number(token_record.token_number) or str(token_record.token_number or "").strip().upper()
+                if not token:
+                    continue
+                candidate_available = str(token_record.available_at or token_record.submitted_at or "").strip()
+                existing_available = token_available_lookup.get(token)
+                if not existing_available:
+                    token_available_lookup[token] = candidate_available
+                    continue
+                if self._portal_datetime_rank(candidate_available) > self._portal_datetime_rank(existing_available):
+                    token_available_lookup[token] = candidate_available
+
+            download_records = (
+                db.query(PanVerificationDownloadRecord)
+                .filter(PanVerificationDownloadRecord.entity_id == resolved_entity_id)
+                .order_by(
+                    PanVerificationDownloadRecord.last_updated_at.desc(),
+                    PanVerificationDownloadRecord.updated_at.desc(),
+                    PanVerificationDownloadRecord.id.desc(),
+                )
+                .all()
+            )
+
+            by_pan: dict[str, dict[str, Any]] = {}
+            for record in download_records:
+                token = self._normalize_token_number(record.token_number)
+                if not token:
+                    token = self._normalize_token_number(record.file_name)
+                fetched_ts = record.last_updated_at or record.updated_at or record.created_at
+                fetched_at = fetched_ts.isoformat() if fetched_ts else ""
+                source_file_name = str(record.file_name or "").strip()
+                raw_rows = self._decode_pan_status_rows_json(str(record.pan_status_rows_json or "[]"))
+                if not token:
+                    for raw_row in raw_rows:
+                        if not isinstance(raw_row, dict):
+                            continue
+                        derived = self._normalize_token_number(
+                            raw_row.get("tokenNumber")
+                            or raw_row.get("token")
+                            or raw_row.get("context")
+                            or ""
+                        )
+                        if derived:
+                            token = derived
+                            break
+                for row in raw_rows:
+                    if not isinstance(row, dict):
+                        continue
+                    normalized = self._normalize_consolidated_pan_status_row(
+                        row=row,
+                        token_number=token,
+                        fetched_at=fetched_at,
+                        token_available_at=token_available_lookup.get(token, ""),
+                        source_file_name=source_file_name,
+                    )
+                    if not normalized:
+                        continue
+                    pan = str(normalized.get("pan") or "").strip().upper()
+                    if not pan:
+                        continue
+                    existing = by_pan.get(pan)
+                    if not existing or self._should_replace_consolidated_pan_status(existing, normalized):
+                        by_pan[pan] = normalized
+
+            rows = list(by_pan.values())
+            rows.sort(
+                key=lambda item: (
+                    -self._portal_datetime_rank(item.get("lastUpdatedAt")),
+                    str(item.get("pan") or ""),
+                )
+            )
+            validated_count = sum(1 for row in rows if str(row.get("panValidityStatus") or "") == "validated")
+            invalid_count = sum(1 for row in rows if str(row.get("panValidityStatus") or "") == "invalid")
+            pending_count = len(rows) - validated_count - invalid_count
+
+            return {
+                "success": True,
+                "entityId": resolved_entity_id,
+                "state": "pan_consolidated_cached",
+                "message": (
+                    f"Loaded consolidated PAN status rows for entity {resolved_entity_id}: "
+                    f"{len(rows)} unique PAN(s)."
+                ),
+                "rows": rows,
+                "summary": {
+                    "total": len(rows),
+                    "validated": validated_count,
+                    "invalid": invalid_count,
+                    "pending": pending_count,
+                },
+            }
+        finally:
+            db.close()
+
+    async def get_stored_pan_verification_file(
+        self,
+        *,
+        entity_id: int,
+        token_number: str,
+        actor: str,
+    ) -> dict[str, Any]:
+        _ = actor  # Reserved for future entity-level access checks/auditing.
+        resolved_entity_id = self._normalize_entity_id(entity_id)
+        query_token = str(token_number or "").strip().upper()
+        if not query_token:
+            raise HTTPException(status_code=400, detail="tokenNumber is required.")
+
+        db = SessionLocal()
+        try:
+            download_record = self._find_pan_download_record(
+                db=db,
+                entity_id=resolved_entity_id,
+                token_number=query_token,
+            )
+            if not download_record:
+                raise HTTPException(
+                    status_code=404,
+                    detail=(
+                        f"No fetched file is saved in database for token {query_token} "
+                        f"under entity {resolved_entity_id}. Click Fetch first."
+                    ),
+                )
+
+            payload = self._serialize_pan_download_record(download_record)
+            return {
+                "success": True,
+                "entityId": resolved_entity_id,
+                "tokenNumber": query_token,
+                "state": "pan_download_cached",
+                "message": f"Loaded fetched file for token {query_token} from database.",
+                "download": {
+                    "fileName": payload["fileName"],
+                    "mimeType": payload["mimeType"],
+                    "sizeBytes": payload["sizeBytes"],
+                    "base64": payload["base64"],
+                    "tokenNumber": payload["tokenNumber"],
+                    "fetchedAt": payload["fetchedAt"],
+                    "panStatusRows": payload["panStatusRows"],
+                },
+            }
+        finally:
+            db.close()
+
+    async def delete_pan_verification_token_detail(
+        self,
+        *,
+        entity_id: int,
+        token_number: str,
+        actor: str,
+    ) -> dict[str, Any]:
+        resolved_entity_id = self._normalize_entity_id(entity_id)
+        query_token = self._normalize_token_number(token_number) or str(token_number or "").strip().upper()
+        if not query_token:
+            raise HTTPException(status_code=400, detail="tokenNumber is required.")
+
+        db = SessionLocal()
+        try:
+            existing = (
+                db.query(PanVerificationTokenRecord)
+                .filter(
+                    PanVerificationTokenRecord.entity_id == resolved_entity_id,
+                    PanVerificationTokenRecord.token_number == query_token,
+                )
+                .first()
+            )
+            removed_any = False
+            if existing:
+                db.delete(existing)
+                removed_any = True
+            token_records = (
+                db.query(PanVerificationTokenRecord)
+                .filter(PanVerificationTokenRecord.entity_id == resolved_entity_id)
+                .all()
+            )
+            for token_record in token_records:
+                normalized = self._normalize_token_number(token_record.token_number)
+                if normalized and normalized == query_token:
+                    if existing and token_record.id == existing.id:
+                        continue
+                    db.delete(token_record)
+                    removed_any = True
+            download_record = self._find_pan_download_record(
+                db=db,
+                entity_id=resolved_entity_id,
+                token_number=query_token,
+            )
+            if download_record:
+                db.delete(download_record)
+                removed_any = True
+            download_records = (
+                db.query(PanVerificationDownloadRecord)
+                .filter(PanVerificationDownloadRecord.entity_id == resolved_entity_id)
+                .all()
+            )
+            for download in download_records:
+                normalized = self._normalize_token_number(download.token_number) or self._normalize_token_number(download.file_name)
+                if normalized and normalized == query_token:
+                    if download_record and download.id == download_record.id:
+                        continue
+                    db.delete(download)
+                    removed_any = True
+            if removed_any:
+                db.commit()
+
+            rows = self._fetch_pan_token_rows_from_db(db=db, entity_id=resolved_entity_id)
+            pending_count = sum(1 for row in rows if str(row.get("status") or "").strip().lower() != "available")
+            available_count = len(rows) - pending_count
+            return {
+                "success": True,
+                "entityId": resolved_entity_id,
+                "state": "pan_token_deleted",
+                "message": (
+                    f"Token {query_token} deleted from entity {resolved_entity_id} history."
+                    if existing
+                    else f"Token {query_token} was already absent in entity {resolved_entity_id} history."
+                ),
+                "actor": str(actor or ""),
+                "tokenRows": rows,
+                "summary": {
+                    "total": len(rows),
+                    "pending": pending_count,
+                    "available": available_count,
+                },
+            }
+        except HTTPException:
+            db.rollback()
+            raise
+        except Exception as exc:
+            db.rollback()
+            raise HTTPException(status_code=500, detail=f"Failed to delete PAN token row: {exc}") from exc
+        finally:
+            db.close()
+
     async def get_status(self, session_id: str, actor: str) -> dict[str, Any]:
         await self.cleanup_expired_sessions()
         session = await self._get_session_for_actor(session_id=session_id, actor=actor)
@@ -1040,13 +1549,25 @@ class TracesAutomationService:
     async def stop_session(self, session_id: str, actor: str) -> dict[str, Any]:
         session = await self._get_session_for_actor(session_id=session_id, actor=actor)
         build = session.service_build or SERVICE_BUILD
+        logged_out = False
         async with session.lock:
+            page = session.page
+            if page is not None:
+                try:
+                    logged_out = await self._attempt_traces_logout_before_close(page=page, session=session)
+                except Exception:
+                    logged_out = False
             await self._close_session_resources(session=session, reason="Session stopped by user", remove_from_store=True)
         return {
             "success": True,
             "sessionId": session_id,
             "state": "stopped",
-            "message": "TRACES session stopped.",
+            "message": (
+                "TRACES session logged out and browser closed."
+                if logged_out
+                else "TRACES browser closed and session stopped."
+            ),
+            "loggedOut": logged_out,
             "serviceBuild": build,
         }
 
@@ -1077,8 +1598,30 @@ class TracesAutomationService:
         return value
 
     @staticmethod
+    def _normalize_token_number(raw_value: Any) -> str:
+        raw_text = str(raw_value or "").strip().upper()
+        if not raw_text:
+            return ""
+        if re.fullmatch(r"\d{10,20}", raw_text):
+            return raw_text[:11] if len(raw_text) > 11 else raw_text
+
+        matches = [m.group(0) for m in re.finditer(r"\d{10,20}", raw_text)]
+        if not matches:
+            return ""
+        for candidate in matches:
+            if len(candidate) == 11:
+                return candidate
+        for candidate in matches:
+            if len(candidate) == 10:
+                return candidate
+        first = matches[0]
+        return first[:11] if len(first) > 11 else first
+
+    @staticmethod
     def _normalize_token_row(row: dict[str, Any]) -> dict[str, Any] | None:
-        token = str(row.get("tokenNumber") or "").strip().upper()
+        token = TracesAutomationService._normalize_token_number(row.get("tokenNumber"))
+        if not token:
+            token = TracesAutomationService._normalize_token_number(row.get("token") or row.get("context") or "")
         if not token:
             return None
         raw_status = str(row.get("status") or "").strip().lower()
@@ -1096,22 +1639,123 @@ class TracesAutomationService:
         }
 
     @staticmethod
-    def _serialize_pan_token_record(record: PanVerificationTokenRecord) -> dict[str, Any]:
+    def _decode_pan_status_rows_json(raw_value: str) -> list[dict[str, Any]]:
+        try:
+            parsed = json.loads(str(raw_value or "[]"))
+        except Exception:
+            return []
+        if not isinstance(parsed, list):
+            return []
+        rows: list[dict[str, Any]] = []
+        for item in parsed:
+            if isinstance(item, dict):
+                rows.append(item)
+        return rows
+
+    @classmethod
+    def _serialize_pan_download_record(
+        cls,
+        record: PanVerificationDownloadRecord,
+    ) -> dict[str, Any]:
         last_updated = record.last_updated_at or record.updated_at or record.created_at
+        raw_token = str(record.token_number or "").strip().upper()
+        normalized_token = cls._normalize_token_number(raw_token)
         return {
             "id": int(record.id),
             "entityId": int(record.entity_id),
             "sessionId": str(record.session_id or ""),
-            "tokenNumber": str(record.token_number or "").strip().upper(),
+            "tokenNumber": normalized_token or raw_token,
+            "fileName": str(record.file_name or "").strip(),
+            "mimeType": str(record.mime_type or "application/octet-stream"),
+            "sizeBytes": int(record.size_bytes or 0),
+            "base64": str(record.file_base64 or ""),
+            "panStatusRows": cls._decode_pan_status_rows_json(str(record.pan_status_rows_json or "[]")),
+            "fetchedAt": last_updated.isoformat() if last_updated else "",
+            "updatedAt": record.updated_at.isoformat() if record.updated_at else "",
+            "createdAt": record.created_at.isoformat() if record.created_at else "",
+        }
+
+    @staticmethod
+    def _serialize_pan_token_record(
+        record: PanVerificationTokenRecord,
+        download_record: PanVerificationDownloadRecord | None = None,
+    ) -> dict[str, Any]:
+        last_updated = record.last_updated_at or record.updated_at or record.created_at
+        raw_token = str(record.token_number or "").strip().upper()
+        normalized_token = TracesAutomationService._normalize_token_number(raw_token)
+        fetched_at = ""
+        stored_file_name = ""
+        if download_record:
+            fetched_ts = download_record.last_updated_at or download_record.updated_at or download_record.created_at
+            fetched_at = fetched_ts.isoformat() if fetched_ts else ""
+            stored_file_name = str(download_record.file_name or "").strip()
+        return {
+            "id": int(record.id),
+            "entityId": int(record.entity_id),
+            "sessionId": str(record.session_id or ""),
+            "tokenNumber": normalized_token or raw_token,
             "status": "available" if str(record.status or "").strip().lower() == "available" else "pending",
             "submittedAt": str(record.submitted_at or ""),
             "availableAt": str(record.available_at or record.submitted_at or ""),
             "canDownload": bool(record.can_download) or str(record.status or "").strip().lower() == "available",
             "context": str(record.context or ""),
+            "hasStoredFile": bool(download_record),
+            "storedFileName": stored_file_name,
+            "storedFileFetchedAt": fetched_at,
             "lastUpdatedAt": last_updated.isoformat() if last_updated else "",
             "updatedAt": record.updated_at.isoformat() if record.updated_at else "",
             "createdAt": record.created_at.isoformat() if record.created_at else "",
         }
+
+    def _build_pan_download_lookup(self, *, db: Session, entity_id: int) -> dict[str, PanVerificationDownloadRecord]:
+        records = (
+            db.query(PanVerificationDownloadRecord)
+            .filter(PanVerificationDownloadRecord.entity_id == entity_id)
+            .order_by(
+                PanVerificationDownloadRecord.last_updated_at.desc(),
+                PanVerificationDownloadRecord.updated_at.desc(),
+                PanVerificationDownloadRecord.id.desc(),
+            )
+            .all()
+        )
+        lookup: dict[str, PanVerificationDownloadRecord] = {}
+        for record in records:
+            token = self._normalize_token_number(record.token_number) or self._normalize_token_number(record.file_name)
+            if token and token not in lookup:
+                lookup[token] = record
+        return lookup
+
+    def _find_pan_download_record(
+        self,
+        *,
+        db: Session,
+        entity_id: int,
+        token_number: str,
+    ) -> PanVerificationDownloadRecord | None:
+        token = self._normalize_token_number(token_number) or str(token_number or "").strip().upper()
+        if not token:
+            return None
+        exact = (
+            db.query(PanVerificationDownloadRecord)
+            .filter(
+                PanVerificationDownloadRecord.entity_id == entity_id,
+                PanVerificationDownloadRecord.token_number == token,
+            )
+            .first()
+        )
+        if exact:
+            return exact
+        records = (
+            db.query(PanVerificationDownloadRecord)
+            .filter(PanVerificationDownloadRecord.entity_id == entity_id)
+            .order_by(PanVerificationDownloadRecord.last_updated_at.desc(), PanVerificationDownloadRecord.id.desc())
+            .all()
+        )
+        for record in records:
+            normalized = self._normalize_token_number(record.token_number)
+            if normalized and normalized == token:
+                return record
+        return None
 
     def _fetch_pan_token_rows_from_db(self, *, db: Session, entity_id: int) -> list[dict[str, Any]]:
         records = (
@@ -1124,7 +1768,39 @@ class TracesAutomationService:
             )
             .all()
         )
-        return [self._serialize_pan_token_record(record) for record in records]
+        download_lookup = self._build_pan_download_lookup(db=db, entity_id=entity_id)
+        deduped: dict[str, dict[str, Any]] = {}
+        for record in records:
+            key = self._normalize_token_number(record.token_number)
+            if not key:
+                continue
+            serialized = self._serialize_pan_token_record(
+                record,
+                download_lookup.get(key),
+            )
+            serialized["tokenNumber"] = key
+            existing = deduped.get(key)
+            if not existing:
+                deduped[key] = serialized
+                continue
+
+            existing_score = (
+                1 if str(existing.get("status") or "").strip().lower() == "available" else 0,
+                1 if bool(existing.get("canDownload")) else 0,
+                1 if bool(str(existing.get("availableAt") or "").strip()) else 0,
+                self._portal_datetime_rank(existing.get("availableAt") or existing.get("submittedAt")),
+                self._portal_datetime_rank(existing.get("lastUpdatedAt")),
+            )
+            next_score = (
+                1 if str(serialized.get("status") or "").strip().lower() == "available" else 0,
+                1 if bool(serialized.get("canDownload")) else 0,
+                1 if bool(str(serialized.get("availableAt") or "").strip()) else 0,
+                self._portal_datetime_rank(serialized.get("availableAt") or serialized.get("submittedAt")),
+                self._portal_datetime_rank(serialized.get("lastUpdatedAt")),
+            )
+            if next_score > existing_score:
+                deduped[key] = serialized
+        return list(deduped.values())
 
     def _upsert_pan_token_rows(
         self,
@@ -1219,6 +1895,177 @@ class TracesAutomationService:
         finally:
             db.close()
 
+    def _upsert_pan_download_file(
+        self,
+        *,
+        db: Session,
+        entity_id: int,
+        session_id: str,
+        actor: str,
+        download: dict[str, Any],
+    ) -> dict[str, Any]:
+        file_name = str(download.get("fileName") or download.get("filename") or "").strip()
+        token_number = self._normalize_token_number(download.get("tokenNumber"))
+        if not token_number:
+            token_number = self._normalize_token_number(file_name)
+        payload_b64 = str(download.get("base64") or "").strip()
+        if not token_number:
+            raise HTTPException(status_code=400, detail="tokenNumber is required to persist fetched PAN file.")
+        if not payload_b64:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Downloaded payload for token {token_number} is empty and cannot be persisted.",
+            )
+
+        mime_type = str(download.get("mimeType") or download.get("mime_type") or "application/octet-stream").strip()
+        size_bytes = int(download.get("sizeBytes") or download.get("size_bytes") or 0)
+        if size_bytes <= 0:
+            size_bytes = int(math.ceil((len(payload_b64) * 3) / 4))
+        pan_status_rows = download.get("panStatusRows")
+        rows_payload = pan_status_rows if isinstance(pan_status_rows, list) else []
+        token_available_at = str(download.get("tokenAvailableAt") or "").strip()
+        if token_available_at and rows_payload:
+            patched_rows: list[dict[str, Any]] = []
+            for item in rows_payload:
+                if not isinstance(item, dict):
+                    continue
+                next_item = dict(item)
+                if not str(next_item.get("tokenAvailableAt") or "").strip():
+                    next_item["tokenAvailableAt"] = token_available_at
+                patched_rows.append(next_item)
+            if patched_rows:
+                rows_payload = patched_rows
+        rows_json = json.dumps(rows_payload, ensure_ascii=False)
+        now = datetime.utcnow()
+
+        existing = self._find_pan_download_record(
+            db=db,
+            entity_id=entity_id,
+            token_number=token_number,
+        )
+        if existing:
+            existing.session_id = str(session_id or "")
+            existing.file_name = file_name or existing.file_name
+            existing.mime_type = mime_type or "application/octet-stream"
+            existing.size_bytes = max(0, size_bytes)
+            existing.file_base64 = payload_b64
+            existing.pan_status_rows_json = rows_json
+            existing.updated_by = str(actor or "system")
+            existing.updated_at = now
+            existing.last_updated_at = now
+            db.add(existing)
+            persisted = existing
+        else:
+            persisted = PanVerificationDownloadRecord(
+                entity_id=entity_id,
+                session_id=str(session_id or ""),
+                token_number=token_number,
+                file_name=file_name,
+                mime_type=mime_type or "application/octet-stream",
+                size_bytes=max(0, size_bytes),
+                file_base64=payload_b64,
+                pan_status_rows_json=rows_json,
+                created_by=str(actor or "system"),
+                updated_by=str(actor or "system"),
+                created_at=now,
+                updated_at=now,
+                last_updated_at=now,
+            )
+            db.add(persisted)
+        db.flush()
+        return self._serialize_pan_download_record(persisted)
+
+    def _upsert_pan_download_file_for_entity(
+        self,
+        *,
+        entity_id: int,
+        session_id: str,
+        actor: str,
+        download: dict[str, Any],
+    ) -> dict[str, Any]:
+        db = SessionLocal()
+        try:
+            payload = self._upsert_pan_download_file(
+                db=db,
+                entity_id=entity_id,
+                session_id=session_id,
+                actor=actor,
+                download=download,
+            )
+            db.commit()
+            return payload
+        except HTTPException:
+            db.rollback()
+            raise
+        except Exception as exc:
+            db.rollback()
+            raise HTTPException(status_code=500, detail=f"Failed to persist PAN download file: {exc}") from exc
+        finally:
+            db.close()
+
+    @staticmethod
+    def _merge_pan_token_rows(
+        existing_rows: list[dict[str, Any]],
+        incoming_rows: list[dict[str, Any]],
+    ) -> list[dict[str, Any]]:
+        merged: dict[str, dict[str, Any]] = {}
+
+        def _normalized_row(row: dict[str, Any]) -> dict[str, Any] | None:
+            token = TracesAutomationService._normalize_token_number(row.get("tokenNumber"))
+            if not token:
+                token = TracesAutomationService._normalize_token_number(row.get("token") or row.get("context") or "")
+            if not token:
+                return None
+            status = "available" if str(row.get("status") or "").strip().lower() == "available" else "pending"
+            submitted_at = str(row.get("submittedAt") or "").strip()
+            available_at = str(row.get("availableAt") or "").strip() or submitted_at
+            can_download = bool(row.get("canDownload")) or status == "available"
+            return {
+                "tokenNumber": token,
+                "status": status,
+                "submittedAt": submitted_at,
+                "availableAt": available_at,
+                "canDownload": can_download,
+                "context": str(row.get("context") or "").strip(),
+            }
+
+        for source_row in list(existing_rows or []) + list(incoming_rows or []):
+            if not isinstance(source_row, dict):
+                continue
+            next_row = _normalized_row(source_row)
+            if not next_row:
+                continue
+            token = str(next_row["tokenNumber"])
+            current = merged.get(token)
+            if not current:
+                merged[token] = next_row
+                continue
+
+            current_score = (
+                1 if str(current.get("status") or "") == "available" else 0,
+                1 if bool(current.get("canDownload")) else 0,
+                len(str(current.get("availableAt") or "")),
+                len(str(current.get("submittedAt") or "")),
+            )
+            next_score = (
+                1 if str(next_row.get("status") or "") == "available" else 0,
+                1 if bool(next_row.get("canDownload")) else 0,
+                len(str(next_row.get("availableAt") or "")),
+                len(str(next_row.get("submittedAt") or "")),
+            )
+            if next_score > current_score:
+                merged[token] = next_row
+
+        rows = list(merged.values())
+        rows.sort(
+            key=lambda row: (
+                str(row.get("availableAt") or row.get("submittedAt") or ""),
+                str(row.get("tokenNumber") or ""),
+            ),
+            reverse=True,
+        )
+        return rows
+
     @staticmethod
     def _filter_token_rows(
         rows: list[dict[str, Any]],
@@ -1226,11 +2073,11 @@ class TracesAutomationService:
         token_number: str = "",
         status: str = "",
     ) -> list[dict[str, Any]]:
-        query_token = str(token_number or "").strip().upper()
+        query_token = TracesAutomationService._normalize_token_number(token_number) or str(token_number or "").strip().upper()
         query_status = str(status or "").strip().lower()
         filtered_rows: list[dict[str, Any]] = []
         for row in rows:
-            token = str(row.get("tokenNumber") or "").strip().upper()
+            token = TracesAutomationService._normalize_token_number(row.get("tokenNumber")) or str(row.get("tokenNumber") or "").strip().upper()
             row_status = str(row.get("status") or "").strip().lower()
             if query_token and query_token not in token:
                 continue
@@ -1281,6 +2128,10 @@ class TracesAutomationService:
             "%d-%m-%y",
             "%d/%m/%y",
             "%d.%m.%y",
+            "%d-%b-%Y",
+            "%d/%b/%Y",
+            "%d-%B-%Y",
+            "%d/%B/%Y",
             "%Y/%m/%d",
             "%Y.%m.%d",
         ):
@@ -1309,6 +2160,10 @@ class TracesAutomationService:
             return parsed.strftime("%Y-%m-%d")
         except Exception:
             return ""
+
+    @staticmethod
+    def _normalize_portal_text(value: Any) -> str:
+        return re.sub(r"\s+", " ", str(value or "").strip())
 
     @staticmethod
     def _detect_delimiter(sample_line: str) -> str:
@@ -1343,30 +2198,27 @@ class TracesAutomationService:
         normalized_headers = {name: key_of(name) for name in reader.fieldnames if name}
         header_lookup = {normalized: original for original, normalized in normalized_headers.items()}
 
-        pan_key = next(
-            (
-                header_lookup[candidate]
-                for candidate in ("pan", "panno", "pannumber", "pannoorname")
-                if candidate in header_lookup
-            ),
-            None,
-        )
-        status_key = next(
-            (
-                header_lookup[candidate]
-                for candidate in ("panstatus", "status", "panvalidity", "panvaliditystatus", "remarks", "response")
-                if candidate in header_lookup
-            ),
-            None,
-        )
-        date_key = next(
-            (
-                header_lookup[candidate]
-                for candidate in ("validationdate", "dateofvalidation", "validatedon", "date", "validationdt")
-                if candidate in header_lookup
-            ),
-            None,
-        )
+        def pick_header(candidates: tuple[str, ...]) -> str | None:
+            return next((header_lookup[candidate] for candidate in candidates if candidate in header_lookup), None)
+
+        pan_key = pick_header(("pan", "panno", "pannumber", "pannoorname"))
+        status_key = pick_header(("panstatus", "status", "panvalidity", "panvaliditystatus", "remarks", "response"))
+        date_key = pick_header(("validationdate", "dateofvalidation", "validatedon", "date", "validationdt"))
+        name_key = pick_header((
+            "fullnameaspan",
+            "fullnameasperpan",
+            "nameasperpan",
+            "nameaspan",
+            "fullname",
+            "deducteename",
+        ))
+        aadhaar_link_key = pick_header((
+            "dateofaadhaarpanlinking",
+            "aadhaarpanlinkingdate",
+            "aadhaarpanlinking",
+            "dateofaadharpanlinking",
+            "aadharpanlinkingdate",
+        ))
         if not pan_key:
             return []
 
@@ -1380,12 +2232,16 @@ class TracesAutomationService:
             raw_status = str(row.get(status_key) or "").strip() if status_key else ""
             normalized_status = cls._normalize_pan_validity_status(raw_status)
             validation_date = cls._normalize_portal_date(str(row.get(date_key) or "")) if date_key else ""
+            name_as_per_pan = cls._normalize_portal_text(row.get(name_key) if name_key else "")
+            aadhaar_pan_linking_date = cls._normalize_portal_date(str(row.get(aadhaar_link_key) or "")) if aadhaar_link_key else ""
             existing = deduped.get(pan)
             candidate = {
                 "pan": pan,
                 "panValidityStatus": normalized_status,
                 "portalStatus": raw_status or normalized_status,
                 "validationDate": validation_date,
+                "nameAsPerPan": name_as_per_pan,
+                "aadhaarPanLinkingDate": aadhaar_pan_linking_date,
                 "tokenNumber": str(token_number or "").strip().upper(),
             }
             if not existing:
@@ -1395,6 +2251,12 @@ class TracesAutomationService:
                 deduped[pan] = candidate
                 continue
             if validation_date and (not existing.get("validationDate")):
+                deduped[pan] = candidate
+                continue
+            if not existing.get("nameAsPerPan") and name_as_per_pan:
+                deduped[pan] = candidate
+                continue
+            if not existing.get("aadhaarPanLinkingDate") and aadhaar_pan_linking_date:
                 deduped[pan] = candidate
 
         return list(deduped.values())
@@ -1458,6 +2320,122 @@ class TracesAutomationService:
                     merged[pan] = row
         return list(merged.values())
 
+    @classmethod
+    def _portal_datetime_rank(cls, value: Any) -> float:
+        raw = str(value or "").strip()
+        if not raw:
+            return 0.0
+        try:
+            return datetime.fromisoformat(raw.replace("Z", "+00:00")).timestamp()
+        except Exception:
+            pass
+        normalized_date = cls._normalize_portal_date(raw)
+        if not normalized_date:
+            return 0.0
+        try:
+            return datetime.strptime(normalized_date, "%Y-%m-%d").timestamp()
+        except Exception:
+            return 0.0
+
+    @classmethod
+    def _normalize_consolidated_pan_status_row(
+        cls,
+        *,
+        row: dict[str, Any],
+        token_number: str,
+        fetched_at: str,
+        token_available_at: str,
+        source_file_name: str,
+    ) -> dict[str, Any] | None:
+        pan = str(row.get("pan") or row.get("PAN") or "").strip().upper()
+        if not re.fullmatch(r"[A-Z]{5}[0-9]{4}[A-Z]", pan):
+            return None
+
+        source_status = cls._normalize_portal_text(
+            row.get("portalStatus")
+            or row.get("panStatus")
+            or row.get("status")
+            or row.get("panValidityStatus")
+            or ""
+        )
+        pan_validity_status = cls._normalize_pan_validity_status(source_status or str(row.get("panValidityStatus") or ""))
+        validation_date = cls._normalize_portal_date(
+            str(
+                row.get("validationDate")
+                or row.get("last_pan_validation_date")
+                or row.get("date")
+                or ""
+            )
+        )
+        token_available_date = cls._normalize_portal_date(
+            str(row.get("tokenAvailableAt") or token_available_at or "")
+        )
+        if token_available_date:
+            validation_date = token_available_date
+        name_as_per_pan = cls._normalize_portal_text(
+            row.get("nameAsPerPan")
+            or row.get("fullNameAsPan")
+            or row.get("full_name_as_pan")
+            or row.get("name_as_per_pan")
+            or row.get("name")
+            or ""
+        )
+        aadhaar_pan_linking_date = cls._normalize_portal_date(
+            str(
+                row.get("aadhaarPanLinkingDate")
+                or row.get("dateOfAadhaarPanLinking")
+                or row.get("date_of_aadhaar_pan_linking")
+                or row.get("aadhaar_pan_linking_date")
+                or row.get("aadhar_pan_linking_date")
+                or ""
+            )
+        )
+        token = cls._normalize_token_number(token_number)
+        if not token:
+            token = cls._normalize_token_number(row.get("tokenNumber") or row.get("token") or row.get("context") or "")
+        if not token:
+            token = str(row.get("tokenNumber") or token_number or "").strip().upper()
+
+        raw_last_updated = cls._normalize_portal_text(str(row.get("tokenAvailableAt") or token_available_at or ""))
+        if not raw_last_updated and validation_date:
+            raw_last_updated = f"{validation_date}T00:00:00"
+        normalized_date_only = cls._normalize_portal_date(raw_last_updated)
+        if normalized_date_only and "T" not in raw_last_updated:
+            raw_last_updated = f"{normalized_date_only}T00:00:00"
+
+        return {
+            "pan": pan,
+            "nameAsPerPan": name_as_per_pan,
+            "portalStatus": source_status or pan_validity_status,
+            "panValidityStatus": pan_validity_status,
+            "validationDate": validation_date,
+            "aadhaarPanLinkingDate": aadhaar_pan_linking_date,
+            "lastUpdatedAt": raw_last_updated,
+            "tokenNumber": token,
+            "sourceFileName": cls._normalize_portal_text(source_file_name),
+        }
+
+    @classmethod
+    def _should_replace_consolidated_pan_status(
+        cls,
+        existing: dict[str, Any],
+        candidate: dict[str, Any],
+    ) -> bool:
+        candidate_rank = cls._portal_datetime_rank(candidate.get("lastUpdatedAt"))
+        existing_rank = cls._portal_datetime_rank(existing.get("lastUpdatedAt"))
+        if candidate_rank != existing_rank:
+            return candidate_rank > existing_rank
+
+        if existing.get("panValidityStatus") != "validated" and candidate.get("panValidityStatus") == "validated":
+            return True
+        if str(candidate.get("validationDate") or "") > str(existing.get("validationDate") or ""):
+            return True
+        if not existing.get("nameAsPerPan") and candidate.get("nameAsPerPan"):
+            return True
+        if not existing.get("aadhaarPanLinkingDate") and candidate.get("aadhaarPanLinkingDate"):
+            return True
+        return False
+
     async def _get_session_for_actor(self, session_id: str, actor: str) -> TracesBrowserSession:
         clean_id = str(session_id or "").strip()
         if not clean_id:
@@ -1485,9 +2463,8 @@ class TracesAutomationService:
                 remove_from_store=False,
             )
 
-        async_playwright = self._get_async_playwright()
         try:
-            playwright = await async_playwright().start()
+            playwright = await self._ensure_playwright_driver(session=session)
         except Exception as exc:
             raise HTTPException(status_code=500, detail=self._format_playwright_startup_error(exc)) from exc
 
@@ -1518,16 +2495,8 @@ class TracesAutomationService:
                 session=session,
             )
         except HTTPException:
-            try:
-                await playwright.stop()
-            except Exception:
-                pass
             raise
         except Exception as exc:
-            try:
-                await playwright.stop()
-            except Exception:
-                pass
             raise HTTPException(
                 status_code=500,
                 detail=(
@@ -1667,8 +2636,37 @@ class TracesAutomationService:
         launch_options: dict[str, Any],
         session: TracesBrowserSession | None = None,
     ) -> Any:
+        preferred_channel = str(self._playwright_preferred_channel or "").strip()
+        if preferred_channel:
+            preferred_options = dict(launch_options)
+            preferred_options["channel"] = preferred_channel
+            try:
+                if session:
+                    self._push_session_event(
+                        session,
+                        state="starting",
+                        message=f"Using preferred browser channel '{preferred_channel}' for faster startup.",
+                        page=session.page,
+                    )
+                context = await playwright.chromium.launch_persistent_context(**preferred_options)
+                return context
+            except Exception as exc:
+                if session:
+                    self._push_session_event(
+                        session,
+                        state="starting",
+                        message=(
+                            f"Preferred browser channel '{preferred_channel}' failed once: {exc}. "
+                            "Falling back to bundled/runtime recovery."
+                        ),
+                        page=session.page,
+                    )
+                self._playwright_preferred_channel = None
+
         try:
-            return await playwright.chromium.launch_persistent_context(**launch_options)
+            context = await playwright.chromium.launch_persistent_context(**launch_options)
+            self._playwright_preferred_channel = None
+            return context
         except Exception as exc:
             if not self._is_missing_browser_runtime_error(exc):
                 raise
@@ -1686,7 +2684,9 @@ class TracesAutomationService:
                             message=f"Bundled Chromium unavailable. Trying installed browser channel '{channel}'.",
                             page=session.page,
                         )
-                    return await playwright.chromium.launch_persistent_context(**channel_options)
+                    context = await playwright.chromium.launch_persistent_context(**channel_options)
+                    self._playwright_preferred_channel = channel
+                    return context
                 except Exception as channel_exc:
                     launch_errors.append(f"{channel} launch failed: {channel_exc}")
 
@@ -1736,6 +2736,34 @@ class TracesAutomationService:
             ) from exc
         return async_playwright
 
+    async def _ensure_playwright_driver(self, *, session: TracesBrowserSession | None = None) -> Any:
+        if self._shared_playwright is not None:
+            return self._shared_playwright
+
+        async with self._playwright_start_lock:
+            if self._shared_playwright is not None:
+                return self._shared_playwright
+            if session:
+                self._push_session_event(
+                    session,
+                    state="starting",
+                    message="Starting Playwright driver.",
+                    page=session.page,
+                )
+            started_at = time.perf_counter()
+            async_playwright = self._get_async_playwright()
+            playwright = await async_playwright().start()
+            self._shared_playwright = playwright
+            if session:
+                elapsed_ms = int((time.perf_counter() - started_at) * 1000)
+                self._push_session_event(
+                    session,
+                    state="starting",
+                    message=f"Playwright driver ready in {elapsed_ms}ms.",
+                    page=session.page,
+                )
+            return playwright
+
     async def _open_login_and_fill(
         self,
         *,
@@ -1744,6 +2772,7 @@ class TracesAutomationService:
         password: str,
         session: TracesBrowserSession | None = None,
         autofill_credentials: bool = True,
+        skip_captcha_capture: bool = False,
     ) -> None:
         portal_open_start = time.perf_counter()
         last_error: Exception | None = None
@@ -1774,6 +2803,21 @@ class TracesAutomationService:
         # Fast path for PAN-check modal startup: open portal and move directly to CAPTCHA capture.
         # Avoid extra pre-actions (tab toggles/probing) that delay first render in the UI.
         if not autofill_credentials:
+            if bool(skip_captcha_capture):
+                await self._enforce_browser_zoom_100(page)
+                await self._wait_for_visible_login_captcha_surface(page=page, session=session)
+                resolved_prompt = await self._resolve_existing_session_continue_prompt(page=page, session=session)
+                if resolved_prompt:
+                    await page.wait_for_timeout(120)
+                if session:
+                    self._push_session_event(
+                        session,
+                        state="opening_login",
+                        message="Portal loaded in Conso fast mode. Captcha screenshot capture skipped.",
+                        page=page,
+                    )
+                return
+
             await self._enforce_browser_zoom_100(page)
             await self._ensure_flutter_semantics_enabled(page=page, session=session)
             resolved_prompt = await self._resolve_existing_session_continue_prompt(page=page, session=session)
@@ -1961,6 +3005,110 @@ class TracesAutomationService:
                 message=f"Fast login boot wait reached {FAST_LOGIN_BOOT_WAIT_MS}ms timeout.",
                 page=page,
             )
+
+    async def _wait_for_visible_login_captcha_surface(
+        self,
+        *,
+        page: Any,
+        session: TracesBrowserSession | None = None,
+        timeout_ms: int = 5500,
+    ) -> bool:
+        started_at = time.perf_counter()
+        deadline = started_at + (max(800, int(timeout_ms)) / 1000.0)
+        last_probe: dict[str, Any] = {}
+
+        while time.perf_counter() < deadline:
+            try:
+                raw = await page.evaluate(
+                    """
+                    () => {
+                      const isVisible = (el) => {
+                        if (!(el instanceof Element)) return false;
+                        const style = window.getComputedStyle(el);
+                        if (!style || style.display === "none" || style.visibility === "hidden" || style.opacity === "0") return false;
+                        const rect = el.getBoundingClientRect();
+                        return Boolean(rect && rect.width > 2 && rect.height > 2);
+                      };
+                      const textOf = (node) => [
+                        node.textContent || "",
+                        node.getAttribute?.("aria-label") || "",
+                        node.getAttribute?.("aria-description") || "",
+                        node.getAttribute?.("placeholder") || "",
+                        node.getAttribute?.("title") || "",
+                        node instanceof HTMLInputElement ? (node.value || "") : "",
+                      ].join(" ").replace(/\\s+/g, " ").trim().toLowerCase();
+
+                      const inputs = Array.from(document.querySelectorAll("input, textarea, [contenteditable='true']"));
+                      const hasUser = inputs.some((node) => isVisible(node) && /user\\s*id|userid|tan/i.test(textOf(node)));
+                      const hasPassword = inputs.some((node) => isVisible(node) && /password|pass\\s*code|passcode/i.test(textOf(node)));
+                      const hasCaptchaInput = inputs.some((node) => isVisible(node) && /verification\\s*code|captcha/i.test(textOf(node)));
+
+                      const buttons = Array.from(document.querySelectorAll("flt-semantics[role='button'], flt-semantics[flt-tappable], [role='button'], button, input[type='submit'], a"));
+                      const hasLogin = buttons.some((node) => isVisible(node) && /^login$/i.test(textOf(node)));
+
+                      const captchaNodes = Array.from(document.querySelectorAll("img, canvas, flt-semantics, [aria-label], [aria-description]"));
+                      const hasCaptchaVisual = captchaNodes.some((node) => {
+                        if (!isVisible(node)) return false;
+                        const txt = textOf(node);
+                        const tag = String(node.tagName || "").toLowerCase();
+                        const src = String(node.getAttribute?.("src") || "").toLowerCase();
+                        if (txt.includes("refresh the captcha") || txt.includes("reset captcha")) return false;
+                        return (
+                          txt.includes("captcha")
+                          || txt.includes("verification")
+                          || src.includes("captcha")
+                          || tag === "canvas"
+                        );
+                      });
+
+                      return {
+                        ready: Boolean((hasCaptchaInput || hasCaptchaVisual) && (hasLogin || hasUser || hasPassword)),
+                        hasUser,
+                        hasPassword,
+                        hasCaptchaInput,
+                        hasCaptchaVisual,
+                        hasLogin,
+                      };
+                    }
+                    """
+                )
+                if isinstance(raw, dict):
+                    last_probe = raw
+                    if bool(raw.get("ready")):
+                        if session:
+                            elapsed_ms = int((time.perf_counter() - started_at) * 1000)
+                            self._push_session_event(
+                                session,
+                                state="opening_login",
+                                message=(
+                                    "TRACES login/captcha surface ready "
+                                    f"in {elapsed_ms}ms "
+                                    f"(captchaInput={bool(raw.get('hasCaptchaInput'))}, "
+                                    f"captchaVisual={bool(raw.get('hasCaptchaVisual'))}, "
+                                    f"login={bool(raw.get('hasLogin'))})."
+                                ),
+                                page=page,
+                            )
+                        return True
+            except Exception:
+                pass
+            await page.wait_for_timeout(180)
+
+        if session:
+            elapsed_ms = int((time.perf_counter() - started_at) * 1000)
+            self._push_session_event(
+                session,
+                state="opening_login",
+                message=(
+                    "TRACES login/captcha surface was not fully detected before fast-mode timeout "
+                    f"({elapsed_ms}ms). Continuing without screenshot capture "
+                    f"(captchaInput={bool(last_probe.get('hasCaptchaInput'))}, "
+                    f"captchaVisual={bool(last_probe.get('hasCaptchaVisual'))}, "
+                    f"login={bool(last_probe.get('hasLogin'))})."
+                ),
+                page=page,
+            )
+        return False
 
     async def _ensure_flutter_semantics_enabled(
         self,
@@ -2608,6 +3756,8 @@ class TracesAutomationService:
             if not session:
                 return
             async with session.lock:
+                if bool(getattr(session, "suppress_captcha_capture", False)):
+                    return
                 if session.authenticated or not session.page:
                     return
                 if session.captcha_image:
@@ -3102,14 +4252,16 @@ class TracesAutomationService:
                     return Boolean(rect && rect.width > 2 && rect.height > 2);
                   };
 
-                  const nodes = Array.from(document.querySelectorAll("flt-semantics[role='button'], [role='button'], button, a"));
+                  const nodes = Array.from(document.querySelectorAll("flt-semantics[role='button'], [role='button'], button, input[type='submit'], input[type='button'], a"));
                   const candidates = [];
                   for (const node of nodes) {
                     if (!isVisible(node)) continue;
                     const text = [
                       node.getAttribute("aria-label") || "",
+                      node.getAttribute("aria-description") || "",
                       node.textContent || "",
                       node.getAttribute("title") || "",
+                      (node instanceof HTMLInputElement ? (node.value || "") : ""),
                     ].join(" ").replace(/\\s+/g, " ").trim().toLowerCase();
                     if (!/(\\blogin\\b|sign\\s*in)/i.test(text)) continue;
 
@@ -3192,11 +4344,12 @@ class TracesAutomationService:
         page: Any,
         *,
         session: TracesBrowserSession | None = None,
+        allow_aria_disabled: bool = False,
     ) -> bool:
         try:
             result = await page.evaluate(
                 """
-                ({ selector }) => {
+                ({ selector, allowAriaDisabled }) => {
                   const nodes = Array.from(document.querySelectorAll(selector));
                   const isVisible = (el) => {
                     if (!(el instanceof Element)) return false;
@@ -3219,6 +4372,13 @@ class TracesAutomationService:
                       .replace(/\\s+/g, " ")
                       .trim();
                     const lowerName = semanticName.toLowerCase();
+                    const ariaDisabled = String(node.getAttribute("aria-disabled") || "").trim().toLowerCase();
+                    const hardDisabled = (
+                      ariaDisabled === "true"
+                      || node.hasAttribute("disabled")
+                      || node.getAttribute("tabindex") === "-1"
+                    );
+                    if (hardDisabled && !allowAriaDisabled) continue;
                     const loginLike = (
                       /^\\s*login\\s*$/i.test(semanticName)
                       || /\\blogin\\b/i.test(lowerName)
@@ -3280,7 +4440,10 @@ class TracesAutomationService:
                   };
                 }
                 """,
-                {"selector": TRACES_LOGIN_BUTTON_FLUTTER_NODE_SELECTOR},
+                {
+                    "selector": TRACES_LOGIN_BUTTON_FLUTTER_NODE_SELECTOR,
+                    "allowAriaDisabled": bool(allow_aria_disabled),
+                },
             )
         except Exception:
             return False
@@ -3450,17 +4613,19 @@ class TracesAutomationService:
         captcha_value: str,
         *,
         session: TracesBrowserSession | None = None,
+        fast_mode: bool = False,
     ) -> None:
         desired = str(captcha_value or "").strip()
         if not desired:
             raise HTTPException(status_code=400, detail="Captcha is required")
 
+        exact_timeout_ms = 650 if fast_mode else 1800
         fast_filled = await self._fill_by_exact_selector(
             page=page,
             selector=TRACES_CAPTCHA_INPUT_SELECTOR,
             value=desired,
             field_name="Verification Code",
-            timeout_ms=1800,
+            timeout_ms=exact_timeout_ms,
             session=session,
         )
         if fast_filled:
@@ -3470,9 +4635,11 @@ class TracesAutomationService:
                     state="captcha_autofill_attempt",
                     message="Verification code filled directly in TRACES captcha input.",
                     page=page,
-                )
+            )
             return
 
+        if fast_mode:
+            await self._ensure_flutter_semantics_enabled(page=page, session=session)
         contexts = self._contexts_for_page(page)
         flutter_filled = await self._try_flutter_field_fill(
             page=page,
@@ -3506,9 +4673,12 @@ class TracesAutomationService:
         tan: str,
         password: str,
         session: TracesBrowserSession | None = None,
+        fast_mode: bool = False,
     ) -> None:
-        await self._ensure_flutter_semantics_enabled(page=page, session=session)
-        contexts = self._contexts_for_page(page)
+        if not fast_mode:
+            await self._ensure_flutter_semantics_enabled(page=page, session=session)
+        contexts: list[Any] = self._contexts_for_page(page) if not fast_mode else []
+        exact_timeout_ms = 650 if fast_mode else 1800
         tan_value = str(tan or "").strip().upper()
         if tan_value:
             tan_filled = await self._fill_by_exact_selector(
@@ -3516,10 +4686,13 @@ class TracesAutomationService:
                 selector=TRACES_USER_ID_INPUT_SELECTOR,
                 value=tan_value,
                 field_name="TAN/User ID",
-                timeout_ms=1800,
+                timeout_ms=exact_timeout_ms,
                 session=session,
             )
             if not tan_filled:
+                if fast_mode and not contexts:
+                    await self._ensure_flutter_semantics_enabled(page=page, session=session)
+                    contexts = self._contexts_for_page(page)
                 tan_filled = await self._try_flutter_field_fill(
                     page=page,
                     contexts=contexts,
@@ -3557,10 +4730,13 @@ class TracesAutomationService:
                 selector=TRACES_PASSWORD_INPUT_SELECTOR,
                 value=password_value,
                 field_name="Password",
-                timeout_ms=1800,
+                timeout_ms=exact_timeout_ms,
                 session=session,
             )
             if not password_filled:
+                if fast_mode and not contexts:
+                    await self._ensure_flutter_semantics_enabled(page=page, session=session)
+                    contexts = self._contexts_for_page(page)
                 password_filled = await self._try_flutter_field_fill(
                     page=page,
                     contexts=contexts,
@@ -3602,6 +4778,10 @@ class TracesAutomationService:
         post_login_target: str = "",
     ) -> dict[str, Any]:
         max_attempts = max(1, int(self._login_submit_max_attempts))
+        normalized_post_login_target = str(post_login_target or "").strip().lower().replace("-", "_")
+        is_conso_fetch_target = normalized_post_login_target in {"conso", "conso_fetch", "tds_conso", "tds_conso_fetch"}
+        if is_conso_fetch_target:
+            max_attempts = 1
         last_outcome: dict[str, Any] = {
             "success": False,
             "state": "still_on_login",
@@ -3609,8 +4789,7 @@ class TracesAutomationService:
         }
 
         async def _finalize_success(outcome_payload: dict[str, Any]) -> dict[str, Any]:
-            normalized_target = str(post_login_target or "").strip().lower().replace("-", "_")
-            if normalized_target in {"pan_verification", "bulk_pan_verification"}:
+            if normalized_post_login_target in {"pan_verification", "bulk_pan_verification"}:
                 nav_ready = await self._navigate_to_bulk_pan_verification(page=page, session=session)
                 if nav_ready:
                     return {
@@ -3624,6 +4803,24 @@ class TracesAutomationService:
                     "state": "post_login_navigation_failed",
                     "message": (
                         "Login succeeded, but Services > PAN Verification could not be opened automatically. "
+                        "Keep the visible browser open and navigate manually if needed."
+                    ),
+                    "navigationReady": False,
+                }
+            if is_conso_fetch_target:
+                nav_ready = await self._navigate_to_income_tax_compliance_1961(page=page, session=session)
+                if nav_ready:
+                    return {
+                        "success": True,
+                        "state": "authenticated_session_ready",
+                        "message": "Logged in successfully. Compliance under Income-tax Act, 1961 is open.",
+                        "navigationReady": True,
+                    }
+                return {
+                    "success": True,
+                    "state": "post_login_navigation_failed",
+                    "message": (
+                        "Login succeeded, but Compliance under Income-tax Act, 1961 could not be opened automatically. "
                         "Keep the visible browser open and navigate manually if needed."
                     ),
                     "navigationReady": False,
@@ -3646,26 +4843,81 @@ class TracesAutomationService:
                 await page.wait_for_timeout(240)
 
             # Always refill on every attempt to avoid stale or partially-updated input state.
-            await self._fill_login_credentials_for_manual_submit(
-                page=page,
-                tan=tan,
-                password=password,
-                session=session,
-            )
-            await self._fill_captcha(page, captcha_value, session=session)
+            password_fill_failed = False
+            try:
+                await self._fill_login_credentials_for_manual_submit(
+                    page=page,
+                    tan=tan,
+                    password=password,
+                    session=session,
+                    fast_mode=is_conso_fetch_target,
+                )
+            except HTTPException as exc:
+                detail = self._extract_error_detail(exc)
+                if self._is_password_autofill_failure_detail(detail):
+                    password_fill_failed = True
+                    if session:
+                        self._push_session_event(
+                            session,
+                            state="manual_submit_password_fill",
+                            message=(
+                                "Password autofill could not focus the password field; "
+                                "continuing to CAPTCHA fill and Login click in case the field was completed manually."
+                            ),
+                            page=page,
+                        )
+                else:
+                    raise
+            captcha_fill_failed = False
+            try:
+                await self._fill_captcha(page, captcha_value, session=session, fast_mode=is_conso_fetch_target)
+            except HTTPException as exc:
+                detail = self._extract_error_detail(exc)
+                if self._is_captcha_autofill_failure_detail(detail):
+                    captcha_fill_failed = True
+                    if session:
+                        self._push_session_event(
+                            session,
+                            state="captcha_autofill_attempt",
+                            message=(
+                                "Captcha autofill could not focus the verification field; "
+                                "attempting Login click to let TRACES return portal validation state."
+                            ),
+                            page=page,
+                        )
+                else:
+                    raise
             if session:
                 self._push_session_event(
                     session,
                     state="selector_probe",
-                    message="Waiting briefly before Login click so portal can enable the button.",
+                    message=(
+                        "Clicking exact TRACES Login semantics button in Conso fast mode."
+                        if is_conso_fetch_target
+                        else (
+                            "Waiting for portal to enable Login button after autofill."
+                            if not captcha_fill_failed and not password_fill_failed
+                            else "Waiting for portal to enable Login after autofill fallback."
+                        )
+                    ),
                     page=page,
                 )
-            await page.wait_for_timeout(360)
-            await self._click_login(page, session=session)
+            if is_conso_fetch_target:
+                clicked_fast = await self._click_login_fast_semantics_node(page=page, session=session)
+                if not clicked_fast:
+                    await self._click_login(page, session=session, login_ready_checked=True, fast_mode=True)
+            else:
+                await self._wait_for_login_control_ready(
+                    page=page,
+                    session=session,
+                    require_captcha=not captcha_fill_failed,
+                    timeout_ms=min(3200, TRACES_LOGIN_ENABLE_TIMEOUT_MS + ((attempt - 1) * 420)),
+                )
+                await self._click_login(page, session=session, login_ready_checked=True)
 
             # Give portal time to process click and begin auth flow.
-            await page.wait_for_timeout(900 if attempt == 1 else 780)
-            outcome = await self._evaluate_login_outcome(page)
+            await page.wait_for_timeout((620 if attempt == 1 else 520) if is_conso_fetch_target else (900 if attempt == 1 else 780))
+            outcome = await self._evaluate_login_outcome(page, fast_mode=is_conso_fetch_target)
             last_outcome = outcome
 
             outcome_state = str(outcome.get("state") or "").strip().lower()
@@ -3687,7 +4939,7 @@ class TracesAutomationService:
                 resolved_prompt = await self._resolve_existing_session_continue_prompt(page=page, session=session)
                 if resolved_prompt:
                     await page.wait_for_timeout(720)
-                    outcome = await self._evaluate_login_outcome(page)
+                    outcome = await self._evaluate_login_outcome(page, fast_mode=is_conso_fetch_target)
                     last_outcome = outcome
                     outcome_state = str(outcome.get("state") or "").strip().lower()
                     if session:
@@ -3900,6 +5152,7 @@ class TracesAutomationService:
                   }
                   const textBits = [
                     el.getAttribute?.("aria-label") || "",
+                    el.getAttribute?.("aria-description") || "",
                     el.getAttribute?.("title") || "",
                     el.textContent || "",
                     (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) ? (el.value || "") : "",
@@ -3954,45 +5207,332 @@ class TracesAutomationService:
             except Exception:
                 return False
 
+    async def _wait_for_login_control_ready(
+        self,
+        *,
+        page: Any,
+        session: TracesBrowserSession | None = None,
+        require_captcha: bool = True,
+        timeout_ms: int = TRACES_LOGIN_ENABLE_TIMEOUT_MS,
+    ) -> bool:
+        max_wait_ms = max(700, int(timeout_ms or TRACES_LOGIN_ENABLE_TIMEOUT_MS))
+        poll_ms = max(90, int(TRACES_LOGIN_ENABLE_POLL_MS))
+        deadline = time.perf_counter() + (max_wait_ms / 1000.0)
+        last_snapshot: dict[str, Any] = {}
+
+        while time.perf_counter() < deadline:
+            snapshot: dict[str, Any] = {}
+            try:
+                raw = await page.evaluate(
+                    """
+                    ({ userSelector, passwordSelector, captchaSelector, requireCaptcha }) => {
+                      const normalize = (value) => String(value || "").replace(/\\s+/g, " ").trim();
+                      const isVisible = (el) => {
+                        if (!(el instanceof Element)) return false;
+                        const style = window.getComputedStyle(el);
+                        if (!style || style.display === "none" || style.visibility === "hidden" || style.opacity === "0") {
+                          return false;
+                        }
+                        const rect = el.getBoundingClientRect();
+                        return Boolean(rect && rect.width > 2 && rect.height > 2);
+                      };
+                      const isLoginLike = (text) => {
+                        const lower = String(text || "").toLowerCase();
+                        if (!lower) return false;
+                        if (lower.includes("register")) return false;
+                        return /(^|\\b)(login|sign\\s*in)(\\b|$)/i.test(lower);
+                      };
+                      const fieldValue = (selector) => {
+                        const nodes = Array.from(document.querySelectorAll(String(selector || "")));
+                        for (const node of nodes) {
+                          if (!isVisible(node)) continue;
+                          const value = normalize(
+                            (node instanceof HTMLInputElement || node instanceof HTMLTextAreaElement)
+                              ? (node.value || "")
+                              : (node.textContent || "")
+                          );
+                          if (value) return value;
+                        }
+                        return "";
+                      };
+
+                      const nodes = Array.from(document.querySelectorAll(
+                        "flt-semantics[role='button'], flt-semantics[flt-tappable], [role='button'], button, input[type='submit'], a[role='button'], a"
+                      ));
+                      const seen = new Set();
+                      let checked = 0;
+                      let loginCandidates = 0;
+                      let enabledCount = 0;
+
+                      for (const node of nodes) {
+                        if (!(node instanceof Element)) continue;
+                        if (seen.has(node)) continue;
+                        seen.add(node);
+                        checked += 1;
+                        if (!isVisible(node)) continue;
+                        const text = normalize([
+                          node.getAttribute("aria-label") || "",
+                          node.getAttribute("aria-description") || "",
+                          node.getAttribute("title") || "",
+                          node.textContent || "",
+                          (node instanceof HTMLInputElement ? (node.value || "") : ""),
+                        ].join(" "));
+                        if (!isLoginLike(text)) continue;
+                        loginCandidates += 1;
+                        const ariaDisabled = normalize(node.getAttribute("aria-disabled") || "").toLowerCase();
+                        const className = normalize(node.getAttribute("class") || "").toLowerCase();
+                        const style = window.getComputedStyle(node);
+                        const disabled = (
+                          ariaDisabled === "true"
+                          || node.hasAttribute("disabled")
+                          || String(node.getAttribute("tabindex") || "") === "-1"
+                          || className.includes("disabled")
+                          || String(style.pointerEvents || "").toLowerCase() === "none"
+                        );
+                        if (!disabled) enabledCount += 1;
+                      }
+
+                      const userValue = fieldValue(userSelector);
+                      const passwordValue = fieldValue(passwordSelector);
+                      const captchaValue = fieldValue(captchaSelector);
+                      const hasUser = Boolean(userValue);
+                      const hasPassword = Boolean(passwordValue);
+                      const hasCaptcha = Boolean(captchaValue);
+                      const ready = enabledCount > 0;
+                      return {
+                        ready,
+                        checked,
+                        loginCandidates,
+                        enabledCount,
+                        hasUser,
+                        hasPassword,
+                        hasCaptcha,
+                      };
+                    }
+                    """,
+                    {
+                        "userSelector": TRACES_USER_ID_INPUT_SELECTOR,
+                        "passwordSelector": TRACES_PASSWORD_INPUT_SELECTOR,
+                        "captchaSelector": TRACES_CAPTCHA_INPUT_SELECTOR,
+                        "requireCaptcha": bool(require_captcha),
+                    },
+                )
+                if isinstance(raw, dict):
+                    snapshot = raw
+            except Exception:
+                snapshot = {}
+
+            if snapshot:
+                last_snapshot = snapshot
+                if bool(snapshot.get("ready")):
+                    if session:
+                        self._push_session_event(
+                            session,
+                            state="selector_probe",
+                            message=(
+                                "Login control is enabled and ready "
+                                f"(candidates={int(snapshot.get('loginCandidates') or 0)}, "
+                                f"enabled={int(snapshot.get('enabledCount') or 0)})."
+                            ),
+                            page=page,
+                        )
+                    return True
+
+            try:
+                await page.wait_for_timeout(poll_ms)
+            except Exception:
+                break
+
+        if session:
+            self._push_session_event(
+                session,
+                state="selector_probe",
+                message=(
+                    "Login control did not report ready state before click timeout "
+                    f"({max_wait_ms}ms). Proceeding with guarded click retries. "
+                    f"candidates={int(last_snapshot.get('loginCandidates') or 0)}, "
+                    f"enabled={int(last_snapshot.get('enabledCount') or 0)}, "
+                    f"user={bool(last_snapshot.get('hasUser'))}, "
+                    f"password={bool(last_snapshot.get('hasPassword'))}, "
+                    f"captcha={bool(last_snapshot.get('hasCaptcha'))}."
+                ),
+                page=page,
+            )
+        return False
+
+    async def _click_login_fast_semantics_node(
+        self,
+        *,
+        page: Any,
+        session: TracesBrowserSession | None = None,
+    ) -> bool:
+        try:
+            result = await page.evaluate(
+                """
+                () => {
+                  const isVisible = (el) => {
+                    if (!(el instanceof Element)) return false;
+                    const style = window.getComputedStyle(el);
+                    if (!style || style.display === "none" || style.visibility === "hidden" || style.opacity === "0") return false;
+                    const rect = el.getBoundingClientRect();
+                    return Boolean(rect && rect.width > 2 && rect.height > 2);
+                  };
+                  const nodes = Array.from(document.querySelectorAll(
+                    "flt-semantics[role='button'][flt-tappable][tabindex], flt-semantics[role='button'][flt-tappable], flt-semantics[role='button']"
+                  ));
+                  const candidates = [];
+                  for (const node of nodes) {
+                    if (!isVisible(node)) continue;
+                    const text = [
+                      node.textContent || "",
+                      node.getAttribute("aria-label") || "",
+                      node.getAttribute("aria-description") || "",
+                      node.getAttribute("title") || "",
+                    ].join(" ").replace(/\\s+/g, " ").trim();
+                    if (!/^login$/i.test(text) && !/\\blogin\\b/i.test(text)) continue;
+                    const ariaDisabled = String(node.getAttribute("aria-disabled") || "").trim().toLowerCase();
+                    if (ariaDisabled === "true" || node.hasAttribute("disabled") || node.getAttribute("tabindex") === "-1") continue;
+                    const rect = node.getBoundingClientRect();
+                    const width = Number(rect.width || 0);
+                    const height = Number(rect.height || 0);
+                    let score = 0;
+                    if (/^login$/i.test(text)) score += 100;
+                    if (node.hasAttribute("flt-tappable")) score += 40;
+                    if (node.hasAttribute("tabindex")) score += 25;
+                    if (Math.abs(width - 191.5) <= 70) score += 20;
+                    if (Math.abs(height - 36) <= 20) score += 20;
+                    candidates.push({
+                      node,
+                      id: String(node.getAttribute("id") || ""),
+                      text: text.slice(0, 80),
+                      score,
+                      x: Number(rect.x || 0),
+                      y: Number(rect.y || 0),
+                      w: width,
+                      h: height,
+                    });
+                  }
+                  if (!candidates.length) return { clicked: false, checked: nodes.length };
+                  candidates.sort((a, b) => b.score - a.score);
+                  const target = candidates[0];
+                  const el = target.node;
+                  const opts = { bubbles: true, cancelable: true, composed: true, view: window };
+                  try { el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" }); } catch (_) {}
+                  try { el.focus?.(); } catch (_) {}
+                  try { el.dispatchEvent(new PointerEvent("pointerenter", opts)); } catch (_) {}
+                  try { el.dispatchEvent(new PointerEvent("pointerdown", opts)); } catch (_) {}
+                  try { el.dispatchEvent(new MouseEvent("mousedown", opts)); } catch (_) {}
+                  try { el.dispatchEvent(new PointerEvent("pointerup", opts)); } catch (_) {}
+                  try { el.dispatchEvent(new MouseEvent("mouseup", opts)); } catch (_) {}
+                  try { el.dispatchEvent(new MouseEvent("click", opts)); } catch (_) {}
+                  try { el.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); } catch (_) {}
+                  try { el.dispatchEvent(new KeyboardEvent("keyup", { key: "Enter", bubbles: true })); } catch (_) {}
+                  try { el.click?.(); } catch (_) {}
+                  return {
+                    clicked: true,
+                    checked: nodes.length,
+                    id: target.id,
+                    text: target.text,
+                    score: Number(target.score || 0),
+                    x: Number(target.x || 0) + Number(target.w || 0) / 2,
+                    y: Number(target.y || 0) + Number(target.h || 0) / 2,
+                  };
+                }
+                """
+            )
+        except Exception:
+            return False
+
+        if not isinstance(result, dict) or not bool(result.get("clicked")):
+            if session:
+                self._push_session_event(
+                    session,
+                    state="selector_probe",
+                    message=f"Fast Login node click failed (checked={int(result.get('checked') or 0) if isinstance(result, dict) else 0}).",
+                    page=page,
+                )
+            return False
+
+        try:
+            x = float(result.get("x") or 0.0)
+            y = float(result.get("y") or 0.0)
+            if x > 0 and y > 0:
+                await self._show_action_marker(page=page, label="login-fast", kind="click", point=(x, y))
+                await page.mouse.move(x, y)
+                await page.mouse.click(x, y, delay=8)
+        except Exception:
+            pass
+
+        if session:
+            self._push_session_event(
+                session,
+                state="selector_probe",
+                message=(
+                    "Fast clicked exact Flutter Login button "
+                    f"(id={str(result.get('id') or 'unknown')}, text='{str(result.get('text') or '')}', "
+                    f"score={int(result.get('score') or 0)}, checked={int(result.get('checked') or 0)})."
+                ),
+                page=page,
+            )
+        try:
+            await page.wait_for_timeout(90)
+        except Exception:
+            pass
+        return True
+
     async def _click_login(
         self,
         page: Any,
         *,
         session: TracesBrowserSession | None = None,
+        login_ready_checked: bool = False,
+        fast_mode: bool = False,
     ) -> None:
+        if not login_ready_checked:
+            await self._wait_for_login_control_ready(
+                page=page,
+                session=session,
+                require_captcha=False,
+                timeout_ms=450 if fast_mode else max(900, int(TRACES_LOGIN_ENABLE_TIMEOUT_MS // 2)),
+            )
+
         # Login can stay aria-disabled for a brief moment until fields/captcha are accepted.
-        for _ in range(6):
-            exact_node_clicked = await self._click_login_via_exact_flt_semantics_node(page, session=session)
+        for _ in range(1 if fast_mode else 6):
+            exact_node_clicked = await self._click_login_via_exact_flt_semantics_node(
+                page,
+                session=session,
+                allow_aria_disabled=False,
+            )
             if exact_node_clicked:
-                await page.wait_for_timeout(220)
+                await page.wait_for_timeout(90 if fast_mode else 220)
                 return
             strict_clicked = await self._click_by_exact_selector(
                 page=page,
                 selector=TRACES_LOGIN_BUTTON_STRICT_SELECTOR,
-                timeout_ms=900,
+                timeout_ms=260 if fast_mode else 900,
                 session=session,
                 action_name="Portal login button",
-                allow_aria_disabled=True,
+                allow_aria_disabled=False,
             )
             if strict_clicked:
-                await page.wait_for_timeout(220)
+                await page.wait_for_timeout(90 if fast_mode else 220)
                 return
             direct_clicked = await self._click_by_exact_selector(
                 page=page,
                 selector=TRACES_LOGIN_BUTTON_SELECTOR,
-                timeout_ms=900,
+                timeout_ms=260 if fast_mode else 900,
                 session=session,
                 action_name="Login button",
-                allow_aria_disabled=True,
+                allow_aria_disabled=False,
             )
             if direct_clicked:
-                await page.wait_for_timeout(220)
+                await page.wait_for_timeout(90 if fast_mode else 220)
                 return
             dom_clicked = await self._click_login_via_semantics_dom(page)
             if dom_clicked:
-                await page.wait_for_timeout(220)
+                await page.wait_for_timeout(90 if fast_mode else 220)
                 return
-            await page.wait_for_timeout(260)
+            await page.wait_for_timeout(80 if fast_mode else 260)
 
         if await self._click_login_via_semantics_dom(page):
             await page.wait_for_timeout(220)
@@ -4098,6 +5638,190 @@ class TracesAutomationService:
                 page=page,
             )
         return False
+
+    async def _navigate_to_income_tax_compliance_1961(
+        self,
+        *,
+        page: Any,
+        session: TracesBrowserSession | None = None,
+    ) -> bool:
+        max_attempts = max(1, int(TRACES_POST_LOGIN_NAVIGATION_MAX_ATTEMPTS))
+        if session:
+            self._push_session_event(
+                session,
+                state="navigating_compliance",
+                message="Login succeeded. Opening Compliance under Income-tax Act, 1961.",
+                page=page,
+            )
+
+        try:
+            await page.locator("flt-semantics[role='button'], flt-semantics[flt-tappable], [role='button']").first.wait_for(
+                state="attached",
+                timeout=1200,
+            )
+        except Exception:
+            pass
+        for attempt in range(1, max_attempts + 1):
+            if session:
+                self._push_session_event(
+                    session,
+                    state="selector_probe",
+                    message=(
+                        f"Compliance navigation attempt {attempt}/{max_attempts}: "
+                        "clicking Compliance under Income-tax Act, 1961."
+                    ),
+                    page=page,
+                )
+
+            menu_clicked = await self._click_income_tax_compliance_1961_menu(page=page, session=session)
+            if not menu_clicked:
+                await page.wait_for_timeout(300)
+                continue
+
+            for proceed_attempt in range(1, 4):
+                await page.wait_for_timeout(320 if proceed_attempt == 1 else 520)
+                if session:
+                    self._push_session_event(
+                        session,
+                        state="selector_probe",
+                        message=(
+                            f"Compliance navigation attempt {attempt}/{max_attempts}: "
+                            f"clicking Proceed confirmation ({proceed_attempt}/3)."
+                        ),
+                        page=page,
+                    )
+                proceed_clicked = await self._click_income_tax_compliance_proceed_button(page=page, session=session)
+                if proceed_clicked:
+                    try:
+                        await page.wait_for_load_state("domcontentloaded", timeout=5000)
+                    except Exception:
+                        pass
+                    await page.wait_for_timeout(900)
+                    if session:
+                        self._push_session_event(
+                            session,
+                            state="income_tax_compliance_ready",
+                            message="Compliance under Income-tax Act, 1961 opened and Proceed clicked.",
+                            page=page,
+                        )
+                    return True
+
+            if session:
+                self._push_session_event(
+                    session,
+                    state="selector_probe",
+                    message=(
+                        f"Compliance navigation attempt {attempt}/{max_attempts} did not find Proceed. "
+                        "Retrying menu click."
+                    ),
+                    page=page,
+                )
+            await page.wait_for_timeout(450)
+
+        if session:
+            self._push_session_event(
+                session,
+                state="post_login_navigation_failed",
+                message="Could not open Compliance under Income-tax Act, 1961 automatically after login.",
+                page=page,
+            )
+        return False
+
+    async def _click_income_tax_compliance_1961_menu(
+        self,
+        *,
+        page: Any,
+        session: TracesBrowserSession | None = None,
+    ) -> bool:
+        selector_clicked = await self._click_by_exact_selector(
+            page=page,
+            selector=TRACES_COMPLIANCE_INCOME_TAX_1961_MENU_SELECTOR,
+            timeout_ms=1000,
+            session=session,
+            action_name="Compliance under Income-tax Act, 1961 menu item",
+            allow_aria_disabled=False,
+        )
+        if selector_clicked:
+            await page.wait_for_timeout(160)
+            return True
+
+        semantics_result = await self._click_semantics_control_by_tokens(
+            page=page,
+            include_tokens=("compliance", "income", "tax", "1961"),
+            exclude_tokens=("2025",),
+        )
+        if semantics_result:
+            if session:
+                self._push_session_event(
+                    session,
+                    state="selector_probe",
+                    message=(
+                        "Selector matched [Compliance under Income-tax Act, 1961 menu item]: "
+                        f"semantics DOM dispatch (text='{semantics_result['text']}', checked={semantics_result['checked']})."
+                    ),
+                    page=page,
+                )
+            return True
+
+        clicked = await self._click_first(
+            page,
+            [
+                page.locator(TRACES_COMPLIANCE_INCOME_TAX_1961_MENU_SELECTOR),
+                page.get_by_role("button", name=re.compile(r"compliance\s+under\s+income[-\s]*tax\s+act,\s*1961", re.IGNORECASE)),
+                page.get_by_role("link", name=re.compile(r"compliance\s+under\s+income[-\s]*tax\s+act,\s*1961", re.IGNORECASE)),
+                page.get_by_text(re.compile(r"compliance\s+under\s+income[-\s]*tax\s+act,\s*1961", re.IGNORECASE)),
+            ],
+            action_name="Compliance under Income-tax Act, 1961 menu item",
+            required=False,
+        )
+        return bool(clicked)
+
+    async def _click_income_tax_compliance_proceed_button(
+        self,
+        *,
+        page: Any,
+        session: TracesBrowserSession | None = None,
+    ) -> bool:
+        selector_clicked = await self._click_by_exact_selector(
+            page=page,
+            selector=TRACES_COMPLIANCE_PROCEED_BUTTON_SELECTOR,
+            timeout_ms=900,
+            session=session,
+            action_name="Compliance confirmation Proceed button",
+            allow_aria_disabled=False,
+        )
+        if selector_clicked:
+            await page.wait_for_timeout(160)
+            return True
+
+        semantics_result = await self._click_semantics_control_by_tokens(
+            page=page,
+            include_tokens=("proceed",),
+        )
+        if semantics_result:
+            if session:
+                self._push_session_event(
+                    session,
+                    state="selector_probe",
+                    message=(
+                        "Selector matched [Compliance confirmation Proceed button]: semantics DOM dispatch "
+                        f"(text='{semantics_result['text']}', checked={semantics_result['checked']})."
+                    ),
+                    page=page,
+                )
+            return True
+
+        clicked = await self._click_first(
+            page,
+            [
+                page.locator(TRACES_COMPLIANCE_PROCEED_BUTTON_SELECTOR),
+                page.get_by_role("button", name=re.compile(r"^\s*proceed\s*$", re.IGNORECASE)),
+                page.get_by_text(re.compile(r"^\s*proceed\s*$", re.IGNORECASE)),
+            ],
+            action_name="Compliance confirmation Proceed button",
+            required=False,
+        )
+        return bool(clicked)
 
     async def _click_services_menu(
         self,
@@ -4703,6 +6427,145 @@ class TracesAutomationService:
             await page.wait_for_timeout(260)
         return False
 
+    async def _search_pan_verification_token_number(
+        self,
+        *,
+        page: Any,
+        token_number: str,
+        session: TracesBrowserSession | None = None,
+    ) -> bool:
+        query_token = str(token_number or "").strip().upper()
+        if not query_token:
+            return False
+        if not hasattr(page, "locator"):
+            return False
+
+        await self._ensure_flutter_semantics_enabled(page=page, session=session)
+        max_attempts = max(1, int(TRACES_TOKEN_SEARCH_MAX_ATTEMPTS))
+        for attempt in range(1, max_attempts + 1):
+            if session:
+                self._push_session_event(
+                    session,
+                    state="selector_probe",
+                    message=(
+                        f"Token search attempt {attempt}/{max_attempts}: "
+                        f"filling Token Number with {query_token}."
+                    ),
+                    page=page,
+                )
+
+            try:
+                filled = await self._fill_by_exact_selector(
+                    page=page,
+                    selector=TRACES_TOKEN_NUMBER_INPUT_SELECTOR,
+                    value=query_token,
+                    field_name="Token Number",
+                    timeout_ms=1400,
+                    session=session,
+                )
+            except Exception:
+                filled = False
+            if not filled:
+                try:
+                    filled = await self._fill_selector_via_dom_scan(
+                        page=page,
+                        selector=TRACES_TOKEN_NUMBER_INPUT_SELECTOR,
+                        value=query_token,
+                    )
+                except Exception:
+                    filled = False
+                if session and filled:
+                    self._push_session_event(
+                        session,
+                        state="selector_probe",
+                        message="Token Number filled through DOM scan fallback.",
+                        page=page,
+                    )
+            if not filled:
+                await page.wait_for_timeout(220)
+                continue
+
+            await page.wait_for_timeout(140)
+            try:
+                clicked = await self._click_by_exact_selector(
+                    page=page,
+                    selector=TRACES_TOKEN_SEARCH_BUTTON_STRICT_SELECTOR,
+                    timeout_ms=900,
+                    session=session,
+                    action_name="Token Search button",
+                    allow_aria_disabled=False,
+                )
+            except Exception:
+                clicked = False
+            if not clicked:
+                try:
+                    clicked = await self._click_by_exact_selector(
+                        page=page,
+                        selector=TRACES_TOKEN_SEARCH_BUTTON_SELECTOR,
+                        timeout_ms=900,
+                        session=session,
+                        action_name="Token Search button",
+                        allow_aria_disabled=False,
+                    )
+                except Exception:
+                    clicked = False
+            if not clicked:
+                try:
+                    semantics_result = await self._click_semantics_control_by_tokens(
+                        page=page,
+                        include_tokens=("search",),
+                        exclude_tokens=("view token details", "download file"),
+                    )
+                except Exception:
+                    semantics_result = None
+                if semantics_result:
+                    clicked = True
+                    if session:
+                        self._push_session_event(
+                            session,
+                            state="selector_probe",
+                            message=(
+                                "Selector matched [Token Search button]: semantics DOM dispatch "
+                                f"(text='{semantics_result['text']}', checked={semantics_result['checked']})."
+                            ),
+                            page=page,
+                        )
+            if not clicked:
+                try:
+                    clicked = await self._click_first(
+                        page,
+                        [
+                            page.locator(TRACES_TOKEN_SEARCH_BUTTON_SELECTOR),
+                            page.get_by_role("button", name=re.compile(r"^search$", re.IGNORECASE)),
+                            page.locator("button:has-text('Search')"),
+                            page.locator("flt-semantics:has-text('Search')"),
+                        ],
+                        action_name="Token Search button",
+                        required=False,
+                    )
+                except Exception:
+                    clicked = False
+            if clicked:
+                await page.wait_for_timeout(700)
+                if session:
+                    self._push_session_event(
+                        session,
+                        state="selector_probe",
+                        message=f"Token Search clicked for token {query_token}.",
+                        page=page,
+                    )
+                return True
+            await page.wait_for_timeout(220)
+
+        if session:
+            self._push_session_event(
+                session,
+                state="selector_probe",
+                message=f"Token Search control was not clickable for token {query_token}.",
+                page=page,
+            )
+        return False
+
     async def _extract_pan_verification_token_rows(
         self,
         *,
@@ -4710,9 +6573,7 @@ class TracesAutomationService:
         session: TracesBrowserSession | None = None,
     ) -> list[dict[str, Any]]:
         await self._ensure_flutter_semantics_enabled(page=page, session=session)
-        try:
-            raw_rows = await page.evaluate(
-                """
+        scan_script = """
                 () => {
                   const normalize = (value) => String(value || "").replace(/\\s+/g, " ").trim();
                   const statusFromText = (value) => {
@@ -4787,6 +6648,8 @@ class TracesAutomationService:
                   };
                   const rows = [];
                   const seen = new Set();
+                  const MAX_SCAN_NODES = 14000;
+                  const ROW_Y_PROXIMITY = 88;
                   const pushRow = (row) => {
                     const token = normalize(row?.tokenNumber || "").toUpperCase();
                     if (!token) return;
@@ -4813,7 +6676,7 @@ class TracesAutomationService:
                   let scanned = 0;
                   for (const node of nodeCandidates) {
                     scanned += 1;
-                    if (scanned > 1600) break;
+                    if (scanned > MAX_SCAN_NODES) break;
                     if (!isVisible(node)) continue;
                     const text = normalize([
                       node.getAttribute?.("aria-label") || "",
@@ -4882,6 +6745,67 @@ class TracesAutomationService:
                     }
                   }
 
+                  // Flutter semantics often renders each label/button as separate siblings.
+                  // Spatial fallback stitches nearby token/date/status/button labels into row-like records.
+                  if (rows.length < 2) {
+                    const semanticsNodes = Array.from(document.querySelectorAll("flt-semantics, [role='button'], button, a"));
+                    const labels = [];
+                    for (const node of semanticsNodes) {
+                      if (!isVisible(node)) continue;
+                      const text = normalize([
+                        node.getAttribute?.("aria-label") || "",
+                        node.getAttribute?.("aria-description") || "",
+                        node.getAttribute?.("title") || "",
+                        node.textContent || "",
+                      ].join(" "));
+                      if (!text) continue;
+                      const rect = node.getBoundingClientRect();
+                      labels.push({
+                        text,
+                        lower: text.toLowerCase(),
+                        x: Number(rect.x || 0),
+                        y: Number(rect.y || 0),
+                        w: Number(rect.width || 0),
+                        h: Number(rect.height || 0),
+                        isDownloadButton: /download\\s*file/i.test(text),
+                      });
+                    }
+
+                    const tokenEntries = [];
+                    for (const label of labels) {
+                      const tokens = extractTokens(label.text);
+                      for (const token of tokens.slice(0, 3)) {
+                        tokenEntries.push({
+                          token,
+                          x: label.x,
+                          y: label.y,
+                          text: label.text,
+                        });
+                      }
+                    }
+
+                    for (const entry of tokenEntries) {
+                      const near = labels.filter((label) => Math.abs(label.y - entry.y) <= ROW_Y_PROXIMITY);
+                      if (!near.length) continue;
+                      const combined = normalize(near.map((label) => label.text).join(" "));
+                      const status = statusFromText(combined);
+                      const dates = extractDates(combined);
+                      const submittedAt = dates[0] || "";
+                      const hasDownload = near.some((label) => label.isDownloadButton);
+                      const availableAt = (hasDownload || status === "available")
+                        ? (dates[dates.length - 1] || submittedAt)
+                        : "";
+                      pushRow({
+                        tokenNumber: entry.token,
+                        status: status || (hasDownload ? "available" : "pending"),
+                        submittedAt,
+                        availableAt,
+                        canDownload: hasDownload || status === "available",
+                        context: combined,
+                      });
+                    }
+                  }
+
                   rows.sort((left, right) => {
                     const a = String(left.availableAt || left.submittedAt || "");
                     const b = String(right.availableAt || right.submittedAt || "");
@@ -4893,11 +6817,46 @@ class TracesAutomationService:
                   return rows.slice(0, 150);
                 }
                 """
-            )
-        except Exception:
-            raw_rows = []
+        scan_targets: list[tuple[str, Any]] = [("page", page)]
+        main_frame = getattr(page, "main_frame", None)
+        frames = list(getattr(page, "frames", []) or [])
+        frame_index = 0
+        for frame in frames:
+            if frame is main_frame:
+                continue
+            frame_index += 1
+            scan_targets.append((f"frame-{frame_index}", frame))
+
+        raw_rows: list[Any] = []
+        for source_name, target in scan_targets:
+            source_rows: list[Any] = []
+            source_error = ""
+            try:
+                evaluated = await target.evaluate(scan_script)
+                if isinstance(evaluated, list):
+                    source_rows = evaluated
+            except Exception as exc:
+                source_error = str(exc)
+            if source_rows:
+                raw_rows.extend(source_rows)
+            if session:
+                if source_error:
+                    self._push_session_event(
+                        session,
+                        state="token_details_scan",
+                        message=f"Token scan source {source_name}: failed ({source_error[:140]}).",
+                        page=page,
+                    )
+                else:
+                    self._push_session_event(
+                        session,
+                        state="token_details_scan",
+                        message=f"Token scan source {source_name}: captured {len(source_rows)} row(s).",
+                        page=page,
+                    )
 
         rows: list[dict[str, Any]] = []
+        seen_keys: set[str] = set()
         for item in raw_rows or []:
             if not isinstance(item, dict):
                 continue
@@ -4909,6 +6868,10 @@ class TracesAutomationService:
             submitted_at = str(item.get("submittedAt") or "").strip()
             available_at = str(item.get("availableAt") or "").strip()
             can_download = bool(item.get("canDownload")) or normalized_status == "available"
+            dedupe_key = f"{token}|{normalized_status}|{submitted_at}|{available_at or submitted_at}"
+            if dedupe_key in seen_keys:
+                continue
+            seen_keys.add(dedupe_key)
             rows.append(
                 {
                     "tokenNumber": token,
@@ -5201,13 +7164,15 @@ class TracesAutomationService:
             pass
         return True
 
-    async def _evaluate_login_outcome(self, page: Any) -> dict[str, Any]:
+    async def _evaluate_login_outcome(self, page: Any, *, fast_mode: bool = False) -> dict[str, Any]:
+        domcontentloaded_timeout_ms = 2200 if fast_mode else 10000
+        networkidle_timeout_ms = 500 if fast_mode else 6000
         try:
-            await page.wait_for_load_state("domcontentloaded", timeout=10000)
+            await page.wait_for_load_state("domcontentloaded", timeout=domcontentloaded_timeout_ms)
         except Exception:
             pass
         try:
-            await page.wait_for_load_state("networkidle", timeout=6000)
+            await page.wait_for_load_state("networkidle", timeout=networkidle_timeout_ms)
         except Exception:
             pass
 
@@ -5341,6 +7306,118 @@ class TracesAutomationService:
             return await page.locator("body").inner_text(timeout=1200)
         except Exception:
             return ""
+
+    async def _attempt_traces_logout_before_close(
+        self,
+        *,
+        page: Any,
+        session: TracesBrowserSession | None = None,
+    ) -> bool:
+        current_url = ""
+        try:
+            current_url = str(page.url or "").lower()
+        except Exception:
+            current_url = ""
+        body_text = (await self._safe_body_text(page)).lower()
+        if not self._is_authenticated(current_url=current_url, body_text=body_text):
+            return False
+
+        if session:
+            self._push_session_event(
+                session,
+                state="stopping",
+                message="Attempting TRACES logout before closing browser session.",
+                page=page,
+            )
+
+        async def click_logout_button() -> bool:
+            clicked_exact = await self._click_by_exact_selector(
+                page=page,
+                selector=TRACES_LOGOUT_BUTTON_SELECTOR,
+                timeout_ms=1200,
+                session=session,
+                action_name="Portal logout button",
+                allow_aria_disabled=False,
+            )
+            if clicked_exact:
+                return True
+            return await self._click_first(
+                page,
+                [
+                    page.locator(TRACES_LOGOUT_BUTTON_SELECTOR),
+                    page.get_by_role("button", name=re.compile(r"(logout|log\s*out|sign\s*out)", re.IGNORECASE)),
+                    page.get_by_role("menuitem", name=re.compile(r"(logout|log\s*out|sign\s*out)", re.IGNORECASE)),
+                    page.get_by_role("link", name=re.compile(r"(logout|log\s*out|sign\s*out)", re.IGNORECASE)),
+                    page.locator("button:has-text('Logout')"),
+                    page.locator("a:has-text('Logout')"),
+                    page.locator("[role='button']:has-text('Logout')"),
+                    page.locator("flt-semantics:has-text('Logout')"),
+                ],
+                action_name="Portal logout button",
+                required=False,
+            )
+
+        clicked = await click_logout_button()
+        if not clicked:
+            menu_opened = await self._click_first(
+                page,
+                [
+                    page.locator(TRACES_ACCOUNT_MENU_SELECTOR),
+                    page.get_by_role("button", name=re.compile(r"(profile|account|welcome)", re.IGNORECASE)),
+                    page.locator("button:has-text('Profile')"),
+                    page.locator("button:has-text('Account')"),
+                    page.locator("[role='button']:has-text('Profile')"),
+                ],
+                action_name="Portal account menu",
+                required=False,
+            )
+            if menu_opened:
+                try:
+                    await page.wait_for_timeout(220)
+                except Exception:
+                    pass
+            clicked = await click_logout_button()
+
+        if not clicked:
+            if session:
+                self._push_session_event(
+                    session,
+                    state="stopping",
+                    message="No visible Logout control detected. Closing browser session directly.",
+                    page=page,
+                )
+            return False
+
+        try:
+            await page.wait_for_timeout(420)
+        except Exception:
+            pass
+
+        _ = await self._click_first(
+            page,
+            [
+                page.get_by_role("button", name=re.compile(r"^(yes|ok|confirm|continue)$", re.IGNORECASE)),
+                page.locator("flt-semantics[role='button']:has-text('Yes')"),
+                page.locator("flt-semantics[role='button']:has-text('OK')"),
+                page.locator("button:has-text('Yes')"),
+                page.locator("button:has-text('OK')"),
+            ],
+            action_name="Portal logout confirm",
+            required=False,
+        )
+        try:
+            await page.wait_for_timeout(520)
+        except Exception:
+            pass
+
+        if session:
+            self._push_session_event(
+                session,
+                state="stopping",
+                message="Logout clicked successfully. Closing browser session.",
+                page=page,
+            )
+        return True
 
     async def _fill_by_exact_selector(
         self,
@@ -7008,7 +9085,7 @@ class TracesAutomationService:
         except Exception:
             pass
         try:
-            if session.playwright:
+            if session.playwright and session.playwright is not self._shared_playwright:
                 await session.playwright.stop()
         except Exception:
             pass
@@ -7045,6 +9122,26 @@ class TracesAutomationService:
         url_part = f"url={url}" if url else "url=unknown"
         title_part = f"title={title}" if title else "title=unknown"
         return f"{url_part}, {title_part}"
+
+    def _is_captcha_autofill_failure_detail(self, detail: str) -> bool:
+        text = str(detail or "").strip().lower()
+        if not text:
+            return False
+        return (
+            "unable to focus and type verification code" in text
+            or "unable to locate verification code" in text
+            or "verification code field" in text
+        )
+
+    def _is_password_autofill_failure_detail(self, detail: str) -> bool:
+        text = str(detail or "").strip().lower()
+        if not text:
+            return False
+        return (
+            "unable to fill password in traces portal during manual submit flow" in text
+            or "unable to focus and type password" in text
+            or "password field" in text
+        )
 
     def _extract_error_detail(self, exc: HTTPException) -> str:
         detail = getattr(exc, "detail", "")

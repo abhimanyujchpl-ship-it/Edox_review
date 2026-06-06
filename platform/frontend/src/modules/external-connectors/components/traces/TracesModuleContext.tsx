@@ -61,7 +61,8 @@ export function useTracesModuleContext() {
 export function TracesModuleProvider({ children }: { children: ReactNode }) {
   const entityId = useSelectedCompanyId();
   const location = useLocation();
-  const isTracesRoute = location.pathname.includes("/module/external-connectors/traces");
+  const isTracesRoute = location.pathname.includes("/module/external-connectors/traces")
+    || location.pathname.includes("/module/compliance/tds/portal-session-manager/traces");
   const [sessionsByEntity, setSessionsByEntity] = useState<Record<string, SessionState>>({});
   const [downloadsRowsByEntity, setDownloadsRowsByEntity] = useState<RowsByEntity>({});
   const [statementRowsByEntity, setStatementRowsByEntity] = useState<RowsByEntity>({});

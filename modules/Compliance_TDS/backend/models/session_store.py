@@ -28,6 +28,7 @@ class TracesBrowserSession:
     authenticated: bool = False
     headless: bool | None = None
     service_build: str = ""
+    suppress_captcha_capture: bool = False
     debug_events: list[dict[str, str]] = field(default_factory=list)
     playwright: Any = None
     context: Any = None

@@ -73,7 +73,7 @@ api_router.include_router(export_api.router, dependencies=protected)
 api_router.include_router(cost_centres.router, dependencies=protected)
 api_router.include_router(retail_mis.router, dependencies=protected)
 api_router.include_router(metalco_mis.router, dependencies=protected)
-# tds_bridge falls back to the sidecar proxy when the Python TDS module is not available.
+# tds_bridge mounts the platform-served TDS module from modules/Compliance_TDS.
 api_router.include_router(compliance_gst_proxy.router, dependencies=protected)
 api_router.include_router(form26as_proxy.router, dependencies=protected)
 api_router.include_router(tds_bridge.router, dependencies=protected)

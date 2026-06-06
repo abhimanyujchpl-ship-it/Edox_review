@@ -2,11 +2,12 @@ import express from 'express';
 import multer from 'multer';
 import * as XLSX from 'xlsx';
 import path from 'path';
-import { db, createEntity, pushAudit } from '../store/db.js';
+import { db, createEntity, flushDbToDatabase, pushAudit } from '../store/db.js';
 import { service } from '../services/coreService.js';
 import { form26asZipService } from '../services/form26asZipService.js';
 import { tracesTdsService } from '../services/tracesTdsService.js';
-import { reportService } from '../services/reportService.js';
+import { tdsReceivablesRouter } from './tdsReceivablesRoutes.js';
+import { tdsReceivablesService } from '../services/tdsReceivablesService.js';
 import { createRuleConfig, normalize26ASForMatch, normalizeBooksForMatch } from '../utils/matching.js';
 
 const upload = multer({ storage: multer.memoryStorage() });
@@ -19,6 +20,7 @@ const BOOKS_COLUMNS = [
   'Expense - Head Classification', 'taxable value', 'gst amount', 'other', 'Total invoice amount',
   'TDS Payable amount', 'TDS Receivable amount', 'narration'
 ];
+const CUSTOMER_PROFILE_COLUMNS = ['Customer Name', 'PAN', 'TAN', 'Ledgers'];
 
 function parseCsvLine(line) {
   const out = [];
@@ -197,7 +199,8 @@ const BOOKS_MUTABLE_FIELDS = [
   'total_invoice_amount',
   'tds_payable_amount',
   'tds_receivable_amount',
-  'narration'
+  'narration',
+  'data_source'
 ];
 
 function normalizeBooksRowInput(row = {}) {
@@ -215,6 +218,39 @@ function normalizeBooksNumber(value) {
 
 function normalizeBooksString(value) {
   return String(value ?? '').trim();
+}
+
+function normalizeBooksSourceValue(value) {
+  const text = normalizeBooksString(value).toLowerCase().replace(/[_\s]+/g, '-');
+  if (!text) return '';
+  if (text.includes('connector')) return 'edox_connector';
+  if (text.includes('edox-books') || text === 'edoxbooks' || text === 'edox') return 'edox_books';
+  if (text.includes('tally') && text.includes('ledger')) return 'tally_ledger';
+  if (text.includes('tally') && text.includes('transaction')) return 'tally_transaction';
+  if (text.includes('zoho') && text.includes('ledger')) return 'zoho_ledger';
+  if (text.includes('zoho') && text.includes('transaction')) return 'zoho_transaction';
+  if (text.includes('tally')) return 'tally';
+  if (text.includes('zoho')) return 'zoho';
+  if (text === 'edox_connector' || text === 'edox-connector') return 'edox_connector';
+  if (text === 'edox_books' || text === 'edox-books') return 'edox_books';
+  return text.replace(/-/g, '_');
+}
+
+function booksRowMatchesSource(row = {}, requestedSource = '') {
+  const source = normalizeBooksSourceValue(requestedSource);
+  if (!source) return true;
+  const rowSource = normalizeBooksSourceValue(row.data_source || row.source || row.books_source);
+  if (!rowSource && source === 'edox_books') return true;
+  if (rowSource === source) return true;
+  if (source.startsWith('tally_') && rowSource === 'tally') return true;
+  if (source.startsWith('zoho_') && rowSource === 'zoho') return true;
+  if (source === 'tally' && rowSource.startsWith('tally_')) return true;
+  if (source === 'zoho' && rowSource.startsWith('zoho_')) return true;
+  return rowSource === source;
+}
+
+function isTdsReceivablesBooksSource(source) {
+  return normalizeBooksSourceValue(source) === 'edox_connector';
 }
 
 function buildBooksRecordKey(row = {}) {
@@ -252,6 +288,257 @@ function normalizeFinancialYear(value) {
   const shortMatch = text.match(/(20\d{2})[-/:](\d{2})/);
   if (shortMatch) return `${shortMatch[1]}-${shortMatch[2]}`;
   return '';
+}
+
+function normalizeProfileText(value) {
+  return String(value ?? '').trim();
+}
+
+function normalizeProfilePan(value) {
+  return normalizeProfileText(value).toUpperCase();
+}
+
+function normalizeProfileEntityIdentity(input = {}) {
+  return {
+    entity_name: normalizeProfileText(input.entity_name || input.entityName || input.company_name || input.companyName),
+    entity_pan: normalizeProfilePan(input.entity_pan || input.entityPan || input.company_pan || input.companyPan || input.pan)
+  };
+}
+
+function applyProfileEntityIdentity(target = {}, identity = {}) {
+  if (identity.entity_name) target.entity_name = identity.entity_name;
+  if (identity.entity_pan) target.entity_pan = identity.entity_pan;
+  return target;
+}
+
+function profileEntityIdentityMatches(row = {}, identity = {}) {
+  const rowPan = normalizeProfilePan(row.entity_pan || row.entityPan || row.company_pan || row.companyPan);
+  const rowName = normalizeProfileText(row.entity_name || row.entityName || row.company_name || row.companyName).toLowerCase();
+  const identityPan = normalizeProfilePan(identity.entity_pan);
+  const identityName = normalizeProfileText(identity.entity_name).toLowerCase();
+  return Boolean((identityPan && rowPan === identityPan) || (identityName && rowName === identityName));
+}
+
+function recoverProfileRowsForEntity(collectionKey, entityId, identity = {}, isDeleted = () => false) {
+  const rows = Array.isArray(db[collectionKey]) ? db[collectionKey] : [];
+  const targetEntityId = String(entityId || '');
+  if (!targetEntityId || (!identity.entity_name && !identity.entity_pan)) return false;
+  const hasCurrentRows = rows.some((row) => String(row.entity_id || '') === targetEntityId && !isDeleted(row));
+  if (hasCurrentRows) return false;
+
+  const candidates = rows.filter((row) => {
+    const rowEntityId = String(row.entity_id || '');
+    return rowEntityId && rowEntityId !== targetEntityId && !isDeleted(row);
+  });
+  const matchingIds = new Set(
+    candidates
+      .filter((row) => profileEntityIdentityMatches(row, identity))
+      .map((row) => String(row.entity_id || ''))
+  );
+  let recoverFromEntityId = matchingIds.size === 1 ? [...matchingIds][0] : '';
+
+  if (!recoverFromEntityId) {
+    const legacyIds = new Set(
+      candidates
+        .filter((row) => !normalizeProfileText(row.entity_name || row.entityName) && !normalizeProfilePan(row.entity_pan || row.entityPan))
+        .map((row) => String(row.entity_id || ''))
+    );
+    if (legacyIds.size === 1) recoverFromEntityId = [...legacyIds][0];
+  }
+
+  if (!recoverFromEntityId) return false;
+  rows.forEach((row) => {
+    if (String(row.entity_id || '') !== recoverFromEntityId) return;
+    row.entity_id = targetEntityId;
+    applyProfileEntityIdentity(row, identity);
+    row.updatedAt = new Date().toISOString();
+  });
+  return true;
+}
+
+function getProfileCell(row = {}, candidates = []) {
+  for (const key of candidates) {
+    if (row[key] !== undefined && row[key] !== null && String(row[key]).trim() !== '') return row[key];
+  }
+  const normalizedMap = new Map(
+    Object.entries(row).map(([key, value]) => [String(key).trim().toLowerCase().replace(/[^a-z0-9]/g, ''), value])
+  );
+  for (const key of candidates) {
+    const normalizedKey = String(key).trim().toLowerCase().replace(/[^a-z0-9]/g, '');
+    if (normalizedMap.has(normalizedKey)) return normalizedMap.get(normalizedKey);
+  }
+  return '';
+}
+
+function normalizeCustomerProfileInput(row = {}) {
+  const customerName = normalizeProfileText(getProfileCell(row, [
+    'customer_name', 'customerName', 'Customer Name', 'name', 'Name', 'Customer'
+  ]));
+  const pan = normalizeProfilePan(getProfileCell(row, ['pan', 'PAN', 'Party PAN', 'Customer PAN']));
+  const tan = normalizeProfilePan(getProfileCell(row, ['tan', 'TAN', 'Party TAN', 'Customer TAN']));
+  const ledgers = normalizeProfileText(getProfileCell(row, [
+    'ledgers', 'Ledgers', 'ledger', 'Ledger', 'ledger_name', 'Ledger Name'
+  ]));
+  return {
+    customer_name: customerName,
+    pan,
+    tan,
+    ledgers
+  };
+}
+
+function buildCustomerProfileKey(row = {}) {
+  const pan = normalizeProfilePan(row.pan);
+  if (pan) return `PAN:${pan}`;
+  return `NAME:${normalizeProfileText(row.customer_name).toLowerCase()}`;
+}
+
+function validateCustomerProfile(row = {}) {
+  const errors = [];
+  if (!normalizeProfileText(row.customer_name)) errors.push('Customer Name is required');
+  if (!normalizeProfilePan(row.pan)) errors.push('PAN is required');
+  else if (!PAN_RE.test(normalizeProfilePan(row.pan))) errors.push('PAN must be in valid format');
+  if (!normalizeProfilePan(row.tan)) errors.push('TAN is required');
+  else if (!TAN_RE.test(normalizeProfilePan(row.tan))) errors.push('TAN must be in valid format');
+  return errors;
+}
+
+function isActiveCustomerProfile(row = {}) {
+  return String(row.status || 'active').toLowerCase() !== 'deleted';
+}
+
+function findExistingCustomerProfile(entityId, rowId, recordKey) {
+  const rows = Array.isArray(db.customerProfiles) ? db.customerProfiles : [];
+  return rows.find((candidate) =>
+    String(candidate.entity_id || '') === String(entityId || '')
+      && (
+        (rowId && String(candidate.id || '') === String(rowId))
+        || (recordKey && String(candidate.record_key || '') === String(recordKey))
+      )
+  );
+}
+
+function getCustomerProfileDuplicateErrors(row = {}, rows = [], currentId = '') {
+  const errors = [];
+  const pan = normalizeProfilePan(row.pan);
+  const tan = normalizeProfilePan(row.tan);
+  const duplicatePan = pan && rows.find((candidate) =>
+    isActiveCustomerProfile(candidate)
+      && String(candidate.id || '') !== String(currentId || '')
+      && normalizeProfilePan(candidate.pan) === pan
+  );
+  if (duplicatePan) errors.push(`PAN ${pan} already exists for another customer`);
+  const duplicateTan = tan && rows.find((candidate) =>
+    isActiveCustomerProfile(candidate)
+      && String(candidate.id || '') !== String(currentId || '')
+      && normalizeProfilePan(candidate.tan) === tan
+  );
+  if (duplicateTan) errors.push(`TAN ${tan} already exists for another customer`);
+  return errors;
+}
+
+function normalizeProfileBoolean(value) {
+  const raw = String(value ?? '').trim().toLowerCase();
+  return ['true', 'yes', 'y', '1'].includes(raw);
+}
+
+function normalizeProfileUploadConfigStatus(value) {
+  const raw = String(value || '').trim().toLowerCase();
+  if (raw === 'deleted') return 'deleted';
+  if (raw === 'inactive') return 'inactive';
+  return 'active';
+}
+
+function normalizeProfileUploadConfigPayload(row = {}) {
+  const payload = row?.payload && typeof row.payload === 'object' ? row.payload : row;
+  const source = normalizeProfileText(getProfileCell(payload, ['source', 'data_source'])) || 'tally';
+  const uploadMode = normalizeProfileText(getProfileCell(payload, ['upload_mode', 'upload_type', 'books_template_or_ledger_upload'])) || 'books_template';
+  const hasMultipleBranches = normalizeProfileBoolean(
+    getProfileCell(payload, ['has_multiple_branches', 'multiple_branches', 'is_multiple_branch'])
+  );
+  return {
+    upload_mode: uploadMode,
+    upload_type: uploadMode,
+    source,
+    data_source: source,
+    has_multiple_branches: hasMultipleBranches,
+    tally_branch_mode: normalizeProfileText(getProfileCell(payload, ['tally_branch_mode', 'branch_mode', 'tally_mode'])),
+    branch_name: normalizeProfileText(getProfileCell(payload, ['branch_name', 'branch', 'Branch Name'])),
+    tally_name: normalizeProfileText(getProfileCell(payload, ['tally_name', 'tally', 'Tally Name']))
+  };
+}
+
+function slugifyProfileKey(value) {
+  return normalizeProfileText(value)
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 80);
+}
+
+function buildProfileUploadConfigKey(payload = {}, index = 0) {
+  const seed = [
+    payload.upload_mode,
+    payload.source,
+    payload.branch_name,
+    payload.tally_name,
+    payload.has_multiple_branches ? 'multi' : 'single',
+    payload.tally_branch_mode
+  ].join('-');
+  return `profile-upload-config-${slugifyProfileKey(seed) || `row_${index + 1}`}`;
+}
+
+function listProfileUploadConfigsForEntity(entityId, includeDeleted = false) {
+  const rows = Array.isArray(db.profileUploadConfigs) ? db.profileUploadConfigs : [];
+  return rows
+    .filter((row) => String(row.entity_id || '') === String(entityId || ''))
+    .filter((row) => includeDeleted || normalizeProfileUploadConfigStatus(row.status) !== 'deleted')
+    .sort((left, right) => {
+      const leftBranch = normalizeProfileText(left.payload?.branch_name || left.payload?.tally_name || left.record_key);
+      const rightBranch = normalizeProfileText(right.payload?.branch_name || right.payload?.tally_name || right.record_key);
+      return leftBranch.localeCompare(rightBranch);
+    });
+}
+
+function parseProfileUploadRows(file) {
+  const ext = path.extname(file.originalname || '').toLowerCase();
+  if (ext === '.csv' || String(file.mimetype || '').includes('csv')) {
+    const text = file.buffer.toString('utf8');
+    const lines = text.split(/\r?\n/).filter((line) => line.trim());
+    if (!lines.length) return [];
+    const headers = parseCsvLine(lines[0]);
+    return lines.slice(1).map((line) => {
+      const values = parseCsvLine(line);
+      const row = {};
+      headers.forEach((header, index) => {
+        row[header] = values[index] ?? '';
+      });
+      return row;
+    });
+  }
+  const workbook = XLSX.read(file.buffer, { type: 'buffer', cellDates: false });
+  const sheet = workbook.Sheets[workbook.SheetNames[0]];
+  if (!sheet) return [];
+  return XLSX.utils.sheet_to_json(sheet, { defval: '', raw: false });
+}
+
+function listCustomerProfilesForEntity(entityId, includeDeleted = false) {
+  const rows = Array.isArray(db.customerProfiles) ? db.customerProfiles : [];
+  return rows
+    .filter((row) => String(row.entity_id || '') === String(entityId || ''))
+    .filter((row) => includeDeleted || String(row.status || 'active').toLowerCase() !== 'deleted')
+    .sort((left, right) => normalizeProfileText(left.customer_name).localeCompare(normalizeProfileText(right.customer_name)));
+}
+
+async function persistProfileStoreOrThrow() {
+  let persisted = await flushDbToDatabase(true);
+  if (!persisted) persisted = await flushDbToDatabase(true);
+  if (!persisted) {
+    const error = new Error('26AS profile data was not persisted. Please check database connection and save again.');
+    error.statusCode = 503;
+    throw error;
+  }
+  return persisted;
 }
 
 function resolveClientYearScope({ clientId = '', clientYearId = '', financialYear = '' }) {
@@ -297,7 +584,47 @@ function matchesScope(row, scope, entityId = '') {
   return false;
 }
 
+function resolveReconHubSavedScope(input = {}) {
+  const entityId = String(input.entity_id || input.entityId || input.client_id || input.clientId || '').trim();
+  const clientYearId = String(input.client_year_id || input.clientYearId || '').trim();
+  const financialYear = normalizeFinancialYear(input.financial_year || input.financialYear || '');
+  return { entityId, clientYearId, financialYear };
+}
+
+function matchesReconHubSavedScope(row, scope) {
+  if (!row || typeof row !== 'object') return false;
+  if (scope.entityId && String(row.entity_id || row.entityId || '') !== scope.entityId) return false;
+  if (scope.clientYearId && String(row.client_year_id || row.clientYearId || '') !== scope.clientYearId) return false;
+  if (scope.financialYear && normalizeFinancialYear(row.financial_year || row.financialYear || '') !== scope.financialYear) return false;
+  return true;
+}
+
+function latestReconHubSavedSnapshot(scope) {
+  const rows = Array.isArray(db.reconHubSavedSnapshots) ? db.reconHubSavedSnapshots : [];
+  return rows
+    .filter((row) => matchesReconHubSavedScope(row, scope))
+    .sort((left, right) => String(right.saved_at || right.updatedAt || '').localeCompare(String(left.saved_at || left.updatedAt || '')))[0] || null;
+}
+
+function sumReconciliationTaxTotals(metric) {
+  const run = metric?.run;
+  if (!run) return { total26AS: 0, totalBooks: 0 };
+  const impact = metric.reconciliationImpact || {};
+  if (Number.isFinite(Number(impact.total26AS)) || Number.isFinite(Number(impact.totalBooks))) {
+    return {
+      total26AS: Number(impact.total26AS || 0),
+      totalBooks: Number(impact.totalBooks || 0)
+    };
+  }
+  const matches = db.matchResults.filter((item) => item.runId === run.id);
+  const mismatches = db.mismatches.filter((item) => item.runId === run.id);
+  const total26AS = [...matches, ...mismatches].reduce((sum, item) => sum + Number(item.row26Tds || item.tdsDelta || 0), 0);
+  const totalBooks = matches.reduce((sum, item) => sum + Number(item.rowBooksTds || 0), 0);
+  return { total26AS, totalBooks };
+}
+
 router.get('/health', (_req, res) => res.json({ module: 'TaxLens 26AS', ok: true }));
+router.use('/tds-receivables', tdsReceivablesRouter);
 
 router.get('/dashboard', (_req, res) => {
   const readConfig = createRuleConfig();
@@ -306,7 +633,9 @@ router.get('/dashboard', (_req, res) => {
   const completed = db.clientYears.filter((y) => y.status === 'Completed').length;
   const highRisk = db.mismatches.filter((m) => m.riskLevel === 'High' || m.riskLevel === 'Critical').length;
   const total26AS = db.form26ASData.reduce((sum, row) => sum + Number(normalize26ASForMatch(row, readConfig).tdsAmount || 0), 0);
-  const totalBooks = db.booksDataEntries.reduce((sum, row) => sum + Number(normalizeBooksForMatch(row, readConfig).tdsAmount || 0), 0);
+  const reconBooksRows = tdsReceivablesService.buildReconBooksRows();
+  const dashboardBooksRows = reconBooksRows.length ? reconBooksRows : db.booksDataEntries;
+  const totalBooks = dashboardBooksRows.reduce((sum, row) => sum + Number(normalizeBooksForMatch(row, readConfig).tdsAmount || 0), 0);
   res.json({
     totalClients,
     clientsPending26AS: db.clientYears.filter((y) => y.status === 'Portal Pending').length,
@@ -319,10 +648,89 @@ router.get('/dashboard', (_req, res) => {
     totalMismatch: Math.abs(total26AS - totalBooks),
     blockedTDS: Math.max(0, total26AS - totalBooks),
     pendingClientQueries: db.clientQueries.filter((q) => q.status === 'Open').length,
-    pendingDeductorFollowUps: db.deductorFollowUps.length,
     pendingReviewerApprovals: db.clientYears.filter((y) => y.status === 'Under Review').length,
     recentActivity: db.auditLogs.slice(-10).reverse()
   });
+});
+
+router.get('/recon-hub/saved-table', (req, res) => {
+  try {
+    const scope = resolveReconHubSavedScope(req.query || {});
+    if (!scope.entityId) return res.status(400).json({ error: 'entity_id is required' });
+    const record = latestReconHubSavedSnapshot(scope);
+    return res.json({
+      found: Boolean(record),
+      record
+    });
+  } catch (error) {
+    return res.status(400).json({ error: error.message || 'Unable to load ReconHub saved table' });
+  }
+});
+
+router.post('/recon-hub/saved-table', async (req, res) => {
+  try {
+    const scope = resolveReconHubSavedScope(req.body || {});
+    if (!scope.entityId) return res.status(400).json({ error: 'entity_id is required' });
+    if (!Array.isArray(req.body?.table?.rows)) return res.status(400).json({ error: 'table.rows is required' });
+
+    if (!Array.isArray(db.reconHubSavedSnapshots)) db.reconHubSavedSnapshots = [];
+    const actorId = req.headers['x-user-id'] || 'recon-hub';
+    const nowIso = new Date().toISOString();
+    const payload = {
+      entity_id: scope.entityId,
+      entity_name: String(req.body.entity_name || req.body.entityName || ''),
+      entity_pan: String(req.body.entity_pan || req.body.entityPan || ''),
+      client_id: String(req.body.client_id || req.body.clientId || scope.entityId),
+      client_year_id: scope.clientYearId,
+      financial_year: scope.financialYear,
+      assessment_year: String(req.body.assessment_year || req.body.assessmentYear || ''),
+      books_source: String(req.body.books_source || req.body.booksSource || ''),
+      period: req.body.period && typeof req.body.period === 'object' ? req.body.period : {},
+      grouping: req.body.grouping && typeof req.body.grouping === 'object' ? req.body.grouping : {},
+      filters: req.body.filters && typeof req.body.filters === 'object' ? req.body.filters : {},
+      sort: req.body.sort && typeof req.body.sort === 'object' ? req.body.sort : null,
+      visible_columns: Array.isArray(req.body.visible_columns) ? req.body.visible_columns : [],
+      table: req.body.table,
+      dashboard: req.body.dashboard && typeof req.body.dashboard === 'object' ? req.body.dashboard : {},
+      snapshot: req.body.snapshot && typeof req.body.snapshot === 'object' ? req.body.snapshot : {},
+      saved_at: nowIso,
+      saved_by: actorId
+    };
+
+    const existingIndex = db.reconHubSavedSnapshots.findIndex((row) => matchesReconHubSavedScope(row, scope));
+    let record;
+    if (existingIndex >= 0) {
+      const before = db.reconHubSavedSnapshots[existingIndex];
+      record = {
+        ...before,
+        ...payload,
+        id: before.id,
+        createdAt: before.createdAt,
+        updatedAt: nowIso
+      };
+      db.reconHubSavedSnapshots[existingIndex] = record;
+      pushAudit(actorId, 'RECONHUB_TABLE_SAVE', 'ReconHubSavedSnapshot', record.id, before, record, {
+        clientId: scope.entityId,
+        clientYearId: scope.clientYearId
+      });
+    } else {
+      record = createEntity(payload);
+      db.reconHubSavedSnapshots.push(record);
+      pushAudit(actorId, 'RECONHUB_TABLE_SAVE', 'ReconHubSavedSnapshot', record.id, null, record, {
+        clientId: scope.entityId,
+        clientYearId: scope.clientYearId
+      });
+    }
+
+    const persisted = await flushDbToDatabase(true);
+    return res.status(201).json({
+      saved: true,
+      persisted: Boolean(persisted),
+      record
+    });
+  } catch (error) {
+    return res.status(error.statusCode || 400).json({ error: error.message || 'Unable to save ReconHub table' });
+  }
 });
 
 router.get('/clients', (_req, res) => res.json(service.listClients()));
@@ -334,6 +742,329 @@ router.patch('/clients/:id', (req, res) => {
   return res.json(result);
 });
 router.post('/years', (req, res) => res.status(201).json(service.addYear(req.body, req.headers['x-user-id'])));
+
+router.get('/profile/upload-config', async (req, res) => {
+  try {
+    const entityId = String(req.query.entity_id || req.query.entityId || '');
+    if (!entityId) return res.status(400).json({ error: 'entity_id is required' });
+    const includeDeleted = String(req.query.include_deleted || '').toLowerCase() === 'true';
+    const identity = normalizeProfileEntityIdentity(req.query);
+    const recovered = recoverProfileRowsForEntity(
+      'profileUploadConfigs',
+      entityId,
+      identity,
+      (row) => normalizeProfileUploadConfigStatus(row.status) === 'deleted'
+    );
+    if (recovered) await persistProfileStoreOrThrow();
+    return res.json({
+      entity_id: entityId,
+      rows: listProfileUploadConfigsForEntity(entityId, includeDeleted)
+    });
+  } catch (error) {
+    return res.status(error.statusCode || 400).json({ error: error.message || 'Unable to load 26AS profile upload config' });
+  }
+});
+
+router.post('/profile/upload-config/commit', async (req, res) => {
+  try {
+    const entityId = String(req.body.entity_id || req.body.entityId || '');
+    if (!entityId) return res.status(400).json({ error: 'entity_id is required' });
+    const identity = normalizeProfileEntityIdentity(req.body);
+    if (!Array.isArray(db.profileUploadConfigs)) db.profileUploadConfigs = [];
+    const inputRows = Array.isArray(req.body.rows) ? req.body.rows : [];
+    const actorId = req.headers['x-user-id'] || 'system';
+    const counts = { created: 0, updated: 0, deleted: 0, skipped: 0 };
+    const existingRows = db.profileUploadConfigs.filter((row) => String(row.entity_id || '') === entityId);
+    const existingByKey = new Map(existingRows.map((row) => [String(row.record_key || ''), row]));
+    const nextRows = [];
+    const usedKeys = new Set();
+
+    inputRows.forEach((item, index) => {
+      const rowInput = item && typeof item === 'object' ? item : {};
+      const payload = normalizeProfileUploadConfigPayload(rowInput);
+      const status = normalizeProfileUploadConfigStatus(rowInput.status);
+      const requestedKey = normalizeProfileText(rowInput.record_key || rowInput.recordKey);
+      const baseKey = requestedKey || buildProfileUploadConfigKey(payload, index);
+      let recordKey = baseKey;
+      let suffix = 1;
+      while (usedKeys.has(recordKey)) {
+        suffix += 1;
+        recordKey = `${baseKey}-${suffix}`;
+      }
+      usedKeys.add(recordKey);
+      const existing = existingByKey.get(recordKey);
+
+      if (status === 'deleted') {
+        if (existing) {
+          pushAudit(actorId, 'PROFILE_UPLOAD_CONFIG_DELETE', 'ProfileUploadConfig', existing.id, existing, null, { entityId });
+          counts.deleted += 1;
+        } else {
+          counts.skipped += 1;
+        }
+        return;
+      }
+
+      if (existing) {
+        const before = { ...existing, payload: { ...(existing.payload || {}) } };
+        Object.assign(existing, {
+          entity_id: entityId,
+          record_key: recordKey,
+          payload,
+          status,
+          updatedAt: new Date().toISOString()
+        });
+        applyProfileEntityIdentity(existing, identity);
+        nextRows.push(existing);
+        pushAudit(actorId, 'PROFILE_UPLOAD_CONFIG_UPDATE', 'ProfileUploadConfig', existing.id, before, existing, { entityId });
+        counts.updated += 1;
+        return;
+      }
+
+      const created = createEntity({
+        entity_id: entityId,
+        ...identity,
+        record_key: recordKey,
+        payload,
+        status
+      });
+      nextRows.push(created);
+      pushAudit(actorId, 'PROFILE_UPLOAD_CONFIG_CREATE', 'ProfileUploadConfig', created.id, null, created, { entityId });
+      counts.created += 1;
+    });
+
+    db.profileUploadConfigs = db.profileUploadConfigs
+      .filter((row) => String(row.entity_id || '') !== entityId)
+      .concat(nextRows);
+    const persisted = await persistProfileStoreOrThrow();
+    const rows = listProfileUploadConfigsForEntity(entityId, false);
+    const savedAt = new Date().toISOString();
+    console.info(`[26AS Profile] Upload config saved entity_id=${entityId} rows=${rows.length} persisted=${persisted}`);
+
+    return res.json({
+      ...counts,
+      entity_id: entityId,
+      persisted,
+      database_rows: rows.length,
+      saved_at: savedAt,
+      rows
+    });
+  } catch (error) {
+    return res.status(error.statusCode || 400).json({ error: error.message || 'Unable to save 26AS profile upload config' });
+  }
+});
+
+router.get('/profile/customers', async (req, res) => {
+  try {
+    const entityId = String(req.query.entity_id || req.query.entityId || '');
+    if (!entityId) return res.status(400).json({ error: 'entity_id is required' });
+    const includeDeleted = String(req.query.include_deleted || '').toLowerCase() === 'true';
+    const identity = normalizeProfileEntityIdentity(req.query);
+    const recovered = recoverProfileRowsForEntity(
+      'customerProfiles',
+      entityId,
+      identity,
+      (row) => !isActiveCustomerProfile(row)
+    );
+    if (recovered) await persistProfileStoreOrThrow();
+    return res.json({
+      entity_id: entityId,
+      rows: listCustomerProfilesForEntity(entityId, includeDeleted)
+    });
+  } catch (error) {
+    return res.status(error.statusCode || 400).json({ error: error.message || 'Unable to load customer profiles' });
+  }
+});
+
+router.get('/profile/customers/template', (req, res) => {
+  const rows = [
+    CUSTOMER_PROFILE_COLUMNS,
+    ['Example Customer', 'ABCDE1234F', 'ABCD12345E', 'Sales Ledger; TDS Receivable']
+  ];
+  const asCsv = String(req.query.format || '').toLowerCase() === 'csv';
+  if (asCsv) {
+    const csv = rows.map((line) => line.map((value) => `"${String(value).replace(/"/g, '""')}"`).join(',')).join('\n');
+    res.setHeader('Content-Type', 'text/csv');
+    res.setHeader('Content-Disposition', 'attachment; filename="26as_customer_profile_template.csv"');
+    return res.send(Buffer.from(`${csv}\n`, 'utf8'));
+  }
+  const workbook = XLSX.utils.book_new();
+  const worksheet = XLSX.utils.aoa_to_sheet(rows);
+  XLSX.utils.book_append_sheet(workbook, worksheet, 'Customer Profile');
+  const buffer = XLSX.write(workbook, { type: 'buffer', bookType: 'xlsx' });
+  res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+  res.setHeader('Content-Disposition', 'attachment; filename="26as_customer_profile_template.xlsx"');
+  return res.send(buffer);
+});
+
+router.post('/profile/customers/upload-preview', upload.single('file'), (req, res) => {
+  try {
+    if (!req.file) return res.status(400).json({ error: 'Upload file is required' });
+    const parsedRows = parseProfileUploadRows(req.file);
+    const entityId = String(req.body.entity_id || req.body.entityId || '');
+    const savedRows = entityId ? listCustomerProfilesForEntity(entityId, false) : [];
+    const seenPan = new Map();
+    const seenTan = new Map();
+    const previewRows = parsedRows.map((raw, index) => {
+      const payload = normalizeCustomerProfileInput(raw);
+      const validationErrors = validateCustomerProfile(payload);
+      const key = buildCustomerProfileKey(payload);
+      const pan = normalizeProfilePan(payload.pan);
+      const tan = normalizeProfilePan(payload.tan);
+      if (pan && seenPan.has(pan)) validationErrors.push(`Duplicate PAN ${pan} in upload file`);
+      if (tan && seenTan.has(tan)) validationErrors.push(`Duplicate TAN ${tan} in upload file`);
+      if (pan) seenPan.set(pan, (seenPan.get(pan) || 0) + 1);
+      if (tan) seenTan.set(tan, (seenTan.get(tan) || 0) + 1);
+      const savedByPan = pan ? savedRows.find((row) => normalizeProfilePan(row.pan) === pan) : null;
+      const duplicateSavedTan = tan ? savedRows.find((row) =>
+        normalizeProfilePan(row.tan) === tan
+          && (!savedByPan || String(row.id || '') !== String(savedByPan.id || ''))
+      ) : null;
+      if (duplicateSavedTan) validationErrors.push(`TAN ${tan} already exists for another saved customer`);
+      return {
+        row_number: index + 2,
+        status: validationErrors.length ? 'invalid' : 'valid',
+        record_key: key,
+        payload,
+        errors: validationErrors
+      };
+    });
+    return res.json({
+      file_name: req.file.originalname,
+      total_rows: previewRows.length,
+      valid_rows: previewRows.filter((row) => row.status === 'valid').length,
+      invalid_rows: previewRows.filter((row) => row.status !== 'valid').length,
+      preview_rows: previewRows,
+      errors: previewRows
+        .filter((row) => row.errors.length)
+        .map((row) => ({ row_number: row.row_number, message: row.errors.join(', ') }))
+    });
+  } catch (error) {
+    return res.status(400).json({ error: error.message || 'Unable to preview customer profile upload' });
+  }
+});
+
+router.post('/profile/customers/commit-summary', async (req, res) => {
+  try {
+    const entityId = String(req.body.entity_id || req.body.entityId || '');
+    if (!entityId) return res.status(400).json({ error: 'entity_id is required' });
+    const identity = normalizeProfileEntityIdentity(req.body);
+    if (!Array.isArray(db.customerProfiles)) db.customerProfiles = [];
+    const items = Array.isArray(req.body.items) ? req.body.items : [];
+    const selected = items.filter((item) => item && item.saveable !== false);
+    const actorId = req.headers['x-user-id'] || 'system';
+    const counts = { created: 0, updated: 0, deleted: 0, skipped: 0 };
+    const operations = selected.map((item, index) => {
+      const category = String(item.category || '').toLowerCase();
+      const row = normalizeCustomerProfileInput(item.row || item);
+      const rowId = String(item.id || item.row?.id || '');
+      const recordKey = buildCustomerProfileKey(row);
+      const existing = findExistingCustomerProfile(entityId, rowId, recordKey);
+      return { item, index, category, row, rowId, recordKey, existing };
+    });
+    const deleteIds = new Set(
+      operations
+        .filter((operation) => operation.category === 'deleted' || operation.item.marked_deleted)
+        .map((operation) => String(operation.existing?.id || operation.rowId || ''))
+        .filter(Boolean)
+    );
+    const activeRowsAfterDeletes = db.customerProfiles.filter((candidate) =>
+      String(candidate.entity_id || '') === entityId
+        && isActiveCustomerProfile(candidate)
+        && !deleteIds.has(String(candidate.id || ''))
+    );
+    const validationIssues = [];
+    const selectedPanOwners = new Map();
+    const selectedTanOwners = new Map();
+
+    operations.forEach((operation) => {
+      if (operation.category === 'deleted' || operation.item.marked_deleted) return;
+      const rowLabel = operation.row.customer_name || operation.row.pan || `Row ${operation.index + 1}`;
+      const currentId = String(operation.existing?.id || operation.rowId || '');
+      validateCustomerProfile(operation.row).forEach((message) => validationIssues.push(`${rowLabel}: ${message}`));
+      getCustomerProfileDuplicateErrors(operation.row, activeRowsAfterDeletes, currentId)
+        .forEach((message) => validationIssues.push(`${rowLabel}: ${message}`));
+
+      const ownerKey = currentId || String(operation.item.local_id || operation.item.row?.local_id || `new-${operation.index}`);
+      const pan = normalizeProfilePan(operation.row.pan);
+      const tan = normalizeProfilePan(operation.row.tan);
+      if (pan) {
+        const previousOwner = selectedPanOwners.get(pan);
+        if (previousOwner && previousOwner !== ownerKey) validationIssues.push(`${rowLabel}: Duplicate PAN ${pan} in selected rows`);
+        selectedPanOwners.set(pan, ownerKey);
+      }
+      if (tan) {
+        const previousOwner = selectedTanOwners.get(tan);
+        if (previousOwner && previousOwner !== ownerKey) validationIssues.push(`${rowLabel}: Duplicate TAN ${tan} in selected rows`);
+        selectedTanOwners.set(tan, ownerKey);
+      }
+    });
+
+    if (validationIssues.length) {
+      return res.status(400).json({
+        error: validationIssues[0],
+        details: validationIssues
+      });
+    }
+
+    operations.forEach((operation) => {
+      const { item, category, row, recordKey, existing } = operation;
+
+      if (category === 'deleted' || item.marked_deleted) {
+        if (!existing) {
+          counts.skipped += 1;
+          return;
+        }
+        const before = { ...existing };
+        existing.status = 'deleted';
+        existing.updatedAt = new Date().toISOString();
+        pushAudit(actorId, 'CUSTOMER_PROFILE_DELETE', 'CustomerProfile', existing.id, before, existing, { entityId });
+        counts.deleted += 1;
+        return;
+      }
+
+      if (existing) {
+        const before = { ...existing };
+        Object.assign(existing, row, {
+          entity_id: entityId,
+          record_key: recordKey,
+          status: 'active',
+          updatedAt: new Date().toISOString()
+        });
+        applyProfileEntityIdentity(existing, identity);
+        pushAudit(actorId, 'CUSTOMER_PROFILE_UPDATE', 'CustomerProfile', existing.id, before, existing, { entityId });
+        counts.updated += 1;
+        return;
+      }
+
+      const created = createEntity({
+        entity_id: entityId,
+        ...identity,
+        record_key: recordKey,
+        status: 'active',
+        ...row
+      });
+      db.customerProfiles.push(created);
+      pushAudit(actorId, 'CUSTOMER_PROFILE_CREATE', 'CustomerProfile', created.id, null, created, { entityId });
+      counts.created += 1;
+    });
+
+    const persisted = await persistProfileStoreOrThrow();
+    const rows = listCustomerProfilesForEntity(entityId, false);
+    const savedAt = new Date().toISOString();
+    console.info(`[26AS Profile] Customer profile saved entity_id=${entityId} rows=${rows.length} persisted=${persisted}`);
+
+    return res.json({
+      ...counts,
+      entity_id: entityId,
+      persisted,
+      database_rows: rows.length,
+      saved_at: savedAt,
+      rows
+    });
+  } catch (error) {
+    return res.status(error.statusCode || 400).json({ error: error.message || 'Unable to save customer profile summary' });
+  }
+});
 
 
 router.post('/data/upload', upload.array('files'), (req, res) => {
@@ -367,7 +1098,11 @@ router.get('/data-dock/books/template', (req, res) => {
 router.post('/data-dock/books/upload-preview', upload.single('file'), (req, res) => {
   try {
     if (!req.file) return res.status(400).json({ error: 'Books file is required' });
-    const rows = parseBooksFile(req.file);
+    const uploadDataSource = normalizeBooksSourceValue(req.body.data_source || req.body.books_source || 'edox_books');
+    const rows = parseBooksFile(req.file).map((row) => ({
+      ...row,
+      data_source: row.data_source || row.source || uploadDataSource
+    }));
     const validatedRows = validateBooksRows(rows);
     const previewSessionId = String(req.body.preview_session_id || `BOOKS-PREVIEW-${Date.now()}-${Math.floor(Math.random() * 1000)}`);
     const draft = createEntity({
@@ -496,13 +1231,17 @@ router.get('/data-dock/books/preview', (req, res) => {
 router.post('/data-dock/books/save-summary', (req, res) => {
   try {
     const rawRows = Array.isArray(req.body.rows) ? req.body.rows : [];
+    const requestBooksSource = normalizeBooksSourceValue(req.body.data_source || req.body.books_source || 'edox_books');
     const clientId = String(req.body.clientId || req.body.client_id || '');
     const clientYearId = String(req.body.clientYearId || req.body.client_year_id || '');
     const entityId = String(req.body.entity_id || '');
     const financialYear = String(req.body.financial_year || '');
     const scope = resolveClientYearScope({ clientId, clientYearId, financialYear });
 
-    const validatedRows = validateBooksRows(rawRows.map((row) => normalizeBooksRowInput(row))).map((row, index) => {
+    const validatedRows = validateBooksRows(rawRows.map((row) => ({
+      ...normalizeBooksRowInput(row),
+      data_source: normalizeBooksSourceValue(row.data_source || row.source || requestBooksSource)
+    }))).map((row, index) => {
       const source = rawRows[index] || {};
       return {
         ...row,
@@ -604,6 +1343,7 @@ router.post('/data-dock/books/commit-summary', (req, res) => {
     const entityName = String(req.body.entity_name || '');
     const financialYear = String(req.body.financial_year || '');
     const assessmentYear = String(req.body.assessment_year || '');
+    const requestBooksSource = normalizeBooksSourceValue(req.body.data_source || req.body.books_source || 'edox_books');
     const scope = resolveClientYearScope({ clientId, clientYearId, financialYear });
     const selectedYear = db.clientYears.find((row) => String(row.id || '') === clientYearId);
     const resolvedClientId = clientId || String(selectedYear?.clientId || '');
@@ -646,6 +1386,7 @@ router.post('/data-dock/books/commit-summary', (req, res) => {
       }
 
       const payloadRow = normalizeBooksRowInput(item.row_payload || item.row || {});
+      payloadRow.data_source = normalizeBooksSourceValue(payloadRow.data_source || requestBooksSource);
       const validated = validateBooksRows([payloadRow])[0];
       const key = buildBooksRecordKey(validated);
       const matchingRows = db.booksDataEntries.filter((row) => inScope(row) && buildBooksRecordKey(row) === key);
@@ -686,7 +1427,8 @@ router.post('/data-dock/books/commit-summary', (req, res) => {
         total_invoice_amount: normalizeBooksNumber(validated.total_invoice_amount),
         tds_payable_amount: normalizeBooksNumber(validated.tds_payable_amount),
         tds_receivable_amount: normalizeBooksNumber(validated.tds_receivable_amount),
-        narration: normalizeBooksString(validated.narration)
+        narration: normalizeBooksString(validated.narration),
+        data_source: normalizeBooksSourceValue(validated.data_source || requestBooksSource)
       };
 
       if (category === 'modified' && matchingRows.length && duplicateMode === 'overwrite') {
@@ -745,6 +1487,7 @@ router.post('/data-dock/books/save', (req, res) => {
   const scopeAssessmentYear = String(req.body.assessment_year || '');
   const scopeEntityId = String(req.body.entity_id || '');
   const scopeEntityName = String(req.body.entity_name || '');
+  const requestBooksSource = normalizeBooksSourceValue(req.body.data_source || req.body.books_source || 'edox_books');
   let savedCount = 0;
   for (const row of draft.rows) {
     db.booksDataEntries.push(createEntity({
@@ -773,7 +1516,8 @@ router.post('/data-dock/books/save', (req, res) => {
       total_invoice_amount: Number(row.total_invoice_amount || 0),
       tds_payable_amount: Number(row.tds_payable_amount || 0),
       tds_receivable_amount: Number(row.tds_receivable_amount || 0),
-      narration: row.narration
+      narration: row.narration,
+      data_source: normalizeBooksSourceValue(row.data_source || requestBooksSource)
     }));
     savedCount += 1;
   }
@@ -1124,12 +1868,13 @@ router.post('/data-dock/traces/export/xlsx', upload.single('file'), (req, res) =
 
 router.post('/data/import', (req, res) => res.status(201).json(service.importRecords(req.body, req.headers['x-user-id'])));
 router.get('/data/import-history', (_req, res) => res.json({ batches: db.importBatches, documents: db.uploadedDocuments }));
-router.get('/data/preview', (req, res) => {
+router.get('/data/preview', async (req, res) => {
   const q = req.query || {};
   const clientId = String(q.client_id || '');
   const clientYearId = String(q.client_year_id || '');
   const entityId = String(q.entity_id || '');
   const financialYear = String(q.financial_year || '');
+  const booksSource = normalizeBooksSourceValue(q.books_source || q.booksSource || 'edox_connector');
   const scope = resolveClientYearScope({ clientId, clientYearId, financialYear });
 
   const inScope = (row) => matchesScope({
@@ -1140,36 +1885,201 @@ router.get('/data/preview', (req, res) => {
   }, scope, entityId);
 
   const readConfig = createRuleConfig();
-  const form26as = db.form26ASData
-    .filter(inScope)
-    .slice(-200)
-    .map((row) => {
-      const normalized = normalize26ASForMatch(row, readConfig);
-      return {
-        pan: normalized.pan || row.pan,
-        tan: normalized.tan || row.tan,
-        deductorName: normalized.name || row.deductor_name || '-',
-        section: normalized.section || row.section_code || '-',
-        tdsDeducted: Number(normalized.tdsAmount || 0),
-        quarter: normalized.date || row.transaction_date || '-'
-      };
-    });
-  const books = db.booksDataEntries
-    .filter(inScope)
-    .slice(-200)
-    .map((row) => {
-      const normalized = normalizeBooksForMatch(row, readConfig);
-      return {
-        pan: normalized.pan || row.party_pan,
-        tan: normalized.tan || row.party_tan,
-        deductorName: normalized.name || row.party_name || '-',
-        section: normalized.section || row.expense_head_classification || row.voucher_type || '-',
-        tdsDeducted: Number(normalized.tdsAmount || 0),
-        quarter: normalized.date || row.accounting_date || '-'
-      };
-    });
+  const dateLikeTextRe = /^(\d{1,2})[-/](\d{1,2}|[A-Za-z]{3,9})[-/](\d{2,4})$|^\d{4}-\d{2}-\d{2}$/i;
+  const sectionLikeRe = /^[0-9]{3}[A-Z]{0,2}$/i;
+  const partNameById = new Map(db.form26ASPart.map((part) => [part.id, part.part_name]));
+  const sourceRowBuckets = new Map();
 
-  return res.json({ form26as, books });
+  const pickDataDockValue = (row, keys) => {
+    for (const key of keys) {
+      const value = row?.[key];
+      if (value !== null && value !== undefined && String(value).trim() !== '') return value;
+    }
+    return '';
+  };
+  const amountFromDataDockValue = (value) => {
+    const num = Number(String(value ?? '').replace(/[^\d.-]/g, ''));
+    return Number.isFinite(num) ? Number(num.toFixed(2)) : 0;
+  };
+  const normalizeDataDockRowJson = (value) => {
+    if (value && typeof value === 'object') return value;
+    if (typeof value !== 'string' || !value.trim()) return {};
+    try {
+      const parsed = JSON.parse(value);
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch (_error) {
+      return {};
+    }
+  };
+  const normalizeDisplayDate = (value) => {
+    const raw = String(value || '').trim();
+    if (!raw || raw === '-') return '';
+    const iso = raw.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (iso) return raw;
+    const dateMatch = raw.match(/^(\d{1,2})[-/](\d{1,2}|[A-Za-z]{3,9})[-/](\d{2,4})$/i);
+    if (!dateMatch) return raw;
+    const months = {
+      jan: '01', january: '01', feb: '02', february: '02', mar: '03', march: '03', apr: '04', april: '04',
+      may: '05', jun: '06', june: '06', jul: '07', july: '07', aug: '08', august: '08', sep: '09', sept: '09',
+      september: '09', oct: '10', october: '10', nov: '11', november: '11', dec: '12', december: '12'
+    };
+    const monthToken = String(dateMatch[2]).toLowerCase();
+    const month = months[monthToken] || (/^\d{1,2}$/.test(monthToken) ? monthToken.padStart(2, '0') : '');
+    if (!month) return '';
+    const year = dateMatch[3].length === 2 ? `20${dateMatch[3]}` : dateMatch[3];
+    return `${year}-${month}-${dateMatch[1].padStart(2, '0')}`;
+  };
+  const normalizePartyName = (value) => {
+    const text = String(value || '').trim();
+    if (!text || text === '-') return '';
+    if (dateLikeTextRe.test(text)) return '';
+    if (TAN_RE.test(text.toUpperCase())) return '';
+    if (sectionLikeRe.test(text)) return '';
+    return text;
+  };
+  const normalizeTan = (value) => {
+    const text = String(value || '').trim().toUpperCase();
+    return TAN_RE.test(text) ? text : '';
+  };
+  const normalizeSection = (value) => {
+    const text = String(value || '').trim().toUpperCase();
+    if (!text || text === '-') return '';
+    return dateLikeTextRe.test(text) ? '' : text;
+  };
+  const sourceRowKey = (importBatchId, part, rawRow) => `${String(importBatchId || '')}|${String(part || '')}|${String(rawRow || '')}`;
+
+  db.form26ASRow.forEach((sourceRow) => {
+    const rowData = normalizeDataDockRowJson(sourceRow.row_data_json);
+    const rawRow = String(sourceRow.raw_row || rowData.raw_row || '');
+    if (!sourceRow.import_batch_id || !rawRow) return;
+    const partName = partNameById.get(sourceRow.part_id) || '';
+    if (partName !== 'PART-I' && partName !== 'PART-VI') return;
+    const key = sourceRowKey(sourceRow.import_batch_id, partName, rawRow);
+    if (!sourceRowBuckets.has(key)) sourceRowBuckets.set(key, []);
+    sourceRowBuckets.get(key).push(rowData);
+  });
+
+  const sourceRowCursor = new Map();
+  const consumeSourceRow = (row, part) => {
+    const key = sourceRowKey(row.import_batch_id, part, row.raw_row);
+    const bucket = sourceRowBuckets.get(key);
+    if (!bucket?.length) return null;
+    const cursor = sourceRowCursor.get(key) || 0;
+    sourceRowCursor.set(key, cursor + 1);
+    return bucket[Math.min(cursor, bucket.length - 1)] || null;
+  };
+
+  const toForm26asPreviewRow = (row, part) => {
+      const normalized = normalize26ASForMatch(row, readConfig);
+      const dataDockRow = consumeSourceRow(row, part) || {};
+      const isTcs = part === 'PART-VI';
+      const partyName = normalizePartyName(pickDataDockValue(dataDockRow, isTcs
+        ? ['name_of_collector', 'collector_name', 'collectorName', 'Name Of Collector']
+        : ['name_of_deductor', 'deductor_name', 'deductorName', 'Name Of Deductor']))
+        || normalizePartyName(isTcs ? row.collector_name : row.deductor_name)
+        || '-';
+      const partyTan = normalizeTan(pickDataDockValue(dataDockRow, isTcs
+        ? ['tan_of_collector', 'collector_tan', 'collectorTan', 'Tan Of Collector', 'tan']
+        : ['tan_of_deductor', 'deductor_tan', 'deductorTan', 'Tan Of Deductor', 'tan']))
+        || normalizeTan(row.tan)
+        || normalizeTan(normalized.tan);
+      const section = normalizeSection(pickDataDockValue(dataDockRow, ['section', 'section_code', 'Section', 'Section No']))
+        || normalizeSection(row.section_code)
+        || normalizeSection(normalized.section);
+      const transactionDate = normalizeDisplayDate(pickDataDockValue(dataDockRow, ['transaction_date', 'transactionDate', 'Transaction Date'])
+        || row.transaction_date
+        || normalized.date);
+      const taxableAmount = amountFromDataDockValue(pickDataDockValue(dataDockRow, isTcs
+        ? ['amount_paid_debited_rs', 'amount_paid_debited', 'amount_paid_or_debited', 'Amount Paid Debited Rs']
+        : ['amount_paid_credited_rs', 'amount_paid_credited', 'amount_paid_or_credited', 'Amount Paid Credited Rs']))
+        || Number(normalized.grossAmount || row.amount_paid_or_credited || row.amount_paid_or_debited || row.amount || 0);
+      const tdsAmount = amountFromDataDockValue(pickDataDockValue(dataDockRow, isTcs
+        ? ['tax_collected_rs', 'tax_collected', 'Tax Collected Rs']
+        : ['tax_deducted_rs', 'tax_deducted', 'tds_deducted', 'Tax Deducted Rs']))
+        || Number(normalized.tdsAmount || row.tds_deducted || row.tax_collected || row.tax || 0);
+      const depositedAmount = amountFromDataDockValue(pickDataDockValue(dataDockRow, isTcs
+        ? ['tcs_deposited_rs', 'tcs_deposited']
+        : ['tds_deposited_rs', 'tds_deposited']))
+        || Number(normalized.depositedAmount || row.tds_deposited || row.tcs_deposited || row.deposited || 0);
+      return {
+        id: row.id,
+        source: 'Data Dock 26AS',
+        part,
+        clientId: row.clientId || row.client_id,
+        clientYearId: row.clientYearId || row.client_year_id,
+        entity_id: row.entity_id,
+        financial_year: row.financial_year || row.financialYear,
+        assessment_year: row.assessment_year || row.assessmentYear,
+        pan: normalized.pan || row.pan,
+        tan: partyTan,
+        tan_of_deductor: part === 'PART-I' ? partyTan : '',
+        tan_of_collector: part === 'PART-VI' ? partyTan : '',
+        deductor_name: partyName,
+        collector_name: partyName,
+        deductorName: partyName,
+        name_of_deductor: part === 'PART-I' ? partyName : '',
+        name_of_collector: part === 'PART-VI' ? partyName : '',
+        section: section || '-',
+        section_code: section || '-',
+        amount_paid_or_credited: taxableAmount,
+        amount_paid_or_debited: taxableAmount,
+        taxableAmount,
+        amountPaidCredited: taxableAmount,
+        tds_deducted: tdsAmount,
+        tax_collected: tdsAmount,
+        tdsDeducted: tdsAmount,
+        tds_deposited: depositedAmount,
+        tcs_deposited: depositedAmount,
+        transaction_date: transactionDate || '-',
+        quarter: transactionDate || '-'
+      };
+  };
+  const form26as = [
+    ...db.form26ASData.filter(inScope).map((row) => toForm26asPreviewRow(row, 'PART-I')),
+    ...db.form26ASTCSData.filter(inScope).map((row) => toForm26asPreviewRow(row, 'PART-VI'))
+  ].sort((left, right) => String(right.transaction_date || '').localeCompare(String(left.transaction_date || '')));
+  const savedReceivableBooks = tdsReceivablesService.buildReconBooksRows({
+    clientId,
+    clientYearId,
+    entityId,
+    financialYear: scope.financialYear || financialYear,
+    form26asRows: form26as,
+    booksSource
+  });
+  const liveReceivableResult = savedReceivableBooks.length
+    ? {
+      rows: [],
+      meta: {
+        source: 'tds_receivables_saved',
+        attempts: [],
+        skipped_live_fetch: true,
+        reason: 'saved_tds_receivables_rows_found'
+      }
+    }
+    : await tdsReceivablesService.fetchReconBooksResult(req, {
+      clientId,
+      clientYearId,
+      entityId,
+      financialYear: scope.financialYear || financialYear,
+      form26asRows: form26as,
+      booksSource,
+      timeoutMs: Number(process.env.COMPLIANCE_26AS_RECON_PREVIEW_TDS_TIMEOUT_MS || 15000)
+    });
+  const receivableBooks = savedReceivableBooks.length ? savedReceivableBooks : liveReceivableResult.rows;
+  const books = receivableBooks;
+
+  return res.json({
+    form26as,
+    books,
+    books_meta: {
+      ...(liveReceivableResult.meta || {}),
+      requested_source: booksSource,
+      resolved_source: savedReceivableBooks.length
+        ? 'tds_receivables_saved'
+        : (liveReceivableResult.rows.length ? (liveReceivableResult.meta?.source || 'tds_receivables_saved_final_rows') : 'tds_receivables_none'),
+      books_count: books.length
+    }
+  });
 });
 
 router.post('/demo/books/generate', (req, res) => {
@@ -1195,15 +2105,53 @@ router.post('/demo/books/generate', (req, res) => {
   }
 });
 
-router.post('/reconciliation/run', (req, res) => {
+router.post('/reconciliation/run', async (req, res) => {
   try {
-    return res.status(201).json(service.runReconciliation({
+    const baseConfig = req.body.config || {};
+    let runConfig = baseConfig;
+    const booksSource = baseConfig.booksSource || baseConfig.books_source || '';
+    const hasClientBooksRows = Array.isArray(baseConfig.booksRows) && baseConfig.booksRows.length > 0;
+    if (booksSource && !hasClientBooksRows) {
+      const entityId = req.body.entityId || req.body.entity_id || baseConfig.entityId || baseConfig.entity_id || req.body.clientId;
+      const requestedFinancialYear = normalizeFinancialYear(baseConfig.financialYear || req.body.financialYear || '');
+      const scopedIds = new Set([req.body.clientId, entityId].map((value) => String(value || '').trim()).filter(Boolean));
+      const form26asRows = [
+        ...db.form26ASData,
+        ...db.form26ASTCSData,
+      ].filter((row) => {
+        const rowIds = [row.client_id, row.clientId, row.entity_id].map((value) => String(value || '').trim()).filter(Boolean);
+        if (scopedIds.size && rowIds.length && !rowIds.some((id) => scopedIds.has(id))) return false;
+        const rowFinancialYear = normalizeFinancialYear(row.financial_year || row.financialYear || '');
+        return !requestedFinancialYear || !rowFinancialYear || rowFinancialYear === requestedFinancialYear;
+      });
+      const liveReceivableResult = await tdsReceivablesService.fetchReconBooksResult(req, {
+        clientId: req.body.clientId,
+        clientYearId: req.body.clientYearId,
+        entityId,
+        financialYear: baseConfig.financialYear || req.body.financialYear,
+        assessmentYear: baseConfig.assessmentYear || req.body.assessmentYear,
+        form26asRows,
+        booksSource,
+        timeoutMs: Number(process.env.COMPLIANCE_26AS_RECON_RUN_TDS_TIMEOUT_MS || 15000)
+      });
+      if (liveReceivableResult.rows.length) {
+        runConfig = {
+          ...baseConfig,
+          booksRows: liveReceivableResult.rows,
+          booksRowsMeta: liveReceivableResult.meta
+        };
+      }
+    }
+
+    const run = service.runReconciliation({
       clientId: req.body.clientId,
       clientYearId: req.body.clientYearId,
       initiatedBy: req.body.initiatedBy || req.headers['x-user-id'] || 'system',
-      config: req.body.config || {},
+      config: runConfig,
       preset: req.body.preset
-    }));
+    });
+    if (runConfig.booksRowsMeta) run.books_meta = runConfig.booksRowsMeta;
+    return res.status(201).json(run);
   } catch (error) {
     return res.status(400).json({ error: error.message });
   }
@@ -1243,7 +2191,8 @@ router.get('/reconciliation/dashboard', (req, res) => {
     });
   }
   const metric = service.getReconciliationMetrics(run.id);
-  const tax = metric.taxImpact || {};
+  const impact = metric.reconciliationImpact || {};
+  const tax = sumReconciliationTaxTotals(metric);
   return res.json({
     total26Rows: metric.total26Rows,
     totalBooksRows: metric.totalBooksRows,
@@ -1257,11 +2206,11 @@ router.get('/reconciliation/dashboard', (req, res) => {
     totalMismatchValue: metric.totalMismatchValue,
     total26ASTDS: tax.total26AS || 0,
     totalBooksTDS: tax.totalBooks || 0,
-    claimableTDS: tax.claimableTds || 0,
-    blockedTDS: tax.blockedTds || 0,
+    claimableTDS: impact.claimableTds || 0,
+    blockedTDS: impact.blockedTds || 0,
     matchPercentage: metric.matchPercentage || 0,
-    riskScore: tax.clientRiskScore || 0,
-    riskLevel: tax.riskLevel || 'Low',
+    riskScore: impact.clientRiskScore || 0,
+    riskLevel: impact.riskLevel || 'Low',
     run
   });
 });
@@ -1486,152 +2435,6 @@ router.post('/gaps/export', (req, res) => {
   return res.send(Buffer.from(csv, 'utf8'));
 });
 
-router.post('/tax-impact', (req, res) => {
-  try {
-    return res.status(201).json(service.computeTaxImpact({
-      clientId: req.body.clientId,
-      clientYearId: req.body.clientYearId,
-      runId: req.body.runId,
-      initiatedBy: req.headers['x-user-id'] || 'system'
-    }));
-  } catch (error) {
-    return res.status(400).json({ error: error.message });
-  }
-});
-router.get('/tax-impact', (req, res) => {
-  let rows = [...db.taxImpactSummaries];
-  if (req.query.runId) rows = rows.filter((item) => String(item.reconciliationRunId || '') === String(req.query.runId));
-  if (req.query.clientId) rows = rows.filter((item) => String(item.clientId || '') === String(req.query.clientId));
-  if (req.query.clientYearId) rows = rows.filter((item) => String(item.clientYearId || '') === String(req.query.clientYearId));
-  return res.json(rows.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || ''))));
-});
-router.get('/tax-impact/:id', (req, res) => {
-  const item = db.taxImpactSummaries.find((x) => x.id === req.params.id);
-  if (!item) return res.status(404).json({ error: 'Tax impact summary not found' });
-  return res.json(item);
-});
-
-router.post('/actions', (req, res) => {
-  const action = createEntity({ comments: [], ...req.body });
-  db.mismatchActions.push(action);
-  res.status(201).json(action);
-});
-router.patch('/actions/:id', (req, res) => {
-  const action = db.mismatchActions.find((x) => x.id === req.params.id);
-  if (!action) return res.status(404).json({ error: 'Action not found' });
-  Object.assign(action, req.body, { updatedAt: new Date().toISOString() });
-  res.json(action);
-});
-router.get('/actions', (_req, res) => res.json(db.mismatchActions));
-router.post('/follow-ups', (req, res) => {
-  const item = createEntity({ history: [], ...req.body });
-  db.deductorFollowUps.push(item);
-  res.status(201).json(item);
-});
-router.patch('/follow-ups/:id', (req, res) => {
-  const item = db.deductorFollowUps.find((x) => x.id === req.params.id);
-  if (!item) return res.status(404).json({ error: 'Follow-up not found' });
-  Object.assign(item, req.body, { updatedAt: new Date().toISOString() });
-  item.history = [...(item.history || []), `Updated at ${new Date().toISOString()}`];
-  return res.json(item);
-});
-router.get('/follow-ups', (_req, res) => res.json(db.deductorFollowUps));
-
-router.get('/reports/sections', (_req, res) => res.json(reportService.listSections()));
-router.post('/reports', (req, res) => {
-  try {
-    const report = reportService.generate({
-      reportType: req.body.reportType,
-      format: req.body.format || 'CSV',
-      generatedBy: req.body.generatedBy || req.headers['x-user-id'] || 'system',
-      sections: req.body.sections,
-      reconciliationRunId: req.body.reconciliationRunId || req.body.sourceReconciliationRunId,
-      taxImpactSummaryId: req.body.taxImpactSummaryId || req.body.sourceTaxImpactSummaryId,
-      clientId: req.body.clientId,
-      clientYearId: req.body.clientYearId,
-      actorId: req.headers['x-user-id'] || 'system'
-    });
-    return res.status(201).json(report);
-  } catch (error) {
-    return res.status(400).json({ error: error.message });
-  }
-});
-router.get('/reports', (req, res) => {
-  let rows = [...db.reports];
-  if (req.query.clientId) rows = rows.filter((item) => String(item.clientId || '') === String(req.query.clientId));
-  if (req.query.clientYearId) rows = rows.filter((item) => String(item.clientYearId || '') === String(req.query.clientYearId));
-  if (req.query.runId) rows = rows.filter((item) => String(item.sourceReconciliationRunId || '') === String(req.query.runId));
-  return res.json(rows.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || ''))));
-});
-router.post('/reports/generate-pack', (req, res) => {
-  try {
-    const run = req.body.reconciliationRunId
-      ? db.reconciliationRuns.find((item) => item.id === req.body.reconciliationRunId)
-      : [...db.reconciliationRuns].reverse().find((item) =>
-        String(item.clientId || '') === String(req.body.clientId || '')
-          && String(item.clientYearId || '') === String(req.body.clientYearId || '')
-      );
-    if (!run) return res.status(404).json({ error: 'Reconciliation run not found for report pack' });
-    const formats = ['CSV', 'XLSX'];
-    const generated = formats.map((format) => reportService.generate({
-      reportType: '26AS reconciliation report',
-      format,
-      generatedBy: req.body.generatedBy || req.headers['x-user-id'] || 'system',
-      sections: req.body.sections || reportService.listSections(),
-      reconciliationRunId: run.id,
-      taxImpactSummaryId: run.taxImpactSummaryId || null,
-      clientId: run.clientId,
-      clientYearId: run.clientYearId,
-      actorId: req.headers['x-user-id'] || 'system'
-    }));
-    return res.status(201).json(generated);
-  } catch (error) {
-    return res.status(400).json({ error: error.message });
-  }
-});
-router.get('/reports/:id/download', (req, res) => {
-  try {
-    const report = reportService.download(req.params.id, req.headers['x-user-id'] || 'system');
-    return res.sendFile(path.resolve(report.filePath));
-  } catch (error) {
-    return res.status(404).json({ error: error.message });
-  }
-});
-
-router.post('/review/submit', (req, res) => {
-  const y = db.clientYears.find((x) => x.id === req.body.clientYearId);
-  if (!y) return res.status(404).json({ error: 'Client year not found' });
-  y.status = 'Under Review';
-  y.updatedAt = new Date().toISOString();
-  db.auditLogs.push(createEntity({ actorId: req.headers['x-user-id'] || 'system', action: 'REVIEW_SUBMIT', entityName: 'ClientYear', entityId: y.id, after: y }));
-  res.json(y);
-});
-router.post('/review/approve', (req, res) => {
-  const y = db.clientYears.find((x) => x.id === req.body.clientYearId);
-  if (!y) return res.status(404).json({ error: 'Client year not found' });
-  const run = db.reconciliationRuns.filter((r) => r.clientYearId === y.id).slice(-1)[0];
-  const unresolvedCritical = db.mismatches.filter((m) => m.runId === run?.id && (m.riskLevel === 'High' || m.riskLevel === 'Critical') && !m.reviewed).length;
-  if (unresolvedCritical > 0) return res.status(400).json({ error: 'High-risk mismatch cannot be closed without review' });
-  y.status = 'Completed';
-  y.locked = true;
-  y.updatedAt = new Date().toISOString();
-  db.auditLogs.push(createEntity({ actorId: req.headers['x-user-id'] || 'system', action: 'REVIEW_APPROVE', entityName: 'ClientYear', entityId: y.id, after: y }));
-  return res.json(y);
-});
-router.post('/review/reject', (req, res) => {
-  const y = db.clientYears.find((x) => x.id === req.body.clientYearId);
-  if (!y) return res.status(404).json({ error: 'Client year not found' });
-  y.status = 'Reopened';
-  y.locked = false;
-  y.updatedAt = new Date().toISOString();
-  pushAudit(req.headers['x-user-id'], 'REOPEN_RECON', 'ClientYear', y.id, null, { reason: req.body.reason || 'Reviewer rejected' });
-  return res.json(y);
-});
-router.get('/review/history/:clientYearId', (req, res) => {
-  const rows = db.auditLogs.filter((a) => a.entityName === 'ClientYear' && a.entityId === req.params.clientYearId);
-  res.json(rows);
-});
-
 router.get('/client-room/:clientId', (req, res) => {
   const client = db.clients.find((c) => c.id === req.params.clientId);
   if (!client) return res.status(404).json({ error: 'Client not found' });
@@ -1706,110 +2509,4 @@ router.patch('/notifications/:id/read', (req, res) => {
   n.read = true;
   n.updatedAt = new Date().toISOString();
   return res.json(n);
-});
-
-router.get('/control-panel/settings', (_req, res) => res.json(db.firmSettings[0] || null));
-router.post('/control-panel/settings', (req, res) => {
-  const current = db.firmSettings[0];
-  if (current) {
-    Object.assign(current, req.body, { updatedAt: new Date().toISOString() });
-    return res.json(current);
-  }
-  const created = createEntity(req.body);
-  db.firmSettings.push(created);
-  return res.status(201).json(created);
-});
-router.get('/control-panel/rules', (req, res) => {
-  if (req.query.clientId || req.query.clientYearId) {
-    return res.json(service.getRuleConfig({ clientId: req.query.clientId, clientYearId: req.query.clientYearId }));
-  }
-  return res.json(service.listRuleConfigs());
-});
-router.post('/control-panel/rules', (req, res) => {
-  try {
-    return res.status(201).json(service.saveRuleConfig({
-      clientId: req.body.clientId,
-      clientYearId: req.body.clientYearId,
-      config: req.body.config || req.body,
-      active: req.body.active !== false,
-      actorId: req.headers['x-user-id'] || 'system'
-    }));
-  } catch (error) {
-    return res.status(400).json({ error: error.message });
-  }
-});
-router.get('/control-panel/mapping', (req, res) => {
-  return res.json(service.getFieldMapping({ clientId: req.query.clientId, clientYearId: req.query.clientYearId }));
-});
-router.post('/control-panel/mapping', (req, res) => {
-  return res.status(201).json(service.saveFieldMapping({
-    clientId: req.body.clientId,
-    clientYearId: req.body.clientYearId,
-    mapping: req.body.mapping || req.body,
-    actorId: req.headers['x-user-id'] || 'system'
-  }));
-});
-router.get('/control-panel/roles', (_req, res) => res.json({ roles: db.roles, permissions: db.permissions }));
-router.get('/control-panel/audit', (req, res) => {
-  let rows = [...db.auditLogs];
-  if (req.query.user) rows = rows.filter((item) => String(item.userId || item.actorId || '').toLowerCase().includes(String(req.query.user).toLowerCase()));
-  if (req.query.action) rows = rows.filter((item) => String(item.action || '').toLowerCase().includes(String(req.query.action).toLowerCase()));
-  if (req.query.entity) rows = rows.filter((item) => String(item.entityType || item.entityName || '').toLowerCase().includes(String(req.query.entity).toLowerCase()));
-  if (req.query.runId) rows = rows.filter((item) => String(item.reconciliationRunId || '') === String(req.query.runId));
-  if (req.query.dateFrom) rows = rows.filter((item) => String(item.timestamp || item.createdAt || '') >= String(req.query.dateFrom));
-  if (req.query.dateTo) rows = rows.filter((item) => String(item.timestamp || item.createdAt || '') <= String(req.query.dateTo));
-  return res.json(rows);
-});
-router.get('/control-panel/run-history', (req, res) => {
-  const runs = service.listReconciliationRuns({ clientId: req.query.clientId, clientYearId: req.query.clientYearId });
-  const rows = runs.map((run) => ({
-    runId: run.id,
-    runDate: run.createdAt,
-    clientId: run.clientId,
-    clientYearId: run.clientYearId,
-    matchPercentage: run.matchPercentage || 0,
-    blockedTds: db.taxImpactSummaries.find((item) => item.id === run.taxImpactSummaryId)?.blockedTds || 0,
-    riskLevel: db.taxImpactSummaries.find((item) => item.id === run.taxImpactSummaryId)?.riskLevel || '-',
-    reportStatus: db.reports.some((item) => item.sourceReconciliationRunId === run.id) ? 'Generated' : 'Pending'
-  }));
-  return res.json(rows);
-});
-router.post('/control-panel/bulk', (req, res) => {
-  const operation = req.body.operation;
-  const payload = req.body.payload || [];
-  let result = 0;
-  if (operation === 'bulk-client-create') {
-    payload.forEach((p) => service.addClient(p));
-    result = payload.length;
-  }
-  if (operation === 'bulk-status-update') {
-    payload.forEach((p) => service.updateClient(p.clientId, { status: p.status }));
-    result = payload.length;
-  }
-  if (operation === 'bulk-assignment') {
-    payload.forEach((p) => {
-      const c = db.clients.find((x) => x.id === p.clientId);
-      if (c) {
-        c.assignedPreparerId = p.assignedPreparerId || c.assignedPreparerId;
-        c.assignedReviewerId = p.assignedReviewerId || c.assignedReviewerId;
-      }
-    });
-    result = payload.length;
-  }
-  if (operation === 'bulk-reminders') {
-    payload.forEach((p) => db.notifications.push(createEntity({ userId: p.userId || 'manager', title: p.title || 'Reminder', message: p.message || 'Pending action', read: false })));
-    result = payload.length;
-  }
-  if (operation === 'bulk-reconciliation-run') {
-    payload.forEach((p) => service.runReconciliation({ clientId: p.clientId, clientYearId: p.clientYearId, initiatedBy: p.initiatedBy || 'system' }));
-    result = payload.length;
-  }
-  if (operation === 'bulk-report-generation') {
-    payload.forEach((p) => {
-      const report = createEntity({ clientId: p.clientId, clientYearId: p.clientYearId, reportType: p.reportType || '26AS reconciliation report', format: p.format || 'JSON', generatedBy: p.generatedBy || 'system', payload: p.payload || {} });
-      db.reports.push(report);
-    });
-    result = payload.length;
-  }
-  res.json({ operation, processed: result });
 });

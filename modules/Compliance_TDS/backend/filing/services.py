@@ -16,6 +16,7 @@ from .constants import (
     ENTITY_DEFINITIONS,
     EXCEL_TEMPLATE_LIST,
     FILING_STATUSES,
+    FORM_TYPES,
     REPORT_TYPES,
     RETURN_TYPES,
     VALIDATION_RULES,
@@ -134,7 +135,7 @@ def _log_audit(
 
 def get_manifest() -> dict[str, Any]:
     return {
-        "forms": ["24Q", "26Q"],
+        "forms": list(FORM_TYPES),
         "return_types": list(RETURN_TYPES),
         "filing_statuses": list(FILING_STATUSES),
         "excel_templates": list(EXCEL_TEMPLATE_LIST),
@@ -144,6 +145,8 @@ def get_manifest() -> dict[str, Any]:
         "workflow": {
             "24Q": WORKFLOW_24Q,
             "26Q": WORKFLOW_26Q,
+            "27Q": WORKFLOW_26Q,
+            "27EQ": WORKFLOW_26Q,
         },
         "entities": {
             key: {

@@ -22,6 +22,25 @@ const TDS_INGESTION_API_TIMEOUTS_MS: Record<
   chart_of_accounts: 300_000,
   traces: 240_000,
 };
+const TDS_ACCOUNTED_API_TIMEOUT_MS = 180_000;
+const TDS_RECEIVABLES_API_PREFIX = "/compliance_26as/tds-receivables";
+export const TDS_INGESTION_MUTATION_EVENT = "tds-ingestion-mutated";
+
+const ACCOUNTED_MUTATION_INGESTION_TYPES = new Set(["transactions", "tds_working", "ledger", "chart_of_accounts"]);
+
+function emitIngestionMutationEvent(ingestionType: string, action: string) {
+  if (!ACCOUNTED_MUTATION_INGESTION_TYPES.has(String(ingestionType || "").trim())) return;
+  if (typeof window === "undefined") return;
+  window.dispatchEvent(
+    new CustomEvent(TDS_INGESTION_MUTATION_EVENT, {
+      detail: {
+        ingestion_type: ingestionType,
+        action,
+        at: new Date().toISOString(),
+      },
+    }),
+  );
+}
 
 export type IngestionValidationProgress = {
   phase: "upload" | "download";
@@ -35,6 +54,24 @@ export type IngestionValidationJobStatus = {
   company_id: number;
   ingestion_type: "transactions" | "ledger" | "traces" | "tds_working" | "chart_of_accounts";
   file_name: string;
+  status: "queued" | "processing" | "completed" | "failed";
+  stage: string;
+  progress_percent: number;
+  message: string;
+  processed_rows: number;
+  total_rows: number;
+  error?: string;
+  created_at?: string;
+  updated_at?: string;
+  result?: Record<string, unknown>;
+};
+
+export type IngestionCommitJobStatus = {
+  job_id: string;
+  company_id: number;
+  ingestion_type: "transactions" | "ledger" | "traces" | "tds_working" | "chart_of_accounts";
+  upload_id: string;
+  mode: "prompt" | "overwrite" | "append";
   status: "queued" | "processing" | "completed" | "failed";
   stage: string;
   progress_percent: number;
@@ -81,39 +118,55 @@ export const tdsApi = {
     round_off: number,
     transaction_keys: string[] = [],
     source_mode: "transaction" | "ledger" = "transaction",
-  ) => (await api.post("/compliance/tds/compute/run", { tolerance, round_off, transaction_keys, source_mode })).data,
-  computedTransactions: async (params?: {
-    source_mode?: "transaction" | "ledger";
-    vendor?: string;
-    pan?: string;
-    section?: string;
-    threshold_status?: string;
-    computation_status?: string;
-    financial_year?: string;
-    nature_of_transaction?: string;
-    person_type?: string;
-    residential_status?: string;
-    tds_applicable?: string;
-    date_from?: string;
-    date_to?: string;
-    status?: string;
-    deductee?: string;
-    amount_min?: number;
-    amount_max?: number;
-    global_search?: string;
-    ingestion_batch?: string;
-    ingestion_book?: string;
-    exceptions_only?: boolean;
-    page?: number;
-    page_size?: number;
-    sort_by?: string;
-    sort_dir?: "asc" | "desc";
-    include_deleted?: boolean;
-  }) =>
+    return_rows = true,
+  ) => (await api.post("/compliance/tds/compute/run", { tolerance, round_off, transaction_keys, source_mode, return_rows })).data,
+  computedTransactions: async (
+    params?: {
+      source_mode?: "transaction" | "ledger";
+      vendor?: string;
+      pan?: string;
+      section?: string;
+      threshold_status?: string;
+      computation_status?: string;
+      financial_year?: string;
+      nature_of_transaction?: string;
+      person_type?: string;
+      residential_status?: string;
+      tds_applicable?: string;
+      date_from?: string;
+      date_to?: string;
+      status?: string;
+      deductee?: string;
+      amount_min?: number;
+      amount_max?: number;
+      global_search?: string;
+      ingestion_batch?: string;
+      ingestion_book?: string;
+      exceptions_only?: boolean;
+      page?: number;
+      page_size?: number;
+      sort_by?: string;
+      sort_dir?: "asc" | "desc";
+      include_deleted?: boolean;
+      include_audit?: boolean;
+      paginate?: boolean;
+    },
+    config?: {
+      onDownloadProgress?: (progress: { loaded: number; total?: number }) => void;
+    },
+  ) =>
     (
       await api.get("/compliance/tds/compute/transactions", {
         params,
         timeout: params?.source_mode === "ledger" ? 180_000 : undefined,
+        onDownloadProgress: config?.onDownloadProgress
+          ? (event) => {
+              config.onDownloadProgress?.({
+                loaded: Number(event?.loaded || 0),
+                total: Number(event?.total || 0) || undefined,
+              });
+            }
+          : undefined,
       })
     ).data,
   exportComputedTransactions: async (
@@ -189,6 +242,27 @@ export const tdsApi = {
     quarter?: string;
     return_type?: string;
   }) => (await api.get("/compliance/tds/reconciliation/summary", { params })).data,
+  panAccountedVsTracesReconciliation: async (params?: {
+    financial_year?: string;
+    assessment_year?: string;
+    quarter?: string;
+    return_type?: string;
+    pan?: string;
+  }) => (await api.get("/compliance/tds/reconciliation/pan-accounted-vs-traces", { params })).data,
+  panComputedVsTracesReconciliation: async (params?: {
+    financial_year?: string;
+    assessment_year?: string;
+    quarter?: string;
+    return_type?: string;
+    pan?: string;
+  }) => (await api.get("/compliance/tds/reconciliation/pan-computed-vs-traces", { params })).data,
+  panAccountedVsComputedReconciliation: async (params?: {
+    financial_year?: string;
+    assessment_year?: string;
+    quarter?: string;
+    return_type?: string;
+    pan?: string;
+  }) => (await api.get("/compliance/tds/reconciliation/pan-accounted-vs-computed", { params })).data,
   panBooksVsTracesReconciliation: async (params?: {
     financial_year?: string;
     assessment_year?: string;
@@ -258,6 +332,12 @@ export const tdsApi = {
     amount_paid?: number;
     remarks?: string;
   }) => (await api.post("/compliance/tds/challan/manual-upload", payload)).data,
+  challanImportIncomeTaxPortal: async (payload?: {
+    tax_year?: string;
+    type_of_payment?: string;
+    workflow_type?: "deductor" | "tax_payer";
+    statuses?: string[];
+  }) => (await api.post("/compliance/tds/challan/import-income-tax-portal", payload || {})).data,
   challanBooksPaymentAction: async (
     record_key: string,
     payload: {
@@ -280,11 +360,239 @@ export const tdsApi = {
     reconciliation_status?: string;
   }) => (await api.get<TdsLedgerSummary>("/compliance/tds/ledger/summary", { params })).data,
   accountedTransactions: async (params?: {
+    company_id?: number;
     financial_year?: string;
     tax_year?: string;
     month?: string;
-    table?: "deducted" | "paid" | "all";
-  }) => (await api.get<TdsAccountedResponse>("/compliance/tds/accounted/transactions", { params })).data,
+    branch?: string;
+    tds_ledger_name?: string;
+    table?: "deducted" | "paid" | "reconciliation" | "all";
+    deducted_subview?: "all" | "with_expense_party" | "with_expense_without_party" | "without_expense" | "final";
+    fast?: boolean;
+    include_rows?: boolean;
+    signal?: AbortSignal;
+  }) => {
+    const { signal, ...queryParams } = params || {};
+    return (
+      await api.get<TdsAccountedResponse>("/compliance/tds/accounted/transactions", {
+        params: queryParams,
+        timeout: TDS_ACCOUNTED_API_TIMEOUT_MS,
+        signal,
+      })
+    ).data;
+  },
+  accountedDeducted: async (params?: {
+    company_id?: number;
+    financial_year?: string;
+    tax_year?: string;
+    month?: string;
+    branch?: string;
+    tds_ledger_name?: string;
+  }) =>
+    (await api.get<TdsAccountedResponse>("/compliance/tds/accounted/deducted", { params, timeout: TDS_ACCOUNTED_API_TIMEOUT_MS })).data,
+  accountedPaid: async (params?: {
+    company_id?: number;
+    financial_year?: string;
+    tax_year?: string;
+    month?: string;
+    branch?: string;
+    tds_ledger_name?: string;
+  }) =>
+    (await api.get<TdsAccountedResponse>("/compliance/tds/accounted/paid", { params, timeout: TDS_ACCOUNTED_API_TIMEOUT_MS })).data,
+  accountedReconciliation: async (params?: {
+    company_id?: number;
+    financial_year?: string;
+    tax_year?: string;
+    month?: string;
+    branch?: string;
+    tds_ledger_name?: string;
+  }) =>
+    (await api.get<TdsAccountedResponse>("/compliance/tds/accounted/reconciliation", { params, timeout: TDS_ACCOUNTED_API_TIMEOUT_MS })).data,
+  saveAccountedWithoutExpenseTags: async (
+    rows: Array<{
+      record_key?: string;
+      voucher_key: string;
+      branch?: string;
+      accounting_date?: string;
+      voucher_type?: string;
+      voucher_no?: string;
+      ref_type?: string;
+      ref_no?: string;
+      party_name?: string;
+      tds_ledger_name?: string;
+      invoice_no?: string;
+      expense_tag?: string;
+      manual_voucher_type?: string;
+      manual_voucher_no?: string;
+      transaction_map?: string;
+      mapped_nature_of_expense?: string;
+      mapped_taxable_value?: number;
+      mapped_gst_total?: number;
+      mapped_invoice_value?: number;
+      remarks?: string;
+      financial_year?: string;
+      month_bucket?: string;
+      month_label?: string;
+      without_expense_action?: string;
+    }>,
+    params?: { company_id?: number },
+  ) =>
+    (
+      await api.post(
+        "/compliance/tds/accounted/without-expense-tags/save",
+        { rows },
+        { params, timeout: TDS_ACCOUNTED_API_TIMEOUT_MS },
+      )
+    ).data,
+  exportAccounted: async (
+    view: "deducted" | "paid" | "reconciliation",
+    format: "xlsx" | "csv",
+    params?: {
+      company_id?: number;
+      financial_year?: string;
+      tax_year?: string;
+      month?: string;
+      branch?: string;
+      tds_ledger_name?: string;
+    },
+  ) => (
+    await api.get("/compliance/tds/accounted/export", {
+      params: { view, format, ...(params || {}) },
+      responseType: "blob",
+      timeout: TDS_ACCOUNTED_API_TIMEOUT_MS,
+    })
+  ).data,
+  tdsReceivablesTransactions: async (params?: {
+    company_id?: number;
+    financial_year?: string;
+    tax_year?: string;
+    month?: string;
+    branch?: string;
+    tds_ledger_name?: string;
+    books_source?: string;
+    table?: "deducted" | "paid" | "reconciliation" | "all";
+    deducted_subview?: "all" | "with_expense_party" | "with_expense_without_party" | "without_expense" | "final";
+    fast?: boolean;
+    include_rows?: boolean;
+    signal?: AbortSignal;
+  }) => {
+    const { signal, ...queryParams } = params || {};
+    return (
+      await api.get<TdsAccountedResponse>(`${TDS_RECEIVABLES_API_PREFIX}/accounted/transactions`, {
+        params: queryParams,
+        timeout: TDS_ACCOUNTED_API_TIMEOUT_MS,
+        signal,
+      })
+    ).data;
+  },
+  saveTdsReceivablesWithoutExpenseTags: async (
+    rows: Array<{
+      record_key?: string;
+      voucher_key: string;
+      branch?: string;
+      accounting_date?: string;
+      voucher_type?: string;
+      voucher_no?: string;
+      ref_type?: string;
+      ref_no?: string;
+      party_name?: string;
+      tds_ledger_name?: string;
+      invoice_no?: string;
+      expense_tag?: string;
+      manual_voucher_type?: string;
+      manual_voucher_no?: string;
+      transaction_map?: string;
+      mapped_nature_of_expense?: string;
+      mapped_taxable_value?: number;
+      mapped_gst_total?: number;
+      mapped_invoice_value?: number;
+      remarks?: string;
+      financial_year?: string;
+      month_bucket?: string;
+      month_label?: string;
+      without_expense_action?: string;
+    }>,
+    params?: { company_id?: number },
+  ) =>
+    (
+      await api.post(
+        `${TDS_RECEIVABLES_API_PREFIX}/accounted/without-expense-tags/save`,
+        { rows },
+        { params, timeout: TDS_ACCOUNTED_API_TIMEOUT_MS },
+      )
+    ).data,
+  loadTdsReceivablesSectionMaps: async (params?: { company_id?: number }) =>
+    (
+      await api.get(`${TDS_RECEIVABLES_API_PREFIX}/accounted/section-maps/saved`, {
+        params,
+        timeout: TDS_ACCOUNTED_API_TIMEOUT_MS,
+      })
+    ).data,
+  saveTdsReceivablesSectionMaps: async (
+    rows: Array<{
+      record_key: string;
+      edox_id?: string;
+      branch?: string;
+      accounting_date?: string;
+      voucher_type?: string;
+      voucher_no?: string;
+      ref_type?: string;
+      ref_no?: string;
+      party_name?: string;
+      party_tan?: string;
+      tds_ledger_name?: string;
+      tds_accounted?: number;
+      section_map?: string;
+      section_map_status?: "Auto" | "Manual" | string;
+      remarks?: string;
+      financial_year?: string;
+      month_bucket?: string;
+      month_label?: string;
+    }>,
+    params?: { company_id?: number },
+  ) =>
+    (
+      await api.post(
+        `${TDS_RECEIVABLES_API_PREFIX}/accounted/section-maps/save`,
+        { rows, company_id: params?.company_id },
+        { params, timeout: TDS_ACCOUNTED_API_TIMEOUT_MS },
+      )
+    ).data,
+  saveTdsReceivablesFinalRows: async (
+    rows: Array<Record<string, unknown>>,
+    params?: { company_id?: number; financial_year?: string; tax_year?: string; books_source?: string },
+  ) =>
+    (
+      await api.post(
+        `${TDS_RECEIVABLES_API_PREFIX}/accounted/final-rows/save`,
+        {
+          rows,
+          company_id: params?.company_id,
+          financial_year: params?.financial_year || params?.tax_year,
+          books_source: params?.books_source,
+        },
+        { params, timeout: TDS_ACCOUNTED_API_TIMEOUT_MS },
+      )
+    ).data,
+  exportTdsReceivables: async (
+    view: "deducted" | "paid" | "reconciliation",
+    format: "xlsx" | "csv",
+    params?: {
+      company_id?: number;
+      financial_year?: string;
+      tax_year?: string;
+      month?: string;
+      branch?: string;
+      tds_ledger_name?: string;
+      books_source?: string;
+    },
+  ) => (
+    await api.get(`${TDS_RECEIVABLES_API_PREFIX}/accounted/export`, {
+      params: { view, format, ...(params || {}) },
+      responseType: "blob",
+      timeout: TDS_ACCOUNTED_API_TIMEOUT_MS,
+    })
+  ).data,
   ledgerOverrideClassification: async (record_key: string, classification: "opening" | "deduction" | "payment" | "transfer" | "adjustment" | "others", reason: string) =>
     (await api.post("/compliance/tds/ledger/classification/override", { record_key, classification, reason })).data,
   finalize: async (mode: "books" | "calculated") =>
@@ -356,6 +664,7 @@ export const tdsApi = {
       Object.entries(options).forEach(([key, value]) => form.append(key, String(value)));
     }
     const baseTimeout = TDS_INGESTION_API_TIMEOUTS_MS[ingestion_type];
+    // Scale timeout for large files (keeps normal files fast, avoids premature timeout for huge ledgers).
     const sizeMb = file.size / (1024 * 1024);
     const extraTimeout = Math.min(900_000, Math.max(0, Math.ceil(sizeMb / 5) * 30_000));
     const timeout = baseTimeout + extraTimeout;
@@ -371,6 +680,7 @@ export const tdsApi = {
         const totalRaw = Number(event?.total || 0);
         const total = totalRaw > 0 ? totalRaw : undefined;
         const uploadPercent = total ? Math.min(100, Math.round((loaded / total) * 100)) : 0;
+        // Reserve the last 10% for server-side processing/response completion.
         const mappedPercent = Math.min(90, Math.max(1, Math.round(uploadPercent * 0.9)));
         onProgress({ phase: "upload", percent: mappedPercent, loaded, total });
       },
@@ -431,6 +741,46 @@ export const tdsApi = {
   ) =>
     (
       await api.get<IngestionValidationJobStatus>(`/compliance/tds/ingestion/${ingestion_type}/validate/status`, {
+        params: { job_id, ...(params || {}) },
+      })
+    ).data,
+  startCommitIngestion: async (
+    ingestion_type: "transactions" | "ledger" | "traces" | "tds_working" | "chart_of_accounts",
+    payload: {
+      upload_id: string;
+      rows: Record<string, unknown>[];
+      validation_job_id?: string;
+      mode?: "prompt" | "overwrite" | "append";
+      profile_tan_by_pan?: Record<string, string>;
+      data_source?: string;
+      uploaded_by?: string;
+      last_updated_at?: string;
+    },
+    params?: { company_id?: number },
+  ) =>
+    (
+      await api.post(
+        `/compliance/tds/ingestion/${ingestion_type}/commit/start`,
+        {
+          upload_id: payload.upload_id,
+          rows: payload.rows || [],
+          validation_job_id: payload.validation_job_id || "",
+          mode: payload.mode || "prompt",
+          profile_tan_by_pan: payload.profile_tan_by_pan || {},
+          data_source: payload.data_source || "",
+          uploaded_by: payload.uploaded_by || "",
+          last_updated_at: payload.last_updated_at || "",
+        },
+        { params, timeout: TDS_INGESTION_API_TIMEOUTS_MS[ingestion_type] },
+      )
+    ).data as { job_id: string; status: string; progress_percent: number; total_rows?: number },
+  getCommitIngestionStatus: async (
+    ingestion_type: "transactions" | "ledger" | "traces" | "tds_working" | "chart_of_accounts",
+    job_id: string,
+    params?: { company_id?: number },
+  ) =>
+    (
+      await api.get<IngestionCommitJobStatus>(`/compliance/tds/ingestion/${ingestion_type}/commit/status`, {
         params: { job_id, ...(params || {}) },
       })
     ).data,
@@ -514,18 +864,27 @@ export const tdsApi = {
       })
     ).data,
   deleteSavedTraces: async (params: { fy?: string; ay?: string; quarter?: string; return_type?: string; company_id?: number }) =>
-    (await api.delete("/compliance/tds/traces/saved", { params })).data,
+    (await api.delete("/compliance/tds/traces/saved", { params, timeout: 180_000 })).data,
   getSavedTransactionOptions: async (
     ingestion_type: "transactions" | "tds_working" | "ledger" = "transactions",
     params?: { company_id?: number },
   ) =>
-    (await api.get(`/compliance/tds/ingestion/${ingestion_type}/saved/options`, { params })).data,
+    (await api.get(`/compliance/tds/ingestion/${ingestion_type}/saved/options`, { params, timeout: 120_000 })).data,
   loadSavedTransactions: async (
     ingestion_type: "transactions" | "tds_working" | "ledger" = "transactions",
-    params?: { fy?: string; basis?: "accounting" | "invoice"; company_id?: number },
-  ) => (await api.get(`/compliance/tds/ingestion/${ingestion_type}/saved`, { params })).data,
+    params?: {
+      fy?: string;
+      basis?: "accounting" | "invoice";
+      company_id?: number;
+      page?: number;
+      page_size?: number;
+      keys_only?: boolean;
+    },
+  ) => (await api.get(`/compliance/tds/ingestion/${ingestion_type}/saved`, { params, timeout: TDS_INGESTION_API_TIMEOUTS_MS[ingestion_type] })).data,
   loadSavedChartOfAccounts: async (params?: { search?: string; company_id?: number; view?: "all" | "preview" | "mapping" }) =>
-    (await api.get("/compliance/tds/ingestion/chart_of_accounts/saved", { params })).data,
+    (await api.get("/compliance/tds/ingestion/chart_of_accounts/saved", { params, timeout: 300_000 })).data,
+  loadTdsReceivablesChartOfAccounts: async (params?: { search?: string; company_id?: number; view?: "all" | "preview" | "mapping" }) =>
+    (await api.get(`${TDS_RECEIVABLES_API_PREFIX}/chart-of-accounts/saved`, { params, timeout: 300_000 })).data,
   getTransactionSaveSummary: async (
     ingestion_type: "transactions" | "tds_working" | "ledger" = "transactions",
     rows: Record<string, unknown>[],
@@ -579,7 +938,7 @@ export const tdsApi = {
   getChartOfAccountsSaveSummary: async (
     rows: Record<string, unknown>[],
     params?: { company_id?: number },
-    options?: { validation_job_id?: string; preview_limit?: number },
+    options?: { validation_job_id?: string; preview_limit?: number; profile_tan_by_pan?: Record<string, string> },
   ) => {
     const timeout = options?.validation_job_id ? 600_000 : 180_000;
     return (
@@ -589,6 +948,7 @@ export const tdsApi = {
           rows,
           validation_job_id: options?.validation_job_id || "",
           preview_limit: Number(options?.preview_limit || 0),
+          profile_tan_by_pan: options?.profile_tan_by_pan || {},
         },
         { params, timeout },
       )
@@ -607,36 +967,84 @@ export const tdsApi = {
   ) => (await api.post("/compliance/tds/ingestion/chart_of_accounts/mappings/save", { rows }, { params })).data,
   listTdsPayableLedgerMappings: async (params?: { company_id?: number }) =>
     (await api.get("/compliance/tds/ingestion/chart_of_accounts/tds-ledger-mappings", { params })).data,
+  suggestTdsLedgerMappings: async (
+    rows: Array<Record<string, unknown>>,
+    params?: { company_id?: number },
+  ) => (await api.post("/compliance/tds/ai/ledger-mapping/suggest", { rows }, { params })).data,
+  suggestTdsKeywordMappings: async (
+    rows: Array<Record<string, unknown>>,
+    params?: { company_id?: number; fy?: string },
+    options?: { allowed_keywords?: string[]; restrict_to_allowed_keywords?: boolean },
+  ) => (
+    await api.post(
+      "/compliance/tds/ai/keyword-mapping/suggest",
+      {
+        rows,
+        allowed_keywords: options?.allowed_keywords || [],
+        restrict_to_allowed_keywords: Boolean(options?.restrict_to_allowed_keywords),
+      },
+      { params },
+    )
+  ).data,
   saveTdsPayableLedgerMappings: async (
     rows: Array<{
       ledger_name: string;
       hierarchy?: string;
       primary_group?: string;
       secondary_group?: string;
+      immediate_group?: string;
       branch?: string;
+      main_keyword?: string;
+      section?: string;
       ledger_mapping_category?:
         | "unmapped"
+        | "other"
         | "tds_payable"
-        | "salary_expense_ledger"
-        | "salary_payable_ledger"
-        | "fixed_asset_ledger"
-        | "depreciation_ledger"
-        | "goods_purchase_ledgers"
-        | "goods_sales_ledgers"
-        | "branch_control_ledger"
-        | "investments_ledgers"
-        | "shareholders_ledger"
-        | "loan_ledgers"
+        | "tds_receivable"
+        | "advance_tax"
         | "gst_input"
         | "gst_output"
-        | "other_gst"
-        | "tds_receivable"
-        | "cash_bank";
+        | "gst_input_rcm"
+        | "gst_output_rcm"
+        | "cash_bank"
+        | "debtors_goods"
+        | "debtors_services"
+        | "debtors_fixed_asset"
+        | "creditors_goods"
+        | "creditors_expense"
+        | "creditors_fixed_asset"
+        | "salary_payable"
+        | "branch_control"
+        | "purchase_goods"
+        | "plant_machinery"
+        | "equipment"
+        | "building"
+        | "furniture"
+        | "land"
+        | "motor_vehicle"
+        | "purchase_other_fixed_asset"
+        | "sale_goods"
+        | "scrap_sale"
+        | "sale_other_fixed_asset"
+        | "salary"
+        | "expenses"
+        | "dividend"
+        | "investment"
+        | "shareholders"
+        | "salary_advance"
+        | "secured_loan"
+        | "unsecured_loan";
       treat_as_tds_payable: boolean;
       mapping_update: "auto" | "manual";
     }>,
-    params?: { company_id?: number },
-  ) => (await api.post("/compliance/tds/ingestion/chart_of_accounts/tds-ledger-mappings/save", { rows }, { params })).data,
+    params?: { company_id?: number; fy?: string },
+  ) => {
+    const response = (
+      await api.post("/compliance/tds/ingestion/chart_of_accounts/tds-ledger-mappings/save", { rows }, { params })
+    ).data;
+    emitIngestionMutationEvent("chart_of_accounts", "tds_ledger_mapping_save");
+    return response;
+  },
   listLedgerVoucherMappings: async (params?: { company_id?: number; fy?: string }) =>
     (await api.get("/compliance/tds/ingestion/ledger/voucher-mappings", { params })).data,
   saveLedgerVoucherMappings: async (
@@ -648,28 +1056,51 @@ export const tdsApi = {
       mapping_update: "auto" | "manual";
     }>,
     params?: { company_id?: number; fy?: string },
-  ) => (await api.post("/compliance/tds/ingestion/ledger/voucher-mappings/save", { rows }, { params })).data,
+  ) => (await api.post(
+    "/compliance/tds/ingestion/ledger/voucher-mappings/save",
+    { rows },
+    { params, timeout: 60_000 },
+  )).data,
   deleteSavedTransactions: async (
     ingestion_type: "transactions" | "tds_working" | "ledger" | "chart_of_accounts" = "transactions",
     record_keys: string[],
     params?: { company_id?: number },
-  ) =>
-    (await api.delete(`/compliance/tds/ingestion/${ingestion_type}/saved`, { data: { record_keys }, params })).data,
+  ) => {
+    const response = (
+      await api.post(`/compliance/tds/ingestion/${ingestion_type}/saved/delete`, { record_keys }, { params, timeout: 180_000 })
+    ).data;
+    emitIngestionMutationEvent(ingestion_type, "saved_delete");
+    return response;
+  },
   commitIngestion: async (
     ingestion_type: "transactions" | "ledger" | "traces" | "tds_working" | "chart_of_accounts",
     upload_id: string,
     rows: Record<string, unknown>[],
     mode: "prompt" | "overwrite" | "append" = "prompt",
     params?: { company_id?: number },
-    options?: { validation_job_id?: string },
-  ) =>
-    (
+    options?: { validation_job_id?: string; profile_tan_by_pan?: Record<string, string>; data_source?: string; uploaded_by?: string; last_updated_at?: string },
+  ) => {
+    const response = (
       await api.post(
         `/compliance/tds/ingestion/${ingestion_type}/commit`,
-        { upload_id, rows, mode, validation_job_id: options?.validation_job_id || "" },
-        { params },
+        {
+          upload_id,
+          rows,
+          mode,
+          validation_job_id: options?.validation_job_id || "",
+          profile_tan_by_pan: options?.profile_tan_by_pan || {},
+          data_source: options?.data_source || "",
+          uploaded_by: options?.uploaded_by || "",
+          last_updated_at: options?.last_updated_at || "",
+        },
+        { params, timeout: TDS_INGESTION_API_TIMEOUTS_MS[ingestion_type] },
       )
-    ).data,
+    ).data;
+    if (!response?.conflict) {
+      emitIngestionMutationEvent(ingestion_type, "ingestion_commit");
+    }
+    return response;
+  },
   downloadTemplate: async (ingestion_type: "transactions" | "ledger" | "traces" | "tds_working" | "chart_of_accounts") =>
     (await api.get(`/compliance/tds/ingestion/${ingestion_type}/template`, { responseType: "blob" })).data,
   listIgnoredLedger: async (params?: { company_id?: number }) => (await api.get("/compliance/tds/ingestion/ledger/ignored", { params })).data,
@@ -790,33 +1221,6 @@ export const tdsApi = {
     (await api.post("/compliance/tds/deductees/check-pan-status", { pan })).data,
   captureCaptchaScreenshot: async (url: string) =>
     (await api.post("/compliance/tds/deductees/capture-captcha", { url })).data,
-  startTracesSession: async (tan: string, password: string, showBrowser = false) =>
-    (await api.post("/traces/session/start", { tan, password, showBrowser }, { timeout: 240_000 })).data,
-  submitTracesSessionCaptcha: async (
-    sessionId: string,
-    captcha: string,
-    options?: { password?: string; autoLogin?: boolean },
-  ) =>
-    (await api.post(
-      "/traces/session/submit-captcha",
-      { sessionId, captcha, password: options?.password || "", autoLogin: options?.autoLogin ?? true },
-      { timeout: 120_000 },
-    )).data,
-  refreshTracesSessionCaptcha: async (sessionId: string) =>
-    (await api.post("/traces/session/refresh-captcha", { sessionId }, { timeout: 120_000 })).data,
-  getTracesSessionStatus: async (sessionId: string) =>
-    (await api.get("/traces/session/status", { params: { sessionId } })).data,
-  stopTracesSession: async (sessionId: string) =>
-    (await api.post("/traces/session/stop", { sessionId })).data,
-  // Backward-compatible aliases used by existing UI flows.
-  startTracesPlaywrightSession: async (_entity_id: number, user_id: string, password: string) =>
-    (await api.post("/traces/session/start", { tan: user_id, password })).data,
-  getTracesPlaywrightSessionStatus: async (session_id: string) =>
-    (await api.get("/traces/session/status", { params: { sessionId: session_id } })).data,
-  continueTracesPlaywrightSession: async (session_id: string, captcha = "") =>
-    (await api.post("/traces/session/submit-captcha", { sessionId: session_id, captcha })).data,
-  stopTracesPlaywrightSession: async (session_id: string) =>
-    (await api.post("/traces/session/stop", { sessionId: session_id })).data,
   listLowerNoDeduction: async (
     entity_id: number,
     params?: {

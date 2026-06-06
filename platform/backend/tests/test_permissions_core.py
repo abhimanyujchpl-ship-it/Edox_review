@@ -356,6 +356,24 @@ class PermissionCoreTests(unittest.TestCase):
         self.assertTrue(has_permission(user, "finance_reporting.create"))
         self.assertFalse(has_permission(user, "connectors.create"))
 
+    def test_legacy_workspace_role_aliases_allow_tds_workflow_actions(self):
+        for role in ["manager", "finance", "accountant", "operator", "super_admin"]:
+            with self.subTest(role=role):
+                user = LocalAuthUser(
+                    id=6,
+                    username=f"user-{role}",
+                    email=f"{role}@example.com",
+                    full_name=f"{role.title()} User",
+                    role="USER",
+                    is_active=True,
+                    permissions=[],
+                    license_id=101,
+                    license_is_active=True,
+                    workspace_role=role,
+                    effective_access={"modules": ["compliance"], "entities": {}},
+                )
+                evaluate_access(user, "compliance", "run_workflow")
+
     def test_entity_scope_denial_returns_precise_message(self):
         user = LocalAuthUser(
             id=4,

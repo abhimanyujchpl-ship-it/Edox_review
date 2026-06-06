@@ -12,7 +12,7 @@ import {
   getVisibleFiledReturnStartYears,
   navigateToFiledReturns,
 } from "./filedReturns.service.js";
-import { continueEpayTaxSelection, openEpayTaxDashboard } from "./epayTax.service.js";
+import { continueEpayTaxSelection, downloadEpayTaxChallanFile, openEpayTaxDashboard } from "./epayTax.service.js";
 import {
   dismissPortalLogoutConfirmationPopup,
   dismissPortalInterruptions,
@@ -1148,6 +1148,55 @@ export async function continueEpayTaxFromSession(options = {}) {
             filterOptions: { taxYears: [], paymentTypes: [] },
           },
         },
+      };
+    },
+  });
+}
+
+export async function downloadEpayTaxChallanFromSession(options = {}) {
+  const workflowType = normalizeIncomeTaxWorkflowType(options.workflowType);
+  return runWithIncomeTaxSessionLock({
+    ...options,
+    workflowType,
+    action: async ({ session }) => {
+      const page = session?.page || null;
+      if (!page || (typeof page.isClosed === "function" && page.isClosed())) {
+        throw buildSessionRequiredError();
+      }
+
+      const rowSelector = options.rowSelector && typeof options.rowSelector === "object"
+        ? options.rowSelector
+        : {
+          rowKey: options.rowKey,
+          portalRowKey: options.portalRowKey,
+          cin: options.cin,
+          crn: options.crn,
+          bankReferenceNumber: options.bankReferenceNumber,
+          taxYear: options.taxYear,
+          amount: options.amount,
+          paymentDateTime: options.paymentDateTime,
+        };
+      const result = await downloadEpayTaxChallanFile(page, rowSelector, {
+        ...options,
+        workflowType,
+        userId: session.edoxUserId,
+        entityId: session.companyId,
+        companyId: session.companyId,
+        company_id: session.companyId,
+      }, {
+        onProgress: async (event = {}) => {
+          const step = String(event.step || "").trim() || "downloading_epay_tax_challan";
+          await emitProgress(options.onProgress, { step, ...event });
+        },
+      });
+
+      return {
+        success: true,
+        status: "completed",
+        workflowType,
+        currentUrl: String(result?.currentUrl || page.url() || ""),
+        row: result?.row || {},
+        file: result?.file || {},
       };
     },
   });

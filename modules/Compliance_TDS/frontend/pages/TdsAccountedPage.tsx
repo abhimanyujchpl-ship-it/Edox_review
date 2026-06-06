@@ -18,7 +18,7 @@ import {
   X,
 } from "lucide-react";
 import { formatInr, getShowAmountDecimals, onAmountDecimalPreferenceChange, setShowAmountDecimals } from "../lib/currency";
-import { tdsApi } from "../lib/api";
+import { TDS_INGESTION_MUTATION_EVENT, tdsApi } from "../lib/api";
 import type {
   TdsAccountedDeductedRow,
   TdsAccountedPaidRow,
@@ -513,6 +513,32 @@ export default function TdsAccountedPage() {
       }
     }
   }
+
+  useEffect(() => {
+    let refreshTimer: number | null = null;
+    const onIngestionMutation = () => {
+      clearAccountedPageCache();
+      if (refreshTimer !== null) {
+        window.clearTimeout(refreshTimer);
+      }
+      refreshTimer = window.setTimeout(() => {
+        refreshTimer = null;
+        void load(
+          { taxYear, month, branch, tdsLedgerName },
+          view,
+          view === "deducted" ? deductedSubview : undefined,
+          { force: true },
+        );
+      }, 0);
+    };
+    window.addEventListener(TDS_INGESTION_MUTATION_EVENT, onIngestionMutation as EventListener);
+    return () => {
+      if (refreshTimer !== null) {
+        window.clearTimeout(refreshTimer);
+      }
+      window.removeEventListener(TDS_INGESTION_MUTATION_EVENT, onIngestionMutation as EventListener);
+    };
+  }, [branch, deductedSubview, month, taxYear, tdsLedgerName, view]);
 
   useEffect(() => {
     if (!loading || !loadingStartedAt) return;
@@ -1042,8 +1068,9 @@ export default function TdsAccountedPage() {
           {error ? <Alert tone="rose" text={error} /> : null}
           {message ? <Alert tone="emerald" text={message} /> : null}
           {mappingMissing && mappingWarning ? <Alert tone="rose" text={mappingWarning} /> : null}
-          <div className="grid gap-3 lg:grid-cols-[1.4fr_1.2fr_1.2fr_1.2fr_1.2fr_auto_auto_auto]">
+          <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-4 2xl:grid-cols-6">
             <FilterSelect
+              className="sm:col-span-2 xl:col-span-2"
               label="View Type"
               icon={<Columns3 className="h-4 w-4" />}
               value={view}
@@ -1082,29 +1109,31 @@ export default function TdsAccountedPage() {
               onChange={setTdsLedgerName}
               options={[{ value: "", label: "All TDS Ledger" }, ...((data?.options.tds_ledger_names || []).map((item) => ({ value: item, label: item })))]}
             />
-            <button
-              disabled={busy}
-              onClick={applyFilters}
-              className="h-12 rounded-2xl bg-gradient-to-r from-slate-900 via-slate-800 to-emerald-700 px-4 text-xs font-semibold text-white shadow transition-all duration-200 hover:-translate-y-0.5 hover:shadow-lg disabled:opacity-60"
-            >
-              Apply
-            </button>
-            <button
-              disabled={busy}
-              onClick={resetFilters}
-              className="h-12 rounded-2xl border border-slate-300 bg-white px-4 text-xs font-semibold text-slate-700 transition-all duration-200 hover:-translate-y-0.5 hover:bg-slate-50 disabled:opacity-60"
-            >
-              Reset
-            </button>
-            <label className="inline-flex h-12 items-center gap-2 rounded-2xl border border-slate-200 bg-white px-3 text-xs text-slate-700">
-              <input
-                type="checkbox"
-                checked={showDecimals}
-                onChange={(event) => setShowAmountDecimals(event.target.checked)}
-                className="accent-emerald-600"
-              />
-              Show Decimals
-            </label>
+            <div className="grid gap-2 sm:col-span-2 sm:grid-cols-3 xl:col-span-4 2xl:col-span-2">
+              <button
+                disabled={busy}
+                onClick={applyFilters}
+                className="h-10 w-full rounded-xl bg-gradient-to-r from-slate-900 via-slate-800 to-emerald-700 px-4 text-[11px] font-semibold text-white shadow transition-all duration-200 hover:-translate-y-0.5 hover:shadow-lg disabled:opacity-60 sm:text-xs"
+              >
+                Apply
+              </button>
+              <button
+                disabled={busy}
+                onClick={resetFilters}
+                className="h-10 w-full rounded-xl border border-slate-300 bg-white px-4 text-[11px] font-semibold text-slate-700 transition-all duration-200 hover:-translate-y-0.5 hover:bg-slate-50 disabled:opacity-60 sm:text-xs"
+              >
+                Reset
+              </button>
+              <label className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-3 text-[11px] text-slate-700 sm:text-xs">
+                <input
+                  type="checkbox"
+                  checked={showDecimals}
+                  onChange={(event) => setShowAmountDecimals(event.target.checked)}
+                  className="accent-emerald-600"
+                />
+                Show Decimals
+              </label>
+            </div>
           </div>
         </section>
 
@@ -2128,12 +2157,14 @@ function Alert({ tone, text }: { tone: "rose" | "emerald"; text: string }) {
 }
 
 function FilterSelect({
+  className = "",
   label,
   icon,
   value,
   onChange,
   options,
 }: {
+  className?: string;
   label: string;
   icon: ReactNode;
   value: string;
@@ -2141,7 +2172,7 @@ function FilterSelect({
   options: Array<{ value: string; label: string }>;
 }) {
   return (
-    <label className="block">
+    <label className={`block ${className}`.trim()}>
       <span className="mb-1 flex items-center gap-1 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
         {icon}
         {label}
@@ -2149,7 +2180,7 @@ function FilterSelect({
       <select
         value={value}
         onChange={(event) => onChange(event.target.value)}
-        className="h-12 w-full rounded-2xl border border-slate-200 bg-white px-3 text-xs text-slate-700 shadow-inner outline-none focus:border-emerald-400 focus:ring-2 focus:ring-emerald-100"
+        className="h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-[11px] text-slate-700 shadow-inner outline-none focus:border-emerald-400 focus:ring-2 focus:ring-emerald-100 sm:text-xs"
       >
         {options.map((option) => (
           <option key={`${label}-${option.value}`} value={option.value}>

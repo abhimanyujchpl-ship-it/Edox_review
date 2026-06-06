@@ -269,9 +269,9 @@ def _normalize_workspace_role(value: Any) -> str:
     role = _as_key(value).replace("-", "_")
     if role in {"owner", "business_owner"}:
         return "owner"
-    if role in {"admin"}:
+    if role in {"admin", "super_admin"}:
         return "admin"
-    if role in {"editor"}:
+    if role in {"editor", "accountant", "finance", "manager", "operator"}:
         return "editor"
     if role in {"reviewer"}:
         return "reviewer"

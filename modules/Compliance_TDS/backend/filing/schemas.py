@@ -9,7 +9,7 @@ class FilingSetupSaveRequest(BaseModel):
     filing_id: str | None = None
     financial_year: str = Field(min_length=7, max_length=16)
     quarter: str = Field(min_length=2, max_length=8)
-    form_type: Literal["24Q", "26Q"]
+    form_type: Literal["24Q", "26Q", "27Q", "27EQ"]
     return_type: Literal["Original", "Correction"] = "Original"
     token_number: str = ""
     previous_token_number: str = ""
@@ -65,7 +65,7 @@ class ValidationResolveRequest(BaseModel):
 
 class ReturnGenerationRequest(BaseModel):
     filing_id: str = Field(min_length=2, max_length=64)
-    form_type: Literal["24Q", "26Q"]
+    form_type: Literal["24Q", "26Q", "27Q", "27EQ"]
     return_kind: Literal["Original", "Correction"] = "Original"
     force_generate: bool = False
 

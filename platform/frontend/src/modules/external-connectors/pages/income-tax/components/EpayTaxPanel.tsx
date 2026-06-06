@@ -36,6 +36,7 @@ const EPAY_TABS: Array<{ key: IncomeTaxEpayTaxTabKey; label: string }> = [
   { key: "saved_drafts", label: "Saved Drafts" },
   { key: "generated_challans", label: "Generated Challans" },
   { key: "payment_history", label: "Payment History" },
+  { key: "challan_status_inquiry_file", label: "Challan Status Inquiry (CSI) File" },
 ];
 
 function parseApiError(error: any) {

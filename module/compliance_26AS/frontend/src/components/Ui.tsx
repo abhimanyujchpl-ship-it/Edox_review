@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { formatDisplayDate, formatDisplayDateTime, isDateOnlyColumnName, isDateTimeColumnName } from '../lib/dateFormat';
 import { formatInr, getShowAmountDecimals, onAmountDecimalPreferenceChange, setShowAmountDecimals } from '../lib/currency';
 
 const AMOUNT_HINTS = [
@@ -44,6 +45,8 @@ function parseAmount(value: unknown): number | null {
 
 function formatCellValue(column: string, value: unknown): React.ReactNode {
   if (React.isValidElement(value)) return value;
+  if (isDateTimeColumnName(column)) return formatDisplayDateTime(value);
+  if (isDateOnlyColumnName(column)) return formatDisplayDate(value);
   if (!isAmountColumn(column)) return value === null || value === undefined ? '-' : String(value);
   const parsed = parseAmount(value);
   if (parsed === null) return value === null || value === undefined ? '-' : String(value);

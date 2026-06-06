@@ -12,15 +12,46 @@ const __dirname = path.dirname(__filename);
 const MODULE_ROOT = path.resolve(__dirname, '../../');
 const TEMP_ROOT = path.resolve(MODULE_ROOT, 'storage/temp');
 const PATH_7ZA = sevenBin.path7za;
-const DATE_RE = /^(\d{2})[-/](\d{2})[-/](\d{4})$/;
+const DATE_RE = /^(\d{1,2})[-/](\d{1,2}|[A-Za-z]{3,9})[-/](\d{2,4})$/;
 const TAN_RE = /^[A-Z]{4}[0-9]{5}[A-Z]$/;
 const MAX_DYNAMIC_COLUMNS = 20;
+const MONTHS = {
+  jan: '01',
+  january: '01',
+  feb: '02',
+  february: '02',
+  mar: '03',
+  march: '03',
+  apr: '04',
+  april: '04',
+  may: '05',
+  jun: '06',
+  june: '06',
+  jul: '07',
+  july: '07',
+  aug: '08',
+  august: '08',
+  sep: '09',
+  sept: '09',
+  september: '09',
+  oct: '10',
+  october: '10',
+  nov: '11',
+  november: '11',
+  dec: '12',
+  december: '12'
+};
 
 function normDate(value) {
   const raw = String(value || '').trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) return raw;
   const match = raw.match(DATE_RE);
   if (!match) return '';
-  return `${match[3]}-${match[2]}-${match[1]}`;
+  const monthToken = String(match[2] || '').toLowerCase();
+  const month = MONTHS[monthToken] || (/^\d{1,2}$/.test(monthToken) ? monthToken.padStart(2, '0') : '');
+  if (!month) return '';
+  const year = match[3].length === 2 ? `20${match[3]}` : match[3];
+  return `${year}-${month}-${match[1].padStart(2, '0')}`;
 }
 function toDecimal(value) {
   const sanitized = String(value ?? '').replace(/,/g, '').trim();
@@ -424,6 +455,68 @@ function parse26AS(rawText) {
       .map(([, value]) => String(value || '').trim())
       .filter((value) => value !== '');
   };
+  const pickRowValue = (row, keys) => {
+    for (const key of keys) {
+      const value = row?.[key];
+      if (value !== null && value !== undefined && String(value).trim() !== '') return value;
+    }
+    return '';
+  };
+  const structuredTransactionFromRow = (row, partName) => {
+    const isTcs = partName === 'PART-VI';
+    const partyName = pickRowValue(row, isTcs
+      ? ['name_of_collector', 'collector_name', 'collectorName', 'name']
+      : ['name_of_deductor', 'deductor_name', 'deductorName', 'name']);
+    const tan = pickRowValue(row, isTcs
+      ? ['tan_of_collector', 'collector_tan', 'tan']
+      : ['tan_of_deductor', 'deductor_tan', 'tan']);
+    const section = pickRowValue(row, ['section', 'section_code']);
+    const transactionDate = pickRowValue(row, ['transaction_date', 'date_of_payment_credited', 'date']);
+    const bookingDate = pickRowValue(row, ['date_of_booking', 'booking_date']);
+    const bookingStatus = pickRowValue(row, ['status_of_booking', 'booking_status']);
+    const remarks = pickRowValue(row, ['remarks']);
+    const amount = toDecimal(pickRowValue(row, isTcs
+      ? ['amount_paid_debited_rs', 'amount_paid_debited', 'amount_paid_or_debited', 'amount']
+      : ['amount_paid_credited_rs', 'amount_paid_credited', 'amount_paid_or_credited', 'amount']));
+    const taxValue = toDecimal(pickRowValue(row, isTcs
+      ? ['tax_collected_rs', 'tax_collected', 'tax']
+      : ['tax_deducted_rs', 'tax_deducted', 'tds_deducted', 'tax']));
+    const deposited = toDecimal(pickRowValue(row, isTcs
+      ? ['tcs_deposited_rs', 'tcs_deposited', 'deposited']
+      : ['tds_deposited_rs', 'tds_deposited', 'deposited']));
+
+    if (!section && !transactionDate) return null;
+
+    if (isTcs) {
+      return {
+        collector_name: partyName,
+        tan: String(tan || '').trim().toUpperCase(),
+        section_code: section,
+        transaction_date: normDate(transactionDate),
+        booking_status: bookingStatus,
+        booking_date: normDate(bookingDate),
+        remarks,
+        amount_paid_or_debited: amount,
+        tax_collected: taxValue,
+        tcs_deposited: deposited,
+        raw_row: row.raw_row || ''
+      };
+    }
+
+    return {
+      deductor_name: partyName,
+      tan: String(tan || '').trim().toUpperCase(),
+      section_code: section,
+      transaction_date: normDate(transactionDate),
+      booking_status: bookingStatus,
+      booking_date: normDate(bookingDate),
+      remarks,
+      amount_paid_or_credited: amount,
+      tds_deducted: taxValue,
+      tds_deposited: deposited,
+      raw_row: row.raw_row || ''
+    };
+  };
 
   for (const part of parts) {
     for (const table of part.tables) {
@@ -431,6 +524,13 @@ function parse26AS(rawText) {
         const tokens = tokenizeRow(row);
         if (!tokens.length) continue;
         if (part.part_name === 'PART-I' || part.part_name === 'PART-VI') {
+          const structured = structuredTransactionFromRow(row, part.part_name);
+          if (structured) {
+            if (part.part_name === 'PART-I') normalized.tds.push(structured);
+            else normalized.tcs.push(structured);
+            continue;
+          }
+
           const context = part.part_name === 'PART-I' ? partIContext : partVIContext;
           const tanToken = tokens.find((value) => TAN_RE.test(value.toUpperCase())) || '';
           const sectionCode = tokens.find((value) => sectionCodeRe.test(value)) || '';

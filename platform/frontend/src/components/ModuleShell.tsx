@@ -85,6 +85,10 @@ const SELECTED_ENTITY_GSTIN_KEY = "selected_entity_gstin_id";
 const SELECTED_ENTITY_GSTIN_COMPANY_KEY = "selected_entity_gstin_company_id";
 const SELECTED_ENTITY_GSTIN_VALIDATION_KEY = "selected_entity_gstin_validated";
 const SELECTED_ENTITY_GSTIN_EVENT = "selected-entity-gstin-id-change";
+const SELECTED_COMPANY_NAME_KEY = "selected_company_name";
+const SELECTED_ENTITY_NAME_KEY = "selected_entity_name";
+const SELECTED_COMPANY_NAME_CAMEL_KEY = "selectedCompanyName";
+const SELECTED_ENTITY_NAME_CAMEL_KEY = "selectedEntityName";
 const SELECTED_BOOK_KEY = "selected_book_id";
 const SELECTED_BOOK_EVENT = "selected-book-id-change";
 const ENTITIES_UPDATED_EVENT = "entities-updated";
@@ -588,12 +592,33 @@ export default function ModuleShell({
     if (!showCompanySelector) return;
     if (selectedCompanyId) {
       localStorage.setItem(SELECTED_COMPANY_KEY, String(selectedCompanyId));
-      window.dispatchEvent(new CustomEvent(SELECTED_COMPANY_EVENT, { detail: { companyId: selectedCompanyId } }));
+      const selectedCompanyName = String(
+        selectedCompany?.display_name
+        || selectedCompany?.tally_company_name
+        || `Entity ${selectedCompanyId}`,
+      ).trim();
+      localStorage.setItem(SELECTED_COMPANY_NAME_KEY, selectedCompanyName);
+      localStorage.setItem(SELECTED_ENTITY_NAME_KEY, selectedCompanyName);
+      localStorage.setItem(SELECTED_COMPANY_NAME_CAMEL_KEY, selectedCompanyName);
+      localStorage.setItem(SELECTED_ENTITY_NAME_CAMEL_KEY, selectedCompanyName);
+      window.dispatchEvent(
+        new CustomEvent(SELECTED_COMPANY_EVENT, {
+          detail: {
+            companyId: selectedCompanyId,
+            companyName: selectedCompanyName || null,
+            entityName: selectedCompanyName || null,
+          },
+        }),
+      );
       return;
     }
     localStorage.removeItem(SELECTED_COMPANY_KEY);
-    window.dispatchEvent(new CustomEvent(SELECTED_COMPANY_EVENT, { detail: { companyId: null } }));
-  }, [selectedCompanyId, showCompanySelector]);
+    localStorage.removeItem(SELECTED_COMPANY_NAME_KEY);
+    localStorage.removeItem(SELECTED_ENTITY_NAME_KEY);
+    localStorage.removeItem(SELECTED_COMPANY_NAME_CAMEL_KEY);
+    localStorage.removeItem(SELECTED_ENTITY_NAME_CAMEL_KEY);
+    window.dispatchEvent(new CustomEvent(SELECTED_COMPANY_EVENT, { detail: { companyId: null, companyName: null, entityName: null } }));
+  }, [selectedCompanyId, selectedCompany, showCompanySelector]);
 
   function handlePrimaryClick(item: PrimaryNavItem) {
     setActivePrimaryKey(item.key);

@@ -1,5 +1,14 @@
+import path from "path";
+import { randomUUID } from "crypto";
 import { PORTAL_EPAY_TAX_DASHBOARD_URL } from "../../utils/constants.js";
+import { getMimeTypeByFileName } from "../../utils/mimeTypes.js";
+import { saveScopedFile } from "../storage/fileStore.service.js";
 import { gotoPortalPage, waitForPortalDashboard } from "./portalNavigation.service.js";
+import {
+  extractPortalDownloadBuffer,
+  resolveDownloadFallback,
+  startPortalDownload,
+} from "./portalDownload.service.js";
 import {
   clickPortalElement,
   dismissPortalInterruptions,
@@ -15,6 +24,7 @@ const EPAY_TAB_DEFINITIONS = [
   { key: "saved_drafts", label: "Saved Drafts" },
   { key: "generated_challans", label: "Generated Challans" },
   { key: "payment_history", label: "Payment History" },
+  { key: "challan_status_inquiry_file", label: "Challan Status Inquiry (CSI) File" },
 ];
 
 function normalizeText(value = "") {
@@ -45,6 +55,98 @@ async function emitPortalStep(options = {}, step, details = {}) {
     step,
     ...details,
   })).catch(() => {});
+}
+
+function normalizeWorkflowType(value = "") {
+  return String(value || "").trim().toLowerCase() === "tax_payer" ? "tax_payer" : "deductor";
+}
+
+function buildDownloadScope(payload = {}) {
+  return {
+    userId: String(payload.userId || payload.edoxUserId || "0"),
+    entityId: String(payload.entityId || payload.companyId || payload.company_id || "0"),
+    workflowType: normalizeWorkflowType(payload.workflowType),
+  };
+}
+
+function compactFileToken(value = "", fallback = "challan") {
+  const token = normalizeText(value).replace(/[^a-z0-9._-]+/gi, "_").replace(/^_+|_+$/g, "");
+  return token || fallback;
+}
+
+function buildEpayChallanFileName(row = {}, suggestedName = "") {
+  const suggestedExtension = String(path.extname(String(suggestedName || "")).replace(/^\./, "") || "").trim().toLowerCase();
+  const extension = suggestedExtension || "pdf";
+  const cin = compactFileToken(row?.crn || row?.cin || row?.cellsByHeader?.CIN || "", "challan");
+  const bankRef = compactFileToken(row?.bankReferenceNumber || row?.cellsByHeader?.["Bank Reference Number"] || "", "bank");
+  const taxYear = compactFileToken(row?.taxYear || "", "tax-year");
+  return `epay-tax-challan_${cin}_${bankRef}_${taxYear}.${extension}`;
+}
+
+async function saveEpayChallanFile({ payload = {}, row = {}, file = {} }) {
+  const scope = buildDownloadScope(payload);
+  const companyId = String(payload.companyId || payload.company_id || scope.entityId || "").trim() || scope.entityId;
+  const fileId = `itxfile_${Date.now()}_${randomUUID().slice(0, 8)}`;
+  const downloadedAt = new Date().toISOString();
+  const fileName = buildEpayChallanFileName(row, file.fileName);
+  const mimeType = file.contentType || getMimeTypeByFileName(fileName);
+
+  const saveResult = await saveScopedFile({
+    scope,
+    category: "epay_tax_challan",
+    fileName,
+    buffer: file.buffer,
+    mimeType,
+    metadata: {
+      fileId,
+      id: fileId,
+      userId: scope.userId,
+      entityId: scope.entityId,
+      edoxUserId: scope.userId,
+      companyId,
+      workflowType: scope.workflowType,
+      category: "epay_tax_challan",
+      source: "epay_tax_challan",
+      sourceModule: "epay_tax",
+      documentKind: "challan",
+      documentType: "challan",
+      crn: String(row?.crn || row?.cin || "").trim(),
+      cin: String(row?.cin || row?.crn || "").trim(),
+      bankReferenceNumber: String(row?.bankReferenceNumber || "").trim(),
+      taxYear: String(row?.taxYear || "").trim(),
+      paymentType: String(row?.paymentType || "").trim(),
+      amount: String(row?.amount || "").trim(),
+      paymentDateTime: String(row?.paymentDateTime || row?.createdOn || "").trim(),
+      originalFileName: String(file.fileName || fileName),
+      downloadedAt,
+      downloadStatus: "downloaded",
+      mimeType,
+      portalRow: row,
+    },
+  });
+
+  if (!saveResult?.success) {
+    throw new Error(String(saveResult?.error || "Unable to save e-Pay Tax challan file"));
+  }
+
+  const record = saveResult.record || {};
+  return {
+    fileId: String(record.fileId || fileId),
+    id: String(record.fileId || fileId),
+    fileName: String(record.fileName || fileName),
+    originalFileName: String(record.originalFileName || file.fileName || fileName),
+    storedFileName: String(record.storedFileName || ""),
+    mimeType: String(record.mimeType || mimeType),
+    size: Number(record.fileSize || file.buffer?.length || 0),
+    downloadedAt: String(record.downloadedAt || downloadedAt),
+    category: String(record.category || "epay_tax_challan"),
+    source: String(record.source || "epay_tax_challan"),
+    documentKind: String(record.documentKind || "challan"),
+    documentType: String(record.documentType || "challan"),
+    companyId: String(record.companyId || companyId),
+    workflowType: String(record.workflowType || scope.workflowType),
+    storagePath: String(record.storagePath || saveResult.storagePath || ""),
+  };
 }
 
 function isEpayTaxDashboardUrl(url = "") {
@@ -295,84 +397,550 @@ async function activateEpayTab(page, label = "") {
   return true;
 }
 
-async function readActiveEpayTaxRows(page) {
-  return page.evaluate(() => {
+async function readActiveEpayTaxRows(page, options = {}) {
+  const pageNumber = Math.max(1, Number(options?.pageNumber || 1) || 1);
+  return page.evaluate(({ pageNumber: currentPageNumber }) => {
     const normalize = (value) => String(value || "").replace(/\s+/g, " ").trim();
     const lower = (value) => normalize(value).toLowerCase();
+    const isVisible = (element) => {
+      if (!(element instanceof HTMLElement)) return false;
+      const style = window.getComputedStyle(element);
+      if (style.display === "none" || style.visibility === "hidden" || style.opacity === "0") {
+        return false;
+      }
+      const rect = element.getBoundingClientRect();
+      return rect.width > 0 && rect.height > 0;
+    };
     const bodyRoot = (
       document.querySelector(".mat-mdc-tab-body.mat-mdc-tab-body-active")
       || document.querySelector(".mat-tab-body.mat-mdc-tab-body-active")
       || document.querySelector(".mat-tab-body-active")
+      || Array.from(document.querySelectorAll("[role='tabpanel']")).find((node) => (
+        node instanceof HTMLElement
+        && node.getAttribute("aria-hidden") !== "true"
+        && isVisible(node)
+      ))
       || document.body
     );
-    const gridRoot = (
-      bodyRoot.querySelector(".ag-root-wrapper")
-      || bodyRoot.querySelector("ag-grid-angular")
-      || bodyRoot
-    );
 
-    const headerNodes = Array.from(gridRoot.querySelectorAll(".ag-header-cell .ag-header-cell-text"));
-    const headers = headerNodes.map((node) => normalize(node.textContent || "")).filter(Boolean);
-    const rowNodes = Array.from(gridRoot.querySelectorAll(".ag-center-cols-container .ag-row"));
-    const noRowsText = normalize(gridRoot.querySelector("app-no-rows-overlay")?.textContent || "");
-
-    const findFromHeaders = (cellsByHeader, pattern) => {
-      const matcher = pattern instanceof RegExp ? pattern : new RegExp(String(pattern), "i");
+    const findFromHeaders = (cellsByHeader, patterns) => {
+      const matchers = patterns.map((pattern) => pattern instanceof RegExp ? pattern : new RegExp(String(pattern), "i"));
       for (const [header, value] of Object.entries(cellsByHeader)) {
-        if (matcher.test(lower(header))) {
+        const normalizedHeader = lower(header).replace(/[^a-z0-9]+/g, " ").trim();
+        if (matchers.some((matcher) => matcher.test(normalizedHeader))) {
           return normalize(value);
         }
       }
       return "";
     };
 
-    const rows = rowNodes.map((rowNode, rowIndex) => {
-      const cellNodes = Array.from(rowNode.querySelectorAll(".ag-cell"));
-      const cells = cellNodes.map((cellNode) => normalize(cellNode.textContent || ""));
-      const cellsByHeader = {};
-      headers.forEach((header, index) => {
-        cellsByHeader[header] = cells[index] || "";
+    const readRowsFromRoot = (root, mode = "table") => {
+      if (!root) return null;
+      const headerSelector = mode === "ag-grid"
+        ? ".ag-header-cell .ag-header-cell-text, .ag-header-cell-text"
+        : [
+          "thead th",
+          "thead [role='columnheader']",
+          ".mat-mdc-header-row .mat-mdc-header-cell",
+          ".mat-header-row .mat-header-cell",
+          ".mat-mdc-header-cell",
+          ".mat-header-cell",
+          "[role='columnheader']",
+        ].join(",");
+      const rowSelector = mode === "ag-grid"
+        ? ".ag-center-cols-container .ag-row"
+        : [
+          "tbody tr",
+          ".mat-mdc-row",
+          ".mat-row",
+          "[role='row']",
+        ].join(",");
+      const cellSelector = mode === "ag-grid"
+        ? ".ag-cell"
+        : [
+          "td",
+          ".mat-mdc-cell",
+          ".mat-cell",
+          "[role='gridcell']",
+          "[role='cell']",
+        ].join(",");
+
+      const headers = Array.from(root.querySelectorAll(headerSelector))
+        .filter((node) => mode === "ag-grid" || isVisible(node))
+        .map((node) => normalize(node.textContent || ""))
+        .filter(Boolean);
+      const rowNodes = Array.from(root.querySelectorAll(rowSelector)).filter((rowNode) => {
+        if (!(rowNode instanceof HTMLElement) || !isVisible(rowNode)) return false;
+        const rowText = lower(rowNode.textContent || "");
+        if (!rowText || rowText.includes("no rows to show")) return false;
+        if (rowNode.classList.contains("mat-mdc-header-row") || rowNode.classList.contains("mat-header-row")) return false;
+        if (rowNode.querySelector(".mat-mdc-header-cell, .mat-header-cell, th") && !rowNode.querySelector("td, .mat-mdc-cell, .mat-cell")) {
+          return false;
+        }
+        return rowNode.querySelectorAll(cellSelector).length > 0;
       });
 
-      const crn = findFromHeaders(cellsByHeader, /^crn$/i) || normalize(cells[0] || "");
-      const paymentType = findFromHeaders(cellsByHeader, /type of payment/i) || normalize(cells[1] || "");
-      const taxYear = findFromHeaders(cellsByHeader, /tax year/i) || normalize(cells[2] || "");
-      const amount = findFromHeaders(cellsByHeader, /amount/i) || normalize(cells[3] || "");
-      const mode = findFromHeaders(cellsByHeader, /^mode$/i) || normalize(cells[4] || "");
-      const status = findFromHeaders(cellsByHeader, /^status$/i) || normalize(cells[5] || "");
-      const createdOn = findFromHeaders(cellsByHeader, /created on/i) || normalize(cells[6] || "");
-      const validTill = findFromHeaders(cellsByHeader, /valid till/i) || normalize(cells[7] || "");
-      const keyBase = [crn, paymentType, taxYear, amount, createdOn, validTill].filter(Boolean).join("|");
+      const rows = rowNodes.map((rowNode, rowIndex) => {
+        const cellNodes = Array.from(rowNode.querySelectorAll(cellSelector))
+          .filter((cellNode) => mode === "ag-grid" || isVisible(cellNode));
+        const cells = cellNodes.map((cellNode) => normalize(cellNode.textContent || ""));
+        const cellsByHeader = {};
+        cells.forEach((cell, index) => {
+          const header = headers[index] || `Column ${index + 1}`;
+          cellsByHeader[header] = cell;
+        });
 
-      return {
-        rowIndex,
-        rowKey: keyBase || `row-${rowIndex + 1}`,
-        crn,
-        paymentType,
-        taxYear,
-        amount,
-        mode,
-        status,
-        createdOn,
-        validTill,
-        savedOn: createdOn,
-        cellsByHeader,
-        rawText: normalize(rowNode.textContent || ""),
-      };
-    });
+        const crn = findFromHeaders(cellsByHeader, [/^crn$/, /^cin$/]) || normalize(cells[0] || "");
+        const bankReferenceNumber = findFromHeaders(cellsByHeader, [/bank reference number/, /bank reference/]);
+        const paymentType = findFromHeaders(cellsByHeader, [/type.*payment/, /payment type/, /tax payment/])
+          || (mode === "ag-grid" ? normalize(cells[1] || "") : "");
+        const taxYear = findFromHeaders(cellsByHeader, [/tax year/, /assessment year/, /assess.*year/])
+          || (mode === "ag-grid" ? normalize(cells[2] || "") : "");
+        const amount = findFromHeaders(cellsByHeader, [/amount/, /total.*tax/])
+          || (mode === "ag-grid" ? normalize(cells[3] || "") : "");
+        const modeText = findFromHeaders(cellsByHeader, [/^mode$/, /payment mode/])
+          || (mode === "ag-grid" ? normalize(cells[4] || "") : "");
+        const status = findFromHeaders(cellsByHeader, [/^status$/, /payment status/])
+          || (mode === "ag-grid" ? normalize(cells[5] || "") : "");
+        const createdOn = findFromHeaders(cellsByHeader, [/created on/, /created date/, /generated on/, /saved on/])
+          || (mode === "ag-grid" ? normalize(cells[6] || "") : "");
+        const validTill = findFromHeaders(cellsByHeader, [/valid till/, /valid up to/])
+          || (mode === "ag-grid" ? normalize(cells[7] || "") : "");
+        const savedOn = findFromHeaders(cellsByHeader, [/saved on/, /created on/, /payment date/, /date.*time/]) || createdOn;
+        const paymentDateTime = findFromHeaders(cellsByHeader, [/payment date.*time/, /payment date/, /date.*time/]);
+        const actionCell = cellNodes.find((cellNode, index) => {
+          const header = lower(headers[index] || "");
+          return header.includes("action") || Boolean(cellNode.querySelector("button, [role='button'], .mat-mdc-menu-trigger, mat-icon"));
+        });
+        const actionText = normalize(actionCell?.textContent || findFromHeaders(cellsByHeader, [/action/]));
+        const hasActionMenu = Boolean(actionCell?.querySelector("button, [role='button'], .mat-mdc-menu-trigger, mat-icon"));
+        const keyBase = [
+          crn,
+          bankReferenceNumber,
+          paymentType,
+          taxYear,
+          amount,
+          createdOn,
+          paymentDateTime,
+          validTill,
+          currentPageNumber,
+          rowIndex + 1,
+        ].filter(Boolean).join("|");
+
+        return {
+          rowIndex,
+          pageNumber: currentPageNumber,
+          rowKey: keyBase || `page-${currentPageNumber}-row-${rowIndex + 1}`,
+          crn,
+          cin: crn,
+          bankReferenceNumber,
+          paymentType,
+          taxYear,
+          amount,
+          mode: modeText,
+          status,
+          createdOn,
+          validTill,
+          savedOn,
+          paymentDateTime,
+          headers,
+          cells,
+          cellsByHeader,
+          hasActionMenu,
+          actionText,
+          downloadAvailable: hasActionMenu || lower(actionText).includes("download"),
+          rawText: normalize(rowNode.textContent || ""),
+        };
+      });
+
+      return { headers, rows };
+    };
+
+    const roots = [
+      { root: bodyRoot.querySelector(".ag-root-wrapper") || bodyRoot.querySelector("ag-grid-angular"), mode: "ag-grid" },
+      ...Array.from(bodyRoot.querySelectorAll("table, .mat-mdc-table, .mat-table, .paymentTable, .table-responsive")).map((root) => ({ root, mode: "table" })),
+      { root: bodyRoot, mode: "table" },
+    ].filter((item) => item.root);
+
+    let bestTable = { headers: [], rows: [] };
+    for (const item of roots) {
+      const table = readRowsFromRoot(item.root, item.mode);
+      if (!table) continue;
+      if ((table.rows?.length || 0) > (bestTable.rows?.length || 0)) {
+        bestTable = table;
+      } else if ((table.headers?.length || 0) > (bestTable.headers?.length || 0) && (bestTable.rows?.length || 0) === 0) {
+        bestTable = table;
+      }
+    }
+
+    const noDataRow = Array.from(bodyRoot.querySelectorAll(".mat-mdc-row, .mat-row, tr"))
+      .find((row) => lower(row.textContent || "").includes("no rows"));
+    const noRowsText = normalize(
+      bodyRoot.querySelector("app-no-rows-overlay")?.textContent
+      || bodyRoot.querySelector(".ag-overlay-no-rows-center")?.textContent
+      || noDataRow?.textContent
+      || "",
+    );
 
     return {
-      headers,
-      rows,
+      headers: bestTable.headers || [],
+      rows: bestTable.rows || [],
       noRowsText,
-      rowCount: rows.length,
+      rowCount: (bestTable.rows || []).length,
     };
-  }).catch(() => ({
+  }, { pageNumber }).catch(() => ({
     headers: [],
     rows: [],
     noRowsText: "",
     rowCount: 0,
   }));
+}
+
+async function readActiveEpayTableFingerprint(page) {
+  return page.evaluate(() => {
+    const normalize = (value) => String(value || "").replace(/\s+/g, " ").trim();
+    const activeBody = (
+      document.querySelector(".mat-mdc-tab-body.mat-mdc-tab-body-active")
+      || document.querySelector(".mat-tab-body.mat-mdc-tab-body-active")
+      || document.querySelector(".mat-tab-body-active")
+      || document.body
+    );
+    const rowTexts = Array.from(activeBody.querySelectorAll(
+      ".ag-center-cols-container .ag-row, tbody tr, .mat-mdc-row, .mat-row, [role='row']",
+    ))
+      .map((row) => normalize(row.textContent || ""))
+      .filter(Boolean)
+      .filter((text) => !text.toLowerCase().includes("no rows to show"));
+    const pageText = normalize(
+      activeBody.querySelector(".mat-mdc-paginator-range-label")?.textContent
+      || activeBody.querySelector(".mat-paginator-range-label")?.textContent
+      || "",
+    );
+    return `${pageText}::${rowTexts.join("||")}`;
+  }).catch(() => "");
+}
+
+async function findEpayPaginatorButton(page, kind = "next") {
+  const selectorsByKind = {
+    first: [
+      ".mat-mdc-paginator-navigation-first",
+      ".mat-paginator-navigation-first",
+      "button[aria-label='First page']",
+      "button[aria-label*='first' i]",
+      "button[title*='First' i]",
+    ],
+    previous: [
+      ".mat-mdc-paginator-navigation-previous",
+      ".mat-paginator-navigation-previous",
+      "button[aria-label='Previous page']",
+      "button[aria-label*='previous' i]",
+      "button[title*='Previous' i]",
+      "button:has-text('Prev')",
+    ],
+    next: [
+      ".mat-mdc-paginator-navigation-next",
+      ".mat-paginator-navigation-next",
+      "button[aria-label='Next page']",
+      "button[aria-label*='next' i]",
+      "button[title*='Next' i]",
+      "button:has-text('Next')",
+    ],
+  };
+
+  for (const selector of selectorsByKind[kind] || selectorsByKind.next) {
+    const locator = page.locator(selector);
+    const count = await locator.count().catch(() => 0);
+    for (let index = 0; index < count; index += 1) {
+      const candidate = locator.nth(index);
+      const visible = await candidate.isVisible().catch(() => false);
+      if (!visible) continue;
+      const disabled = await candidate.evaluate((element) => {
+        const disabledAttr = element.getAttribute("disabled");
+        const ariaDisabled = String(element.getAttribute("aria-disabled") || "").toLowerCase() === "true";
+        return Boolean(
+          element.disabled
+          || disabledAttr !== null
+          || ariaDisabled
+          || element.classList.contains("mat-mdc-button-disabled")
+          || element.classList.contains("mat-button-disabled")
+          || element.classList.contains("disabled")
+        );
+      }).catch(() => true);
+      if (!disabled) return candidate;
+    }
+  }
+  return null;
+}
+
+async function clickEpayPaginatorButton(page, kind = "next") {
+  const button = await findEpayPaginatorButton(page, kind);
+  if (!button) return false;
+  const before = await readActiveEpayTableFingerprint(page);
+  await showClickMarker(page, button, kind === "next" ? "Next page" : kind).catch(() => {});
+  await clickPortalElement(button).catch(async () => {
+    await button.click({ force: true }).catch(() => {});
+  });
+  const deadline = Date.now() + 6000;
+  while (Date.now() < deadline) {
+    await page.waitForTimeout(250);
+    const after = await readActiveEpayTableFingerprint(page);
+    if (after && after !== before) return true;
+  }
+  return true;
+}
+
+async function resetEpayTableToFirstPage(page) {
+  if (await clickEpayPaginatorButton(page, "first").catch(() => false)) {
+    await page.waitForTimeout(400);
+    return true;
+  }
+  for (let index = 0; index < 50; index += 1) {
+    const moved = await clickEpayPaginatorButton(page, "previous").catch(() => false);
+    if (!moved) return index > 0;
+    await page.waitForTimeout(250);
+  }
+  return false;
+}
+
+async function readActiveEpayTaxRowsAcrossPages(page, options = {}) {
+  const maxPages = Math.max(1, Math.min(300, Number(options?.maxPages || 300) || 300));
+  const collectedRows = [];
+  const seenRows = new Set();
+  const seenPageFingerprints = new Set();
+  let headers = [];
+  let noRowsText = "";
+
+  for (let pageNumber = 1; pageNumber <= maxPages; pageNumber += 1) {
+    const table = await readActiveEpayTaxRows(page, { pageNumber });
+    if (!headers.length && Array.isArray(table?.headers) && table.headers.length) {
+      headers = table.headers;
+    }
+    if (!noRowsText && table?.noRowsText) {
+      noRowsText = table.noRowsText;
+    }
+
+    const pageFingerprint = normalizeText((table?.rows || []).map((row) => row.rowKey || row.rawText || "").join("||"));
+    if (pageNumber > 1 && pageFingerprint && seenPageFingerprints.has(pageFingerprint)) {
+      break;
+    }
+    if (pageFingerprint) {
+      seenPageFingerprints.add(pageFingerprint);
+    }
+
+    for (const row of (Array.isArray(table?.rows) ? table.rows : [])) {
+      const rowKey = normalizeText(row?.rowKey || row?.rawText || `page-${pageNumber}-row-${collectedRows.length + 1}`);
+      if (rowKey && seenRows.has(rowKey)) continue;
+      if (rowKey) seenRows.add(rowKey);
+      collectedRows.push(row);
+    }
+
+    const moved = await clickEpayPaginatorButton(page, "next").catch(() => false);
+    if (!moved) break;
+    await page.waitForTimeout(450);
+  }
+
+  return {
+    headers,
+    rows: collectedRows,
+    noRowsText,
+    rowCount: collectedRows.length,
+  };
+}
+
+function compactMatchToken(value = "") {
+  return normalizeText(value).toLowerCase().replace(/[^a-z0-9]+/g, "");
+}
+
+function amountMatchToken(value = "") {
+  return String(value || "").replace(/[^0-9.-]+/g, "");
+}
+
+function epayRowsMatchSelector(row = {}, selector = {}) {
+  const portalRowKey = normalizeText(selector.portalRowKey || selector.rowKey || "");
+  if (portalRowKey && normalizeText(row.rowKey || "") === portalRowKey) {
+    return true;
+  }
+
+  let score = 0;
+  const selectorCin = compactMatchToken(selector.cin || selector.crn || "");
+  const rowCin = compactMatchToken(row.cin || row.crn || "");
+  if (selectorCin && rowCin && selectorCin === rowCin) score += 2;
+
+  const selectorBank = compactMatchToken(selector.bankReferenceNumber || selector.bankReference || "");
+  const rowBank = compactMatchToken(row.bankReferenceNumber || "");
+  if (selectorBank && rowBank && selectorBank === rowBank) score += 2;
+
+  const selectorTaxYear = compactMatchToken(selector.taxYear || "");
+  const rowTaxYear = compactMatchToken(row.taxYear || "");
+  if (selectorTaxYear && rowTaxYear && selectorTaxYear === rowTaxYear) score += 1;
+
+  const selectorAmount = amountMatchToken(selector.amount || "");
+  const rowAmount = amountMatchToken(row.amount || "");
+  if (selectorAmount && rowAmount && selectorAmount === rowAmount) score += 1;
+
+  const selectorDate = compactMatchToken(selector.paymentDateTime || selector.createdOn || "");
+  const rowDate = compactMatchToken(row.paymentDateTime || row.createdOn || "");
+  if (selectorDate && rowDate && (selectorDate === rowDate || selectorDate.includes(rowDate) || rowDate.includes(selectorDate))) {
+    score += 1;
+  }
+
+  return score >= 3;
+}
+
+async function getVisibleActiveEpayRowLocator(page, targetRowIndex = 0) {
+  const selectors = [
+    ".mat-mdc-tab-body-active tbody tr",
+    ".mat-tab-body-active tbody tr",
+    ".mat-mdc-tab-body-active .mat-mdc-row",
+    ".mat-tab-body-active .mat-row",
+    ".mat-mdc-tab-body-active .ag-center-cols-container .ag-row",
+    ".mat-tab-body-active .ag-center-cols-container .ag-row",
+    "tbody tr",
+    ".mat-mdc-row",
+    ".mat-row",
+    ".ag-center-cols-container .ag-row",
+  ];
+
+  for (const selector of selectors) {
+    const locator = page.locator(selector);
+    const count = await locator.count().catch(() => 0);
+    let visibleRowIndex = 0;
+    for (let index = 0; index < count; index += 1) {
+      const candidate = locator.nth(index);
+      const usable = await candidate.evaluate((element) => {
+        if (!(element instanceof HTMLElement)) return false;
+        const text = String(element.textContent || "").replace(/\s+/g, " ").trim().toLowerCase();
+        if (!text || text.includes("no rows")) return false;
+        if (element.classList.contains("mat-mdc-header-row") || element.classList.contains("mat-header-row")) return false;
+        if (element.querySelector(".mat-mdc-header-cell, .mat-header-cell, th") && !element.querySelector("td, .mat-mdc-cell, .mat-cell, .ag-cell")) {
+          return false;
+        }
+        const style = window.getComputedStyle(element);
+        const rect = element.getBoundingClientRect();
+        return style.display !== "none" && style.visibility !== "hidden" && style.opacity !== "0" && rect.width > 0 && rect.height > 0;
+      }).catch(() => false);
+      if (!usable) continue;
+      if (visibleRowIndex === targetRowIndex) return candidate;
+      visibleRowIndex += 1;
+    }
+    if (visibleRowIndex > 0) break;
+  }
+  return null;
+}
+
+async function findEpayPaymentHistoryRowForDownload(page, selector = {}, options = {}) {
+  await activateEpayTab(page, "Payment History");
+  await resetEpayTableToFirstPage(page).catch(() => false);
+  const maxPages = Math.max(1, Math.min(300, Number(options?.maxPages || 300) || 300));
+
+  for (let pageNumber = 1; pageNumber <= maxPages; pageNumber += 1) {
+    const table = await readActiveEpayTaxRows(page, { pageNumber });
+    const rows = Array.isArray(table?.rows) ? table.rows : [];
+    const row = rows.find((candidate) => epayRowsMatchSelector(candidate, selector));
+    if (row) {
+      const rowLocator = await getVisibleActiveEpayRowLocator(page, Number(row.rowIndex || 0));
+      if (rowLocator) {
+        return { row, rowLocator, pageNumber };
+      }
+    }
+    const moved = await clickEpayPaginatorButton(page, "next").catch(() => false);
+    if (!moved) break;
+    await page.waitForTimeout(450);
+  }
+  return null;
+}
+
+async function findEpayRowActionButton(rowLocator) {
+  if (!rowLocator) return null;
+  const selectors = [
+    ".mat-mdc-menu-trigger",
+    "button[mat-icon-button]",
+    "button.mat-mdc-icon-button",
+    "button:has(.mat-mdc-button-touch-target)",
+    "button",
+    "[role='button']",
+  ];
+  for (const selector of selectors) {
+    const buttons = rowLocator.locator(selector);
+    const count = await buttons.count().catch(() => 0);
+    for (let index = count - 1; index >= 0; index -= 1) {
+      const candidate = buttons.nth(index);
+      const visible = await candidate.isVisible().catch(() => false);
+      if (visible) return candidate;
+    }
+  }
+  return null;
+}
+
+export async function downloadEpayTaxChallanFile(page, rowSelector = {}, payload = {}, options = {}) {
+  if (!page || (typeof page.isClosed === "function" && page.isClosed())) {
+    throw buildPortalFlowError("SESSION_REQUIRED", "Income Tax session page is not available.");
+  }
+  await handlePortalPopup(page).catch(() => false);
+  await dismissPortalInterruptions(page).catch(() => {});
+  await emitPortalStep(options, "finding_epay_tax_payment_history_row");
+
+  const matched = await findEpayPaymentHistoryRowForDownload(page, rowSelector, options);
+  if (!matched?.rowLocator) {
+    throw buildPortalFlowError("EPAY_TAX_CHALLAN_ROW_NOT_FOUND", "Matching Payment History row was not found on e-Pay Tax page.");
+  }
+
+  const actionButton = await findEpayRowActionButton(matched.rowLocator);
+  if (!actionButton) {
+    throw buildPortalFlowError("EPAY_TAX_CHALLAN_ACTION_NOT_FOUND", "Payment History row action menu was not found.");
+  }
+
+  await emitPortalStep(options, "opening_epay_tax_challan_action_menu", { pageNumber: matched.pageNumber });
+  await showClickMarker(page, actionButton, "Actions").catch(() => {});
+  await clickPortalElement(actionButton).catch(async () => {
+    await actionButton.click({ force: true }).catch(() => {});
+  });
+  await page.waitForTimeout(350);
+
+  const downloadButton = await waitForVisiblePortalLocator(page, [
+    "button[mat-menu-item]:has-text('Download')",
+    "[role='menuitem']:has-text('Download')",
+    ".mat-mdc-menu-panel button:has-text('Download')",
+    ".cdk-overlay-pane button:has-text('Download')",
+    "button:has-text('Download')",
+    "a:has-text('Download')",
+  ], 12000);
+
+  if (!downloadButton) {
+    throw buildPortalFlowError("EPAY_TAX_CHALLAN_DOWNLOAD_NOT_FOUND", "Download option was not found in the Payment History action menu.");
+  }
+
+  await emitPortalStep(options, "clicking_epay_tax_challan_download");
+  let download = await startPortalDownload(
+    page,
+    downloadButton,
+    "e-Pay Tax challan download",
+    [/challan/i, /receipt/i, /download/i, /payment/i, /epay/i],
+  ).catch(() => null);
+
+  if (!download) {
+    const fallback = await resolveDownloadFallback(page, {
+      fallbackName: buildEpayChallanFileName(matched.row, "epay-tax-challan.pdf"),
+      responsePatterns: [/challan/i, /receipt/i, /download/i, /payment/i, /epay/i],
+    }).catch(() => null);
+    download = fallback?.download || null;
+  }
+
+  if (!download) {
+    throw buildPortalFlowError("EPAY_TAX_CHALLAN_DOWNLOAD_FAILED", "Download click did not return a challan file.");
+  }
+
+  const file = await extractPortalDownloadBuffer(download, "epay_tax_challan", "pdf");
+  const savedFile = await saveEpayChallanFile({ payload, row: matched.row, file });
+  await emitPortalStep(options, "saved_epay_tax_challan_file", { fileId: savedFile.fileId });
+
+  return {
+    success: true,
+    status: "completed",
+    currentUrl: String(page.url() || ""),
+    row: matched.row,
+    file: savedFile,
+  };
 }
 
 function sortAssessmentYears(values = []) {
@@ -412,7 +980,8 @@ async function collectEpayTaxTableData(page, options = {}) {
       continue;
     }
 
-    const table = await readActiveEpayTaxRows(page);
+    await resetEpayTableToFirstPage(page).catch(() => false);
+    const table = await readActiveEpayTaxRowsAcrossPages(page, options);
     const rows = Array.isArray(table?.rows) ? table.rows : [];
     rowsByTab[tab.key] = rows;
     tabSummaries.push({

@@ -51,7 +51,7 @@ type DeducteeForm = {
   residentialStatus: string;
   personStatus: string;
   employee: "Yes" | "No";
-  panValidityStatus: "validated" | "invalid" | "pending";
+  panValidityStatus: string;
   lastPanValidationDate: string;
 };
 type DeducteeRowStatus = "New" | "Modified" | "Duplicate" | "Deleted" | "Saved";
@@ -66,7 +66,7 @@ type DeducteeWorkingRow = {
   residential_status: string;
   person_status: string;
   employee: "Yes" | "No";
-  pan_validity_status: "validated" | "invalid" | "pending";
+  pan_validity_status: string;
   last_pan_validation_date: string;
   marked_deleted?: boolean;
   created_at?: string | null;
@@ -109,10 +109,11 @@ type DeducteeUploadPreviewGridRow = {
 };
 type DeducteePanValidationUpdate = {
   pan: string;
-  panValidityStatus: "validated" | "invalid" | "pending";
+  panValidityStatus: string;
   validationDate: string;
   portalStatus?: string;
   tokenNumber?: string;
+  lastUpdatedAt?: string;
 };
 
 type SaveSummaryCategory = "new" | "modified" | "deleted" | "duplicate" | "invalid";
@@ -145,6 +146,11 @@ type ChangeLogLine = {
   details: Record<string, unknown>;
 };
 
+type ApplicabilityFrequency = "Monthly" | "Quarterly" | "Yearly";
+type ApplicabilityFrequencyLimit = {
+  frequency: ApplicabilityFrequency;
+  limit: string;
+};
 type ApplicabilityRule = {
   recordKey: string;
   sectionNumber: string;
@@ -163,6 +169,7 @@ type ApplicabilityRule = {
   natureOfTransaction: string;
   singleThreshold: string;
   aggregateThreshold: string;
+  frequencyLimits: ApplicabilityFrequencyLimit[];
   tdsRate: string;
   higherTdsRate: string;
   computationType: "from_zero" | "after_threshold";
@@ -306,6 +313,23 @@ const personMaster = Array.from(
   ]),
 );
 
+const DEDUCTOR_TYPE_OPTIONS = [
+  "Artificial Juridical Person",
+  "Association of Person (AOP)",
+  "Association of Person (Trust)",
+  "Autonomous body (Central Govt.)",
+  "Autonomous body (State Govt.)",
+  "Body of Individuals",
+  "Branch / Division of Company",
+  "Central Government",
+  "Company",
+  "Firm",
+  "Individual/HUF",
+  "Local Authority (Central Govt.)",
+  "Local Authority (State Govt.)",
+  "State Government",
+];
+
 function normalizePersonType(value: string): string {
   const raw = String(value || "").trim();
   if (!raw) return "Unmapped Person";
@@ -323,6 +347,7 @@ const applicabilityComputationTypeOptions: Array<{ value: "from_zero" | "after_t
   { value: "after_threshold", label: "After threshold" },
   { value: "from_zero", label: "From zero" },
 ];
+const applicabilityFrequencyOptions: ApplicabilityFrequency[] = ["Monthly", "Quarterly", "Yearly"];
 const applicabilityTimeOfDeductionOptions = [
   "Time of payment",
   "Time of payment or any",
@@ -355,6 +380,7 @@ const applicabilityColumns: Array<{ key: keyof ApplicabilityRule; label: string;
   { key: "natureOfTransaction", label: "Nature of Transaction", filter: "text" },
   { key: "singleThreshold", label: "Threshold (Single)", filter: "text" },
   { key: "aggregateThreshold", label: "Threshold (Aggregate)", filter: "text" },
+  { key: "frequencyLimits", label: "Frequency Limit", filter: "text" },
   { key: "tdsRate", label: "TDS Rate (%)", filter: "text" },
   { key: "timeOfDeduction", label: "Time of Deduction", filter: "select" },
   { key: "paymentMode", label: "Payment Mode", filter: "select" },
@@ -368,6 +394,81 @@ function pick(payload: Record<string, any>, keys: string[], fallback = ""): stri
     }
   }
   return fallback;
+}
+
+function normalizeApplicabilityFrequency(value: unknown): ApplicabilityFrequency | null {
+  const normalized = String(value || "").trim().toLowerCase();
+  if (normalized === "monthly" || normalized === "month") return "Monthly";
+  if (normalized === "quarterly" || normalized === "quarter" || normalized === "qtr") return "Quarterly";
+  if (normalized === "yearly" || normalized === "year" || normalized === "annual" || normalized === "annually") return "Yearly";
+  return null;
+}
+
+function parseApplicabilityFrequencyLimits(payload: Record<string, any>): ApplicabilityFrequencyLimit[] {
+  const collected: ApplicabilityFrequencyLimit[] = [];
+  const seen = new Set<ApplicabilityFrequency>();
+  const pushLimit = (frequencyValue: unknown, limitValue: unknown) => {
+    const frequency = normalizeApplicabilityFrequency(frequencyValue);
+    if (!frequency || seen.has(frequency)) return;
+    const rawLimit = String(limitValue ?? "").replace(/,/g, "").trim();
+    if (!rawLimit) return;
+    const parsedLimit = Number(rawLimit);
+    if (!Number.isFinite(parsedLimit) || parsedLimit < 0) return;
+    collected.push({ frequency, limit: String(parsedLimit) });
+    seen.add(frequency);
+  };
+
+  const rawFrequencyLimits =
+    payload?.frequency_limits
+    ?? payload?.frequencyLimits
+    ?? payload?.frequency_based_limits
+    ?? payload?.frequencyBasedLimits
+    ?? payload?.frequency_limit_map
+    ?? payload?.frequencyLimitMap
+    ?? null;
+
+  if (Array.isArray(rawFrequencyLimits)) {
+    rawFrequencyLimits.forEach((entry) => {
+      if (!entry || typeof entry !== "object") return;
+      pushLimit(
+        (entry as Record<string, unknown>).frequency
+          ?? (entry as Record<string, unknown>).period
+          ?? (entry as Record<string, unknown>).type,
+        (entry as Record<string, unknown>).limit
+          ?? (entry as Record<string, unknown>).amount
+          ?? (entry as Record<string, unknown>).threshold,
+      );
+    });
+  } else if (rawFrequencyLimits && typeof rawFrequencyLimits === "object") {
+    Object.entries(rawFrequencyLimits as Record<string, unknown>).forEach(([frequencyKey, limitValue]) => {
+      pushLimit(frequencyKey, limitValue);
+    });
+  }
+
+  pushLimit("Monthly", payload?.monthly_frequency_limit ?? payload?.monthly_limit ?? payload?.monthly_threshold);
+  pushLimit("Quarterly", payload?.quarterly_frequency_limit ?? payload?.quarterly_limit ?? payload?.quarterly_threshold);
+  pushLimit("Yearly", payload?.yearly_frequency_limit ?? payload?.yearly_limit ?? payload?.yearly_threshold ?? payload?.annual_frequency_limit);
+
+  return applicabilityFrequencyOptions
+    .map((frequency) => collected.find((item) => item.frequency === frequency))
+    .filter((item): item is ApplicabilityFrequencyLimit => Boolean(item));
+}
+
+function formatApplicabilityFrequencyLimits(limits: ApplicabilityFrequencyLimit[]): string {
+  const valueByFrequency = new Map<ApplicabilityFrequency, string>();
+  (limits || []).forEach((item) => {
+    const frequency = normalizeApplicabilityFrequency(item.frequency);
+    const normalizedLimit = String(item.limit ?? "").trim();
+    if (!frequency || !normalizedLimit || valueByFrequency.has(frequency)) return;
+    valueByFrequency.set(frequency, normalizedLimit);
+  });
+  return applicabilityFrequencyOptions
+    .map((frequency) => {
+      const limit = valueByFrequency.get(frequency);
+      return limit ? `${frequency}:${limit}` : "";
+    })
+    .filter(Boolean)
+    .join(", ");
 }
 
 function isMasterArea(area: Area): boolean {
@@ -407,6 +508,9 @@ function getApplicabilityColumnDisplayValue(rule: ApplicabilityRule, columnKey: 
     return shouldShowPoem(rule.deducteeCompanyType, rule.deducteeResidentialStatus)
       ? String(rule.deducteePoem || "Not Set")
       : "-";
+  }
+  if (columnKey === "frequencyLimits") {
+    return formatApplicabilityFrequencyLimits(rule.frequencyLimits);
   }
   if (columnKey === "tdsRate") {
     const normalized = String(rule.tdsRate ?? "").replace(/%/g, "").trim();
@@ -504,6 +608,21 @@ function buildFinancialYearWindow(anchorYear: unknown, yearsBack = 2, yearsAhead
     options.push(formatFinancialYearLabel(year));
   }
   return options;
+}
+
+function buildSortedFinancialYearOptions(values: Iterable<unknown>): string[] {
+  const set = new Set<string>();
+  for (const value of values) {
+    const normalized = normalizeFinancialYearLabel(value);
+    if (financialYearStartYear(normalized) === null) continue;
+    set.add(normalized);
+  }
+  return Array.from(set).sort((a, b) => {
+    const left = financialYearStartYear(a);
+    const right = financialYearStartYear(b);
+    if (left !== null && right !== null && left !== right) return right - left;
+    return a.localeCompare(b);
+  });
 }
 
 function isSameFinancialYear(a: unknown, b: unknown): boolean {
@@ -611,6 +730,29 @@ function getEmptyDeductorForm(): DeductorForm {
   };
 }
 
+const DEDUCTOR_MASTER_MANDATORY_FIELDS: Array<{ key: keyof DeductorForm; label: string }> = [
+  { key: "tan", label: "TAN" },
+  { key: "pan", label: "PAN" },
+  { key: "name", label: "Deductor Name" },
+  { key: "deductorType", label: "Deductor Type" },
+  { key: "address", label: "Address" },
+  { key: "city", label: "City" },
+  { key: "state", label: "State" },
+  { key: "pinCode", label: "Pin Code" },
+  { key: "phoneNumber", label: "Phone Number" },
+  { key: "email", label: "Email" },
+  { key: "authorizedName", label: "Authorized Person Name" },
+  { key: "authorizedDesignation", label: "Authorized Person Designation" },
+  { key: "authorizedEmail", label: "Authorized Person Email" },
+  { key: "authorizedMobile", label: "Authorized Person Mobile" },
+];
+
+function getDeductorMissingMandatoryFields(form: DeductorForm): string[] {
+  return DEDUCTOR_MASTER_MANDATORY_FIELDS
+    .filter((field) => !String(form[field.key] || "").trim())
+    .map((field) => field.label);
+}
+
 function getDefaultPersonConfigDraft(): PersonConfigDraft {
   return {
     recordKey: "person-config",
@@ -636,7 +778,7 @@ export default function MastersConfigPage() {
   const [deductorForm, setDeductorForm] = useState<DeductorForm>(getEmptyDeductorForm());
   const [deductorMessage, setDeductorMessage] = useState("");
   const [deductorError, setDeductorError] = useState("");
-  const [selectedYear, setSelectedYear] = useState(() => getCurrentFinancialYearLabel());
+  const [selectedYear, setSelectedYear] = useState(() => normalizeFinancialYearLabel(getCurrentFinancialYearLabel()));
   const [manualApplicabilityRows, setManualApplicabilityRows] = useState<ApplicabilityRule[]>([]);
   const [columnFilters, setColumnFilters] = useState<Record<string, string[]>>({});
   const [applicabilitySortState, setApplicabilitySortState] = useState<ApplicabilitySortState>(null);
@@ -654,7 +796,8 @@ export default function MastersConfigPage() {
   const [uploadConfigRows, setUploadConfigRows] = useState<UploadConfigEditableRow[]>([]);
   const [uploadConfigSaving, setUploadConfigSaving] = useState(false);
   const [applicabilitySaving, setApplicabilitySaving] = useState(false);
-  const currentFinancialYear = useMemo(() => getCurrentFinancialYearLabel(), []);
+  const currentFinancialYear = useMemo(() => normalizeFinancialYearLabel(getCurrentFinancialYearLabel()), []);
+  const selectedYearDisplay = useMemo(() => toDisplayFinancialYearLabel(selectedYear), [selectedYear]);
 
   async function loadData() {
     setLoading(true);
@@ -670,7 +813,12 @@ export default function MastersConfigPage() {
         setRows(res.rows || []);
         return;
       }
-      const res = await tdsApi.listMaster(area, { q: query || undefined, status: statusFilter || undefined, entity_id: entity.entityId || undefined });
+      const res = await tdsApi.listMaster(
+        area,
+        area === "applicability"
+          ? { q: query || undefined, status: statusFilter || undefined }
+          : { q: query || undefined, status: statusFilter || undefined, entity_id: entity.entityId || undefined },
+      );
       setRows(res.rows || []);
     } catch (e: any) {
       setError(e?.response?.data?.detail || e?.message || "Unable to load records");
@@ -724,20 +872,14 @@ export default function MastersConfigPage() {
   }, [active, entity.entityId]);
 
   const yearOptions = useMemo(() => {
-    const fromRows = rows
-      .map((row) => toDisplayFinancialYearLabel(row.payload?.financial_year || row.payload?.financialYear || ""))
-      .filter(Boolean);
-    const baseOptions = buildFinancialYearWindow(selectedYear);
-    return Array.from(new Set([selectedYear, currentFinancialYear, ...baseOptions, ...fromRows]))
-      .filter(Boolean)
-      .sort((a, b) => {
-        const left = financialYearStartYear(a);
-        const right = financialYearStartYear(b);
-        if (left !== null && right !== null) return left - right;
-        if (left !== null) return -1;
-        if (right !== null) return 1;
-        return a.localeCompare(b);
-      });
+    const fromRows = rows.map((row) => row.payload?.financial_year || row.payload?.financialYear || "");
+    const normalized = buildSortedFinancialYearOptions([
+      selectedYear,
+      currentFinancialYear,
+      ...buildFinancialYearWindow(selectedYear),
+      ...fromRows,
+    ]);
+    return normalized.length ? normalized : [selectedYear || currentFinancialYear].filter(Boolean);
   }, [rows, selectedYear, currentFinancialYear]);
 
   const applicabilityBaseRows = useMemo<ApplicabilityRule[]>(() => {
@@ -775,6 +917,7 @@ export default function MastersConfigPage() {
           natureOfTransaction: pick(row.payload, ["nature_of_transaction", "natureOfTransaction", "transaction_nature"]),
           singleThreshold: pick(row.payload, ["threshold_single_transaction", "single_transaction_threshold", "transaction_threshold"], "0"),
           aggregateThreshold: pick(row.payload, ["threshold_aggregate_transaction", "aggregate_transaction_threshold", "aggregate_threshold", "pan_threshold"], "0"),
+          frequencyLimits: parseApplicabilityFrequencyLimits(row.payload || {}),
           tdsRate: pick(row.payload, ["tds_rate", "default_rate", "tdsRate"], "0"),
           higherTdsRate: pick(row.payload, ["higher_rate", "higherRate", "tds_rate", "default_rate"], "0"),
           computationType: pick(row.payload, ["computation_type", "computationType"], "after_threshold") === "from_zero" ? "from_zero" : "after_threshold",
@@ -826,6 +969,7 @@ export default function MastersConfigPage() {
         natureOfTransaction: "Work Contract",
         singleThreshold: "30000",
         aggregateThreshold: "100000",
+        frequencyLimits: [],
         tdsRate: "2",
         higherTdsRate: "2",
         computationType: "after_threshold",
@@ -856,6 +1000,7 @@ export default function MastersConfigPage() {
         natureOfTransaction: "Work Contract",
         singleThreshold: "30000",
         aggregateThreshold: "100000",
+        frequencyLimits: [],
         tdsRate: "1",
         higherTdsRate: "1",
         computationType: "after_threshold",
@@ -886,6 +1031,7 @@ export default function MastersConfigPage() {
         natureOfTransaction: "Commission",
         singleThreshold: "20000",
         aggregateThreshold: "20000",
+        frequencyLimits: [],
         tdsRate: "2",
         higherTdsRate: "2",
         computationType: "after_threshold",
@@ -916,6 +1062,7 @@ export default function MastersConfigPage() {
         natureOfTransaction: "Profession fees",
         singleThreshold: "50000",
         aggregateThreshold: "50000",
+        frequencyLimits: [],
         tdsRate: "10",
         higherTdsRate: "10",
         computationType: "after_threshold",
@@ -990,6 +1137,7 @@ export default function MastersConfigPage() {
       natureOfTransaction: "",
       singleThreshold: "0",
       aggregateThreshold: "0",
+      frequencyLimits: [],
       tdsRate: "0",
       higherTdsRate: "0",
       computationType: "after_threshold",
@@ -1011,6 +1159,55 @@ export default function MastersConfigPage() {
 
   function updateApplicabilityUiRow(recordKey: string, patch: Partial<ApplicabilityRule>) {
     setManualApplicabilityRows((prev) => prev.map((row) => (row.recordKey === recordKey ? { ...row, ...patch } : row)));
+  }
+
+  function addApplicabilityFrequencyLimit(recordKey: string) {
+    setManualApplicabilityRows((prev) =>
+      prev.map((row) => {
+        if (row.recordKey !== recordKey) return row;
+        const used = new Set(row.frequencyLimits.map((item) => item.frequency));
+        const nextFrequency = applicabilityFrequencyOptions.find((option) => !used.has(option));
+        if (!nextFrequency) return row;
+        return {
+          ...row,
+          frequencyLimits: [...row.frequencyLimits, { frequency: nextFrequency, limit: "" }],
+        };
+      }),
+    );
+  }
+
+  function updateApplicabilityFrequencyLimit(
+    recordKey: string,
+    index: number,
+    patch: Partial<ApplicabilityFrequencyLimit>,
+  ) {
+    setManualApplicabilityRows((prev) =>
+      prev.map((row) => {
+        if (row.recordKey !== recordKey) return row;
+        const nextFrequencyLimits = row.frequencyLimits.map((item, itemIndex) => {
+          if (itemIndex !== index) return item;
+          const nextFrequency = patch.frequency ? normalizeApplicabilityFrequency(patch.frequency) || item.frequency : item.frequency;
+          return {
+            ...item,
+            frequency: nextFrequency,
+            limit: patch.limit !== undefined ? patch.limit : item.limit,
+          };
+        });
+        return { ...row, frequencyLimits: nextFrequencyLimits };
+      }),
+    );
+  }
+
+  function removeApplicabilityFrequencyLimit(recordKey: string, index: number) {
+    setManualApplicabilityRows((prev) =>
+      prev.map((row) => {
+        if (row.recordKey !== recordKey) return row;
+        return {
+          ...row,
+          frequencyLimits: row.frequencyLimits.filter((_, itemIndex) => itemIndex !== index),
+        };
+      }),
+    );
   }
 
   function removeApplicabilityUiRow(recordKey: string) {
@@ -1041,6 +1238,8 @@ export default function MastersConfigPage() {
     const aggregateThreshold = parseApplicabilityNumber(rule.aggregateThreshold);
     const defaultRate = parseApplicabilityNumber(rule.tdsRate);
     const higherRate = parseApplicabilityNumber(rule.higherTdsRate);
+    const frequencyRows = rule.frequencyLimits || [];
+    const seenFrequency = new Set<ApplicabilityFrequency>();
 
     if (singleThreshold === null || singleThreshold < 0) issues.push("Threshold (Single) must be a non-negative number.");
     if (aggregateThreshold === null || aggregateThreshold < 0) issues.push("Threshold (Aggregate) must be a non-negative number.");
@@ -1061,6 +1260,25 @@ export default function MastersConfigPage() {
     if (!["from_zero", "after_threshold"].includes(rule.computationType)) {
       issues.push("Computation Type must be either from_zero or after_threshold.");
     }
+    if (frequencyRows.length > applicabilityFrequencyOptions.length) {
+      issues.push("Frequency limits can contain only Monthly, Quarterly, and Yearly entries.");
+    }
+    frequencyRows.forEach((item, index) => {
+      const frequency = normalizeApplicabilityFrequency(item.frequency);
+      if (!frequency) {
+        issues.push(`Frequency row ${index + 1}: choose Monthly, Quarterly, or Yearly.`);
+        return;
+      }
+      if (seenFrequency.has(frequency)) {
+        issues.push(`Frequency "${frequency}" can be added only once.`);
+        return;
+      }
+      seenFrequency.add(frequency);
+      const parsedFrequencyLimit = parseApplicabilityNumber(item.limit);
+      if (parsedFrequencyLimit === null || parsedFrequencyLimit < 0) {
+        issues.push(`${frequency} frequency limit must be a non-negative number.`);
+      }
+    });
 
     return issues;
   }
@@ -1072,6 +1290,18 @@ export default function MastersConfigPage() {
     const panThreshold = Number(rule.aggregateThreshold);
     const normalizedFinancialYear = normalizeFinancialYearLabel(selectedYear);
     const expenseCategories = csvToList(rule.expenseCategoriesCsv);
+    const normalizedFrequencyLimits = (rule.frequencyLimits || [])
+      .map((item) => {
+        const frequency = normalizeApplicabilityFrequency(item.frequency);
+        const limit = parseApplicabilityNumber(item.limit);
+        if (!frequency || limit === null || limit < 0) return null;
+        return { frequency, limit };
+      })
+      .filter((item): item is { frequency: ApplicabilityFrequency; limit: number } => Boolean(item));
+    const frequencyLimitMap = normalizedFrequencyLimits.reduce<Record<string, number>>((acc, item) => {
+      acc[item.frequency.toLowerCase()] = item.limit;
+      return acc;
+    }, {});
     const deducteePoem = shouldShowPoem(rule.deducteeCompanyType, rule.deducteeResidentialStatus)
       ? String(rule.deducteePoem || "Not Applicable")
       : "Not Applicable";
@@ -1107,13 +1337,17 @@ export default function MastersConfigPage() {
       effective_to: rule.effectiveTo,
       expense_categories: expenseCategories,
       ledger_categories: expenseCategories,
+      frequency_limits: normalizedFrequencyLimits.map((item) => ({ frequency: item.frequency.toLowerCase(), limit: item.limit })),
+      frequency_limit_map: frequencyLimitMap,
+      ...(frequencyLimitMap.monthly !== undefined ? { monthly_frequency_limit: frequencyLimitMap.monthly } : {}),
+      ...(frequencyLimitMap.quarterly !== undefined ? { quarterly_frequency_limit: frequencyLimitMap.quarterly } : {}),
+      ...(frequencyLimitMap.yearly !== undefined ? { yearly_frequency_limit: frequencyLimitMap.yearly } : {}),
     };
   }
 
   async function saveApplicabilityRule(rule: ApplicabilityRule) {
     const payload = buildApplicabilityPayload(rule);
-    const scopeEntityId = entity.entityId > 0 ? entity.entityId : undefined;
-    await tdsApi.saveMaster("applicability", rule.recordKey, payload, rule.status || "active", scopeEntityId);
+    await tdsApi.saveMaster("applicability", rule.recordKey, payload, rule.status || "active");
   }
 
   async function saveApplicabilityUiRow(recordKey: string) {
@@ -1283,7 +1517,9 @@ export default function MastersConfigPage() {
           record_key: String(row.record_key || ""),
           nature: pick(row.payload, ["nature_of_transaction", "nature", "natureOfTransaction", "transaction_nature"], ""),
           keywords: normalizedKeywords,
-          financial_year: String(row.payload?.financial_year || row.payload?.financialYear || selectedYear || "").trim(),
+          financial_year: normalizeFinancialYearLabel(
+            row.payload?.financial_year || row.payload?.financialYear || selectedYear || "",
+          ) || selectedYear,
           status: normalizeKeywordStatus(row.status),
           is_new: false,
           is_editing: false,
@@ -1299,7 +1535,7 @@ export default function MastersConfigPage() {
 
     async function loadKeywordNatureOptions() {
       try {
-        const res = await tdsApi.listMaster("applicability", { entity_id: entity.entityId || undefined });
+        const res = await tdsApi.listMaster("applicability");
         const optionMap = new Map<string, string>();
         const addOption = (value: unknown) => {
           const next = String(value || "").trim();
@@ -1410,7 +1646,7 @@ export default function MastersConfigPage() {
   }, [filterPopup, filterSearch, applicabilityFilterOptions]);
 
   const isDeductorConfigured = useMemo(() => {
-    return Boolean(deductorForm.tan.trim() && deductorForm.name.trim() && deductorForm.deductorType.trim());
+    return getDeductorMissingMandatoryFields(deductorForm).length === 0;
   }, [deductorForm]);
 
   const primaryUploadConfigRow = useMemo(
@@ -1488,7 +1724,7 @@ export default function MastersConfigPage() {
       pan: pick(payload, ["pan", "deductor_pan"]),
       gstin: pick(payload, ["gstin", "deductor_gstin"]),
       name: pick(payload, ["name", "deductor_name"]),
-      nameAsPerDepartment: pick(payload, ["name_as_per_department", "nameAsPerDepartment"]),
+      nameAsPerDepartment: pick(payload, ["name_as_per_department", "nameAsPerDepartment", "name_as_per_department_records"]),
       deductorType: pick(payload, ["deductor_type", "deductorType"]),
       address: pick(payload, ["address"]),
       city: pick(payload, ["city"]),
@@ -1512,8 +1748,9 @@ export default function MastersConfigPage() {
   async function saveDeductor() {
     setDeductorMessage("");
     setDeductorError("");
-    if (!deductorForm.tan.trim() || !deductorForm.name.trim() || !deductorForm.deductorType.trim()) {
-      setDeductorError("TAN, Name and Deductor Type are required.");
+    const missingFields = getDeductorMissingMandatoryFields(deductorForm);
+    if (missingFields.length > 0) {
+      setDeductorError(`Fill mandatory fields first: ${missingFields.join(", ")}`);
       return;
     }
     try {
@@ -1526,17 +1763,24 @@ export default function MastersConfigPage() {
           gstin: deductorForm.gstin.trim(),
           name: deductorForm.name.trim(),
           name_as_per_department: deductorForm.nameAsPerDepartment.trim(),
+          name_as_per_department_records: deductorForm.nameAsPerDepartment.trim(),
           deductor_type: deductorForm.deductorType.trim(),
           address: deductorForm.address.trim(),
           city: deductorForm.city.trim(),
           state: deductorForm.state.trim(),
           pin_code: deductorForm.pinCode.trim(),
           phone_number: deductorForm.phoneNumber.trim(),
+          telephone: deductorForm.phoneNumber.trim(),
           email: deductorForm.email.trim(),
           authorized_name: deductorForm.authorizedName.trim(),
           authorized_designation: deductorForm.authorizedDesignation.trim(),
           authorized_email: deductorForm.authorizedEmail.trim(),
           authorized_mobile: deductorForm.authorizedMobile.trim(),
+          responsible_person_name: deductorForm.authorizedName.trim(),
+          responsible_person_designation: deductorForm.authorizedDesignation.trim(),
+          responsible_person_email: deductorForm.authorizedEmail.trim(),
+          responsible_person_mobile: deductorForm.authorizedMobile.trim(),
+          responsible_person_pan: deductorForm.pan.trim().toUpperCase(),
         },
         "active",
         entity.entityId || undefined,
@@ -1850,7 +2094,7 @@ export default function MastersConfigPage() {
     setError("");
     setKeywordEditableRows((prev) => {
       if (!keywordNatureOptions.length) {
-        setError(`No Nature of Transaction found in Applicability Rules for ${selectedYear}.`);
+        setError(`No Nature of Transaction found in Applicability Rules for ${selectedYearDisplay}.`);
         return prev;
       }
       const selectedNatures = new Set(
@@ -1863,7 +2107,7 @@ export default function MastersConfigPage() {
         (option) => !selectedNatures.has(option.trim().toLowerCase()),
       );
       if (!availableOptions.length) {
-        setError(`All Nature of Transaction options are already used for ${selectedYear}.`);
+        setError(`All Nature of Transaction options are already used for ${selectedYearDisplay}.`);
         return prev;
       }
       const nextNature = availableOptions[0] || "";
@@ -2061,7 +2305,7 @@ export default function MastersConfigPage() {
           key,
           {
             nature_of_transaction: row.nature.trim(),
-            financial_year: row.financial_year.trim() || selectedYear,
+            financial_year: normalizeFinancialYearLabel(row.financial_year.trim() || selectedYear) || selectedYear,
             keywords: keywordCsvToList(row.keywords),
           },
           row.status,
@@ -2132,12 +2376,12 @@ export default function MastersConfigPage() {
               <span className="text-[11px] font-semibold uppercase tracking-wide text-cyan-800">Financial Year</span>
               <select
                 value={selectedYear}
-                onChange={(e) => setSelectedYear(e.target.value)}
+                onChange={(e) => setSelectedYear(normalizeFinancialYearLabel(e.target.value) || currentFinancialYear)}
                 className="rounded-full border border-cyan-300 bg-gradient-to-r from-cyan-100 to-blue-100 px-3 py-1 text-xs font-semibold text-cyan-900 outline-none focus:ring-2 focus:ring-cyan-300"
               >
                 {yearOptions.map((year) => (
                   <option key={year} value={year}>
-                    {year}
+                    {toDisplayFinancialYearLabel(year)}
                   </option>
                 ))}
               </select>
@@ -2191,7 +2435,7 @@ export default function MastersConfigPage() {
 
               <div className="grid gap-3 lg:grid-cols-3">
                 <Input value={deductorForm.tan} onChange={(v) => updateDeductorField("tan", v)} placeholder="TAN *" />
-                <Input value={deductorForm.pan} onChange={(v) => updateDeductorField("pan", v)} placeholder="PAN" />
+                <Input value={deductorForm.pan} onChange={(v) => updateDeductorField("pan", v)} placeholder="PAN *" />
                 <Input value={deductorForm.gstin} onChange={(v) => updateDeductorField("gstin", v)} placeholder="GSTIN" />
               </div>
 
@@ -2205,23 +2449,23 @@ export default function MastersConfigPage() {
                   value={deductorForm.deductorType}
                   onChange={(v) => updateDeductorField("deductorType", v)}
                   placeholder="Deductor Type *"
-                  options={["Company", "Firm", "Individual", "Trust", "Government", "Other"]}
+                  options={DEDUCTOR_TYPE_OPTIONS}
                 />
               </div>
 
               <div className="mt-3">
-                <TextArea value={deductorForm.address} onChange={(v) => updateDeductorField("address", v)} placeholder="Address" rows={3} />
+                <TextArea value={deductorForm.address} onChange={(v) => updateDeductorField("address", v)} placeholder="Address *" rows={3} />
               </div>
 
               <div className="mt-3 grid gap-3 lg:grid-cols-3">
-                <Input value={deductorForm.city} onChange={(v) => updateDeductorField("city", v)} placeholder="City" />
-                <Input value={deductorForm.state} onChange={(v) => updateDeductorField("state", v)} placeholder="State" />
-                <Input value={deductorForm.pinCode} onChange={(v) => updateDeductorField("pinCode", v)} placeholder="Pin Code" />
+                <Input value={deductorForm.city} onChange={(v) => updateDeductorField("city", v)} placeholder="City *" />
+                <Input value={deductorForm.state} onChange={(v) => updateDeductorField("state", v)} placeholder="State *" />
+                <Input value={deductorForm.pinCode} onChange={(v) => updateDeductorField("pinCode", v)} placeholder="Pin Code *" />
               </div>
 
               <div className="mt-3 grid gap-3 lg:grid-cols-2">
-                <Input value={deductorForm.phoneNumber} onChange={(v) => updateDeductorField("phoneNumber", v)} placeholder="Phone Number" />
-                <Input value={deductorForm.email} onChange={(v) => updateDeductorField("email", v)} placeholder="Email" />
+                <Input value={deductorForm.phoneNumber} onChange={(v) => updateDeductorField("phoneNumber", v)} placeholder="Phone Number *" />
+                <Input value={deductorForm.email} onChange={(v) => updateDeductorField("email", v)} placeholder="Email *" />
               </div>
 
               <div className="mt-6">
@@ -2231,21 +2475,21 @@ export default function MastersConfigPage() {
                 </div>
 
                 <div className="grid gap-3 lg:grid-cols-2">
-                  <Input value={deductorForm.authorizedName} onChange={(v) => updateDeductorField("authorizedName", v)} placeholder="Name" />
-                  <Input value={deductorForm.authorizedDesignation} onChange={(v) => updateDeductorField("authorizedDesignation", v)} placeholder="Designation" />
+                  <Input value={deductorForm.authorizedName} onChange={(v) => updateDeductorField("authorizedName", v)} placeholder="Name *" />
+                  <Input value={deductorForm.authorizedDesignation} onChange={(v) => updateDeductorField("authorizedDesignation", v)} placeholder="Designation *" />
                 </div>
                 <div className="mt-3 grid gap-3 lg:grid-cols-2">
-                  <Input value={deductorForm.authorizedEmail} onChange={(v) => updateDeductorField("authorizedEmail", v)} placeholder="Email-ID" />
-                  <Input value={deductorForm.authorizedMobile} onChange={(v) => updateDeductorField("authorizedMobile", v)} placeholder="Mobile Number" />
+                  <Input value={deductorForm.authorizedEmail} onChange={(v) => updateDeductorField("authorizedEmail", v)} placeholder="Email-ID *" />
+                  <Input value={deductorForm.authorizedMobile} onChange={(v) => updateDeductorField("authorizedMobile", v)} placeholder="Mobile Number *" />
                 </div>
               </div>
 
               <div className="mt-5 flex flex-wrap items-center gap-2">
                 <button
                   onClick={saveDeductor}
-                  disabled={!deductorForm.tan.trim() || !deductorForm.name.trim() || !deductorForm.deductorType.trim()}
+                  disabled={!isDeductorConfigured}
                   className={`rounded-full border px-5 py-2 text-xs font-semibold shadow-sm transition ${
-                    !deductorForm.tan.trim() || !deductorForm.name.trim() || !deductorForm.deductorType.trim()
+                    !isDeductorConfigured
                       ? "cursor-not-allowed border-slate-200 bg-slate-100 text-slate-500"
                       : "border-blue-600 bg-blue-600 text-white hover:bg-blue-700"
                   }`}
@@ -2556,11 +2800,11 @@ export default function MastersConfigPage() {
                   <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-600">Financial Year</span>
                   <select
                     value={selectedYear}
-                    onChange={(e) => setSelectedYear(e.target.value)}
+                    onChange={(e) => setSelectedYear(normalizeFinancialYearLabel(e.target.value) || currentFinancialYear)}
                     className="rounded border border-slate-300 bg-white px-2 py-1 text-xs"
                   >
                     {yearOptions.map((year) => (
-                      <option key={year} value={year}>{year}</option>
+                      <option key={year} value={year}>{toDisplayFinancialYearLabel(year)}</option>
                     ))}
                   </select>
                   <button
@@ -2581,7 +2825,7 @@ export default function MastersConfigPage() {
                 </div>
               </div>
               <p className="mb-2 text-[11px] text-slate-600">
-                Nature options are sourced from Applicability Rules for {selectedYear}.
+                Nature options are sourced from Applicability Rules for {selectedYearDisplay}.
               </p>
               <div className="overflow-auto rounded-xl">
                 <table className="min-w-[1000px] text-xs">
@@ -2764,7 +3008,7 @@ export default function MastersConfigPage() {
                     })}
                     {!keywordEditableRows.length ? (
                       <tr>
-                        <td colSpan={5} className="px-2 py-4 text-center text-slate-500">No keyword rows for {selectedYear}. Add one and save.</td>
+                        <td colSpan={5} className="px-2 py-4 text-center text-slate-500">No keyword rows for {selectedYearDisplay}. Add one and save.</td>
                       </tr>
                     ) : null}
                   </tbody>
@@ -2974,6 +3218,76 @@ export default function MastersConfigPage() {
                                         className="w-full rounded border border-slate-300 px-2 py-2"
                                       />
                                     </div>
+                                  </div>
+
+                                  <div className="mt-3 rounded-lg border border-slate-200 bg-slate-50 p-3">
+                                    <div className="flex flex-wrap items-center justify-between gap-2">
+                                      <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Frequency Limits</p>
+                                      <button
+                                        type="button"
+                                        onClick={() => addApplicabilityFrequencyLimit(rule.recordKey)}
+                                        disabled={rule.frequencyLimits.length >= applicabilityFrequencyOptions.length}
+                                        className="rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-60"
+                                      >
+                                        Add Frequency
+                                      </button>
+                                    </div>
+                                    {rule.frequencyLimits.length ? (
+                                      <div className="mt-2 space-y-2">
+                                        {rule.frequencyLimits.map((entry, frequencyIndex) => {
+                                          const allowedOptions = applicabilityFrequencyOptions.filter(
+                                            (option) =>
+                                              option === entry.frequency
+                                              || !rule.frequencyLimits.some(
+                                                (other, otherIndex) => otherIndex !== frequencyIndex && other.frequency === option,
+                                              ),
+                                          );
+                                          return (
+                                            <div key={`${rule.recordKey}-frequency-${frequencyIndex}`} className="grid gap-2 md:grid-cols-3">
+                                              <select
+                                                value={entry.frequency}
+                                                onChange={(e) =>
+                                                  updateApplicabilityFrequencyLimit(rule.recordKey, frequencyIndex, {
+                                                    frequency: e.target.value as ApplicabilityFrequency,
+                                                  })
+                                                }
+                                                className="w-full rounded border border-slate-300 px-2 py-2"
+                                              >
+                                                {allowedOptions.map((option) => (
+                                                  <option key={`${rule.recordKey}-frequency-option-${frequencyIndex}-${option}`} value={option}>
+                                                    {option}
+                                                  </option>
+                                                ))}
+                                              </select>
+                                              <input
+                                                type="number"
+                                                min="0"
+                                                step="0.01"
+                                                value={entry.limit}
+                                                onChange={(e) =>
+                                                  updateApplicabilityFrequencyLimit(rule.recordKey, frequencyIndex, {
+                                                    limit: e.target.value,
+                                                  })
+                                                }
+                                                className="w-full rounded border border-slate-300 px-2 py-2"
+                                                placeholder="Frequency limit"
+                                              />
+                                              <button
+                                                type="button"
+                                                onClick={() => removeApplicabilityFrequencyLimit(rule.recordKey, frequencyIndex)}
+                                                className="rounded border border-rose-300 bg-rose-50 px-2 py-2 text-[11px] font-semibold text-rose-700 hover:bg-rose-100"
+                                              >
+                                                Remove
+                                              </button>
+                                            </div>
+                                          );
+                                        })}
+                                      </div>
+                                    ) : (
+                                      <p className="mt-2 text-[11px] text-slate-500">
+                                        No frequency limit added. Use Add Frequency to configure Monthly / Quarterly / Yearly limits.
+                                      </p>
+                                    )}
                                   </div>
 
                                   <div className="mt-3 grid gap-3 md:grid-cols-3">
@@ -3228,7 +3542,7 @@ export default function MastersConfigPage() {
                   {!applicabilityRows.length ? (
                     <tr>
                       <td colSpan={applicabilityColumns.length + 1} className="px-2 py-5 text-center text-slate-500">
-                        No applicability rules found for {selectedYear}.
+                        No applicability rules found for {selectedYearDisplay}.
                       </td>
                     </tr>
                   ) : null}
@@ -3237,92 +3551,95 @@ export default function MastersConfigPage() {
             </div>
           )}
         </div>
-        {filterPopup.open && filterPopup.col && (
-          <div className="fixed inset-0 z-50 bg-black/10" onClick={closeFilterPopup}>
-            <div
-              className="absolute flex w-[360px] max-w-[calc(100vw-24px)] flex-col overflow-hidden rounded-lg border border-slate-200 bg-white p-3 shadow-2xl"
-              style={{ top: filterPopup.top, left: filterPopup.left, maxHeight: "calc(100vh - 24px)" }}
-              onClick={(e) => e.stopPropagation()}
-            >
-              <div className="flex items-center justify-between gap-2">
-                <p className="text-sm font-semibold text-slate-900">{applicabilityColumnLabels[filterPopup.col] || filterPopup.col}</p>
-                <button className="rounded border border-slate-300 px-2 py-0.5 text-xs text-slate-600 hover:bg-slate-100" onClick={closeFilterPopup}>Close</button>
-              </div>
-              <div className="mt-2 flex gap-2 text-sm">
-                <button className="rounded border border-slate-300 px-2 py-1" onClick={() => setApplicabilitySortState({ col: filterPopup.col as keyof ApplicabilityRule, dir: "asc" })}>Sort A to Z</button>
-                <button className="rounded border border-slate-300 px-2 py-1" onClick={() => setApplicabilitySortState({ col: filterPopup.col as keyof ApplicabilityRule, dir: "desc" })}>Sort Z to A</button>
-              </div>
-              <div className="mt-2">
-                <input
-                  ref={filterSearchInputRef}
-                  value={filterSearch}
-                  onChange={(e) => setFilterSearch(e.target.value)}
-                  placeholder="Search"
-                  className="w-full rounded border border-slate-300 px-2 py-1 text-sm"
-                />
-              </div>
-              <div className="mt-2 min-h-0 flex-1 overflow-auto rounded border border-slate-200 p-2 text-sm">
-                <label className="mb-1 flex items-center gap-2">
+        {filterPopup.open && filterPopup.col && typeof document !== "undefined"
+          ? createPortal(
+            <div className="fixed inset-0 z-[2147483000] bg-black/10" onClick={closeFilterPopup}>
+              <div
+                className="absolute flex w-[360px] max-w-[calc(100vw-24px)] flex-col overflow-hidden rounded-lg border border-slate-200 bg-white p-3 shadow-2xl"
+                style={{ top: filterPopup.top, left: filterPopup.left, maxHeight: "calc(100vh - 24px)" }}
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-sm font-semibold text-slate-900">{applicabilityColumnLabels[filterPopup.col] || filterPopup.col}</p>
+                  <button className="rounded border border-slate-300 px-2 py-0.5 text-xs text-slate-600 hover:bg-slate-100" onClick={closeFilterPopup}>Close</button>
+                </div>
+                <div className="mt-2 flex gap-2 text-sm">
+                  <button className="rounded border border-slate-300 px-2 py-1" onClick={() => setApplicabilitySortState({ col: filterPopup.col as keyof ApplicabilityRule, dir: "asc" })}>Sort A to Z</button>
+                  <button className="rounded border border-slate-300 px-2 py-1" onClick={() => setApplicabilitySortState({ col: filterPopup.col as keyof ApplicabilityRule, dir: "desc" })}>Sort Z to A</button>
+                </div>
+                <div className="mt-2">
                   <input
-                    type="checkbox"
-                    checked={popupOptions.length > 0 && popupOptions.every((value) => filterTempSelection.includes(value))}
-                    onChange={(e) => {
-                      if (e.target.checked) {
-                        setFilterTempSelection(Array.from(new Set([...filterTempSelection, ...popupOptions])));
-                      } else {
-                        setFilterTempSelection((prev) => prev.filter((value) => !popupOptions.includes(value)));
-                      }
-                    }}
+                    ref={filterSearchInputRef}
+                    value={filterSearch}
+                    onChange={(e) => setFilterSearch(e.target.value)}
+                    placeholder="Search"
+                    className="w-full rounded border border-slate-300 px-2 py-1 text-sm"
                   />
-                  <span>(Select All)</span>
-                </label>
-                {popupOptions.length === 0 && <p className="py-2 text-xs text-slate-500">No values found.</p>}
-                {popupOptions.map((value) => (
-                  <label key={value} className="flex items-center gap-2">
+                </div>
+                <div className="mt-2 min-h-0 flex-1 overflow-auto rounded border border-slate-200 p-2 text-sm">
+                  <label className="mb-1 flex items-center gap-2">
                     <input
                       type="checkbox"
-                      checked={filterTempSelection.includes(value)}
-                      onChange={(e) =>
-                        setFilterTempSelection((prev) =>
-                          e.target.checked ? Array.from(new Set([...prev, value])) : prev.filter((selected) => selected !== value),
-                        )
-                      }
+                      checked={popupOptions.length > 0 && popupOptions.every((value) => filterTempSelection.includes(value))}
+                      onChange={(e) => {
+                        if (e.target.checked) {
+                          setFilterTempSelection(Array.from(new Set([...filterTempSelection, ...popupOptions])));
+                        } else {
+                          setFilterTempSelection((prev) => prev.filter((value) => !popupOptions.includes(value)));
+                        }
+                      }}
                     />
-                    <span>{value}</span>
+                    <span>(Select All)</span>
                   </label>
-                ))}
-              </div>
-              <div className="mt-2 text-xs text-slate-500">
-                {isColumnFiltered(filterPopup.col as keyof ApplicabilityRule)
-                  ? `Active filter values: ${getSelectedFiltersForColumn(filterPopup.col as keyof ApplicabilityRule).length}`
-                  : "No active filter on this column."}
-              </div>
-              <div className="mt-3 flex justify-between gap-2">
-                <button
-                  className="rounded border border-rose-300 bg-rose-50 px-3 py-1 text-sm text-rose-700"
-                  onClick={() => {
-                    applyFilterSelection(filterPopup.col as keyof ApplicabilityRule, []);
-                    closeFilterPopup();
-                  }}
-                >
-                  Clear Filter
-                </button>
-                <div className="flex gap-2">
-                  <button className="rounded border border-slate-300 px-3 py-1 text-sm" onClick={closeFilterPopup}>Cancel</button>
+                  {popupOptions.length === 0 && <p className="py-2 text-xs text-slate-500">No values found.</p>}
+                  {popupOptions.map((value) => (
+                    <label key={value} className="flex items-center gap-2">
+                      <input
+                        type="checkbox"
+                        checked={filterTempSelection.includes(value)}
+                        onChange={(e) =>
+                          setFilterTempSelection((prev) =>
+                            e.target.checked ? Array.from(new Set([...prev, value])) : prev.filter((selected) => selected !== value),
+                          )
+                        }
+                      />
+                      <span>{value}</span>
+                    </label>
+                  ))}
+                </div>
+                <div className="mt-2 text-xs text-slate-500">
+                  {isColumnFiltered(filterPopup.col as keyof ApplicabilityRule)
+                    ? `Active filter values: ${getSelectedFiltersForColumn(filterPopup.col as keyof ApplicabilityRule).length}`
+                    : "No active filter on this column."}
+                </div>
+                <div className="mt-3 flex justify-between gap-2">
                   <button
-                    className="rounded border border-slate-900 bg-slate-900 px-3 py-1 text-sm text-white"
+                    className="rounded border border-rose-300 bg-rose-50 px-3 py-1 text-sm text-rose-700"
                     onClick={() => {
-                      applyFilterSelection(filterPopup.col as keyof ApplicabilityRule, filterTempSelection);
+                      applyFilterSelection(filterPopup.col as keyof ApplicabilityRule, []);
                       closeFilterPopup();
                     }}
                   >
-                    Apply
+                    Clear Filter
                   </button>
+                  <div className="flex gap-2">
+                    <button className="rounded border border-slate-300 px-3 py-1 text-sm" onClick={closeFilterPopup}>Cancel</button>
+                    <button
+                      className="rounded border border-slate-900 bg-slate-900 px-3 py-1 text-sm text-white"
+                      onClick={() => {
+                        applyFilterSelection(filterPopup.col as keyof ApplicabilityRule, filterTempSelection);
+                        closeFilterPopup();
+                      }}
+                    >
+                      Apply
+                    </button>
+                  </div>
                 </div>
               </div>
-            </div>
-          </div>
-        )}
+            </div>,
+            document.body,
+          )
+          : null}
       </PageCard>
     </div>
   );
@@ -3340,8 +3657,14 @@ function normalizeEmployeeValue(value: unknown): "Yes" | "No" {
   return "No";
 }
 
-function normalizeDeducteePanValidityStatus(value: unknown): "validated" | "invalid" | "pending" {
-  const raw = String(value ?? "").trim().toLowerCase();
+function normalizeDeducteePanValidityStatus(value: unknown): string {
+  const raw = String(value ?? "").replace(/\s+/g, " ").trim();
+  if (!raw) return "pending";
+  return raw;
+}
+
+function classifyDeducteePanValidityStatus(value: unknown): "validated" | "invalid" | "pending" {
+  const raw = normalizeDeducteePanValidityStatus(value).toLowerCase();
   if (raw === "validated" || raw === "invalid" || raw === "pending") return raw;
   if (
     raw.includes("invalid")
@@ -3365,6 +3688,29 @@ function normalizeDeducteePanValidityStatus(value: unknown): "validated" | "inva
     return "validated";
   }
   return "pending";
+}
+
+const DEDUCTEE_PAN_VALIDITY_META: Record<ReturnType<typeof classifyDeducteePanValidityStatus>, { dot: string; text: string }> = {
+  validated: {
+    dot: "bg-emerald-500",
+    text: "text-emerald-700",
+  },
+  invalid: {
+    dot: "bg-rose-500",
+    text: "text-rose-700",
+  },
+  pending: {
+    dot: "bg-amber-500",
+    text: "text-amber-700",
+  },
+};
+
+function formatDeducteeDateOnlyDisplay(value: unknown): string {
+  const normalized = normalizeDeducteeDateOnly(value);
+  if (!normalized) return "-";
+  const [yyyy, mm, dd] = normalized.split("-");
+  if (!yyyy || !mm || !dd) return normalized;
+  return `${dd}/${mm}/${yyyy}`;
 }
 
 function normalizeDeducteeDateOnly(value: unknown): string {
@@ -4335,8 +4681,8 @@ function DeducteeManagementPanel() {
       residential_status: String(x.residential_status || "Resident"),
       person_status: String(x.person_status || "Individual"),
       employee: normalizeEmployeeValue(x.employee ?? x.is_employee),
-      pan_validity_status: String(x.pan_validity_status || "pending") as "validated" | "invalid" | "pending",
-      last_pan_validation_date: String(x.last_pan_validation_date || ""),
+      pan_validity_status: "pending",
+      last_pan_validation_date: "",
       marked_deleted: false,
       created_at: null,
       updated_at: null,
@@ -4386,8 +4732,8 @@ function DeducteeManagementPanel() {
       residential_status: draft.residentialStatus,
       person_status: draft.personStatus,
       employee: draft.employee,
-      pan_validity_status: draft.panValidityStatus,
-      last_pan_validation_date: draft.lastPanValidationDate,
+      pan_validity_status: "pending",
+      last_pan_validation_date: "",
       marked_deleted: false,
       created_at: null,
       updated_at: null,
@@ -4516,7 +4862,7 @@ function DeducteeManagementPanel() {
         person_status: x.person_status,
         employee: x.employee,
         pan_validity_status: x.pan_validity_status,
-        last_pan_validation_date: x.last_pan_validation_date || "",
+        last_pan_validation_date: normalizeDeducteeDateOnly(x.last_pan_validation_date || ""),
       })),
       update: updates.map((x) => ({
         id: x.id,
@@ -4526,7 +4872,7 @@ function DeducteeManagementPanel() {
         person_status: x.person_status,
         employee: x.employee,
         pan_validity_status: x.pan_validity_status,
-        last_pan_validation_date: x.last_pan_validation_date || "",
+        last_pan_validation_date: normalizeDeducteeDateOnly(x.last_pan_validation_date || ""),
       })),
       delete: deletes.map((x) => ({ id: x.id })),
       client_version: snapshotVersion,
@@ -4641,21 +4987,13 @@ function DeducteeManagementPanel() {
 
   async function openPanCheckModal() {
     const selectedKeys = Object.keys(selected).filter((k) => selected[k]);
-    if (!selectedKeys.length) {
-      setError("No rows selected. Please select rows to check PAN status.");
-      return;
-    }
-
-    const selectedRows = gridRows.filter((row) => selectedKeys.includes(row.local_id));
+    const selectedRows = selectedKeys.length
+      ? gridRows.filter((row) => selectedKeys.includes(row.local_id))
+      : [];
     const validPanRows = selectedRows.filter((row) => {
       const pan = String(row.pan || "").trim();
       return pan.length === 10;
     });
-
-    if (!validPanRows.length) {
-      setError("No valid PANs found in selected rows. PAN must be exactly 10 characters.");
-      return;
-    }
 
     const tanFromMaster = await loadDeductorTan();
     const resolvedTan = String(tanFromMaster || deductorTan || "").trim().toUpperCase();
@@ -4664,7 +5002,13 @@ function DeducteeManagementPanel() {
     resetTracesSessionState();
     setShowPanCheckModal(true);
     setPanAuthStage("credentials");
-    setToast("Enter password and click Enable Portal Login to start TRACES authentication.");
+    if (!selectedKeys.length) {
+      setToast("Portal login and View Download are available. Select rows later when you want to upload PAN CSV.");
+    } else if (!validPanRows.length) {
+      setToast("Selected rows do not have valid PAN values. Upload stays disabled until valid PAN rows are selected.");
+    } else {
+      setToast("Enter password and click Enable Portal Login to start TRACES authentication.");
+    }
     setError("");
     setDeductorTan(resolvedTan);
 
@@ -4833,7 +5177,11 @@ function DeducteeManagementPanel() {
         setToast(
           String(
             res?.message
-              || `Logged in successfully. TRACES session is active for ${panCheckTargetRows.length || 0} selected PAN(s). Continue PAN verification.`,
+              || (
+                panCheckTargetRows.length
+                  ? `Logged in successfully. TRACES session is active for ${panCheckTargetRows.length} selected PAN(s). Continue PAN verification.`
+                  : "Logged in successfully. TRACES session is active. Continue PAN verification."
+              ),
           ),
         );
       } else {
@@ -4843,13 +5191,13 @@ function DeducteeManagementPanel() {
         captchaAutoSubmitKeyRef.current = "";
         setPanAuthStage("captcha");
         if (nextState === "captcha_invalid") {
-          setError("Invalid CAPTCHA. A new CAPTCHA has been loaded. Please try again.");
+          setError("Invalid CAPTCHA. Refresh CAPTCHA and click Login again.");
           if (!nextCaptchaImage) {
             await refreshTracesCaptcha({ silent: true });
           }
           return;
         }
-        setError(String(res?.message || "Authentication did not complete. Please retry CAPTCHA."));
+        setError(String(res?.message || "Authentication did not complete. Refresh CAPTCHA and click Login again."));
       }
     } catch (e: any) {
       setError(e?.response?.data?.detail || e?.message || "Unable to continue TRACES authentication");
@@ -4925,25 +5273,50 @@ function DeducteeManagementPanel() {
   }
 
   async function applyPanValidationFromPortal(updates: DeducteePanValidationUpdate[]) {
+    const toDateTimeRank = (value: string): number => {
+      const raw = String(value || "").trim();
+      if (!raw) return 0;
+      const epoch = Date.parse(raw);
+      if (!Number.isNaN(epoch)) return epoch;
+      const dateOnly = normalizeDeducteeDateOnly(raw);
+      if (!dateOnly) return 0;
+      const parsed = Date.parse(`${dateOnly}T00:00:00`);
+      return Number.isNaN(parsed) ? 0 : parsed;
+    };
+
     const normalizedUpdates = (updates || [])
       .map((item) => ({
         pan: String(item?.pan || "").trim().toUpperCase(),
-        panValidityStatus: normalizeDeducteePanValidityStatus(item?.panValidityStatus || item?.portalStatus || "pending"),
-        validationDate: normalizeDeducteeDateOnly(item?.validationDate || ""),
+        panValidityStatus: normalizeDeducteePanValidityStatus(item?.portalStatus || item?.panValidityStatus || "pending"),
+        validationDate: normalizeDeducteeDateOnly(item?.validationDate || item?.lastUpdatedAt || ""),
+        lastUpdatedAt: String(item?.lastUpdatedAt || item?.validationDate || "").trim(),
       }))
       .filter((item) => Boolean(item.pan && PAN_REGEX.test(item.pan)));
     if (!normalizedUpdates.length) {
       return;
     }
 
-    const byPan = new Map<string, { panValidityStatus: "validated" | "invalid" | "pending"; validationDate: string }>();
+    const byPan = new Map<string, {
+      panValidityStatus: string;
+      validationDate: string;
+      lastUpdatedAt: string;
+    }>();
     normalizedUpdates.forEach((item) => {
       const existing = byPan.get(item.pan);
       if (!existing) {
         byPan.set(item.pan, item);
         return;
       }
-      if (existing.panValidityStatus !== "validated" && item.panValidityStatus === "validated") {
+      const existingRank = toDateTimeRank(existing.lastUpdatedAt || existing.validationDate);
+      const nextRank = toDateTimeRank(item.lastUpdatedAt || item.validationDate);
+      if (nextRank > existingRank) {
+        byPan.set(item.pan, item);
+        return;
+      }
+      if (
+        classifyDeducteePanValidityStatus(existing.panValidityStatus) !== "validated"
+        && classifyDeducteePanValidityStatus(item.panValidityStatus) === "validated"
+      ) {
         byPan.set(item.pan, item);
         return;
       }
@@ -5001,7 +5374,7 @@ function DeducteeManagementPanel() {
         person_status: row.person_status,
         employee: row.employee,
         pan_validity_status: row.pan_validity_status,
-        last_pan_validation_date: row.last_pan_validation_date || "",
+        last_pan_validation_date: normalizeDeducteeDateOnly(row.last_pan_validation_date || ""),
       })),
       delete: [] as Array<Record<string, unknown>>,
       client_version: snapshotVersion,
@@ -5043,7 +5416,10 @@ function DeducteeManagementPanel() {
     if (q) data = data.filter((x) => x.name.toLowerCase().includes(q) || x.pan.toLowerCase().includes(q));
     if (resFilter) data = data.filter((x) => x.residential_status === resFilter);
     if (personFilter) data = data.filter((x) => x.person_status === personFilter);
-    if (panStatusFilter) data = data.filter((x) => x.pan_validity_status === panStatusFilter);
+    if (panStatusFilter) {
+      const statusFilter = String(panStatusFilter || "").trim().toLowerCase();
+      data = data.filter((x) => String(x.pan_validity_status || "").trim().toLowerCase() === statusFilter);
+    }
     data.sort((a, b) => {
       const av = String(a[sortBy] ?? "");
       const bv = String(b[sortBy] ?? "");
@@ -5051,6 +5427,14 @@ function DeducteeManagementPanel() {
     });
     return data;
   }, [gridRows, search, resFilter, personFilter, panStatusFilter, sortBy, sortDir]);
+  const panStatusFilterOptions = useMemo(() => {
+    const statuses = new Set<string>();
+    gridRows.forEach((row) => {
+      const status = normalizeDeducteePanValidityStatus(row.pan_validity_status);
+      if (status) statuses.add(status);
+    });
+    return Array.from(statuses).sort((left, right) => left.localeCompare(right));
+  }, [gridRows]);
   const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
   const safePage = Math.min(page, totalPages);
   const pageRows = filtered.slice((safePage - 1) * pageSize, safePage * pageSize);
@@ -5150,8 +5534,22 @@ function DeducteeManagementPanel() {
           <Select value={draft.residentialStatus} onChange={(v) => setDraft((p) => ({ ...p, residentialStatus: v }))} placeholder="Residential Status" options={["Resident", "Non-Resident"]} />
           <Select value={draft.personStatus} onChange={(v) => setDraft((p) => ({ ...p, personStatus: v }))} placeholder="Person Status" options={["Individual", "Company", "HUF", "Firm", "AOP", "Trust", "BOI", "Local Authority", "Artificial Juridical Person", "Government"]} />
           <Select value={draft.employee} onChange={(v) => setDraft((p) => ({ ...p, employee: v as "Yes" | "No" }))} placeholder="Employee" options={["No", "Yes"]} />
-          <Select value={draft.panValidityStatus} onChange={(v) => setDraft((p) => ({ ...p, panValidityStatus: v as "validated" | "invalid" | "pending" }))} placeholder="PAN Validity Status" options={["validated", "invalid", "pending"]} />
-          <input aria-label="Last PAN Validation Date" type="date" value={draft.lastPanValidationDate} onChange={(e) => setDraft((p) => ({ ...p, lastPanValidationDate: e.target.value }))} onKeyDown={(e) => { if (e.key === "Enter") addDeductee(); }} className={fieldBaseClasses()} />
+          <Select
+            value={draft.panValidityStatus}
+            onChange={(v) => setDraft((p) => ({ ...p, panValidityStatus: v as "validated" | "invalid" | "pending" }))}
+            placeholder="PAN Validity Status"
+            options={["validated", "invalid", "pending"]}
+            disabled
+          />
+          <input
+            aria-label="Last PAN Validation Date"
+            type="date"
+            value={draft.lastPanValidationDate}
+            disabled
+            onChange={(e) => setDraft((p) => ({ ...p, lastPanValidationDate: e.target.value }))}
+            onKeyDown={(e) => { if (e.key === "Enter") addDeductee(); }}
+            className={fieldBaseClasses("disabled:bg-slate-100 disabled:text-slate-500")}
+          />
         </div>
         <div className="mt-3 flex flex-wrap gap-2">
           <button
@@ -5167,7 +5565,7 @@ function DeducteeManagementPanel() {
           <button disabled={!unsavedCount || loading} onClick={openSaveSummary} className="rounded-full bg-emerald-600 px-4 py-3 text-sm font-semibold text-white transition hover:bg-emerald-700 disabled:opacity-50">Save Records</button>
           <button
             onClick={() => { void openPanCheckModal(); }}
-            disabled={Object.keys(selected).filter(k => selected[k]).length === 0 || loading}
+            disabled={loading}
             className="rounded-full border-2 px-4 py-3 text-sm font-semibold shadow-lg transition hover:brightness-95 focus:outline-none focus:ring-2 focus:ring-blue-400 disabled:cursor-not-allowed disabled:opacity-60 disabled:hover:brightness-100"
             style={{ backgroundColor: "#0B3B8C", borderColor: "#0B3B8C", color: "#FFFFFF" }}
           >
@@ -5182,7 +5580,12 @@ function DeducteeManagementPanel() {
           <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search Name/PAN" className="rounded-lg border border-slate-300 px-3 py-2 text-xs" />
           <select value={resFilter} onChange={(e) => setResFilter(e.target.value)} className="rounded-lg border border-slate-300 px-3 py-2 text-xs"><option value="">All Residential</option><option>Resident</option><option>Non-Resident</option></select>
           <input value={personFilter} onChange={(e) => setPersonFilter(e.target.value)} placeholder="Person Status" className="rounded-lg border border-slate-300 px-3 py-2 text-xs" />
-          <select value={panStatusFilter} onChange={(e) => setPanStatusFilter(e.target.value)} className="rounded-lg border border-slate-300 px-3 py-2 text-xs"><option value="">All PAN Status</option><option value="validated">validated</option><option value="invalid">invalid</option><option value="pending">pending</option></select>
+          <select value={panStatusFilter} onChange={(e) => setPanStatusFilter(e.target.value)} className="rounded-lg border border-slate-300 px-3 py-2 text-xs">
+            <option value="">All PAN Status</option>
+            {panStatusFilterOptions.map((status) => (
+              <option key={status} value={status}>{status}</option>
+            ))}
+          </select>
           <select value={sortBy} onChange={(e) => setSortBy(e.target.value as keyof DeducteeWorkingRow)} className="rounded-lg border border-slate-300 px-3 py-2 text-xs"><option value="name">Sort: Name</option><option value="pan">Sort: PAN</option><option value="person_status">Sort: Person</option></select>
           <select value={sortDir} onChange={(e) => setSortDir(e.target.value as "asc" | "desc")} className="rounded-lg border border-slate-300 px-3 py-2 text-xs"><option value="asc">Asc</option><option value="desc">Desc</option></select>
         </div>
@@ -5227,34 +5630,53 @@ function DeducteeManagementPanel() {
                 const draftValues = rowEditDrafts[row.local_id] || baselineValues;
                 const isDraftChanged = hasDeducteeEditableChanges(baselineValues, draftValues);
                 const showUndoCommittedEdit = !isEditing && Boolean(rowUndoSnapshots[row.local_id]);
+                const panValidityLabel = normalizeDeducteePanValidityStatus(isEditing ? draftValues.pan_validity_status : row.pan_validity_status);
+                const panValidityMeta = DEDUCTEE_PAN_VALIDITY_META[classifyDeducteePanValidityStatus(panValidityLabel)];
+                const validationDateValue = isEditing ? draftValues.last_pan_validation_date || "" : row.last_pan_validation_date || "";
                 return (
                   <tr key={row.local_id} className={`border-t border-slate-100 ${row.marked_deleted ? "opacity-50" : ""}`}>
                     <td className="px-2 py-2"><input aria-label={`Select ${row.pan}`} type="checkbox" checked={!!selected[row.local_id]} onChange={(e) => setSelected((p) => ({ ...p, [row.local_id]: e.target.checked }))} /></td>
-                    <td className="px-2 py-2"><input value={isEditing ? draftValues.name : row.name} disabled={!isEditing} onChange={(e) => updateRowEditDraft(row, { name: e.target.value })} className="w-full rounded border border-slate-300 px-2 py-1 disabled:bg-slate-100 disabled:text-slate-700" /></td>
-                    <td className="px-2 py-2"><input value={isEditing ? draftValues.pan : row.pan} disabled={!isEditing} onChange={(e) => updateRowEditDraft(row, { pan: e.target.value.toUpperCase() })} className="w-full rounded border border-slate-300 px-2 py-1 disabled:bg-slate-100 disabled:text-slate-700" /></td>
-                    <td className="px-2 py-2"><select value={isEditing ? draftValues.residential_status : row.residential_status} disabled={!isEditing} onChange={(e) => updateRowEditDraft(row, { residential_status: e.target.value })} className="w-full rounded border border-slate-300 px-2 py-1 disabled:bg-slate-100 disabled:text-slate-700"><option>Resident</option><option>Non-Resident</option></select></td>
                     <td className="px-2 py-2">
-                      <select value={isEditing ? draftValues.person_status : row.person_status} disabled={!isEditing} onChange={(e) => updateRowEditDraft(row, { person_status: e.target.value })} className="w-full rounded border border-slate-300 px-2 py-1 disabled:bg-slate-100 disabled:text-slate-700">
-                        <option>Individual</option>
-                        <option>Company</option>
-                        <option>HUF</option>
-                        <option>Firm</option>
-                        <option>AOP</option>
-                        <option>Trust</option>
-                        <option>BOI</option>
-                        <option>Local Authority</option>
-                        <option>Artificial Juridical Person</option>
-                        <option>Government</option>
-                      </select>
+                      {isEditing ? (
+                        <input value={draftValues.name} onChange={(e) => updateRowEditDraft(row, { name: e.target.value })} className="w-full rounded border border-slate-300 px-2 py-1" />
+                      ) : (
+                        <span className="block max-w-[180px] truncate font-medium text-slate-800" title={row.name || "-"}>{row.name || "-"}</span>
+                      )}
                     </td>
                     <td className="px-2 py-2">
-                      <select value={isEditing ? draftValues.employee : row.employee} disabled={!isEditing} onChange={(e) => updateRowEditDraft(row, { employee: e.target.value as "Yes" | "No" })} className="w-full rounded border border-slate-300 px-2 py-1 disabled:bg-slate-100 disabled:text-slate-700">
-                        <option>No</option>
-                        <option>Yes</option>
-                      </select>
+                      {isEditing ? (
+                        <input value={draftValues.pan} onChange={(e) => updateRowEditDraft(row, { pan: e.target.value.toUpperCase() })} className="w-full rounded border border-slate-300 px-2 py-1" />
+                      ) : (
+                        <span className="whitespace-nowrap text-slate-700">{row.pan || "-"}</span>
+                      )}
                     </td>
-                    <td className="px-2 py-2"><select value={isEditing ? draftValues.pan_validity_status : row.pan_validity_status} disabled={!isEditing} onChange={(e) => updateRowEditDraft(row, { pan_validity_status: e.target.value as "validated" | "invalid" | "pending" })} className="w-full rounded border border-slate-300 px-2 py-1 disabled:bg-slate-100 disabled:text-slate-700"><option value="validated">validated</option><option value="invalid">invalid</option><option value="pending">pending</option></select></td>
-                    <td className="px-2 py-2"><input type="date" value={isEditing ? draftValues.last_pan_validation_date || "" : row.last_pan_validation_date || ""} disabled={!isEditing} onChange={(e) => updateRowEditDraft(row, { last_pan_validation_date: e.target.value })} className="w-full rounded border border-slate-300 px-2 py-1 disabled:bg-slate-100 disabled:text-slate-700" /></td>
+                    <td className="px-2 py-2">
+                      {isEditing ? (
+                        <select value={draftValues.residential_status} onChange={(e) => updateRowEditDraft(row, { residential_status: e.target.value })} className="w-full rounded border border-slate-300 px-2 py-1"><option>Resident</option><option>Non-Resident</option></select>
+                      ) : (
+                        <span className="whitespace-nowrap text-slate-700">{row.residential_status || "-"}</span>
+                      )}
+                    </td>
+                    <td className="px-2 py-2">
+                      <span className="whitespace-nowrap text-slate-700" title="Person Status cannot be edited">{(isEditing ? draftValues.person_status : row.person_status) || "-"}</span>
+                    </td>
+                    <td className="px-2 py-2">
+                      {isEditing ? (
+                        <select value={draftValues.employee} onChange={(e) => updateRowEditDraft(row, { employee: e.target.value as "Yes" | "No" })} className="w-full rounded border border-slate-300 px-2 py-1">
+                          <option>No</option>
+                          <option>Yes</option>
+                        </select>
+                      ) : (
+                        <span className="whitespace-nowrap text-slate-700">{row.employee || "-"}</span>
+                      )}
+                    </td>
+                    <td className="px-2 py-2">
+                      <span className={`inline-flex items-center gap-1.5 whitespace-nowrap font-semibold ${panValidityMeta.text}`}>
+                        <span className={`h-2 w-2 rounded-full ${panValidityMeta.dot}`} aria-hidden="true" />
+                        {panValidityLabel || "-"}
+                      </span>
+                    </td>
+                    <td className="px-2 py-2 whitespace-nowrap text-slate-700">{formatDeducteeDateOnlyDisplay(validationDateValue)}</td>
                     <td className="px-2 py-2">
                       <span className={`rounded-full border px-2 py-0.5 ${DEDUCTEE_SOURCE_META[source].chip}`}>{DEDUCTEE_SOURCE_META[source].label}</span>
                     </td>
@@ -5593,7 +6015,11 @@ function DeducteeManagementPanel() {
         onPasswordChange={(nextPassword) => setPanCheckPassword(nextPassword)}
         onAuthenticated={() => {
           setError("");
-          setToast(`TRACES login successful. Session is active for ${panCheckTargetRows.length} selected PAN row(s).`);
+          setToast(
+            panCheckTargetRows.length
+              ? `TRACES login successful. Session is active for ${panCheckTargetRows.length} selected PAN row(s).`
+              : "TRACES login successful. Session is active. Select rows when you want to upload PAN CSV.",
+          );
         }}
         onPanValidationResolved={applyPanValidationFromPortal}
         onClose={() => {
@@ -5927,10 +6353,27 @@ function TextArea({ value, onChange, placeholder, rows = 3 }: { value: string; o
   return <textarea value={value} onChange={(e) => onChange(e.target.value)} placeholder={placeholder} rows={rows} className={fieldBaseClasses("resize-none")} />;
 }
 
-function Select({ value, onChange, placeholder, options }: { value: string; onChange: (value: string) => void; placeholder: string; options: string[] }) {
+function Select({
+  value,
+  onChange,
+  placeholder,
+  options,
+  disabled = false,
+}: {
+  value: string;
+  onChange: (value: string) => void;
+  placeholder: string;
+  options: string[];
+  disabled?: boolean;
+}) {
   return (
     <div className="relative">
-      <select value={value} onChange={(e) => onChange(e.target.value)} className={fieldBaseClasses("appearance-none pr-10")}>
+      <select
+        value={value}
+        disabled={disabled}
+        onChange={(e) => onChange(e.target.value)}
+        className={fieldBaseClasses("appearance-none pr-10 disabled:bg-slate-100 disabled:text-slate-500")}
+      >
         <option value="">{placeholder}</option>
         {options.map((opt) => (
           <option key={opt} value={opt}>

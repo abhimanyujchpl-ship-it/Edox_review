@@ -42,7 +42,7 @@
 }
 
 .traces-conso-accordion-panel-open {
-  max-height: 940px;
+  max-height: 2600px;
   opacity: 1;
   transform: translateY(0);
 }

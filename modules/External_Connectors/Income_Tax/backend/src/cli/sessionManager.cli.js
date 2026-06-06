@@ -3,6 +3,7 @@ import process from "process";
 import {
   closeIncomeTaxSession,
   continueEpayTaxFromSession,
+  downloadEpayTaxChallanFromSession,
   getRequiredActiveIncomeTaxSession,
   getIncomeTaxSessionInactiveMessage,
   refreshIncomeTaxSession,
@@ -147,6 +148,13 @@ async function runCommand(command = {}) {
 
   if (action === "epay_tax_continue") {
     return continueEpayTaxFromSession({
+      ...payload,
+      onProgress,
+    });
+  }
+
+  if (action === "epay_tax_challan_download") {
+    return downloadEpayTaxChallanFromSession({
       ...payload,
       onProgress,
     });

@@ -153,6 +153,8 @@ export type TdsLedgerSummary = {
 
 export type TdsAccountedDeductedRow = {
   voucher_key: string;
+  edox_id?: string;
+  transaction_section_edox_id?: string;
   branch: string;
   accounting_date: string;
   voucher_type: string;
@@ -161,8 +163,12 @@ export type TdsAccountedDeductedRow = {
   ref_no: string;
   narration: string;
   party_name: string;
+  party_pan?: string;
+  party_tan?: string;
   nature_of_transaction_ledger_name: string;
+  transaction_section_ledger_name?: string;
   taxable_value: number;
+  transaction_section_taxable_value?: number | string;
   gst_total: number;
   invoice_value: number;
   tds_deducted: number;
@@ -170,10 +176,47 @@ export type TdsAccountedDeductedRow = {
   party_amount_calculated: number;
   party_amount_actual: number;
   party_amount_difference: number;
+  match_status: "Matched" | "Mismatch" | string;
+  gst_rcm?: string;
   remarks: string;
   financial_year: string;
   month_bucket: string;
   month_label: string;
+  tds_ledger_names?: string[];
+  expense_tag?: string;
+  invoice_no?: string;
+  manual_voucher_type?: string;
+  manual_voucher_no?: string;
+  transaction_map?: string;
+  mapped_nature_of_expense?: string;
+  mapped_taxable_value?: number;
+  mapped_gst_total?: number;
+  mapped_invoice_value?: number;
+  without_expense_candidates?: Array<{
+    voucher_type: string;
+    voucher_no: string;
+    transaction_map: string;
+    nature_of_expense: string;
+    taxable_value: number;
+    gst_total: number;
+    invoice_value: number;
+  }>;
+  without_expense_record_key?: string;
+  without_expense_action?: string;
+  source?: string;
+  transaction_section_source?: string;
+  books_source?: string;
+  data_source?: string;
+};
+
+export type TdsAccountedWithoutExpenseRow = TdsAccountedDeductedRow & {
+  expense_tag: string;
+  invoice_no: string;
+  manual_voucher_type: string;
+  manual_voucher_no: string;
+  transaction_map: string;
+  without_expense_record_key: string;
+  without_expense_action: string;
 };
 
 export type TdsAccountedPaidRow = {
@@ -186,24 +229,55 @@ export type TdsAccountedPaidRow = {
   ref_no: string;
   narration: string;
   tds_ledger_name: string;
+  tds_ledger_names?: string[];
+  amount_paid: number;
   tds_paid_amount: number;
+  bank_cash_ledger_name: string;
+  bank_cash_amount?: number;
   challan_no: string;
   remarks: string;
   financial_year: string;
   month_bucket: string;
   month_label: string;
+  source?: string;
+  books_source?: string;
+};
+
+export type TdsAccountedReconciliationRow = {
+  branch: string;
+  financial_year: string;
+  month_bucket: string;
+  month_label: string;
+  tds_ledger_name: string;
+  opening_balance: number;
+  total_tds_deducted: number;
+  total_tds_paid: number;
+  calculated_closing_balance: number;
+  uploaded_closing_balance: number;
+  difference: number;
+  reconciliation_status: "Matched" | "Mismatch" | string;
 };
 
 export type TdsAccountedSummary = {
+  opening_balance: number;
   opening_balance_calculated: number;
-  closing_balance_calculated: number;
   uploaded_opening_balance: number;
+  total_tds_deducted: number;
+  closing_balance_calculated: number;
+  calculated_closing_balance: number;
+  total_tds_paid: number;
   uploaded_closing_balance: number;
+  difference: number;
+  reconciliation_status: "Matched" | "Mismatch" | string;
   closing_difference_vs_uploaded: number;
   closing_balance_matches_uploaded: boolean;
   tds_deducted_total: number;
   tds_paid_total: number;
   deducted_count: number;
+  deducted_with_expense_count?: number;
+  deducted_with_expense_without_party_count?: number;
+  deducted_without_expense_count?: number;
+  deducted_final_count?: number;
   paid_count: number;
   active_count: number;
 };
@@ -214,18 +288,54 @@ export type TdsAccountedResponse = {
     tax_year: string;
     assessment_year?: string;
     month: string;
-    table: "deducted" | "paid" | "all";
+    branch?: string;
+    tds_ledger_name?: string;
+    books_source?: string;
+    table: "deducted" | "paid" | "reconciliation" | "all";
   };
   options: {
     financial_years: string[];
     tax_years: string[];
     months: Array<{ value: string; label: string }>;
+    branches?: string[];
+    tds_ledger_names?: string[];
+    books_sources?: string[];
   };
   summary: TdsAccountedSummary;
   deducted_rows: TdsAccountedDeductedRow[];
+  deducted_with_expense_rows?: TdsAccountedDeductedRow[];
+  deducted_with_expense_without_party_rows?: TdsAccountedDeductedRow[];
+  deducted_without_expense_rows?: TdsAccountedWithoutExpenseRow[];
+  deducted_final_rows?: TdsAccountedDeductedRow[];
   paid_rows: TdsAccountedPaidRow[];
-  rows: Array<TdsAccountedDeductedRow | TdsAccountedPaidRow>;
+  reconciliation_rows?: TdsAccountedReconciliationRow[];
+  opening_balance_details?: Array<{
+    branch: string;
+    tds_ledger_name: string;
+    financial_year: string;
+    opening_balance: number;
+  }>;
+  uploaded_closing_balance_details?: Array<{
+    branch: string;
+    tds_ledger_name: string;
+    financial_year: string;
+    uploaded_closing_balance: number;
+  }>;
+  rows: Array<TdsAccountedDeductedRow | TdsAccountedPaidRow | TdsAccountedReconciliationRow>;
+  count?: number;
   opening_closing_reconciliation?: Record<string, unknown>;
+  meta?: {
+    fast_mode?: boolean;
+    deducted_subview?: "all" | "with_expense_party" | "with_expense_without_party" | "without_expense" | "final";
+    tds_payable_mapping_required?: boolean;
+    tds_payable_mapping_count?: number;
+    tds_payable_mapping_missing?: boolean;
+    tds_payable_mapping_message?: string;
+    tds_receivable_mapping_required?: boolean;
+    tds_receivable_mapping_count?: number;
+    tds_receivable_mapping_missing?: boolean;
+    tds_receivable_mapping_message?: string;
+  };
 };
 
 export type TdsSystemValidationIssue = {

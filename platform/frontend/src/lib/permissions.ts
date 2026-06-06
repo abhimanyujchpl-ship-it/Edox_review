@@ -11,7 +11,6 @@ export const MODULE_PERMISSION_MAP: Record<string, string> = {
   kyc: "kyc.open",
   tracker: "tracker.open",
   books: "books.open",
-  "builder-to-portal": "builder_to_portal.open",
 };
 
 export function normalizePermission(value: string): string {

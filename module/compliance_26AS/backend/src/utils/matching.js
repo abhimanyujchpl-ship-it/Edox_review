@@ -597,6 +597,7 @@ export function scoreGroupedRecords(group26, groupBooks, config = createRuleConf
 export function buildGapRecord({ runId, status, riskLevel, description, aRows, bRows, scoreResult, suggestedAction = '' }) {
   const a = aRows[0] || null;
   const b = bRows[0] || null;
+  const prefer26ASSection = String(status || '').toLowerCase().includes('missing books');
   const financialImpact = Math.abs((aRows.reduce((sum, row) => sum + (row.grossAmount || 0), 0)) - (bRows.reduce((sum, row) => sum + (row.grossAmount || 0), 0)));
   const tdsImpact = Math.abs((aRows.reduce((sum, row) => sum + (row.tdsAmount || 0), 0)) - (bRows.reduce((sum, row) => sum + (row.tdsAmount || 0), 0)));
   const today = new Date();
@@ -623,9 +624,9 @@ export function buildGapRecord({ runId, status, riskLevel, description, aRows, b
     tdsImpact: Number(tdsImpact.toFixed(2)),
     agingDays,
     deductorGroup: a?.name || b?.name || '-',
-    sectionGroup: a?.section || b?.section || '-',
+    sectionGroup: prefer26ASSection ? (a?.section || b?.section || '-') : (b?.section || a?.section || '-'),
     repeatedIssue: false,
-    suggestedAction: suggestedAction || 'Review and resolve in Action Desk',
+    suggestedAction: suggestedAction || 'Review and resolve in Reconciliation Center',
     linked26ASRows: aRows.map((row) => row.id),
     linkedBooksRows: bRows.map((row) => row.id),
     reviewed: false,

@@ -125,7 +125,6 @@ const MODULE_ORDER = [
   "kyc",
   "tracker",
   "books",
-  "builder_to_portal",
 ];
 
 const LICENSE_LIMIT_REACHED_MESSAGE =

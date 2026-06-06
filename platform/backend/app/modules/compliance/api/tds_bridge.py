@@ -48,14 +48,6 @@ for package_name in ("modules.compliance_tds", "modules.Compliance_TDS"):
         break
 
 if TdsRecord is None:
-    # Local fallback when the optional compliance_tds package is not checked out.
-    from app.modules.compliance.api.tds_proxy import router as proxy_router  # noqa: E402
-
-    router.include_router(proxy_router)
-
-    class TdsRecord:  # noqa: D401
-        """Placeholder record type for local proxy mode."""
-
-        pass
+    raise RuntimeError("The platform-served TDS module is required: modules/Compliance_TDS/backend/tds_module.py")
 
 __all__ = ["router", "TdsRecord"]

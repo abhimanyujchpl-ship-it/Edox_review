@@ -46,10 +46,7 @@ function createDefaultDb() {
     reconciliationRuns: [],
     matchResults: [],
     mismatches: [],
-    mismatchActions: [],
-    deductorFollowUps: [],
-    taxImpactSummaries: [],
-    reports: [],
+    reconciliationImpactSummaries: [],
     users: [],
     roles: [],
     permissions: [],
@@ -75,6 +72,11 @@ function createDefaultDb() {
     booksUploadDrafts: [],
     reconciliationRuleConfigs: [],
     fieldMappings: [],
+    customerProfiles: [],
+    profileUploadConfigs: [],
+    tdsReceivablesFinalRows: [],
+    tdsReceivablesSectionMaps: [],
+    reconHubSavedSnapshots: [],
     reportArtifacts: []
   };
 }
@@ -151,6 +153,7 @@ async function loadPersistedDb() {
     if (typeof rawData === 'object') return rawData;
   } catch (error) {
     console.error('[26AS DB] Failed to read persisted storage:', error.message);
+    throw error;
   }
   return null;
 }
@@ -184,7 +187,12 @@ async function writeDbSnapshot(force = false) {
 
 export async function flushDbToDatabase(force = false) {
   if (!pool) return false;
-  if (flushInFlight) return flushInFlight;
+  if (flushInFlight) {
+    const currentFlush = flushInFlight;
+    if (!force) return currentFlush;
+    await currentFlush;
+    return flushDbToDatabase(true);
+  }
 
   flushInFlight = (async () => {
     try {

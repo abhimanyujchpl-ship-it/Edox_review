@@ -143,6 +143,22 @@ def test_parse_tally_ledger_carries_explicit_opening_and_closing_balances() -> N
     assert balance_rows[0]["closing_balance"] == 64243.0
 
 
+def test_parse_tally_ledger_preserves_zero_opening_balance_from_balance_section() -> None:
+    rows = [
+        ("Ledger:", "TDS Payable", "1-Apr-25 to 30-Apr-25", None, None, None, None, None),
+        ("Date", "Particulars", None, None, "Vch Type", "Vch No.", "Debit", "Credit"),
+        ("1-Apr-25", "To", "Opening Balance", None, None, None, 0, None),
+        ("2-Apr-25", "By", "Professional Fees", None, "Journal", "JV-1", None, 21500),
+        ("", "By", "Closing Balance", None, None, None, None, 21500),
+    ]
+
+    parsed = _parse_tally_ledger_excel_rows(rows)
+
+    assert len(parsed) == 1
+    assert parsed[0]["opening_balance"] == 0.0
+    assert parsed[0]["closing_balance"] == 21500.0
+
+
 def test_parse_tally_ledger_signs_opening_and_closing_for_credit_balance_ledgers() -> None:
     rows = [
         ("Ledger:", "TDS", "1-Apr-25 to 30-Apr-25", None, None, None, None, None),
@@ -277,6 +293,26 @@ def test_build_tds_payable_balance_rows_does_not_resolve_generic_amount_as_openi
     assert len(balance_rows) == 1
     assert balance_rows[0]["opening_balance"] == 0.0
     assert balance_rows[0]["closing_balance"] == 7095.0
+
+
+def test_build_tds_payable_balance_rows_does_not_use_first_day_non_opening_movement_as_opening_balance() -> None:
+    balance_rows = tds_module._build_tds_payable_balance_rows(
+        [
+            {
+                "branch": "HQ",
+                "ledger_name": "TDS Payable",
+                "voucher_date": "2025-04-01",
+                "amount": -21500.0,
+                "classification": "deduction",
+                "ledger_period_start": "2025-04-01",
+                "ledger_period_end": "2025-04-30",
+            }
+        ]
+    )
+
+    assert len(balance_rows) == 1
+    assert balance_rows[0]["opening_balance"] == 0.0
+    assert balance_rows[0]["closing_balance"] == -21500.0
 
 
 def test_build_tds_payable_balance_rows_parses_cr_dr_marked_explicit_balances() -> None:
@@ -508,7 +544,52 @@ def test_validate_ledger_assigns_edox_voucher_numbers_for_blank_values(monkeypat
 
     assert len(result["errors"]) == 0
     assert len(result["preview_rows"]) == 2
-    assert [row["voucher_no"] for row in result["preview_rows"]] == ["Edox#1", "Edox#1"]
+    assert [row["voucher_no"] for row in result["preview_rows"]] == ["Blank#1", "Blank#1"]
+
+
+def test_validate_ledger_preserves_blank_ref_no_when_uploaded_ref_no_is_blank(monkeypatch) -> None:
+    class _FakeQueryCount:
+        def filter(self, *_args, **_kwargs):
+            return self
+
+        def scalar(self):
+            return 0
+
+    class _FakeQueryRows:
+        def filter(self, *_args, **_kwargs):
+            return self
+
+        def yield_per(self, _size):
+            return []
+
+    class _FakeDb:
+        def query(self, *args, **_kwargs):
+            if len(args) == 1:
+                return _FakeQueryCount()
+            return _FakeQueryRows()
+
+    monkeypatch.setattr(tds_module, "_find_records_by_keys", lambda *_args, **_kwargs: {})
+
+    rows = [
+        {
+            "Accounting date": "30-Apr-25",
+            "Voucher type": "Journal",
+            "Voucher Number": "JV-100",
+            "Ref No": "",
+            "Debit Amount": 150.0,
+            "Credit Amount": 0.0,
+            "Ledger name": "Professional Tax Payable",
+            "Against Ledger": "Director's Remuneration",
+            "Branch": "AZP BLR",
+        },
+    ]
+
+    result = tds_module._validate_ledger(_FakeDb(), 1, rows)
+
+    assert len(result["errors"]) == 0
+    assert len(result["preview_rows"]) == 1
+    assert result["preview_rows"][0]["voucher_no"] == "JV-100"
+    assert result["preview_rows"][0]["ref_no"] == ""
 
 
 def test_validate_ledger_assigns_edox_voucher_numbers_per_branch_date_voucher_type_scope(monkeypatch) -> None:
@@ -571,7 +652,7 @@ def test_validate_ledger_assigns_edox_voucher_numbers_per_branch_date_voucher_ty
 
     assert len(result["errors"]) == 0
     assert len(result["preview_rows"]) == 3
-    assert [row["voucher_no"] for row in result["preview_rows"]] == ["Edox#1", "Edox#1", "Edox#2"]
+    assert [row["voucher_no"] for row in result["preview_rows"]] == ["Blank#1", "Blank#1", "Blank#2"]
 
 
 def test_opening_closing_uses_tds_payable_ledger_upload_balance_when_mapping_misses_row(monkeypatch) -> None:

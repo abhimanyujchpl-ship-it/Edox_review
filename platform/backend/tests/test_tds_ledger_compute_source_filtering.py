@@ -233,7 +233,7 @@ def test_computed_rows_signature_uses_short_term_cache(monkeypatch) -> None:
         first = tds_module._computed_rows_signature(db=None, company_id=77, source_mode="transaction", include_deleted=False)
         second = tds_module._computed_rows_signature(db=None, company_id=77, source_mode="transaction", include_deleted=False)
         assert first == second
-        assert call_count["count"] == 3
+        assert call_count["count"] == 9
     finally:
         tds_module.COMPUTED_SIGNATURE_CACHE_TTL_SECONDS = original_ttl
         tds_module.COMPUTED_SIGNATURE_CACHE.clear()

@@ -123,6 +123,5 @@ VITE_MASTER_ADMIN_API_URL=https://your-master-admin-api.onrender.com
 - Browser automation currently has backend Playwright and local Node process dependencies. Move TRACES, Income Tax, and GST portal actions to the Browser Automation Agent job model before enabling those modules in production.
 - Tally Collector and Browser Agent EXE artifacts should be stored in durable artifact storage, such as Supabase Storage or S3. Render's filesystem is ephemeral.
 - Tracker backend needs its own Render Node service or platform proxy routing.
-- Builder-to-Portal backend needs its own Render Node service and production routing for `/api/builder`.
 - 26AS sidecar needs its own Render Node service and platform proxy inclusion before the 26AS UI is enabled.
 - GST compliance sidecar needs its own Render Node service if those legacy GST compliance routes remain enabled.

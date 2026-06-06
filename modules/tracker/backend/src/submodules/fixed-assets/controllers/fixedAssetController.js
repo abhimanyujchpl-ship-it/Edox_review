@@ -2,6 +2,9 @@ import {
   addAsset as addAssetService,
   addGroup as addGroupService,
   addItem as addItemService,
+  addVendor as addVendorService,
+  addLocation as addLocationService,
+  addCostCentre as addCostCentreService,
   addUsefulLife as addUsefulLifeService,
   addAssetAttachment as addAssetAttachmentService,
   deleteAssetById,
@@ -13,6 +16,9 @@ import {
   exportAssets as exportAssetsService,
   getFixedAssetTemplateColumns,
   getItems as getItemsService,
+  getVendors as getVendorsService,
+  getLocations as getLocationsService,
+  getCostCentres as getCostCentresService,
   getAssetTrackerStatus as getAssetTrackerStatusService,
   getAssetTrackerHistory as getAssetTrackerHistoryService,
   updateAssetTrackerStatus as updateAssetTrackerStatusService,
@@ -47,6 +53,18 @@ function readMethod(query) {
   return String(query?.method || "SLM").toUpperCase() === "WDV" ? "WDV" : "SLM";
 }
 
+function buildAssetActor(req, defaultMode = "MANUAL") {
+  return {
+    uploadedBy: String(
+      req?.trackerAuth?.userId
+      || req?.trackerAuth?.username
+      || req?.trackerAuth?.email
+      || "system"
+    ).trim(),
+    uploadMode: String(defaultMode || "MANUAL").trim().toUpperCase() === "UPLOAD" ? "UPLOAD" : "MANUAL"
+  };
+}
+
 export function getFixedAssetTestController(_req, res) {
   res.status(200).json(getFixedAssetTestPayload());
 }
@@ -54,7 +72,7 @@ export function getFixedAssetTestController(_req, res) {
 export async function addAsset(req, res) {
   try {
     const entityId = requireEntityId(req, { fromQuery: true, fromBody: true });
-    const savedAsset = await addAssetService(req.body || {}, entityId);
+    const savedAsset = await addAssetService(req.body || {}, entityId, buildAssetActor(req, "MANUAL"));
     res.status(201).json({
       message: "Asset added successfully",
       data: savedAsset
@@ -78,7 +96,7 @@ export async function importAssets(req, res) {
       return;
     }
 
-    const result = await importAssetsService(rows, mode, entityId);
+    const result = await importAssetsService(rows, mode, entityId, buildAssetActor(req, "UPLOAD"));
     res.status(200).json({
       success: true,
       ...result
@@ -351,6 +369,63 @@ export async function getItems(req, res) {
   try {
     const entityId = requireEntityId(req, { fromQuery: true, fromBody: false });
     res.status(200).json(await getItemsService(entityId));
+  } catch (error) {
+    sendError(res, error);
+  }
+}
+
+export async function addVendor(req, res) {
+  try {
+    const entityId = requireEntityId(req, { fromQuery: true, fromBody: true });
+    const saved = await addVendorService(req.body || {}, entityId);
+    res.status(201).json({ message: "Vendor added successfully", data: saved });
+  } catch (error) {
+    sendError(res, error);
+  }
+}
+
+export async function getVendors(req, res) {
+  try {
+    const entityId = requireEntityId(req, { fromQuery: true, fromBody: false });
+    res.status(200).json(await getVendorsService(entityId));
+  } catch (error) {
+    sendError(res, error);
+  }
+}
+
+export async function addLocation(req, res) {
+  try {
+    const entityId = requireEntityId(req, { fromQuery: true, fromBody: true });
+    const saved = await addLocationService(req.body || {}, entityId);
+    res.status(201).json({ message: "Location added successfully", data: saved });
+  } catch (error) {
+    sendError(res, error);
+  }
+}
+
+export async function getLocations(req, res) {
+  try {
+    const entityId = requireEntityId(req, { fromQuery: true, fromBody: false });
+    res.status(200).json(await getLocationsService(entityId));
+  } catch (error) {
+    sendError(res, error);
+  }
+}
+
+export async function addCostCentre(req, res) {
+  try {
+    const entityId = requireEntityId(req, { fromQuery: true, fromBody: true });
+    const saved = await addCostCentreService(req.body || {}, entityId);
+    res.status(201).json({ message: "Cost centre added successfully", data: saved });
+  } catch (error) {
+    sendError(res, error);
+  }
+}
+
+export async function getCostCentres(req, res) {
+  try {
+    const entityId = requireEntityId(req, { fromQuery: true, fromBody: false });
+    res.status(200).json(await getCostCentresService(entityId));
   } catch (error) {
     sendError(res, error);
   }
