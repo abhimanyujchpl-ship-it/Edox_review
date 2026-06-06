@@ -151,6 +151,7 @@ export const PAYROLL_OPERATION_PAGE_CONFIGS: PayrollOperationPageConfig[] = [
     nameField: "employee_name",
     listFields: ["employee_code", "employee_name", "department", "shift", "attendance_date", "in_time", "out_time", "work_hours", "ot_hours", "late_by", "early_exit", "status"],
     showDateFilter: true,
+    dateFilterMode: "month",
     showStatusFilter: true,
     statusOptions: attendanceStatusOptions,
     fields: [
@@ -177,6 +178,7 @@ export const PAYROLL_OPERATION_PAGE_CONFIGS: PayrollOperationPageConfig[] = [
     nameField: "employee_name",
     listFields: ["employee_code", "employee_name", "department", "check_date", "check_in_time", "check_out_time", "work_hours", "ot_hours", "location_name", "status"],
     showDateFilter: true,
+    dateFilterMode: "month",
     showStatusFilter: true,
     statusOptions: [
       { value: "checked_in", label: "Checked In" },
@@ -293,6 +295,19 @@ export const PAYROLL_OPERATION_PAGE_CONFIGS: PayrollOperationPageConfig[] = [
       { name: "reason", label: "Reason", type: "textarea", rows: 3, required: true, maxLength: 500 },
       attachmentField,
     ],
+  }),
+  cfg({
+    id: "leave-summary",
+    title: "Leave Summary",
+    subtitle: "Track available leave, pending requests, approved leave, rejected leave, and leave history.",
+    routePath: "/module/payroll/approvals/leave-summary",
+    apiPath: "/payroll/leave-applications",
+    groupLabel: "Leave Operations",
+    addButtonLabel: "Apply Leave",
+    emptyStateText: "No leave history is available for this entity.",
+    nameField: "employee_name",
+    listFields: ["employee_code", "employee_name", "leave_type", "from_date", "to_date", "leave_days", "status"],
+    fields: [],
   }),
   cfg({
     id: "vouchers",

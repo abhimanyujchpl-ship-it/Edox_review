@@ -8,6 +8,9 @@ const SELF_SERVICE_PATHS = new Set([
   "/module/payroll/attendance-management/checkin",
   "/module/payroll/approvals/leave-applications",
 ]);
+const USER_ONLY_PATHS = new Set([
+  "/module/payroll/approvals/leave-summary",
+]);
 
 export function normalizePayrollPath(path: string): string {
   return path.split("?")[0].replace(/\/+$/, "") || "/module/payroll";
@@ -20,6 +23,7 @@ export function isPayrollAdminAccess(access: PayrollAccessContextData | null): b
 export function canAccessPayrollPath(path: string, access: PayrollAccessContextData | null): boolean {
   const cleanPath = normalizePayrollPath(path);
   if (!access) return false;
+  if (USER_ONLY_PATHS.has(cleanPath)) return access.role_category === "user";
   if (isPayrollAdminAccess(access)) return true;
   return SELF_SERVICE_PATHS.has(cleanPath);
 }

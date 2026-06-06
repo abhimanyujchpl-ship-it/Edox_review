@@ -34,7 +34,12 @@ const LEAVE_REPORTS = new Set([
   "applied-leaves-report",
   "employee-leave-balance",
   "leave-taken-and-balance",
-  "leave-balance"
+  "leave-balance",
+  "leave-register",
+  "lop-report",
+  "pending-leave-report",
+  "monthly-leave-summary",
+  "department-wise-leave-report"
 ]);
 
 const REPORT_TITLES = {
@@ -46,7 +51,16 @@ const REPORT_TITLES = {
   "ctc-report": "CTC Report",
   "voucher-report": "Voucher Report",
   "missed-punch-report": "Missed Punch Report",
-  "billing-report": "Billing Report"
+  "billing-report": "Billing Report",
+  "applied-leaves-report": "Applied Leaves Report",
+  "employee-leave-balance": "Employee Leave Balance",
+  "leave-taken-and-balance": "Leave Taken and Balance",
+  "leave-balance": "Leave Balance",
+  "leave-register": "Leave Register",
+  "lop-report": "LOP Report",
+  "pending-leave-report": "Pending Leave Report",
+  "monthly-leave-summary": "Monthly Leave Summary",
+  "department-wise-leave-report": "Department-wise Leave Report"
 };
 
 function parsePositiveInteger(raw) {
@@ -192,6 +206,188 @@ async function leaveRows(entityId, status) {
   return normalizeRows(rows);
 }
 
+async function leaveBalanceRows(entityId) {
+  const { rows } = await pool.query(
+    `
+      SELECT b.employee_code,
+             b.employee_name,
+             e.payload->>'department' AS department,
+             e.payload->>'designation' AS designation,
+             b.leave_type_name,
+             b.leave_type_code,
+             b.balance_year,
+             b.opening_balance,
+             b.accrued_leave,
+             b.used_leave,
+             b.pending_leave,
+             b.available_balance,
+             b.lop_days,
+             b.updated_at
+      FROM payroll_leave_balances b
+      LEFT JOIN payroll_master_records e
+        ON e.entity_id = b.entity_id
+       AND e.master_type = 'employee'
+       AND e.record_code = b.employee_code
+       AND e.deleted_at IS NULL
+      WHERE b.entity_id = $1 AND b.deleted_at IS NULL
+      ORDER BY b.employee_name ASC, b.leave_type_name ASC
+    `,
+    [entityId]
+  );
+  return normalizeRows(rows);
+}
+
+async function leaveRegisterRows(entityId, status) {
+  const params = [entityId];
+  const where = ["a.entity_id = $1", "a.deleted_at IS NULL"];
+  if (status) {
+    params.push(status);
+    where.push(`a.status = $${params.length}`);
+  }
+  const { rows } = await pool.query(
+    `
+      SELECT a.application_code,
+             a.employee_code,
+             a.employee_name,
+             e.payload->>'department' AS department,
+             e.payload->>'designation' AS designation,
+             a.payload->>'leave_type' AS leave_type,
+             a.payload->>'from_date' AS from_date,
+             a.payload->>'to_date' AS to_date,
+             COALESCE(NULLIF(a.payload->>'leave_days', '')::numeric, 0) AS leave_days,
+             a.payload->>'half_day' AS half_day,
+             COALESCE(NULLIF(a.payload->>'lop_days', '')::numeric, 0) AS lop_days,
+             a.payload->>'reason' AS reason,
+             a.payload->>'reporting_to' AS reporting_to,
+             a.payload->>'approver_remarks' AS approver_remarks,
+             a.status,
+             a.created_at AS applied_at,
+             a.updated_at
+      FROM payroll_leave_applications a
+      LEFT JOIN payroll_master_records e
+        ON e.entity_id = a.entity_id
+       AND e.master_type = 'employee'
+       AND e.record_code = a.employee_code
+       AND e.deleted_at IS NULL
+      WHERE ${where.join(" AND ")}
+      ORDER BY a.updated_at DESC, a.employee_name ASC
+    `,
+    params
+  );
+  return normalizeRows(rows);
+}
+
+async function leaveTakenBalanceRows(entityId, status) {
+  const [balances, applications] = await Promise.all([
+    leaveBalanceRows(entityId),
+    leaveRegisterRows(entityId, status)
+  ]);
+  const applicationMap = new Map();
+  for (const row of applications) {
+    const key = `${row.employee_code || ""}::${String(row.leave_type || "").toLowerCase()}`;
+    const current = applicationMap.get(key) || { applied_leave_days: 0, approved_leave_days: 0, rejected_leave_days: 0, pending_leave_days: 0 };
+    const days = Number(row.leave_days || 0);
+    current.applied_leave_days += days;
+    if (row.status === "approved") current.approved_leave_days += days;
+    else if (row.status === "rejected") current.rejected_leave_days += days;
+    else if (row.status === "pending") current.pending_leave_days += days;
+    applicationMap.set(key, current);
+  }
+  return balances.map((row) => {
+    const key = `${row.employee_code || ""}::${String(row.leave_type_name || "").toLowerCase()}`;
+    return { ...row, ...(applicationMap.get(key) || { applied_leave_days: 0, approved_leave_days: 0, rejected_leave_days: 0, pending_leave_days: 0 }) };
+  });
+}
+
+async function lopRows(entityId, month) {
+  const params = [entityId];
+  const where = ["a.entity_id = $1", "a.deleted_at IS NULL"];
+  if (month) {
+    params.push(`${month}%`);
+    where.push(`a.payload->>'from_date' LIKE $${params.length}`);
+  }
+  const { rows } = await pool.query(
+    `
+      SELECT a.employee_code,
+             a.employee_name,
+             e.payload->>'department' AS department,
+             e.payload->>'designation' AS designation,
+             a.payload->>'leave_type' AS leave_type,
+             a.payload->>'from_date' AS from_date,
+             a.payload->>'to_date' AS to_date,
+             COALESCE(NULLIF(a.payload->>'lop_days', '')::numeric, 0) AS lop_days,
+             a.status,
+             a.updated_at
+      FROM payroll_leave_applications a
+      LEFT JOIN payroll_master_records e
+        ON e.entity_id = a.entity_id
+       AND e.master_type = 'employee'
+       AND e.record_code = a.employee_code
+       AND e.deleted_at IS NULL
+      WHERE ${where.join(" AND ")}
+        AND (COALESCE(NULLIF(a.payload->>'lop_days', '')::numeric, 0) > 0 OR LOWER(COALESCE(a.payload->>'leave_type', '')) LIKE '%lop%')
+      ORDER BY a.updated_at DESC, a.employee_name ASC
+    `,
+    params
+  );
+  return normalizeRows(rows);
+}
+
+async function monthlyLeaveSummary(entityId, month) {
+  const params = [entityId];
+  const where = ["entity_id = $1", "deleted_at IS NULL"];
+  if (month) {
+    params.push(`${month}%`);
+    where.push(`payload->>'from_date' LIKE $${params.length}`);
+  }
+  const { rows } = await pool.query(
+    `
+      SELECT COALESCE(payload->>'leave_type', 'Not specified') AS leave_type,
+             status,
+             COUNT(*) AS request_count,
+             SUM(COALESCE(NULLIF(payload->>'leave_days', '')::numeric, 0)) AS leave_days,
+             SUM(COALESCE(NULLIF(payload->>'lop_days', '')::numeric, 0)) AS lop_days
+      FROM payroll_leave_applications
+      WHERE ${where.join(" AND ")}
+      GROUP BY COALESCE(payload->>'leave_type', 'Not specified'), status
+      ORDER BY leave_type ASC, status ASC
+    `,
+    params
+  );
+  return normalizeRows(rows);
+}
+
+async function departmentWiseLeaveRows(entityId, month) {
+  const params = [entityId];
+  const where = ["a.entity_id = $1", "a.deleted_at IS NULL"];
+  if (month) {
+    params.push(`${month}%`);
+    where.push(`a.payload->>'from_date' LIKE $${params.length}`);
+  }
+  const { rows } = await pool.query(
+    `
+      SELECT COALESCE(e.payload->>'department', a.payload->>'department', 'Unassigned') AS department,
+             COUNT(*) AS request_count,
+             SUM(CASE WHEN a.status = 'pending' THEN 1 ELSE 0 END) AS pending_requests,
+             SUM(CASE WHEN a.status = 'approved' THEN 1 ELSE 0 END) AS approved_requests,
+             SUM(CASE WHEN a.status = 'rejected' THEN 1 ELSE 0 END) AS rejected_requests,
+             SUM(COALESCE(NULLIF(a.payload->>'leave_days', '')::numeric, 0)) AS leave_days,
+             SUM(COALESCE(NULLIF(a.payload->>'lop_days', '')::numeric, 0)) AS lop_days
+      FROM payroll_leave_applications a
+      LEFT JOIN payroll_master_records e
+        ON e.entity_id = a.entity_id
+       AND e.master_type = 'employee'
+       AND e.record_code = a.employee_code
+       AND e.deleted_at IS NULL
+      WHERE ${where.join(" AND ")}
+      GROUP BY COALESCE(e.payload->>'department', a.payload->>'department', 'Unassigned')
+      ORDER BY department ASC
+    `,
+    params
+  );
+  return normalizeRows(rows);
+}
+
 async function operationRows(tableName, entityId, month, status) {
   const params = [entityId];
   const where = ["entity_id = $1", "deleted_at IS NULL"];
@@ -310,6 +506,13 @@ router.get("/:reportKey", async (req, res, next) => {
     else if (reportKey === "payroll-liability-summary") rows = await payrollLiability(entityId, month);
     else if (reportKey === "ctc-report") rows = await ctcRows(entityId);
     else if (ATTENDANCE_REPORTS.has(reportKey)) rows = await attendance(entityId, month, dateFrom, dateTo, status);
+    else if (["employee-leave-balance", "leave-balance"].includes(reportKey)) rows = await leaveBalanceRows(entityId);
+    else if (reportKey === "leave-taken-and-balance") rows = await leaveTakenBalanceRows(entityId, status);
+    else if (reportKey === "leave-register") rows = await leaveRegisterRows(entityId, status);
+    else if (reportKey === "lop-report") rows = await lopRows(entityId, month);
+    else if (reportKey === "pending-leave-report") rows = await leaveRegisterRows(entityId, "pending");
+    else if (reportKey === "monthly-leave-summary") rows = await monthlyLeaveSummary(entityId, month);
+    else if (reportKey === "department-wise-leave-report") rows = await departmentWiseLeaveRows(entityId, month);
     else if (LEAVE_REPORTS.has(reportKey)) rows = await leaveRows(entityId, status);
     else if (reportKey === "voucher-report") rows = await operationRows("payroll_vouchers", entityId, month, status);
     else if (reportKey === "missed-punch-report") rows = await operationRows("payroll_missed_punch_requests", entityId, month, status);

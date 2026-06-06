@@ -18,6 +18,10 @@ import {
   findDuplicateAttendanceRecord,
   syncAttendanceRecordColumns
 } from "../services/attendanceSummaryService.js";
+import {
+  syncLeaveBalancesForApplication,
+  validateLeaveApplicationBusinessRules
+} from "../services/leaveBalanceService.js";
 
 const YYYY_MM_DD_RE = /^\d{4}-\d{2}-\d{2}$/;
 const YYYY_MM_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
@@ -607,11 +611,10 @@ async function getLeaveActorContext(req, entityId) {
     return { tracked: false, canSelectEmployee: true, employee: null, payrollUser: null, email, username };
   }
 
-  if (roleAllowsEmployeeSelection(payrollUser.payload?.payroll_role)) {
-    return { tracked: true, canSelectEmployee: true, employee: null, payrollUser, email, username };
-  }
-
   const employee = await findMappedEmployeeForRequestUser(entityId, email, username);
+  if (roleAllowsEmployeeSelection(payrollUser.payload?.payroll_role)) {
+    return { tracked: true, canSelectEmployee: true, employee, payrollUser, email, username };
+  }
   return { tracked: true, canSelectEmployee: false, employee, payrollUser, email, username };
 }
 
@@ -1005,6 +1008,7 @@ export function createOperationCrudRouter(definitions) {
         if (isLeaveApplicationDefinition(definition)) {
           Object.assign(errors, validateLeaveApplicationPayload(payload));
           Object.assign(errors, await validateLeaveReportingToPayload(entityId, payload));
+          Object.assign(errors, await validateLeaveApplicationBusinessRules(entityId, payload));
         }
         if (!(await payloadMatchesDepartmentAccess(req, entityId, payload))) {
           errors.department_access = "You do not have access to this department.";
@@ -1029,6 +1033,9 @@ export function createOperationCrudRouter(definitions) {
         if (status === "approved") {
           await syncAttendanceFromApprovedLeave(definition, entityId, inserted.id, payload, parseUserId(req));
           await syncAttendanceFromApprovedWfh(definition, entityId, inserted.id, payload, parseUserId(req));
+        }
+        if (isLeaveApplicationDefinition(definition)) {
+          await syncLeaveBalancesForApplication(entityId, { ...payload, id: inserted.id }, parseUserId(req));
         }
         const responseData = isAttendanceDefinition(definition)
           ? (await enrichAttendanceRows(entityId, [serializeRow(inserted)]))[0]
@@ -1145,6 +1152,7 @@ export function createOperationCrudRouter(definitions) {
         if (isLeaveApplicationDefinition(definition)) {
           Object.assign(errors, validateLeaveApplicationPayload(payload));
           Object.assign(errors, await validateLeaveReportingToPayload(entityId, payload));
+          Object.assign(errors, await validateLeaveApplicationBusinessRules(entityId, payload, { recordId }));
         }
         if (!(await payloadMatchesDepartmentAccess(req, entityId, payload))) {
           errors.department_access = "You do not have access to this department.";
@@ -1169,6 +1177,9 @@ export function createOperationCrudRouter(definitions) {
         if (status === "approved") {
           await syncAttendanceFromApprovedLeave(definition, entityId, recordId, payload, parseUserId(req));
           await syncAttendanceFromApprovedWfh(definition, entityId, recordId, payload, parseUserId(req));
+        }
+        if (isLeaveApplicationDefinition(definition)) {
+          await syncLeaveBalancesForApplication(entityId, { ...payload, id: recordId }, parseUserId(req));
         }
         const responseData = isAttendanceDefinition(definition)
           ? (await enrichAttendanceRows(entityId, [serializeRow(updated)]))[0]
@@ -1206,6 +1217,13 @@ export function createOperationCrudRouter(definitions) {
           if (!selfCancelPendingLeave) {
             if (leaveActor.tracked && (!leaveActor.canSelectEmployee || !roleAllowsLeaveApproval(leaveActor.payrollUser?.payload?.payroll_role))) {
               res.status(403).json({ detail: LEAVE_STATUS_UPDATE_FORBIDDEN_MESSAGE });
+              return;
+            }
+            if (
+              ["approved", "rejected", "send_back"].includes(status) &&
+              operationRowMatchesEmployee(current, leaveActor.employee)
+            ) {
+              res.status(403).json({ detail: "You cannot approve or reject your own leave application." });
               return;
             }
             if (
@@ -1259,6 +1277,9 @@ export function createOperationCrudRouter(definitions) {
           await syncAttendanceFromApprovedLeave(definition, entityId, recordId, payload, parseUserId(req));
           await syncAttendanceFromApprovedWfh(definition, entityId, recordId, payload, parseUserId(req));
         }
+        if (isLeaveApplicationDefinition(definition)) {
+          await syncLeaveBalancesForApplication(entityId, { ...payload, id: recordId }, parseUserId(req));
+        }
 
         const responseData = isAttendanceDefinition(definition)
           ? (await enrichAttendanceRows(entityId, [serializeRow(updated.rows[0])]))[0]
@@ -1307,6 +1328,10 @@ export function createOperationCrudRouter(definitions) {
           `,
           [recordId, entityId, parseUserId(req)]
         );
+
+        if (isLeaveApplicationDefinition(definition)) {
+          await syncLeaveBalancesForApplication(entityId, scopedRow, parseUserId(req));
+        }
 
         res.json({
           success: true,

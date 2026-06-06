@@ -352,6 +352,11 @@ function isSelfServiceReadPath(path) {
     path.startsWith("/attendance/") ||
     path === "/leave-applications" ||
     path.startsWith("/leave-applications/") ||
+    path === "/leave-balances" ||
+    path.startsWith("/leave-balances/") ||
+    path === "/leave-ledger" ||
+    path.startsWith("/leave-ledger/") ||
+    path === "/leave-dashboard" ||
     path === "/employee-management/employees" ||
     path.startsWith("/employee-management/employees/") ||
     path === "/leave-management/leave-types" ||

@@ -45,6 +45,7 @@ export type PayrollOperationPageConfig = {
   fields: PayrollOperationFieldConfig[];
   showMonthFilter?: boolean;
   showDateFilter?: boolean;
+  dateFilterMode?: "date" | "month";
   showStatusFilter?: boolean;
   statusOptions?: PayrollOperationFieldOption[];
   statusActions?: PayrollOperationFieldOption[];
@@ -71,6 +72,9 @@ export type PayrollOperationRecord = {
   department?: string | null;
   shift?: string | null;
   location_name?: string | null;
+  activity_status?: string | null;
+  final_attendance_status?: string | null;
+  final_status?: string | null;
   operation_key?: string | null;
   payroll_month?: string | null;
   operation_date?: string | null;
@@ -89,6 +93,9 @@ export type PayrollAttendanceSummary = {
   present_today: number;
   absent_today: number;
   on_leave: number;
+  week_off?: number;
+  holidays?: number;
+  working_days?: number;
   checked_in: number;
   checked_out: number;
   late_arrivals: number;
@@ -159,6 +166,47 @@ export type PayrollSalaryAdviceListEnvelope = {
 export type PayrollSalaryAdviceEnvelope = {
   success: boolean;
   data: PayrollSalaryAdviceBatch | null;
+  message?: string | null;
+};
+
+export type PayrollLeaveBalance = {
+  id: number;
+  entity_id: number;
+  employee_id?: number | null;
+  employee_code?: string | null;
+  employee_name?: string | null;
+  leave_type_id?: number | null;
+  leave_type_code?: string | null;
+  leave_type_name?: string | null;
+  balance_year: number;
+  opening_balance: number;
+  accrued_leave: number;
+  used_leave: number;
+  pending_leave: number;
+  available_balance: number;
+  lop_days: number;
+  payload: Record<string, unknown>;
+};
+
+export type PayrollLeaveDashboard = {
+  role: "admin" | "user" | string;
+  cards: {
+    available_leave: number;
+    pending_leave: number;
+    used_leave: number;
+    lop_days: number;
+    total_leave_requests: number;
+    pending_requests: number;
+    approved_requests: number;
+    rejected_requests: number;
+    cancelled_requests: number;
+  };
+  balances: PayrollLeaveBalance[];
+};
+
+export type PayrollLeaveDashboardEnvelope = {
+  success: boolean;
+  data: PayrollLeaveDashboard;
   message?: string | null;
 };
 

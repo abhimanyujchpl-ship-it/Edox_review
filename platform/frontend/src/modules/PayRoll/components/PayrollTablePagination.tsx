@@ -32,6 +32,12 @@ export function usePayrollPagination<T>(
   const totalPages = Math.max(1, Math.ceil(totalRows / rowsPerPage));
 
   useEffect(() => {
+    if (normalizedOptions.includes(rowsPerPage)) return;
+    setRowsPerPageState(normalizedOptions[1] || normalizedOptions[0] || 10);
+    setPageState(1);
+  }, [normalizedOptions, rowsPerPage]);
+
+  useEffect(() => {
     setPageState((previous) => Math.min(Math.max(previous, 1), totalPages));
   }, [totalPages]);
 

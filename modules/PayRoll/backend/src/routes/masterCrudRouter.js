@@ -6,6 +6,7 @@ import {
   filterRowsByPayrollEmployeeAccess,
   payloadMatchesDepartmentAccess
 } from "../services/accessControl.js";
+import { initializeLeaveBalancesForEmployeeRecord } from "../services/leaveBalanceService.js";
 
 const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
 const MOBILE_RE = /^\d{10}$/;
@@ -1192,12 +1193,15 @@ export function createMasterCrudRouter(definitions) {
             `,
             [recordCode, displayName, JSON.stringify(payload), setupStatus, isActive, userId, singletonRow.id, entityId]
           );
-          if (definition.masterType === "payroll_user") {
-            await syncPayrollUserLicenseAssignment({ req, payload, entityId });
-            await syncPayrollUserEmployeeLink({ payload, entityId });
-          }
-          res.json({ success: true, data: serializeRow(updated.rows[0]), message: `${definition.label} saved successfully.` });
-          return;
+        if (definition.masterType === "payroll_user") {
+          await syncPayrollUserLicenseAssignment({ req, payload, entityId });
+          await syncPayrollUserEmployeeLink({ payload, entityId });
+        }
+        if (definition.masterType === "employee") {
+          await initializeLeaveBalancesForEmployeeRecord(entityId, { ...payload, employee_id: updated.rows[0].id }, userId);
+        }
+        res.json({ success: true, data: serializeRow(updated.rows[0]), message: `${definition.label} saved successfully.` });
+        return;
         }
 
         const inserted = await pool.query(
@@ -1213,6 +1217,9 @@ export function createMasterCrudRouter(definitions) {
         if (definition.masterType === "payroll_user") {
           await syncPayrollUserLicenseAssignment({ req, payload, entityId });
           await syncPayrollUserEmployeeLink({ payload, entityId });
+        }
+        if (definition.masterType === "employee") {
+          await initializeLeaveBalancesForEmployeeRecord(entityId, { ...payload, employee_id: inserted.rows[0].id }, userId);
         }
         res.json({ success: true, data: serializeRow(inserted.rows[0]), message: `${definition.label} saved successfully.` });
       } catch (error) {
@@ -1317,6 +1324,9 @@ export function createMasterCrudRouter(definitions) {
         if (definition.masterType === "payroll_user") {
           await syncPayrollUserLicenseAssignment({ req, payload, entityId });
           await syncPayrollUserEmployeeLink({ payload, entityId, previousPayload: scopedCurrentRows[0].payload || {} });
+        }
+        if (definition.masterType === "employee") {
+          await initializeLeaveBalancesForEmployeeRecord(entityId, { ...payload, employee_id: recordId }, parseUserId(req));
         }
         res.json({ success: true, data: serializeRow(updated.rows[0]), message: `${definition.label} updated successfully.` });
       } catch (error) {

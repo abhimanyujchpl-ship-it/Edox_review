@@ -243,7 +243,9 @@ const ATTENDANCE_RECORD_COLUMN_MIGRATIONS = [
   `ALTER TABLE IF EXISTS payroll_attendance_records ADD COLUMN IF NOT EXISTS location_name TEXT`,
   `ALTER TABLE IF EXISTS payroll_attendance_records ADD COLUMN IF NOT EXISTS latitude NUMERIC(12, 8)`,
   `ALTER TABLE IF EXISTS payroll_attendance_records ADD COLUMN IF NOT EXISTS longitude NUMERIC(12, 8)`,
-  `ALTER TABLE IF EXISTS payroll_attendance_records ADD COLUMN IF NOT EXISTS attendance_status VARCHAR(50)`
+  `ALTER TABLE IF EXISTS payroll_attendance_records ADD COLUMN IF NOT EXISTS attendance_status VARCHAR(50)`,
+  `ALTER TABLE IF EXISTS payroll_attendance_records ADD COLUMN IF NOT EXISTS activity_status VARCHAR(50)`,
+  `ALTER TABLE IF EXISTS payroll_attendance_records ADD COLUMN IF NOT EXISTS final_attendance_status VARCHAR(50)`
 ];
 
 const CREATE_ATTENDANCE_IMPORT_BATCHES_TABLE = `
@@ -465,6 +467,58 @@ CREATE TABLE IF NOT EXISTS payroll_ticket_comments (
 )
 `;
 
+const CREATE_LEAVE_BALANCES_TABLE = `
+CREATE TABLE IF NOT EXISTS payroll_leave_balances (
+  id SERIAL PRIMARY KEY,
+  entity_id INTEGER NOT NULL,
+  employee_id INTEGER,
+  employee_code VARCHAR(120),
+  employee_name VARCHAR(255),
+  leave_type_id INTEGER,
+  leave_type_code VARCHAR(120),
+  leave_type_name VARCHAR(255),
+  balance_year INTEGER NOT NULL,
+  opening_balance NUMERIC(8, 2) NOT NULL DEFAULT 0,
+  accrued_leave NUMERIC(8, 2) NOT NULL DEFAULT 0,
+  used_leave NUMERIC(8, 2) NOT NULL DEFAULT 0,
+  pending_leave NUMERIC(8, 2) NOT NULL DEFAULT 0,
+  available_balance NUMERIC(8, 2) NOT NULL DEFAULT 0,
+  lop_days NUMERIC(8, 2) NOT NULL DEFAULT 0,
+  payload JSONB NOT NULL DEFAULT '{}'::jsonb,
+  is_active BOOLEAN NOT NULL DEFAULT TRUE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  created_by INTEGER,
+  updated_by INTEGER
+)
+`;
+
+const CREATE_LEAVE_LEDGER_TABLE = `
+CREATE TABLE IF NOT EXISTS payroll_leave_ledger (
+  id SERIAL PRIMARY KEY,
+  entity_id INTEGER NOT NULL,
+  employee_id INTEGER,
+  employee_code VARCHAR(120),
+  employee_name VARCHAR(255),
+  leave_type_id INTEGER,
+  leave_type_code VARCHAR(120),
+  leave_type_name VARCHAR(255),
+  transaction_date DATE NOT NULL DEFAULT CURRENT_DATE,
+  transaction_type VARCHAR(80) NOT NULL,
+  credit NUMERIC(8, 2) NOT NULL DEFAULT 0,
+  debit NUMERIC(8, 2) NOT NULL DEFAULT 0,
+  balance NUMERIC(8, 2) NOT NULL DEFAULT 0,
+  reference_type VARCHAR(80),
+  reference_id INTEGER,
+  remarks TEXT,
+  payload JSONB NOT NULL DEFAULT '{}'::jsonb,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  created_by INTEGER,
+  updated_by INTEGER
+)
+`;
+
 const PHASE3_SCHEMA_INDEXES = [
   `CREATE INDEX IF NOT EXISTS ix_payroll_payout_batches_entity_month
    ON payroll_payout_batches (entity_id, payroll_month)
@@ -481,6 +535,18 @@ const PHASE3_SCHEMA_INDEXES = [
    WHERE deleted_at IS NULL`,
   `CREATE INDEX IF NOT EXISTS ix_payroll_ticket_comments_ticket
    ON payroll_ticket_comments (ticket_id)`
+];
+
+const LEAVE_SCHEMA_INDEXES = [
+  `CREATE UNIQUE INDEX IF NOT EXISTS ux_payroll_leave_balances_entity_employee_type_year
+   ON payroll_leave_balances (entity_id, employee_id, lower(leave_type_code), balance_year)
+   WHERE leave_type_code IS NOT NULL`,
+  `CREATE INDEX IF NOT EXISTS ix_payroll_leave_balances_entity_employee
+   ON payroll_leave_balances (entity_id, employee_id, balance_year)`,
+  `CREATE INDEX IF NOT EXISTS ix_payroll_leave_ledger_entity_employee
+   ON payroll_leave_ledger (entity_id, employee_id, transaction_date)`,
+  `CREATE INDEX IF NOT EXISTS ix_payroll_leave_ledger_reference
+   ON payroll_leave_ledger (reference_type, reference_id)`
 ];
 
 export async function ensurePayrollSchema() {
@@ -505,6 +571,8 @@ export async function ensurePayrollSchema() {
   await pool.query(CREATE_NOTIFICATIONS_TABLE);
   await pool.query(CREATE_TICKETS_TABLE);
   await pool.query(CREATE_TICKET_COMMENTS_TABLE);
+  await pool.query(CREATE_LEAVE_BALANCES_TABLE);
+  await pool.query(CREATE_LEAVE_LEDGER_TABLE);
 
   for (const statement of SALARY_SCHEMA_INDEXES) {
     await pool.query(statement);
@@ -519,6 +587,10 @@ export async function ensurePayrollSchema() {
   }
 
   for (const statement of PHASE3_SCHEMA_INDEXES) {
+    await pool.query(statement);
+  }
+
+  for (const statement of LEAVE_SCHEMA_INDEXES) {
     await pool.query(statement);
   }
 }

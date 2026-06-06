@@ -33,6 +33,61 @@ function displayCell(value: unknown): string {
   return String(value);
 }
 
+const REPORT_BADGE_BASE_CLASSES = "inline-flex h-5 items-center whitespace-nowrap rounded-full px-2.5 text-[10px] font-semibold leading-none";
+
+function normalizeReportToken(value: unknown): string {
+  return String(value ?? "").trim().toLowerCase().replace(/[\s-]+/g, "_");
+}
+
+function parseDurationMinutes(value: unknown): number {
+  const text = displayCell(value).trim();
+  if (!text || text === "-") return 0;
+  const match = text.match(/^(\d{1,3}):(\d{2})$/);
+  if (match) return Number(match[1]) * 60 + Number(match[2]);
+  const numeric = Number(text);
+  return Number.isFinite(numeric) ? (numeric > 24 ? Math.round(numeric) : Math.round(numeric * 60)) : 0;
+}
+
+function reportStatusClasses(value: unknown): string {
+  const normalized = normalizeReportToken(value);
+  const classes: Record<string, string> = {
+    present: "bg-[#DCFCE7] text-[#15803D]",
+    absent: "bg-[#FEE2E2] text-[#DC2626]",
+    leave: "bg-[#FEF3C7] text-[#D97706]",
+    holiday: "bg-[#EDE9FE] text-[#7C3AED]",
+    week_off: "bg-[#E0E7FF] text-[#4F46E5]",
+    weekly_off: "bg-[#E0E7FF] text-[#4F46E5]",
+    half_day: "bg-[#FEF3C7] text-[#CA8A04]",
+    lop: "bg-[#FECACA] text-[#B91C1C]",
+    missed_punch: "bg-[#FCE7F3] text-[#DB2777]",
+    wfh: "bg-[#CFFAFE] text-[#0891B2]",
+    checked_in: "bg-[#D1FAE5] text-[#059669]",
+    checked_out: "bg-[#D1FAE5] text-[#047857]",
+    late_arrival: "bg-[#FEF9C3] text-[#A16207]",
+    early_exit: "bg-[#FED7AA] text-[#C2410C]",
+  };
+  return classes[normalized] || "bg-slate-100 text-slate-700";
+}
+
+function reportMetricClasses(column: string, value: unknown): string | null {
+  const normalized = normalizeReportToken(column);
+  const displayValue = displayCell(value);
+  if (!displayValue || displayValue === "-") return null;
+  if (normalized === "work_hours") {
+    return parseDurationMinutes(value) > 0 ? "bg-[#DCFCE7] text-[#15803D]" : "bg-[#FEE2E2] text-[#DC2626]";
+  }
+  if (normalized === "ot_hours") {
+    return parseDurationMinutes(value) > 0 ? "bg-[#DBEAFE] text-[#2563EB]" : null;
+  }
+  if (normalized === "late_by") return parseDurationMinutes(value) > 0 ? "bg-[#FEF3C7] text-[#CA8A04]" : null;
+  if (normalized === "early_exit") return parseDurationMinutes(value) > 0 ? "bg-[#FED7AA] text-[#C2410C]" : null;
+  return null;
+}
+
+function isAttendanceReportKey(reportKey: string): boolean {
+  return /attendance|check-in|check-out|missed-punch|present-absent|muster|biometric|deviation|leave/.test(reportKey);
+}
+
 function exportCsv(report: PayrollReportData) {
   const headers = report.columns.length ? report.columns : ["message"];
   const rows = report.rows.length ? report.rows : [{ message: "No data" }];
@@ -68,6 +123,21 @@ export default function PayrollReportPage({ meta }: { meta: PayrollRouteMeta }) 
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState("");
   const reportPagination = usePayrollPagination(report?.rows || []);
+  const attendanceReport = isAttendanceReportKey(reportKey);
+
+  function renderReportCell(row: Record<string, unknown>, column: string) {
+    const value = row[column];
+    const displayValue = displayCell(value);
+    const normalizedColumn = normalizeReportToken(column);
+    const metricClasses = attendanceReport ? reportMetricClasses(column, value) : null;
+    if (attendanceReport && normalizedColumn === "status" && displayValue !== "-") {
+      return <span className={`${REPORT_BADGE_BASE_CLASSES} ${reportStatusClasses(value)}`}>{displayValue.toUpperCase()}</span>;
+    }
+    if (metricClasses) {
+      return <span className={`${REPORT_BADGE_BASE_CLASSES} ${metricClasses}`}>{displayValue}</span>;
+    }
+    return displayValue;
+  }
 
   async function loadReport(entityId: number) {
     setLoading(true);
@@ -168,7 +238,7 @@ export default function PayrollReportPage({ meta }: { meta: PayrollRouteMeta }) 
                     {reportPagination.pageRows.map((row, index) => (
                       <tr key={`${reportPagination.startRow}-${index}`}>
                         {report.columns.map((column) => (
-                          <td key={column} className="px-4 py-3 text-xs text-slate-700">{displayCell(row[column])}</td>
+                          <td key={column} className="px-4 py-3 text-xs text-slate-700">{renderReportCell(row, column)}</td>
                         ))}
                       </tr>
                     ))}

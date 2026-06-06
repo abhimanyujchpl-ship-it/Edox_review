@@ -283,6 +283,18 @@ function recordEmployeeKeys(row, payload) {
   };
 }
 
+function weeklyOffRuleValue(payload = {}) {
+  return firstText(
+    payload.weekly_off_rule,
+    payload.week_off_rule,
+    payload.weekly_off,
+    payload.week_off,
+    payload.weekly_off_rule_name,
+    payload.weekly_off_rule_code,
+    payload.weekly_off_code
+  );
+}
+
 function addEmployeeToMaps(maps, employee) {
   if (!employee) return;
   if (employee.id) maps.byId.set(String(employee.id), employee);
@@ -351,7 +363,7 @@ async function loadEmployeeMaps(entityId, departmentMap) {
       locationId: nullableInteger(firstValue(payload.branch_location_id, payload.location_id, payload.branch_id)),
       location: firstText(payload.branch_location, payload.location, payload.branch, payload.work_location),
       state: firstText(payload.state, payload.work_state, payload.location_state),
-      weeklyOffRule: firstText(payload.weekly_off_rule),
+      weeklyOffRule: weeklyOffRuleValue(payload),
       leaveTemplate: firstText(payload.leave_template_mapping, payload.leave_template, payload.leave_template_id)
     };
     addEmployeeToMaps(maps, employee);
@@ -392,7 +404,7 @@ async function loadShiftContext(entityId) {
       label: firstText(payload.shift_name, row.display_name, payload.shift_code, row.record_code) || "Shift",
       startTime: firstText(payload.start_time),
       endTime: firstText(payload.end_time),
-      weeklyOffRule: firstText(payload.weekly_off_rule),
+      weeklyOffRule: weeklyOffRuleValue(payload),
       fullDayMinutes: explicitMinutes(payload.minimum_working_hours, payload.full_day_minimum_hours),
       halfDayMinutes: explicitMinutes(payload.half_day_hours, payload.half_day_minimum_hours)
     };
@@ -435,7 +447,7 @@ function findEmployee(row, payload, employeeMaps) {
     locationId: nullableInteger(firstValue(payload.branch_location_id, payload.location_id, payload.branch_id)),
     location: firstText(payload.branch_location, payload.location, payload.branch, payload.work_location),
     state: firstText(payload.state, payload.work_state, payload.location_state),
-    weeklyOffRule: firstText(payload.weekly_off_rule),
+    weeklyOffRule: weeklyOffRuleValue(payload),
     leaveTemplate: firstText(payload.leave_template_mapping, payload.leave_template, payload.leave_template_id)
   };
 }
@@ -555,10 +567,43 @@ async function loadAttendanceSettings(entityId) {
   );
   const payload = rows[0]?.payload || {};
   return {
-    weeklyOffRule: firstText(payload.weekly_off_rule),
+    weeklyOffRule: weeklyOffRuleValue(payload),
     fullDayMinutes: explicitMinutes(payload.full_day_minimum_hours),
     halfDayMinutes: explicitMinutes(payload.half_day_minimum_hours)
   };
+}
+
+function addWeeklyOffRuleReference(map, value, ruleText) {
+  const text = firstText(value);
+  if (!text || !ruleText) return;
+  map.set(normalizeToken(text), ruleText);
+  map.set(text, ruleText);
+}
+
+async function loadWeeklyOffRuleMap(entityId) {
+  const { rows } = await pool.query(
+    `
+      SELECT id, record_code, display_name, payload, is_active
+      FROM payroll_master_records
+      WHERE entity_id = $1
+        AND master_type = 'weekly_off_rule'
+        AND deleted_at IS NULL
+    `,
+    [entityId]
+  );
+
+  const map = new Map();
+  for (const row of rows) {
+    if (row.is_active === false) continue;
+    const payload = row.payload || {};
+    const ruleName = firstText(payload.rule_name, row.display_name);
+    const ruleCode = firstText(payload.rule_code, row.record_code);
+    const ruleText = [ruleName, ruleCode].filter(Boolean).join(" ");
+    for (const key of [row.id, row.record_code, row.display_name, ruleName, ruleCode]) {
+      addWeeklyOffRuleReference(map, key, ruleText);
+    }
+  }
+  return map;
 }
 
 async function loadLeaveTemplateMap(entityId) {
@@ -578,7 +623,7 @@ async function loadLeaveTemplateMap(entityId) {
     if (row.is_active === false) continue;
     const payload = row.payload || {};
     const template = {
-      weeklyOffRule: firstText(payload.weekly_off_rule)
+      weeklyOffRule: weeklyOffRuleValue(payload)
     };
     for (const key of [row.id, row.record_code, row.display_name, payload.template_name, payload.template_code]) {
       if (key !== null && key !== undefined && String(key).trim()) map.set(normalizeToken(key), template);
@@ -615,12 +660,13 @@ async function loadHolidayRules(entityId) {
 }
 
 async function loadAttendanceRuleContext(entityId) {
-  const [leaveStatusMap, wfhStatusMap, settings, leaveTemplatesByKey, holidayRules] = await Promise.all([
+  const [leaveStatusMap, wfhStatusMap, settings, leaveTemplatesByKey, holidayRules, weeklyOffRuleMap] = await Promise.all([
     loadApprovedLeaveStatusMap(entityId),
     loadApprovedWfhStatusMap(entityId),
     loadAttendanceSettings(entityId),
     loadLeaveTemplateMap(entityId),
-    loadHolidayRules(entityId)
+    loadHolidayRules(entityId),
+    loadWeeklyOffRuleMap(entityId)
   ]);
 
   return {
@@ -628,7 +674,8 @@ async function loadAttendanceRuleContext(entityId) {
     wfhStatusMap,
     settings,
     leaveTemplatesByKey,
-    holidayRules
+    holidayRules,
+    weeklyOffRuleMap
   };
 }
 
@@ -667,31 +714,42 @@ function isWeeklyOffDateByRule(dateText, ruleText) {
   if (!rule || rule.includes("no fixed") || rule.includes("no_fixed") || rule.includes("rotational")) return false;
   if (rule.includes("sat_sun") || (rule.includes("saturday") && rule.includes("sunday"))) return day === 0 || day === 6;
   if (rule.includes("fri_sat") || (rule.includes("friday") && rule.includes("saturday"))) return day === 5 || day === 6;
-  if (rule.includes("alternate") && rule.includes("saturday")) return day === 0 || (day === 6 && [2, 4].includes(weekNumberInMonth(dateText)));
+  if (rule.includes("alt_sat") || rule.includes("alternate_saturday") || (rule.includes("alternate") && rule.includes("saturday"))) {
+    return day === 0 || (day === 6 && [2, 4].includes(weekNumberInMonth(dateText)));
+  }
   if (rule.includes("sun_only") || rule.includes("sunday")) return day === 0;
   return false;
+}
+
+function resolveWeeklyOffRuleReference(value, attendanceContext) {
+  const text = firstText(value);
+  if (!text) return null;
+  return attendanceContext?.weeklyOffRuleMap?.get(normalizeToken(text))
+    || attendanceContext?.weeklyOffRuleMap?.get(text)
+    || text;
 }
 
 function resolveWeeklyOffRule(employee, shift, attendanceContext) {
   const template = employee?.leaveTemplate
     ? attendanceContext?.leaveTemplatesByKey?.get(normalizeToken(employee.leaveTemplate))
     : null;
-  return firstText(
+  const rawRule = firstText(
     shift?.weeklyOffRule,
     employee?.weeklyOffRule,
     template?.weeklyOffRule,
     attendanceContext?.settings?.weeklyOffRule,
     "Sunday Only"
   );
+  return resolveWeeklyOffRuleReference(rawRule, attendanceContext) || "Sunday Only";
 }
 
 function resolveAttendanceThresholds(shift, attendanceContext) {
   const shiftMinutes = minutesBetween(shift?.startTime || DEFAULT_SHIFT_START_TIME, shift?.endTime || DEFAULT_SHIFT_END_TIME) ?? DEFAULT_SHIFT_MINUTES;
-  const fullDayMinutes = shiftMinutes;
-  const halfDayMinutes = firstValue(shift?.halfDayMinutes, attendanceContext?.settings?.halfDayMinutes, Math.min(DEFAULT_HALF_DAY_MINUTES, Math.floor(shiftMinutes / 2)));
+  const fullDayMinutes = firstValue(shift?.fullDayMinutes, attendanceContext?.settings?.fullDayMinutes, DEFAULT_FULL_DAY_MINUTES);
+  const halfDayMinutes = firstValue(shift?.halfDayMinutes, attendanceContext?.settings?.halfDayMinutes, DEFAULT_HALF_DAY_MINUTES);
   return {
     shiftMinutes,
-    fullDayMinutes: Number(fullDayMinutes) || shiftMinutes,
+    fullDayMinutes: Number(fullDayMinutes) || DEFAULT_FULL_DAY_MINUTES,
     halfDayMinutes: Number(halfDayMinutes) || DEFAULT_HALF_DAY_MINUTES
   };
 }
@@ -713,6 +771,66 @@ function explicitOverrideMinutes(...values) {
   return null;
 }
 
+function calculateActivityStatus(rawStatus, {
+  checkInTime,
+  checkOutTime
+} = {}) {
+  const status = normalizeToken(rawStatus);
+  if (checkInTime && checkOutTime) return "checked_out";
+  if (checkInTime && !checkOutTime) return "checked_in";
+  if (!checkInTime && checkOutTime) return "checked_out";
+  if (["checked_in", "checked_out"].includes(status)) return status;
+  return null;
+}
+
+export function calculateFinalAttendanceStatus(record = {}, currentDate = currentIndiaDate(), rules = {}) {
+  const payload = record.payload || {};
+  const attendanceDate = normalizeDateText(firstValue(
+    record.attendanceDate,
+    record.attendance_date,
+    payload.attendance_date,
+    record.checkDate,
+    record.check_date,
+    payload.check_date,
+    record.operation_date,
+    payload.date
+  ));
+  const rawStatus = normalizeToken(firstValue(record.rawStatus, record.attendance_status, record.status, payload.status));
+  const checkInTime = firstText(record.checkInTime, record.check_in_time, record.in_time, payload.check_in_time, payload.in_time);
+  const checkOutTime = firstText(record.checkOutTime, record.check_out_time, record.out_time, payload.check_out_time, payload.out_time);
+  const workMinutes = Number.isFinite(Number(record.workMinutes))
+    ? Number(record.workMinutes)
+    : (explicitMinutes(record.work_hours, payload.work_hours, payload.total_hours) || 0);
+  const fullDayMinutes = Number(firstValue(record.fullDayMinutes, rules.fullDayMinutes, DEFAULT_FULL_DAY_MINUTES)) || DEFAULT_FULL_DAY_MINUTES;
+  const halfDayMinutes = Number(firstValue(record.halfDayMinutes, rules.halfDayMinutes, DEFAULT_HALF_DAY_MINUTES)) || DEFAULT_HALF_DAY_MINUTES;
+  const explicitFinalStatus = new Set(["holiday", "weekly_off", "week_off", "leave", "lop"]);
+  const normalizedExplicitStatus = rawStatus === "week_off" ? "weekly_off" : rawStatus;
+  const leaveStatus = normalizeToken(record.leaveStatus || rules.leaveStatus);
+  const isHoliday = Boolean(record.isHoliday ?? rules.isHoliday);
+  const isWeekOff = Boolean(record.isWeekOff ?? rules.isWeekOff);
+  const hasSinglePunch = Boolean((checkInTime && !checkOutTime) || (!checkInTime && checkOutTime));
+
+  if (!attendanceDate || attendanceDate >= currentDate) {
+    if (isHoliday || normalizedExplicitStatus === "holiday") return "holiday";
+    if (isWeekOff || normalizedExplicitStatus === "weekly_off") return "weekly_off";
+    if (leaveStatus === "leave" || normalizedExplicitStatus === "leave") return "leave";
+    if (leaveStatus === "lop" || normalizedExplicitStatus === "lop") return "lop";
+    return normalizedExplicitStatus && !["checked_in", "checked_out"].includes(normalizedExplicitStatus)
+      ? normalizedExplicitStatus
+      : (workMinutes >= fullDayMinutes ? "present" : workMinutes >= halfDayMinutes ? "half_day" : "absent");
+  }
+
+  if (isHoliday || normalizedExplicitStatus === "holiday") return "holiday";
+  if (isWeekOff || normalizedExplicitStatus === "weekly_off") return "weekly_off";
+  if (leaveStatus === "leave" || normalizedExplicitStatus === "leave") return "leave";
+  if (leaveStatus === "lop" || normalizedExplicitStatus === "lop") return "lop";
+  if (hasSinglePunch) return "missed_punch";
+  if (explicitFinalStatus.has(normalizedExplicitStatus)) return normalizedExplicitStatus;
+  if (workMinutes >= fullDayMinutes) return "present";
+  if (workMinutes >= halfDayMinutes) return "half_day";
+  return "absent";
+}
+
 function deriveAttendanceStatus(rawStatus, {
   workMinutes,
   attendanceDate,
@@ -725,28 +843,37 @@ function deriveAttendanceStatus(rawStatus, {
   halfDayMinutes
 } = {}) {
   const status = normalizeToken(rawStatus) || "present";
-
   const leaveStatus = lookupDateStatus(attendanceContext?.leaveStatusMap, attendanceDate, employee);
-  if (leaveStatus) return leaveStatus;
-
   const wfhStatus = lookupDateStatus(attendanceContext?.wfhStatusMap, attendanceDate, employee);
-  if (wfhStatus) return wfhStatus;
-
-  const hasPunchOrWork = Boolean(checkInTime || checkOutTime || Number(workMinutes || 0) > 0);
-  if (!hasPunchOrWork && isHolidayDate(attendanceDate, employee, attendanceContext)) return "holiday";
-
   const weeklyOffRule = resolveWeeklyOffRule(employee, shift, attendanceContext);
-  if (!hasPunchOrWork && isWeeklyOffDateByRule(attendanceDate, weeklyOffRule)) return "weekly_off";
+  const finalStatus = calculateFinalAttendanceStatus(
+    {
+      attendanceDate,
+      rawStatus: status,
+      checkInTime,
+      checkOutTime,
+      workMinutes: workMinutes ?? 0,
+      leaveStatus,
+      isHoliday: isHolidayDate(attendanceDate, employee, attendanceContext),
+      isWeekOff: isWeeklyOffDateByRule(attendanceDate, weeklyOffRule),
+      fullDayMinutes,
+      halfDayMinutes
+    },
+    currentIndiaDate(),
+    { fullDayMinutes, halfDayMinutes }
+  );
 
-  if (checkInTime && !checkOutTime && isCompletedAttendanceDate(attendanceDate)) return "missed_punch";
-
-  if (!["present", "late", "wfh", "half_day"].includes(status)) return status;
-  if (!workMinutes) return status;
-  const halfThreshold = Number(halfDayMinutes || DEFAULT_HALF_DAY_MINUTES);
-  const fullThreshold = Number(fullDayMinutes || DEFAULT_FULL_DAY_MINUTES);
-  if (workMinutes < halfThreshold) return "absent";
-  if (workMinutes < fullThreshold) return "half_day";
-  return status === "half_day" && workMinutes >= fullThreshold ? "present" : status;
+  if (attendanceDate === currentIndiaDate()) {
+    const activityStatus = calculateActivityStatus(status, {
+      attendanceDate,
+      currentDate: currentIndiaDate(),
+      checkInTime,
+      checkOutTime
+    });
+    if (activityStatus) return activityStatus;
+  }
+  if (wfhStatus && !["holiday", "weekly_off", "leave", "lop", "missed_punch"].includes(finalStatus)) return wfhStatus;
+  return finalStatus;
 }
 
 function buildAttendanceMetrics(row, employee, shift, attendanceContext = {}) {
@@ -802,6 +929,7 @@ function buildAttendanceMetrics(row, employee, shift, attendanceContext = {}) {
   ));
 
   const rawStatus = firstText(row.attendance_status, row.status, payload.status) || "present";
+  const currentDate = currentIndiaDate();
   const contextualStatus = deriveAttendanceStatus(rawStatus, {
       workMinutes: workMinutes ?? 0,
       attendanceDate: dateText,
@@ -813,9 +941,34 @@ function buildAttendanceMetrics(row, employee, shift, attendanceContext = {}) {
       fullDayMinutes: thresholds.fullDayMinutes,
       halfDayMinutes: thresholds.halfDayMinutes
     });
-  const derivedStatus = checkOutTime && normalizeToken(rawStatus) === "checked_in" && contextualStatus === "checked_in"
-    ? "checked_out"
-    : contextualStatus;
+  const leaveStatus = lookupDateStatus(attendanceContext?.leaveStatusMap, dateText, employee);
+  const weeklyOffRule = resolveWeeklyOffRule(employee, shift, attendanceContext);
+  const finalAttendanceStatus = calculateFinalAttendanceStatus(
+    {
+      attendanceDate: dateText,
+      rawStatus,
+      checkInTime,
+      checkOutTime,
+      workMinutes: workMinutes ?? 0,
+      leaveStatus,
+      isHoliday: isHolidayDate(dateText, employee, attendanceContext),
+      isWeekOff: isWeeklyOffDateByRule(dateText, weeklyOffRule),
+      fullDayMinutes: thresholds.fullDayMinutes,
+      halfDayMinutes: thresholds.halfDayMinutes
+    },
+    currentDate,
+    {
+      fullDayMinutes: thresholds.fullDayMinutes,
+      halfDayMinutes: thresholds.halfDayMinutes
+    }
+  );
+  const activityStatus = calculateActivityStatus(rawStatus, {
+    attendanceDate: dateText,
+    currentDate,
+    checkInTime,
+    checkOutTime
+  });
+  const displayStatus = dateText === currentDate && activityStatus ? activityStatus : finalAttendanceStatus;
 
   return {
     attendanceDate: dateText,
@@ -836,7 +989,10 @@ function buildAttendanceMetrics(row, employee, shift, attendanceContext = {}) {
     locationName,
     latitude: firstNumber(row.latitude, payload.latitude, payload.check_in_latitude, payload.check_out_latitude),
     longitude: firstNumber(row.longitude, payload.longitude, payload.check_in_longitude, payload.check_out_longitude),
-    status: derivedStatus,
+    status: displayStatus || contextualStatus,
+    activityStatus,
+    finalAttendanceStatus,
+    weeklyOffRule,
     department: firstText(payload.department_name, employee?.department, payload.department),
     departmentId: nullableInteger(firstValue(row.department_id, payload.department_id, employee?.departmentId)),
     shiftId: nullableInteger(firstValue(row.shift_id, payload.shift_id, shift?.id)),
@@ -845,16 +1001,23 @@ function buildAttendanceMetrics(row, employee, shift, attendanceContext = {}) {
 }
 
 export function buildAttendanceColumnPatch(payload = {}, status = "present", row = {}) {
+  const metricsPayload = { status, ...payload };
+  const metricsRow = { ...row, status: firstText(row.status, status), payload: metricsPayload };
   const metrics = buildAttendanceMetrics(
-    { ...row, payload },
+    metricsRow,
     {
-      id: nullableInteger(firstValue(row.employee_id, payload.employee_id)),
-      code: firstText(row.employee_code, payload.employee_code),
-      name: firstText(row.employee_name, payload.employee_name),
-      department: firstText(payload.department_name, payload.department),
-      departmentId: nullableInteger(firstValue(payload.department_id, payload.department))
+      id: nullableInteger(firstValue(row.employee_id, metricsPayload.employee_id)),
+      code: firstText(row.employee_code, metricsPayload.employee_code),
+      name: firstText(row.employee_name, metricsPayload.employee_name),
+      department: firstText(metricsPayload.department_name, metricsPayload.department),
+      departmentId: nullableInteger(firstValue(metricsPayload.department_id, metricsPayload.department))
     },
-    { id: nullableInteger(firstValue(payload.shift_id)), label: firstText(payload.shift_name, payload.shift), startTime: null, endTime: null }
+    {
+      id: nullableInteger(firstValue(metricsPayload.shift_id)),
+      label: firstText(metricsPayload.shift_name, metricsPayload.shift),
+      startTime: null,
+      endTime: null
+    }
   );
   return {
     department_id: metrics.departmentId,
@@ -869,7 +1032,9 @@ export function buildAttendanceColumnPatch(payload = {}, status = "present", row
     location_name: metrics.locationName,
     latitude: metrics.latitude,
     longitude: metrics.longitude,
-    attendance_status: metrics.status
+    attendance_status: metrics.status,
+    activity_status: metrics.activityStatus,
+    final_attendance_status: metrics.finalAttendanceStatus
   };
 }
 
@@ -892,10 +1057,12 @@ export async function syncAttendanceRecordColumns(recordId, entityId, payload = 
           latitude = $11,
           longitude = $12,
           attendance_status = $13,
+          activity_status = $14,
+          final_attendance_status = $15,
           status = $13,
           updated_at = NOW()
-      WHERE id = $14
-        AND entity_id = $15
+      WHERE id = $16
+        AND entity_id = $17
     `,
     [
       patch.department_id,
@@ -911,6 +1078,8 @@ export async function syncAttendanceRecordColumns(recordId, entityId, payload = 
       patch.latitude,
       patch.longitude,
       patch.attendance_status,
+      patch.activity_status,
+      patch.final_attendance_status,
       recordId,
       entityId
     ]
@@ -926,7 +1095,8 @@ export async function enrichAttendanceRows(entityId, rows) {
     loadAttendanceRuleContext(entityId)
   ]);
 
-  return rows.map((row) => {
+  const statusUpdates = [];
+  const enrichedRows = rows.map((row) => {
     const payload = row.payload || {};
     const employee = findEmployee(row, payload, employeeMaps);
     const dateText = recordDate(row, payload);
@@ -941,6 +1111,7 @@ export async function enrichAttendanceRows(entityId, rows) {
       department_id: metrics.departmentId,
       shift: metrics.shiftLabel || null,
       shift_id: metrics.shiftId,
+      weekly_off_rule: metrics.weeklyOffRule || null,
       attendance_date: metrics.attendanceDate,
       check_date: metrics.checkDate,
       check_in_time: metrics.checkInTime,
@@ -961,8 +1132,40 @@ export async function enrichAttendanceRows(entityId, rows) {
       location_name: metrics.locationName || null,
       latitude: metrics.latitude,
       longitude: metrics.longitude,
+      activity_status: metrics.activityStatus,
+      final_attendance_status: metrics.finalAttendanceStatus,
+      final_status: metrics.status,
       status: metrics.status
     };
+
+    if (Number(row.id || 0) > 0) {
+      const currentStatus = normalizeToken(row.status);
+      const currentAttendanceStatus = normalizeToken(row.attendance_status);
+      const currentActivityStatus = normalizeToken(row.activity_status);
+      const currentFinalAttendanceStatus = normalizeToken(row.final_attendance_status);
+      const currentPayloadStatus = normalizeToken(payload.status);
+      const currentPayloadFinalStatus = normalizeToken(payload.final_status);
+      const nextStatus = normalizeToken(metrics.status);
+      const nextActivityStatus = normalizeToken(metrics.activityStatus);
+      const nextFinalAttendanceStatus = normalizeToken(metrics.finalAttendanceStatus);
+
+      if (
+        currentStatus !== nextStatus ||
+        currentAttendanceStatus !== nextStatus ||
+        currentActivityStatus !== nextActivityStatus ||
+        currentFinalAttendanceStatus !== nextFinalAttendanceStatus ||
+        currentPayloadStatus !== nextStatus ||
+        currentPayloadFinalStatus !== nextStatus
+      ) {
+        statusUpdates.push({
+          id: row.id,
+          status: metrics.status,
+          activityStatus: metrics.activityStatus,
+          finalAttendanceStatus: metrics.finalAttendanceStatus,
+          payload: enrichedPayload
+        });
+      }
+    }
 
     return {
       ...row,
@@ -982,10 +1185,40 @@ export async function enrichAttendanceRows(entityId, rows) {
       department: enrichedPayload.department,
       shift: enrichedPayload.shift,
       location_name: enrichedPayload.location_name,
+      activity_status: metrics.activityStatus,
+      final_attendance_status: metrics.finalAttendanceStatus,
+      final_status: metrics.status,
       status: metrics.status,
       payload: enrichedPayload
     };
   });
+
+  if (statusUpdates.length) {
+    await Promise.all(statusUpdates.map((update) => pool.query(
+      `
+        UPDATE payroll_attendance_records
+        SET status = $1,
+            attendance_status = $1,
+            activity_status = $2,
+            final_attendance_status = $3,
+            payload = $4::jsonb,
+            updated_at = NOW()
+        WHERE id = $5
+          AND entity_id = $6
+          AND deleted_at IS NULL
+      `,
+      [
+        update.status,
+        update.activityStatus,
+        update.finalAttendanceStatus,
+        JSON.stringify(update.payload),
+        update.id,
+        entityId
+      ]
+    )));
+  }
+
+  return enrichedRows;
 }
 
 export async function findDuplicateAttendanceRecord(entityId, payload = {}, { excludeRecordId = null, row = {} } = {}) {
@@ -1237,6 +1470,12 @@ export async function ensureCompletedMissedPunchRows(entityId, { date, month, up
     const payload = {
       ...(row.payload || {}),
       status: "missed_punch",
+      activity_status: calculateActivityStatus(row.status, {
+        checkInTime: firstText(row.check_in_time, row.payload?.check_in_time, row.payload?.in_time),
+        checkOutTime: firstText(row.check_out_time, row.payload?.check_out_time, row.payload?.out_time)
+      }),
+      final_attendance_status: "missed_punch",
+      final_status: "missed_punch",
       remarks: firstText(row.payload?.remarks, "Auto-marked missed punch after day completion.")
     };
     await pool.query(
@@ -1244,13 +1483,15 @@ export async function ensureCompletedMissedPunchRows(entityId, { date, month, up
         UPDATE payroll_attendance_records
         SET status = 'missed_punch',
             attendance_status = 'missed_punch',
-            payload = $1::jsonb,
-            updated_by = $2,
+            activity_status = $1,
+            final_attendance_status = 'missed_punch',
+            payload = $2::jsonb,
+            updated_by = $3,
             updated_at = NOW()
-        WHERE id = $3
-          AND entity_id = $4
+        WHERE id = $4
+          AND entity_id = $5
       `,
-      [JSON.stringify(payload), updatedBy, row.id, entityId]
+      [payload.activity_status, JSON.stringify(payload), updatedBy, row.id, entityId]
     );
     updatedCount += 1;
   }
@@ -1259,7 +1500,7 @@ export async function ensureCompletedMissedPunchRows(entityId, { date, month, up
 }
 
 function statusToken(row) {
-  return normalizeToken(row.status || row.payload?.status || row.payload?.current_status);
+  return normalizeToken(row.final_status || row.payload?.final_status || row.status || row.payload?.status || row.payload?.current_status);
 }
 
 function isPresentLike(row) {
@@ -1291,7 +1532,7 @@ export async function buildAttendanceSummary(entityId, rows, { date } = {}) {
   const absent = summaryRows.filter((row) => statusToken(row) === "absent").length;
   const leave = summaryRows.filter((row) => ["leave", "lop"].includes(statusToken(row))).length;
   const checkedIn = summaryRows.filter((row) => statusToken(row) === "checked_in").length;
-  const checkedOut = summaryRows.filter((row) => statusToken(row) === "checked_out" || row.payload?.out_time || row.payload?.check_out_time).length;
+  const checkedOut = summaryRows.filter((row) => statusToken(row) === "checked_out").length;
   const lateArrivals = summaryRows.filter((row) => Number(row.payload?.late_by_minutes || 0) > 0 || statusToken(row) === "late" || row.payload?.late_flag === true).length;
   const earlyExit = summaryRows.filter((row) => Number(row.payload?.early_exit_minutes || 0) > 0 || row.payload?.early_exit_flag === true).length;
   const totalWorkMinutes = summaryRows.reduce((total, row) => total + (parseDurationToMinutes(row.payload?.work_hours || row.work_hours) || 0), 0);

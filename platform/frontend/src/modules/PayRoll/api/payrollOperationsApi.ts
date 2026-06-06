@@ -7,6 +7,8 @@ import type {
   PayrollOperationListEnvelope,
   PayrollOperationRecord,
   PayrollAttendanceSummary,
+  PayrollLeaveDashboard,
+  PayrollLeaveDashboardEnvelope,
   PayrollSalaryAdviceBatch,
   PayrollSalaryAdviceEnvelope,
   PayrollSalaryAdviceLine,
@@ -117,6 +119,16 @@ export async function deleteOperationRecord(
     params: { entity_id: entityId },
   });
   return response.data;
+}
+
+export async function fetchLeaveDashboard(entityId: number, employeeId?: number | null): Promise<PayrollLeaveDashboard> {
+  const response = await api.get<PayrollLeaveDashboardEnvelope>("/payroll/leave-dashboard", {
+    params: {
+      entity_id: entityId,
+      ...(employeeId ? { employee_id: employeeId } : {}),
+    },
+  });
+  return response.data.data;
 }
 
 export async function selfCheckIn(
