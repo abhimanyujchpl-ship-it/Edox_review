@@ -1,18 +1,23 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import * as XLSX from "xlsx";
 
 import { useAuth } from "../../../../contexts/AuthContext";
 import { useToast } from "../../../../contexts/ToastContext";
+import { exportCsv, exportExcel, type ExportColumn } from "../../../../lib/export";
 import { isLicenseReadOnly } from "../../../../lib/permissions";
 import {
   deleteSalaryStructure,
   duplicateSalaryStructure,
+  exportSalaryStructures,
   fetchSalaryStructure,
   fetchSalaryStructures,
+  importSalaryStructures,
   parseSalaryStructureError,
   saveSalaryStructure,
   setDefaultSalaryStructure,
 } from "../../api/businessSettingsApi";
 import BusinessSettingsHeader from "../../components/business-settings/BusinessSettingsHeader";
+import EmployeeSalaryAssignmentSection from "../../components/business-settings/salary-structure/EmployeeSalaryAssignmentSection";
 import SalaryStructureForm from "../../components/business-settings/salary-structure/SalaryStructureForm";
 import SalaryStructureList from "../../components/business-settings/salary-structure/SalaryStructureList";
 import SalaryStructurePreviewButton from "../../components/business-settings/salary-structure/SalaryStructurePreviewButton";
@@ -20,9 +25,11 @@ import { usePayRollEntity } from "../../context/PayRollEntityContext";
 import type { SaveMode, SetupStatus } from "../../types/businessSettings";
 import {
   computeSalaryStructureSetupStatus,
+  createDefaultStatutoryRules,
   createDefaultMonthlyTemplateComponents,
   createEmptySalaryStructureForm,
   createSalaryComponent,
+  type SalaryStatutoryRulesFormValues,
   type SalaryComponentFormValues,
   type SalaryStructureFormValues,
   type SalaryStructurePayload,
@@ -30,6 +37,12 @@ import {
 } from "../../types/salaryStructure";
 
 type PageMode = "list" | "create" | "edit" | "view";
+type SalaryStructureTab = "structures" | "assignments" | "import_export";
+type SalaryImportPreview = {
+  fileName: string;
+  rows: Record<string, unknown>[];
+  result: Awaited<ReturnType<typeof importSalaryStructures>>;
+};
 
 const PAYROLL_MASTER_RECORDS_UPDATED_EVENT = "payroll-master-records-updated";
 const MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
@@ -44,6 +57,37 @@ function numberOrNull(value: string): number | null {
   if (!token) return null;
   const parsed = Number(token);
   return Number.isFinite(parsed) ? parsed : null;
+}
+
+function statutoryRulesToForm(record: SalaryStructureRecord): SalaryStatutoryRulesFormValues {
+  const defaults = createDefaultStatutoryRules();
+  const rules = record.statutory_rules;
+  if (!rules) return defaults;
+  return {
+    pf_applicable: rules.pf_applicable ?? defaults.pf_applicable,
+    existing_pf_member: rules.existing_pf_member ?? defaults.existing_pf_member,
+    pf_wage_limit: rules.pf_wage_limit === null || rules.pf_wage_limit === undefined ? defaults.pf_wage_limit : String(rules.pf_wage_limit),
+    pf_deduct_on: rules.pf_deduct_on || defaults.pf_deduct_on,
+    pf_employee_rate: rules.pf_employee_rate === null || rules.pf_employee_rate === undefined ? defaults.pf_employee_rate : String(rules.pf_employee_rate),
+    pf_employer_rate: rules.pf_employer_rate === null || rules.pf_employer_rate === undefined ? defaults.pf_employer_rate : String(rules.pf_employer_rate),
+    esi_applicable: rules.esi_applicable ?? defaults.esi_applicable,
+    esi_wage_limit: rules.esi_wage_limit === null || rules.esi_wage_limit === undefined ? defaults.esi_wage_limit : String(rules.esi_wage_limit),
+    esi_disabled_wage_limit: rules.esi_disabled_wage_limit === null || rules.esi_disabled_wage_limit === undefined ? defaults.esi_disabled_wage_limit : String(rules.esi_disabled_wage_limit),
+    esi_employee_rate: rules.esi_employee_rate === null || rules.esi_employee_rate === undefined ? defaults.esi_employee_rate : String(rules.esi_employee_rate),
+    esi_employer_rate: rules.esi_employer_rate === null || rules.esi_employer_rate === undefined ? defaults.esi_employer_rate : String(rules.esi_employer_rate),
+    esi_continue_until_period_end: rules.esi_continue_until_period_end ?? defaults.esi_continue_until_period_end,
+    pt_applicable: rules.pt_applicable ?? defaults.pt_applicable,
+    pt_work_state: rules.pt_work_state || defaults.pt_work_state,
+    pt_salary_slab: rules.pt_salary_slab || defaults.pt_salary_slab,
+    pt_deduction_amount: rules.pt_deduction_amount === null || rules.pt_deduction_amount === undefined ? defaults.pt_deduction_amount : String(rules.pt_deduction_amount),
+    tds_applicable: rules.tds_applicable ?? defaults.tds_applicable,
+    tds_pan_available: rules.tds_pan_available ?? defaults.tds_pan_available,
+    tds_tax_regime: rules.tds_tax_regime || defaults.tds_tax_regime,
+    tds_annual_salary_estimate: rules.tds_annual_salary_estimate === null || rules.tds_annual_salary_estimate === undefined ? "" : String(rules.tds_annual_salary_estimate),
+    tds_previous_employer_income: rules.tds_previous_employer_income === null || rules.tds_previous_employer_income === undefined ? defaults.tds_previous_employer_income : String(rules.tds_previous_employer_income),
+    tds_previous_tax_paid: rules.tds_previous_tax_paid === null || rules.tds_previous_tax_paid === undefined ? defaults.tds_previous_tax_paid : String(rules.tds_previous_tax_paid),
+    tds_monthly_override: rules.tds_monthly_override === null || rules.tds_monthly_override === undefined ? "" : String(rules.tds_monthly_override),
+  };
 }
 
 function formatLastUpdated(value?: string | null): string {
@@ -82,7 +126,9 @@ function toFormValues(record: SalaryStructureRecord, entityName: string): Salary
     description: record.description || "",
     employee_category: record.employee_category || "",
     salary_frequency: record.salary_frequency || "monthly",
-    salary_input_basis: record.salary_input_basis || "ctc_based",
+    salary_input_basis: record.salary_input_basis || "fixed_monthly_salary",
+    fixed_monthly_salary: record.fixed_monthly_salary === null || record.fixed_monthly_salary === undefined ? "" : String(record.fixed_monthly_salary),
+    annual_ctc_reference: record.annual_ctc_reference === null || record.annual_ctc_reference === undefined ? "" : String(record.annual_ctc_reference),
     payable_days_basis: record.payable_days_basis || "calendar_days",
     default_monthly_days: record.default_monthly_days === null || record.default_monthly_days === undefined ? "30" : String(record.default_monthly_days),
     round_off_rule: record.round_off_rule || "nearest_rupee",
@@ -99,6 +145,7 @@ function toFormValues(record: SalaryStructureRecord, entityName: string): Salary
     payslip_component_grouping: record.payslip_component_grouping || "earnings_deductions",
     setup_status: record.setup_status || "draft",
     components,
+    statutory_rules: statutoryRulesToForm(record),
   };
 
   return {
@@ -117,6 +164,8 @@ function toPayload(values: SalaryStructureFormValues, entityId: number, saveMode
     employee_category: values.employee_category || null,
     salary_frequency: values.salary_frequency || null,
     salary_input_basis: values.salary_input_basis || null,
+    fixed_monthly_salary: numberOrNull(values.fixed_monthly_salary),
+    annual_ctc_reference: numberOrNull(values.annual_ctc_reference),
     payable_days_basis: values.payable_days_basis || null,
     default_monthly_days: numberOrNull(values.default_monthly_days),
     round_off_rule: values.round_off_rule || null,
@@ -148,6 +197,31 @@ function toPayload(values: SalaryStructureFormValues, entityId: number, saveMode
       display_order: numberOrNull(component.display_order),
       is_active: component.is_active,
     })),
+    statutory_rules: {
+      pf_applicable: values.statutory_rules.pf_applicable,
+      existing_pf_member: values.statutory_rules.existing_pf_member,
+      pf_wage_limit: numberOrNull(values.statutory_rules.pf_wage_limit),
+      pf_deduct_on: values.statutory_rules.pf_deduct_on,
+      pf_employee_rate: numberOrNull(values.statutory_rules.pf_employee_rate),
+      pf_employer_rate: numberOrNull(values.statutory_rules.pf_employer_rate),
+      esi_applicable: values.statutory_rules.esi_applicable,
+      esi_wage_limit: numberOrNull(values.statutory_rules.esi_wage_limit),
+      esi_disabled_wage_limit: numberOrNull(values.statutory_rules.esi_disabled_wage_limit),
+      esi_employee_rate: numberOrNull(values.statutory_rules.esi_employee_rate),
+      esi_employer_rate: numberOrNull(values.statutory_rules.esi_employer_rate),
+      esi_continue_until_period_end: values.statutory_rules.esi_continue_until_period_end,
+      pt_applicable: values.statutory_rules.pt_applicable,
+      pt_work_state: trimOrNull(values.statutory_rules.pt_work_state),
+      pt_salary_slab: trimOrNull(values.statutory_rules.pt_salary_slab),
+      pt_deduction_amount: numberOrNull(values.statutory_rules.pt_deduction_amount),
+      tds_applicable: values.statutory_rules.tds_applicable,
+      tds_pan_available: values.statutory_rules.tds_pan_available,
+      tds_tax_regime: values.statutory_rules.tds_tax_regime,
+      tds_annual_salary_estimate: numberOrNull(values.statutory_rules.tds_annual_salary_estimate),
+      tds_previous_employer_income: numberOrNull(values.statutory_rules.tds_previous_employer_income),
+      tds_previous_tax_paid: numberOrNull(values.statutory_rules.tds_previous_tax_paid),
+      tds_monthly_override: numberOrNull(values.statutory_rules.tds_monthly_override),
+    },
   };
 }
 
@@ -164,11 +238,34 @@ function validate(values: SalaryStructureFormValues, saveMode: SaveMode, structu
     }
   }
 
+  if (!values.structure_name.trim()) {
+    errors.structure_name = "Structure Name is required.";
+  }
+  if (!values.structure_code.trim()) {
+    errors.structure_code = "Structure Code is required.";
+  }
+  if (!values.effective_from_month.trim()) {
+    errors.effective_from_month = "Effective From Month is required.";
+  }
+
   if (values.effective_from_month && !MONTH_RE.test(values.effective_from_month)) {
     errors.effective_from_month = "Effective From Month must be in YYYY-MM format.";
   }
   if (values.effective_to_month && !MONTH_RE.test(values.effective_to_month)) {
     errors.effective_to_month = "Effective To Month must be in YYYY-MM format.";
+  }
+  if (values.effective_from_month && values.effective_to_month && values.effective_to_month < values.effective_from_month) {
+    errors.effective_to_month = "Effective To Month cannot be before Effective From Month.";
+  }
+
+  for (const [field, label] of [
+    ["fixed_monthly_salary", "Fixed Monthly Salary"],
+    ["annual_ctc_reference", "Annual CTC Reference"],
+  ] as const) {
+    const value = numberOrNull(values[field]);
+    if (value !== null && value < 0) {
+      errors[field] = `${label} cannot be negative.`;
+    }
   }
 
   const defaultMonthlyDays = numberOrNull(values.default_monthly_days);
@@ -181,15 +278,12 @@ function validate(values: SalaryStructureFormValues, saveMode: SaveMode, structu
 
   if (saveMode === "completed") {
     const required: Array<[keyof SalaryStructureFormValues, string]> = [
-      ["structure_name", "Structure Name"],
-      ["structure_code", "Structure Code"],
       ["employee_category", "Employee Category"],
       ["salary_frequency", "Salary Frequency"],
       ["salary_input_basis", "Salary Input Basis"],
       ["payable_days_basis", "Payable Days Basis"],
       ["round_off_rule", "Round Off Rule"],
       ["decimal_precision", "Decimal Precision"],
-      ["effective_from_month", "Effective From Month"],
     ];
     for (const [field, label] of required) {
       if (!String(values[field] || "").trim()) {
@@ -240,6 +334,26 @@ function validate(values: SalaryStructureFormValues, saveMode: SaveMode, structu
     errors.components = "At least one earning component is required to mark setup completed.";
   }
 
+  for (const [field, label] of [
+    ["pf_wage_limit", "PF Wage Limit"],
+    ["pf_employee_rate", "PF Employee Rate"],
+    ["pf_employer_rate", "PF Employer Rate"],
+    ["esi_wage_limit", "ESI Wage Limit"],
+    ["esi_disabled_wage_limit", "Disabled Employee Wage Limit"],
+    ["esi_employee_rate", "ESI Employee Rate"],
+    ["esi_employer_rate", "ESI Employer Rate"],
+    ["pt_deduction_amount", "PT Deduction Amount"],
+    ["tds_annual_salary_estimate", "Annual Salary Estimate"],
+    ["tds_previous_employer_income", "Previous Employer Income"],
+    ["tds_previous_tax_paid", "Previous Tax Paid"],
+    ["tds_monthly_override", "Monthly TDS Override"],
+  ] as const) {
+    const value = numberOrNull(values.statutory_rules[field]);
+    if (value !== null && value < 0) {
+      errors[`statutory_rules.${field}`] = `${label} cannot be negative.`;
+    }
+  }
+
   return errors;
 }
 
@@ -248,7 +362,9 @@ export default function SalaryStructure() {
   const toast = useToast();
   const { selectedEntityId, selectedEntityName, loading: entityLoading } = usePayRollEntity();
   const readOnly = isLicenseReadOnly(user);
+  const importExportInputRef = useRef<HTMLInputElement | null>(null);
 
+  const [activeTab, setActiveTab] = useState<SalaryStructureTab>("structures");
   const [mode, setMode] = useState<PageMode>("list");
   const [structures, setStructures] = useState<SalaryStructureRecord[]>([]);
   const [recordId, setRecordId] = useState<number | null>(null);
@@ -261,6 +377,8 @@ export default function SalaryStructure() {
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [lastUpdatedText, setLastUpdatedText] = useState("");
   const [deleteCandidate, setDeleteCandidate] = useState<SalaryStructureRecord | null>(null);
+  const [importPreview, setImportPreview] = useState<SalaryImportPreview | null>(null);
+  const [importSaving, setImportSaving] = useState(false);
 
   async function loadList(entityId: number) {
     setLoading(true);
@@ -285,6 +403,7 @@ export default function SalaryStructure() {
     async function load() {
       if (!selectedEntityId) {
         setStructures([]);
+        setActiveTab("structures");
         setMode("list");
         setRecordId(null);
         setLoadError("");
@@ -303,6 +422,7 @@ export default function SalaryStructure() {
         const rows = await fetchSalaryStructures(selectedEntityId);
         if (cancelled) return;
         setStructures(rows);
+        setActiveTab("structures");
         setMode("list");
         setRecordId(null);
         const empty = createEmptySalaryStructureForm(selectedEntityName);
@@ -471,6 +591,98 @@ export default function SalaryStructure() {
     }
   }
 
+  async function exportStructureScope(scope: "list" | "details" | "components", structureId?: number | null) {
+    if (!selectedEntityId) return;
+    try {
+      const data = await exportSalaryStructures(selectedEntityId, scope, structureId);
+      const columns: Array<ExportColumn<Record<string, unknown>>> = data.columns.map((header) => ({
+        header,
+        value: (row) => row[header],
+      }));
+      exportExcel(`salary_structure_${scope}`, columns, data.rows);
+      toast.success("Salary structure export downloaded successfully.");
+    } catch (error) {
+      const parsed = parseSalaryStructureError(error, "Unable to export salary structure data.");
+      toast.error(parsed.message);
+    }
+  }
+
+  async function importStructureFile(file: File) {
+    if (!selectedEntityId) {
+      toast.error("Please select an entity before importing salary structures.");
+      return;
+    }
+    if (readOnly) {
+      toast.error("Workspace is read-only. You cannot import salary structures.");
+      return;
+    }
+
+    setImportSaving(true);
+    try {
+      const buffer = await file.arrayBuffer();
+      const workbook = XLSX.read(buffer, { type: "array" });
+      const sheetName = workbook.SheetNames[0];
+      const sheet = sheetName ? workbook.Sheets[sheetName] : null;
+      const rows = sheet ? XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet, { defval: "", raw: false }) : [];
+      if (!rows.length) {
+        toast.error("The selected import file has no rows.");
+        return;
+      }
+      const result = await importSalaryStructures({
+        entity_id: selectedEntityId,
+        file_name: file.name,
+        rows,
+        commit: false,
+      });
+      setImportPreview({ fileName: file.name, rows, result });
+      toast.success(result.message || "Salary structure import preview completed.");
+    } catch (error) {
+      const parsed = parseSalaryStructureError(error, "Unable to preview salary structure import.");
+      toast.error(parsed.message);
+    } finally {
+      setImportSaving(false);
+    }
+  }
+
+  async function commitImportPreview() {
+    if (!selectedEntityId || !importPreview) return;
+    setImportSaving(true);
+    try {
+      const result = await importSalaryStructures({
+        entity_id: selectedEntityId,
+        file_name: importPreview.fileName,
+        rows: importPreview.rows,
+        commit: true,
+      });
+      setImportPreview({ ...importPreview, result });
+      await loadList(selectedEntityId);
+      window.dispatchEvent(new CustomEvent(PAYROLL_MASTER_RECORDS_UPDATED_EVENT, { detail: { configId: "salary-structure", entityId: selectedEntityId } }));
+      toast.success(result.message || "Salary structure import completed.");
+      if (!result.data.error_rows) {
+        setImportPreview(null);
+      }
+    } catch (error) {
+      const parsed = parseSalaryStructureError(error, "Unable to import salary structures.");
+      toast.error(parsed.message);
+    } finally {
+      setImportSaving(false);
+    }
+  }
+
+  function downloadImportErrors() {
+    if (!importPreview?.result.data.row_errors.length) return;
+    const rows = importPreview.result.data.row_errors.map((row) => ({
+      row_number: row.row_number || "",
+      structure_code: row.structure_code || "",
+      errors: row.errors.join("; "),
+    }));
+    exportCsv("salary_structure_import_errors", [
+      { header: "Row Number", value: (row) => row.row_number },
+      { header: "Structure Code", value: (row) => row.structure_code },
+      { header: "Errors", value: (row) => row.errors },
+    ], rows);
+  }
+
   const deleteCandidateLabel = deleteCandidate?.structure_name || deleteCandidate?.structure_code || "this row";
 
   function useDefaultTemplate() {
@@ -480,7 +692,7 @@ export default function SalaryStructure() {
         structure_name: previous.structure_name || "Default Monthly Staff Salary Structure",
         structure_code: previous.structure_code || "MONTHLY_STAFF_DEFAULT",
         salary_frequency: previous.salary_frequency || "monthly",
-        salary_input_basis: previous.salary_input_basis || "ctc_based",
+        salary_input_basis: previous.salary_input_basis || "fixed_monthly_salary",
         payable_days_basis: previous.payable_days_basis || "calendar_days",
         round_off_rule: previous.round_off_rule || "nearest_rupee",
         decimal_precision: previous.decimal_precision || "0",
@@ -494,6 +706,12 @@ export default function SalaryStructure() {
     setFieldErrors({});
   }
 
+  const tabs: Array<{ id: SalaryStructureTab; label: string; description: string }> = [
+    { id: "structures", label: "Salary Structures", description: "Master setup" },
+    { id: "assignments", label: "Employee Salary Assignment", description: "Employee-wise salary mapping" },
+    { id: "import_export", label: "Import / Export", description: "Setup file tools" },
+  ];
+
   return (
     <div className="space-y-4">
       <BusinessSettingsHeader
@@ -503,15 +721,15 @@ export default function SalaryStructure() {
         setupStatus={effectiveStatus}
         lastUpdatedText={lastUpdatedText}
         heroClassName="payroll-hero-card--soft-gradient-edge"
-        actions={selectedEntityId && mode !== "list" ? <SalaryStructurePreviewButton components={values.components} /> : undefined}
+        actions={selectedEntityId && activeTab === "structures" && mode !== "list" ? <SalaryStructurePreviewButton values={values} /> : undefined}
       />
 
       {!selectedEntityId ? (
-        <section className="rounded-2xl border border-slate-200 bg-white p-5">
+        <section className="rounded-2xl border border-slate-200 bg-white px-4 py-3">
           <p className="text-sm font-medium text-slate-900">Please select an entity to manage payroll salary structures.</p>
         </section>
       ) : entityLoading || loading ? (
-        <section className="rounded-2xl border border-slate-200 bg-white p-5">
+        <section className="rounded-2xl border border-slate-200 bg-white px-4 py-3">
           <p className="text-sm text-slate-600">Loading salary structures...</p>
         </section>
       ) : loadError ? (
@@ -526,7 +744,83 @@ export default function SalaryStructure() {
             </section>
           ) : null}
 
-          {mode === "list" ? (
+          <section className="rounded-2xl border border-slate-200 bg-white p-1 shadow-sm">
+            <div className="grid gap-1 md:grid-cols-3">
+              {tabs.map((tab) => {
+                const selected = activeTab === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setActiveTab(tab.id)}
+                    className={`rounded-xl px-3 py-2 text-left transition ${
+                      selected ? "bg-slate-900 text-white" : "text-slate-600 hover:bg-slate-50"
+                    }`}
+                  >
+                    <span className="block text-xs font-semibold">{tab.label}</span>
+                    <span className={`mt-0.5 block text-[10px] ${selected ? "text-slate-200" : "text-slate-400"}`}>{tab.description}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+
+          {activeTab === "assignments" ? (
+            <EmployeeSalaryAssignmentSection entityId={selectedEntityId} readOnly={readOnly} />
+          ) : activeTab === "import_export" ? (
+            <section className="rounded-2xl border border-slate-200 bg-white px-4 py-3 shadow-sm">
+              <div className="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
+                <div>
+                  <p className="text-sm font-semibold text-slate-900">Import / Export</p>
+                  <p className="mt-1 text-xs text-slate-500">Use setup exports for salary structures. Employee assignment import/export is available inside the Employee Salary Assignment tab.</p>
+                </div>
+                <div className="flex flex-wrap items-center justify-end gap-2">
+                  <input
+                    ref={importExportInputRef}
+                    type="file"
+                    accept=".xlsx,.xls,.csv"
+                    className="hidden"
+                    onChange={(event) => {
+                      const file = event.target.files?.[0];
+                      if (file) void importStructureFile(file);
+                      event.target.value = "";
+                    }}
+                  />
+                  {!readOnly ? (
+                    <button
+                      type="button"
+                      onClick={() => importExportInputRef.current?.click()}
+                      disabled={importSaving}
+                      className="h-9 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                    >
+                      Import Salary Structures
+                    </button>
+                  ) : null}
+                  <button
+                    type="button"
+                    onClick={() => void exportStructureScope("list")}
+                    className="h-9 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                  >
+                    Export Structure List
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void exportStructureScope("components")}
+                    className="h-9 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                  >
+                    Export Components
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab("assignments")}
+                    className="h-9 rounded-lg bg-slate-900 px-3 text-xs font-semibold text-white hover:bg-slate-800"
+                  >
+                    Open Assignment Tools
+                  </button>
+                </div>
+              </div>
+            </section>
+          ) : mode === "list" ? (
             <SalaryStructureList
               structures={structures}
               loading={loading || saving}
@@ -537,9 +831,12 @@ export default function SalaryStructure() {
               onDuplicate={(record) => void duplicateRecord(record)}
               onSetDefault={(record) => void markDefault(record)}
               onDelete={(record) => setDeleteCandidate(record)}
+              onImport={(file) => void importStructureFile(file)}
+              onExportList={() => void exportStructureScope("list")}
+              onExportComponents={() => void exportStructureScope("components")}
             />
           ) : formLoading ? (
-            <section className="rounded-2xl border border-slate-200 bg-white p-5">
+            <section className="rounded-2xl border border-slate-200 bg-white px-4 py-3">
               <p className="text-sm text-slate-600">Loading salary structure...</p>
             </section>
           ) : (
@@ -560,10 +857,88 @@ export default function SalaryStructure() {
                 void loadList(selectedEntityId);
               }}
               onUseDefaultTemplate={useDefaultTemplate}
+              onExportDetails={recordId ? () => void exportStructureScope("details", recordId) : undefined}
             />
           )}
         </>
       )}
+
+      {importPreview ? (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 px-4">
+          <div className="w-full max-w-2xl rounded-2xl bg-white p-5 shadow-xl">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <p className="text-sm font-semibold text-slate-900">Import Salary Structure Preview</p>
+                <p className="mt-1 text-xs text-slate-500">{importPreview.fileName}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setImportPreview(null)}
+                className="h-8 rounded-lg border border-slate-200 px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                disabled={importSaving}
+              >
+                Close
+              </button>
+            </div>
+            <div className="mt-4 grid gap-3 sm:grid-cols-3">
+              {[
+                ["Total Rows", importPreview.result.data.total_rows],
+                ["Valid Structures", importPreview.result.data.valid_rows],
+                ["Rejected Rows", importPreview.result.data.error_rows],
+              ].map(([label, value]) => (
+                <div key={String(label)} className="rounded-xl border border-slate-200 bg-slate-50 p-3">
+                  <p className="text-[10px] uppercase tracking-wide text-slate-500">{label}</p>
+                  <p className="mt-1 text-lg font-semibold text-slate-900">{value}</p>
+                </div>
+              ))}
+            </div>
+            {importPreview.result.data.row_errors.length ? (
+              <div className="mt-4 max-h-56 overflow-auto rounded-xl border border-red-100 bg-red-50">
+                <table className="min-w-full divide-y divide-red-100 text-left">
+                  <thead>
+                    <tr>
+                      {["Row", "Structure", "Errors"].map((header) => (
+                        <th key={header} className="px-3 py-2 text-[10px] font-semibold uppercase tracking-wide text-red-700">{header}</th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-red-100">
+                    {importPreview.result.data.row_errors.map((row, index) => (
+                      <tr key={`${row.row_number || row.structure_code || "row"}-${index}`}>
+                        <td className="px-3 py-2 text-xs text-red-700">{row.row_number || "-"}</td>
+                        <td className="px-3 py-2 text-xs text-red-700">{row.structure_code || "-"}</td>
+                        <td className="px-3 py-2 text-xs text-red-700">{row.errors.join("; ")}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <p className="mt-4 rounded-xl border border-emerald-100 bg-emerald-50 px-3 py-2 text-xs text-emerald-700">
+                All rows passed validation.
+              </p>
+            )}
+            <div className="mt-4 flex flex-wrap justify-end gap-2">
+              <button
+                type="button"
+                onClick={downloadImportErrors}
+                disabled={!importPreview.result.data.row_errors.length}
+                className="h-8 rounded-lg border border-slate-200 px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+              >
+                Download Errors
+              </button>
+              <button
+                type="button"
+                onClick={() => void commitImportPreview()}
+                disabled={importSaving || importPreview.result.data.valid_rows < 1}
+                className="h-8 rounded-lg bg-slate-900 px-3 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-60"
+              >
+                Save Valid Rows
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
 
       {deleteCandidate ? (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 px-4">

@@ -12,9 +12,19 @@ import type {
 } from "../types/businessSettings";
 import type {
   SalaryStructureEnvelope,
+  SalaryStructureExportEnvelope,
+  SalaryStructureImportEnvelope,
   SalaryStructureListEnvelope,
   SalaryStructurePayload,
   SalaryStructureRecord,
+  SalaryPreviewResult,
+  EmployeeSalaryAssignmentEnvelope,
+  EmployeeSalaryAssignmentExportEnvelope,
+  EmployeeSalaryAssignmentImportEnvelope,
+  EmployeeSalaryAssignmentListEnvelope,
+  EmployeeSalaryAssignmentOptions,
+  EmployeeSalaryAssignmentPayload,
+  EmployeeSalaryAssignmentRecord,
 } from "../types/salaryStructure";
 
 function normalizeApiError(error: unknown, fallback: string): BusinessSettingsApiError {
@@ -183,6 +193,114 @@ export async function deleteSalaryStructure(
     },
   );
   return response.data;
+}
+
+export async function previewSalaryStructure(payload: SalaryStructurePayload): Promise<SalaryPreviewResult | null> {
+  const response = await api.post<{ success: boolean; data: SalaryPreviewResult | null }>(
+    "/payroll/business-settings/salary-structures/preview",
+    payload,
+  );
+  return response.data?.data || null;
+}
+
+export async function exportSalaryStructures(
+  entityId: number,
+  scope: "list" | "details" | "components",
+  structureId?: number | null,
+): Promise<SalaryStructureExportEnvelope["data"]> {
+  const response = await api.get<SalaryStructureExportEnvelope>("/payroll/business-settings/salary-structures/export", {
+    params: {
+      entity_id: entityId,
+      scope,
+      structure_id: structureId || undefined,
+    },
+  });
+  return response.data.data;
+}
+
+export async function importSalaryStructures(payload: {
+  entity_id: number;
+  file_name?: string | null;
+  rows: Record<string, unknown>[];
+  commit?: boolean;
+}): Promise<SalaryStructureImportEnvelope> {
+  const response = await api.post<SalaryStructureImportEnvelope>(
+    "/payroll/business-settings/salary-structures/import",
+    payload,
+  );
+  return response.data;
+}
+
+export async function fetchEmployeeSalaryAssignmentOptions(entityId: number): Promise<EmployeeSalaryAssignmentOptions> {
+  const response = await api.get<{ success: boolean; data: EmployeeSalaryAssignmentOptions }>(
+    "/payroll/business-settings/salary-assignments/options",
+    { params: { entity_id: entityId } },
+  );
+  return response.data.data;
+}
+
+export async function fetchEmployeeSalaryAssignments(entityId: number): Promise<EmployeeSalaryAssignmentRecord[]> {
+  const response = await api.get<EmployeeSalaryAssignmentListEnvelope>("/payroll/business-settings/salary-assignments", {
+    params: { entity_id: entityId },
+  });
+  return response.data?.data || [];
+}
+
+export async function fetchEmployeeSalaryAssignment(
+  entityId: number,
+  recordId: number,
+): Promise<EmployeeSalaryAssignmentRecord | null> {
+  const response = await api.get<EmployeeSalaryAssignmentEnvelope>(
+    `/payroll/business-settings/salary-assignments/${recordId}`,
+    { params: { entity_id: entityId } },
+  );
+  return response.data?.data || null;
+}
+
+export async function saveEmployeeSalaryAssignment(
+  payload: EmployeeSalaryAssignmentPayload,
+  recordId?: number | null,
+): Promise<EmployeeSalaryAssignmentEnvelope> {
+  if (recordId) {
+    const response = await api.put<EmployeeSalaryAssignmentEnvelope>(
+      `/payroll/business-settings/salary-assignments/${recordId}`,
+      payload,
+    );
+    return response.data;
+  }
+  const response = await api.post<EmployeeSalaryAssignmentEnvelope>(
+    "/payroll/business-settings/salary-assignments",
+    payload,
+  );
+  return response.data;
+}
+
+export async function deleteEmployeeSalaryAssignment(entityId: number, recordId: number): Promise<EmployeeSalaryAssignmentEnvelope> {
+  const response = await api.delete<EmployeeSalaryAssignmentEnvelope>(
+    `/payroll/business-settings/salary-assignments/${recordId}`,
+    { params: { entity_id: entityId } },
+  );
+  return response.data;
+}
+
+export async function importEmployeeSalaryAssignments(payload: {
+  entity_id: number;
+  rows: Record<string, unknown>[];
+  commit?: boolean;
+}): Promise<EmployeeSalaryAssignmentImportEnvelope> {
+  const response = await api.post<EmployeeSalaryAssignmentImportEnvelope>(
+    "/payroll/business-settings/salary-assignments/import",
+    payload,
+  );
+  return response.data;
+}
+
+export async function exportEmployeeSalaryAssignments(entityId: number): Promise<EmployeeSalaryAssignmentExportEnvelope["data"]> {
+  const response = await api.get<EmployeeSalaryAssignmentExportEnvelope>(
+    "/payroll/business-settings/salary-assignments/export",
+    { params: { entity_id: entityId } },
+  );
+  return response.data.data;
 }
 
 export function parseCompanyDetailsError(

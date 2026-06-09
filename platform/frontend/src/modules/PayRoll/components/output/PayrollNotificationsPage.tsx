@@ -131,7 +131,7 @@ export default function PayrollNotificationsPage() {
 
   return (
     <div className="space-y-4">
-      <section className="rounded-2xl border border-slate-200 bg-white p-5">
+      <section className="rounded-2xl border border-slate-200 bg-white px-4 py-3">
         <p className="text-[11px] uppercase tracking-wide text-slate-500">Payroll / Broadcast</p>
         <h1 className="payroll-hero-title">Notification</h1>
         <p className="mt-1 text-sm text-slate-600">Create payroll-related notification records. Email/SMS/push integration is intentionally not faked.</p>
@@ -141,9 +141,9 @@ export default function PayrollNotificationsPage() {
       </section>
 
       {!selectedEntityId ? (
-        <section className="rounded-2xl border border-slate-200 bg-white p-5 text-sm font-medium text-slate-900">Please select an entity to manage notifications.</section>
+        <section className="rounded-2xl border border-slate-200 bg-white px-4 py-3 text-sm font-medium text-slate-900">Please select an entity to manage notifications.</section>
       ) : entityLoading || loading ? (
-        <section className="rounded-2xl border border-slate-200 bg-white p-5 text-sm text-slate-600">Loading notifications...</section>
+        <section className="rounded-2xl border border-slate-200 bg-white px-4 py-3 text-sm text-slate-600">Loading notifications...</section>
       ) : loadError ? (
         <section className="rounded-2xl border border-red-200 bg-red-50 p-5 text-sm text-red-700">{loadError}</section>
       ) : (

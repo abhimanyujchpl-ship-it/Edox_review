@@ -114,6 +114,23 @@ class PermissionCoreTests(unittest.TestCase):
             _required_permission_for_request("/api/payroll/leave-applications", "POST"),
             "payroll.view",
         )
+        self.assertEqual(
+            _required_permission_for_request("/api/payroll/leave-applications/1/status", "PATCH"),
+            "payroll.view",
+        )
+
+    def test_payroll_user_approval_self_service_routes_use_view_permission(self):
+        for path in (
+            "/api/payroll/approvals/reimbursements",
+            "/api/payroll/approvals/missed-punch",
+            "/api/payroll/approvals/comp-off-request",
+            "/api/payroll/approvals/wfh-approval",
+        ):
+            with self.subTest(path=path):
+                self.assertEqual(_required_permission_for_request(path, "GET"), "payroll.view")
+                self.assertEqual(_required_permission_for_request(path, "POST"), "payroll.view")
+                self.assertEqual(_required_permission_for_request(f"{path}/1", "PUT"), "payroll.view")
+                self.assertEqual(_required_permission_for_request(f"{path}/1/status", "PATCH"), "payroll.view")
 
     def test_tds_upload_config_master_name_does_not_require_import(self):
         self.assertEqual(

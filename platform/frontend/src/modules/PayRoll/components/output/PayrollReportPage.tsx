@@ -174,7 +174,7 @@ export default function PayrollReportPage({ meta }: { meta: PayrollRouteMeta }) 
 
   return (
     <div className="space-y-4">
-      <section className="rounded-2xl border border-slate-200 bg-white p-5">
+      <section className="rounded-2xl border border-slate-200 bg-white px-4 py-3">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
             <p className="text-[11px] uppercase tracking-wide text-slate-500">Payroll / Reports</p>
@@ -196,9 +196,9 @@ export default function PayrollReportPage({ meta }: { meta: PayrollRouteMeta }) 
       </section>
 
       {!selectedEntityId ? (
-        <section className="rounded-2xl border border-slate-200 bg-white p-5 text-sm font-medium text-slate-900">Please select an entity to view this report.</section>
+        <section className="rounded-2xl border border-slate-200 bg-white px-4 py-3 text-sm font-medium text-slate-900">Please select an entity to view this report.</section>
       ) : entityLoading ? (
-        <section className="rounded-2xl border border-slate-200 bg-white p-5 text-sm text-slate-600">Loading entity...</section>
+        <section className="rounded-2xl border border-slate-200 bg-white px-4 py-3 text-sm text-slate-600">Loading entity...</section>
       ) : (
         <>
           <section className="payroll-form-toolbar payroll-form-toolbar--tall-hero rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
@@ -219,7 +219,7 @@ export default function PayrollReportPage({ meta }: { meta: PayrollRouteMeta }) 
           </section>
 
           {loading ? (
-            <section className="rounded-2xl border border-slate-200 bg-white p-5 text-sm text-slate-600">Loading report...</section>
+            <section className="rounded-2xl border border-slate-200 bg-white px-4 py-3 text-sm text-slate-600">Loading report...</section>
           ) : loadError ? (
             <section className="rounded-2xl border border-red-200 bg-red-50 p-5 text-sm text-red-700">{loadError}</section>
           ) : report?.rows.length ? (

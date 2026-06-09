@@ -35,6 +35,8 @@ export type PayrollAccessContextData = {
     employeeName: string | null;
     department: string | null;
     designation: string | null;
+    reportingManager?: string | null;
+    reportingManagerId?: number | null;
     workEmail: string | null;
     personalEmail: string | null;
   } | null;

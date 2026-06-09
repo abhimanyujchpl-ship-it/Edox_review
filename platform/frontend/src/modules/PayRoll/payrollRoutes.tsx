@@ -49,7 +49,7 @@ function PayrollRouteGuard({ path, children }: { path: string; children: JSX.Ele
 
   if (entityLoading) {
     return (
-      <section className="rounded-2xl border border-slate-200 bg-white p-5">
+      <section className="rounded-2xl border border-slate-200 bg-white px-4 py-3">
         <p className="text-sm text-slate-600">Checking Payroll access...</p>
       </section>
     );
@@ -57,7 +57,7 @@ function PayrollRouteGuard({ path, children }: { path: string; children: JSX.Ele
   if (!selectedEntityId) return children;
   if (loading) {
     return (
-      <section className="rounded-2xl border border-slate-200 bg-white p-5">
+      <section className="rounded-2xl border border-slate-200 bg-white px-4 py-3">
         <p className="text-sm text-slate-600">Checking Payroll access...</p>
       </section>
     );

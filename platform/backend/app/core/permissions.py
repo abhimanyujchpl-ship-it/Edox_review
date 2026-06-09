@@ -459,9 +459,16 @@ def _is_actual_export_operation(path: str) -> bool:
 def _action_from_request(module: str, method: str, path: str) -> str:
     m = (method or "GET").upper()
     p = path.lower()
+    payroll_self_service_paths = (
+        "/api/payroll/leave-applications",
+        "/api/payroll/approvals/reimbursements",
+        "/api/payroll/approvals/missed-punch",
+        "/api/payroll/approvals/comp-off-request",
+        "/api/payroll/approvals/wfh-approval",
+    )
     if module == "payroll" and m == "POST" and p.rstrip("/") in {"/api/payroll/checkin/self", "/api/payroll/checkout/self"}:
         return "view"
-    if module == "payroll" and m == "POST" and p.rstrip("/") == "/api/payroll/leave-applications":
+    if module == "payroll" and any(p.rstrip("/") == path or p.startswith(f"{path}/") for path in payroll_self_service_paths):
         return "view"
     if module == "payroll" and m in {"GET", "HEAD", "OPTIONS"} and p.rstrip("/") == "/api/payroll/leave-approvers":
         return "view"

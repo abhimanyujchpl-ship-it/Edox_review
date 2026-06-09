@@ -10,17 +10,20 @@ export type EmployeeCategory =
   | "other";
 
 export type SalaryFrequency = "monthly" | "daily" | "hourly";
-export type SalaryInputBasis = "ctc_based" | "gross_salary_based" | "net_salary_based" | "manual_component_entry";
+export type SalaryInputBasis = "fixed_monthly_salary" | "ctc_based" | "gross_salary_based" | "net_salary_based" | "manual_component_entry";
 export type PayableDaysBasis = "calendar_days" | "working_days" | "fixed_30_days" | "attendance_pay_days";
 export type RoundOffRule = "no_round_off" | "nearest_rupee" | "round_up" | "round_down";
 export type PayslipComponentGrouping = "earnings_deductions" | "earnings_deductions_employer_contributions" | "custom_grouping";
 export type SalaryComponentType = "earning" | "deduction" | "employer_contribution";
 export type SalaryCalculationMethod =
   | "fixed_amount"
+  | "percentage_of_fixed_monthly_salary"
   | "percentage_of_ctc"
   | "percentage_of_basic"
   | "percentage_of_gross"
   | "manual_entry"
+  | "attendance_based"
+  | "overtime_based"
   | "formula_based"
   | "statutory_rule";
 export type StatutoryMapping =
@@ -57,6 +60,7 @@ export const SALARY_FREQUENCY_OPTIONS: Array<Option<SalaryFrequency>> = [
 ];
 
 export const SALARY_INPUT_BASIS_OPTIONS: Array<Option<SalaryInputBasis>> = [
+  { value: "fixed_monthly_salary", label: "Fixed Monthly Salary" },
   { value: "ctc_based", label: "CTC Based" },
   { value: "gross_salary_based", label: "Gross Salary Based" },
   { value: "net_salary_based", label: "Net Salary Based" },
@@ -90,30 +94,29 @@ export const PAYSLIP_GROUPING_OPTIONS: Array<Option<PayslipComponentGrouping>> =
 
 export const EARNING_METHOD_OPTIONS: Array<Option<SalaryCalculationMethod>> = [
   { value: "fixed_amount", label: "Fixed Amount" },
+  { value: "percentage_of_fixed_monthly_salary", label: "Percentage of Fixed Monthly Salary" },
   { value: "percentage_of_ctc", label: "Percentage of CTC" },
   { value: "percentage_of_basic", label: "Percentage of Basic" },
-  { value: "percentage_of_gross", label: "Percentage of Gross" },
-  { value: "manual_entry", label: "Manual Entry" },
-  { value: "formula_based", label: "Formula Based" },
+  { value: "manual_entry", label: "Manual Input" },
+  { value: "attendance_based", label: "Attendance Based" },
+  { value: "overtime_based", label: "Overtime Based" },
 ];
 
 export const DEDUCTION_METHOD_OPTIONS: Array<Option<SalaryCalculationMethod>> = [
   { value: "fixed_amount", label: "Fixed Amount" },
+  { value: "percentage_of_fixed_monthly_salary", label: "Percentage of Fixed Monthly Salary" },
   { value: "percentage_of_basic", label: "Percentage of Basic" },
-  { value: "percentage_of_gross", label: "Percentage of Gross" },
   { value: "statutory_rule", label: "Statutory Rule" },
-  { value: "manual_entry", label: "Manual Entry" },
-  { value: "formula_based", label: "Formula Based" },
+  { value: "manual_entry", label: "Manual Input" },
 ];
 
 export const EMPLOYER_CONTRIBUTION_METHOD_OPTIONS: Array<Option<SalaryCalculationMethod>> = [
   { value: "fixed_amount", label: "Fixed Amount" },
+  { value: "percentage_of_fixed_monthly_salary", label: "Percentage of Fixed Monthly Salary" },
   { value: "percentage_of_basic", label: "Percentage of Basic" },
-  { value: "percentage_of_gross", label: "Percentage of Gross" },
   { value: "percentage_of_ctc", label: "Percentage of CTC" },
   { value: "statutory_rule", label: "Statutory Rule" },
-  { value: "manual_entry", label: "Manual Entry" },
-  { value: "formula_based", label: "Formula Based" },
+  { value: "manual_entry", label: "Manual Input" },
 ];
 
 export const DEDUCTION_STATUTORY_MAPPING_OPTIONS: Array<Option<StatutoryMapping>> = [
@@ -156,6 +159,58 @@ export type SalaryComponentRecord = {
   updated_at?: string | null;
 };
 
+export type SalaryStatutoryRules = {
+  pf_applicable: boolean;
+  existing_pf_member: boolean;
+  pf_wage_limit: number | null;
+  pf_deduct_on: "actual_basic_da" | "wage_ceiling";
+  pf_employee_rate: number | null;
+  pf_employer_rate: number | null;
+  esi_applicable: boolean;
+  esi_wage_limit: number | null;
+  esi_disabled_wage_limit: number | null;
+  esi_employee_rate: number | null;
+  esi_employer_rate: number | null;
+  esi_continue_until_period_end: boolean;
+  pt_applicable: boolean;
+  pt_work_state: string | null;
+  pt_salary_slab: string | null;
+  pt_deduction_amount: number | null;
+  tds_applicable: boolean;
+  tds_pan_available: boolean;
+  tds_tax_regime: "old" | "new";
+  tds_annual_salary_estimate: number | null;
+  tds_previous_employer_income: number | null;
+  tds_previous_tax_paid: number | null;
+  tds_monthly_override: number | null;
+};
+
+export type SalaryStatutoryRulesFormValues = {
+  pf_applicable: boolean;
+  existing_pf_member: boolean;
+  pf_wage_limit: string;
+  pf_deduct_on: "actual_basic_da" | "wage_ceiling";
+  pf_employee_rate: string;
+  pf_employer_rate: string;
+  esi_applicable: boolean;
+  esi_wage_limit: string;
+  esi_disabled_wage_limit: string;
+  esi_employee_rate: string;
+  esi_employer_rate: string;
+  esi_continue_until_period_end: boolean;
+  pt_applicable: boolean;
+  pt_work_state: string;
+  pt_salary_slab: string;
+  pt_deduction_amount: string;
+  tds_applicable: boolean;
+  tds_pan_available: boolean;
+  tds_tax_regime: "old" | "new";
+  tds_annual_salary_estimate: string;
+  tds_previous_employer_income: string;
+  tds_previous_tax_paid: string;
+  tds_monthly_override: string;
+};
+
 export type SalaryStructureRecord = {
   id: number;
   entity_id: number;
@@ -165,6 +220,8 @@ export type SalaryStructureRecord = {
   employee_category: EmployeeCategory | null;
   salary_frequency: SalaryFrequency | null;
   salary_input_basis: SalaryInputBasis | null;
+  fixed_monthly_salary: number | null;
+  annual_ctc_reference: number | null;
   payable_days_basis: PayableDaysBasis | null;
   default_monthly_days: number | null;
   round_off_rule: RoundOffRule | null;
@@ -186,6 +243,7 @@ export type SalaryStructureRecord = {
   updated_by?: number | null;
   deleted_at?: string | null;
   components?: SalaryComponentRecord[];
+  statutory_rules?: SalaryStatutoryRules;
 };
 
 export type SalaryComponentFormValues = {
@@ -214,6 +272,8 @@ export type SalaryStructureFormValues = {
   employee_category: EmployeeCategory | "";
   salary_frequency: SalaryFrequency | "";
   salary_input_basis: SalaryInputBasis | "";
+  fixed_monthly_salary: string;
+  annual_ctc_reference: string;
   payable_days_basis: PayableDaysBasis | "";
   default_monthly_days: string;
   round_off_rule: RoundOffRule | "";
@@ -230,6 +290,7 @@ export type SalaryStructureFormValues = {
   payslip_component_grouping: PayslipComponentGrouping | "";
   setup_status: SetupStatus;
   components: SalaryComponentFormValues[];
+  statutory_rules: SalaryStatutoryRulesFormValues;
 };
 
 export type SalaryComponentPayload = {
@@ -259,6 +320,8 @@ export type SalaryStructurePayload = {
   employee_category?: EmployeeCategory | null;
   salary_frequency?: SalaryFrequency | null;
   salary_input_basis?: SalaryInputBasis | null;
+  fixed_monthly_salary?: number | null;
+  annual_ctc_reference?: number | null;
   payable_days_basis?: PayableDaysBasis | null;
   default_monthly_days?: number | null;
   round_off_rule?: RoundOffRule | null;
@@ -274,6 +337,7 @@ export type SalaryStructurePayload = {
   show_attendance_days_in_payslip: boolean;
   payslip_component_grouping?: PayslipComponentGrouping | null;
   components: SalaryComponentPayload[];
+  statutory_rules: Partial<SalaryStatutoryRules>;
 };
 
 export type SalaryStructureEnvelope = {
@@ -287,6 +351,178 @@ export type SalaryStructureListEnvelope = {
   data: SalaryStructureRecord[];
   message?: string | null;
 };
+
+export type SalaryStructureExportEnvelope = {
+  success: boolean;
+  data: {
+    scope: "list" | "details" | "components";
+    columns: string[];
+    rows: Record<string, unknown>[];
+  };
+};
+
+export type SalaryStructureImportEnvelope = {
+  success: boolean;
+  data: {
+    total_rows: number;
+    valid_rows: number;
+    error_rows: number;
+    row_errors: Array<{ row_number?: number | null; structure_code?: string | null; errors: string[] }>;
+    imported: SalaryStructureRecord[];
+    import_log?: Record<string, unknown> | null;
+  };
+  message?: string | null;
+};
+
+export type SalaryPreviewResult = {
+  fixed_monthly_salary: number;
+  earnings_total: number;
+  gross_salary: number;
+  employee_deductions: number;
+  employer_contributions: number;
+  annual_ctc_reference: number;
+  net_pay_estimate: number;
+};
+
+export type EmployeeSalaryAssignmentRecord = {
+  id: number;
+  entity_id: number;
+  employee_id: number;
+  employee_code: string | null;
+  employee_name: string | null;
+  department_id: number | null;
+  department_name: string | null;
+  designation_id: number | null;
+  designation_name: string | null;
+  salary_structure_id: number | null;
+  salary_structure_name: string | null;
+  fixed_monthly_salary: number;
+  annual_ctc: number;
+  pf_applicable: boolean;
+  existing_pf_member: boolean;
+  pf_deduct_on: "actual_salary" | "wage_ceiling";
+  esi_applicable: boolean;
+  disabled_employee: boolean;
+  pt_applicable: boolean;
+  work_state: string | null;
+  tds_applicable: boolean;
+  tax_regime: "old" | "new";
+  pan_available: boolean;
+  ot_applicable: boolean;
+  payroll_start_month: string | null;
+  effective_from: string | null;
+  effective_to: string | null;
+  status: "active" | "inactive";
+  created_by?: number | null;
+  updated_by?: number | null;
+  created_at?: string | null;
+  updated_at?: string | null;
+};
+
+export type EmployeeSalaryAssignmentPayload = {
+  entity_id: number;
+  employee_id?: number | null;
+  employee_code?: string | null;
+  salary_structure_id?: number | null;
+  fixed_monthly_salary?: number | null;
+  annual_ctc?: number | null;
+  pf_applicable: boolean;
+  existing_pf_member: boolean;
+  pf_deduct_on: "actual_salary" | "wage_ceiling";
+  esi_applicable: boolean;
+  disabled_employee: boolean;
+  pt_applicable: boolean;
+  work_state?: string | null;
+  tds_applicable: boolean;
+  tax_regime: "old" | "new";
+  pan_available: boolean;
+  ot_applicable: boolean;
+  payroll_start_month?: string | null;
+  effective_from?: string | null;
+  effective_to?: string | null;
+  status: "active" | "inactive";
+};
+
+export type EmployeeSalaryAssignmentOptionEmployee = {
+  id: number;
+  employee_id: number;
+  employee_code: string;
+  employee_name: string;
+  department_id: number | null;
+  department_name: string | null;
+  designation_id: number | null;
+  designation_name: string | null;
+  employee_category?: string | null;
+};
+
+export type EmployeeSalaryAssignmentOptions = {
+  employees: EmployeeSalaryAssignmentOptionEmployee[];
+  salary_structures: Array<{
+    id: number;
+    structure_name: string | null;
+    structure_code: string | null;
+  }>;
+};
+
+export type EmployeeSalaryAssignmentEnvelope = {
+  success: boolean;
+  data: EmployeeSalaryAssignmentRecord | null;
+  message?: string | null;
+};
+
+export type EmployeeSalaryAssignmentListEnvelope = {
+  success: boolean;
+  data: EmployeeSalaryAssignmentRecord[];
+  message?: string | null;
+};
+
+export type EmployeeSalaryAssignmentImportEnvelope = {
+  success: boolean;
+  data: {
+    total_rows: number;
+    valid_rows: number;
+    error_rows: number;
+    row_errors: Array<{ row_number?: number | null; employee_code?: string | null; errors: string[] }>;
+    imported: EmployeeSalaryAssignmentRecord[];
+  };
+  message?: string | null;
+};
+
+export type EmployeeSalaryAssignmentExportEnvelope = {
+  success: boolean;
+  data: {
+    columns: string[];
+    rows: Record<string, unknown>[];
+  };
+};
+
+export function createDefaultStatutoryRules(): SalaryStatutoryRulesFormValues {
+  return {
+    pf_applicable: false,
+    existing_pf_member: false,
+    pf_wage_limit: "15000",
+    pf_deduct_on: "wage_ceiling",
+    pf_employee_rate: "12",
+    pf_employer_rate: "12",
+    esi_applicable: false,
+    esi_wage_limit: "21000",
+    esi_disabled_wage_limit: "25000",
+    esi_employee_rate: "0.75",
+    esi_employer_rate: "3.25",
+    esi_continue_until_period_end: true,
+    pt_applicable: false,
+    pt_work_state: "Karnataka",
+    pt_salary_slab: "Monthly salary >= 25000",
+    pt_deduction_amount: "200",
+    tds_applicable: false,
+    tds_pan_available: true,
+    tds_tax_regime: "new",
+    tds_annual_salary_estimate: "",
+    tds_previous_employer_income: "0",
+    tds_previous_tax_paid: "0",
+    tds_monthly_override: "",
+  };
+}
 
 export function createSalaryComponent(
   componentType: SalaryComponentType,
@@ -321,7 +557,9 @@ export function createEmptySalaryStructureForm(entityName = ""): SalaryStructure
     description: "",
     employee_category: "",
     salary_frequency: "monthly",
-    salary_input_basis: "ctc_based",
+    salary_input_basis: "fixed_monthly_salary",
+    fixed_monthly_salary: "",
+    annual_ctc_reference: "",
     payable_days_basis: "calendar_days",
     default_monthly_days: "30",
     round_off_rule: "nearest_rupee",
@@ -338,6 +576,7 @@ export function createEmptySalaryStructureForm(entityName = ""): SalaryStructure
     payslip_component_grouping: "earnings_deductions",
     setup_status: "draft",
     components: [],
+    statutory_rules: createDefaultStatutoryRules(),
   };
 }
 
@@ -346,8 +585,10 @@ export function createDefaultMonthlyTemplateComponents(): SalaryComponentFormVal
     createSalaryComponent("earning", 1, {
       component_name: "Basic",
       component_code: "BASIC",
-      calculation_method: "percentage_of_ctc",
+      calculation_method: "percentage_of_fixed_monthly_salary",
       calculation_value: "40",
+      affect_pf_wages: true,
+      affect_esi_wages: true,
     }),
     createSalaryComponent("earning", 2, {
       component_name: "HRA",
@@ -365,6 +606,16 @@ export function createDefaultMonthlyTemplateComponents(): SalaryComponentFormVal
       component_name: "Special Allowance",
       component_code: "SPECIAL_ALLOWANCE",
       calculation_method: "manual_entry",
+    }),
+    createSalaryComponent("earning", 5, {
+      component_name: "Bonus / Incentive",
+      component_code: "BONUS_INCENTIVE",
+      calculation_method: "manual_entry",
+    }),
+    createSalaryComponent("earning", 6, {
+      component_name: "Overtime",
+      component_code: "OVERTIME",
+      calculation_method: "overtime_based",
     }),
     createSalaryComponent("deduction", 101, {
       component_name: "PF Employee",
@@ -390,6 +641,21 @@ export function createDefaultMonthlyTemplateComponents(): SalaryComponentFormVal
       calculation_method: "statutory_rule",
       statutory_mapping: "tds",
     }),
+    createSalaryComponent("deduction", 105, {
+      component_name: "Advance Deduction",
+      component_code: "ADVANCE_DEDUCTION",
+      calculation_method: "manual_entry",
+    }),
+    createSalaryComponent("deduction", 106, {
+      component_name: "Loan Recovery",
+      component_code: "LOAN_RECOVERY",
+      calculation_method: "manual_entry",
+    }),
+    createSalaryComponent("deduction", 107, {
+      component_name: "Other Deduction",
+      component_code: "OTHER_DEDUCTION",
+      calculation_method: "manual_entry",
+    }),
     createSalaryComponent("employer_contribution", 201, {
       component_name: "PF Employer",
       component_code: "PF_EMPLOYER",
@@ -409,6 +675,12 @@ export function createDefaultMonthlyTemplateComponents(): SalaryComponentFormVal
       component_code: "GRATUITY",
       calculation_method: "statutory_rule",
       statutory_mapping: "gratuity",
+      show_in_payslip: false,
+    }),
+    createSalaryComponent("employer_contribution", 204, {
+      component_name: "Insurance",
+      component_code: "INSURANCE",
+      calculation_method: "manual_entry",
       show_in_payslip: false,
     }),
   ];

@@ -343,6 +343,23 @@ function cleanPayrollPath(path) {
   return raw || "/";
 }
 
+const SELF_SERVICE_APPROVAL_PATH_PREFIXES = [
+  "/approvals/reimbursements",
+  "/approvals/missed-punch",
+  "/approvals/comp-off-request",
+  "/approvals/wfh-approval"
+];
+
+function isSelfServiceApprovalPath(path) {
+  return SELF_SERVICE_APPROVAL_PATH_PREFIXES.some((prefix) => path === prefix || path.startsWith(`${prefix}/`));
+}
+
+function payrollUnauthorizedMessage(path) {
+  return path.startsWith("/approvals")
+    ? "You do not have permission to access this payroll approval resource."
+    : "You do not have permission to access this payroll resource.";
+}
+
 function isSelfServiceReadPath(path) {
   return (
     path === "/dashboard" ||
@@ -359,10 +376,19 @@ function isSelfServiceReadPath(path) {
     path === "/leave-dashboard" ||
     path === "/employee-management/employees" ||
     path.startsWith("/employee-management/employees/") ||
+    path === "/leave-management/leave-templates" ||
+    path.startsWith("/leave-management/leave-templates/") ||
+    path === "/leave-management/weekly-off-rules" ||
+    path.startsWith("/leave-management/weekly-off-rules/") ||
     path === "/leave-management/leave-types" ||
     path.startsWith("/leave-management/leave-types/") ||
     path === "/leave-management/holiday-settings" ||
-    path.startsWith("/leave-management/holiday-settings/")
+    path.startsWith("/leave-management/holiday-settings/") ||
+    path === "/attendance-management/general-settings" ||
+    path.startsWith("/attendance-management/general-settings/") ||
+    path === "/attendance-management/shifts" ||
+    path.startsWith("/attendance-management/shifts/") ||
+    isSelfServiceApprovalPath(path)
   );
 }
 
@@ -373,6 +399,13 @@ function isSelfServiceWritePath(path, method, body = {}) {
   if (path.startsWith("/leave-applications/") && upperMethod === "PUT") return true;
   if (path.startsWith("/leave-applications/") && path.endsWith("/status") && upperMethod === "PATCH") {
     return normalizeToken(body.status) === "cancelled";
+  }
+  if (isSelfServiceApprovalPath(path)) {
+    if (SELF_SERVICE_APPROVAL_PATH_PREFIXES.includes(path) && upperMethod === "POST") return true;
+    if (upperMethod === "PUT" && !path.endsWith("/status")) return true;
+    if (upperMethod === "PATCH" && path.endsWith("/status")) {
+      return normalizeToken(body.status) === "cancelled";
+    }
   }
   return false;
 }
@@ -395,7 +428,7 @@ export async function authorizePayrollRequest(req, res, next) {
     req.payrollAccess = context;
 
     if (!context.tracked) {
-      res.status(403).json({ detail: "You do not have permission to access this payroll resource." });
+      res.status(403).json({ detail: payrollUnauthorizedMessage(path) });
       return;
     }
 
@@ -414,7 +447,7 @@ export async function authorizePayrollRequest(req, res, next) {
       return;
     }
 
-    res.status(403).json({ detail: "You do not have permission to access this payroll resource." });
+    res.status(403).json({ detail: payrollUnauthorizedMessage(path) });
   } catch (error) {
     next(error);
   }
@@ -606,6 +639,10 @@ export async function applyPayrollEmployeeToPayload(req, entityId, payload = {})
   payload.employee_name = context.employee.employeeName;
   payload.department = context.employee.department;
   payload.designation = context.employee.designation;
+  payload.reporting_manager = context.employee.reportingManager;
+  payload.reporting_to = payload.reporting_to || context.employee.reportingManager || context.employee.reportingManagerId || null;
+  payload.email = context.employee.workEmail || context.email;
+  payload.employee_email = context.employee.workEmail || context.employee.personalEmail || context.email;
   return { payload, error: null };
 }
 

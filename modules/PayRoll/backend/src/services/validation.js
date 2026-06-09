@@ -76,7 +76,7 @@ const SALARY_OPTIONS = {
     "other"
   ]),
   salary_frequency: new Set(["monthly", "daily", "hourly"]),
-  salary_input_basis: new Set(["ctc_based", "gross_salary_based", "net_salary_based", "manual_component_entry"]),
+  salary_input_basis: new Set(["fixed_monthly_salary", "ctc_based", "gross_salary_based", "net_salary_based", "manual_component_entry"]),
   payable_days_basis: new Set(["calendar_days", "working_days", "fixed_30_days", "attendance_pay_days"]),
   round_off_rule: new Set(["no_round_off", "nearest_rupee", "round_up", "round_down"]),
   decimal_precision: new Set([0, 2]),
@@ -84,10 +84,13 @@ const SALARY_OPTIONS = {
   component_type: new Set(["earning", "deduction", "employer_contribution"]),
   calculation_method: new Set([
     "fixed_amount",
+    "percentage_of_fixed_monthly_salary",
     "percentage_of_ctc",
     "percentage_of_basic",
     "percentage_of_gross",
     "manual_entry",
+    "attendance_based",
+    "overtime_based",
     "formula_based",
     "statutory_rule"
   ]),
@@ -116,6 +119,9 @@ const SALARY_REQUIRED_FOR_COMPLETED = [
   "decimal_precision",
   "effective_from_month"
 ];
+
+const PF_DEDUCT_ON_OPTIONS = new Set(["actual_basic_da", "wage_ceiling"]);
+const TDS_TAX_REGIME_OPTIONS = new Set(["old", "new"]);
 
 function currentIndiaDate() {
   const parts = new Intl.DateTimeFormat("en-CA", {
@@ -641,6 +647,38 @@ function normalizeSalaryComponentPayload(input, index) {
   };
 }
 
+function normalizeSalaryStatutoryRules(input = {}) {
+  const rules = { ...input };
+  rules.pf_applicable = normalizeBoolean(rules.pf_applicable, false);
+  rules.existing_pf_member = normalizeBoolean(rules.existing_pf_member, false);
+  rules.pf_wage_limit = normalizeDecimal(rules.pf_wage_limit) ?? 15000;
+  rules.pf_deduct_on = normalizeNullableString(rules.pf_deduct_on) || "wage_ceiling";
+  rules.pf_employee_rate = normalizeDecimal(rules.pf_employee_rate) ?? 12;
+  rules.pf_employer_rate = normalizeDecimal(rules.pf_employer_rate) ?? 12;
+
+  rules.esi_applicable = normalizeBoolean(rules.esi_applicable, false);
+  rules.esi_wage_limit = normalizeDecimal(rules.esi_wage_limit) ?? 21000;
+  rules.esi_disabled_wage_limit = normalizeDecimal(rules.esi_disabled_wage_limit) ?? 25000;
+  rules.esi_employee_rate = normalizeDecimal(rules.esi_employee_rate) ?? 0.75;
+  rules.esi_employer_rate = normalizeDecimal(rules.esi_employer_rate) ?? 3.25;
+  rules.esi_continue_until_period_end = normalizeBoolean(rules.esi_continue_until_period_end, true);
+
+  rules.pt_applicable = normalizeBoolean(rules.pt_applicable, false);
+  rules.pt_work_state = normalizeNullableString(rules.pt_work_state) || "Karnataka";
+  rules.pt_salary_slab = normalizeNullableString(rules.pt_salary_slab);
+  rules.pt_deduction_amount = normalizeDecimal(rules.pt_deduction_amount) ?? 200;
+
+  rules.tds_applicable = normalizeBoolean(rules.tds_applicable, false);
+  rules.tds_pan_available = normalizeBoolean(rules.tds_pan_available, true);
+  rules.tds_tax_regime = normalizeNullableString(rules.tds_tax_regime) || "new";
+  rules.tds_annual_salary_estimate = normalizeDecimal(rules.tds_annual_salary_estimate);
+  rules.tds_previous_employer_income = normalizeDecimal(rules.tds_previous_employer_income) ?? 0;
+  rules.tds_previous_tax_paid = normalizeDecimal(rules.tds_previous_tax_paid) ?? 0;
+  rules.tds_monthly_override = normalizeDecimal(rules.tds_monthly_override);
+
+  return rules;
+}
+
 export function normalizeSalaryStructurePayload(input) {
   const payload = { ...input };
 
@@ -663,6 +701,8 @@ export function normalizeSalaryStructurePayload(input) {
   }
 
   payload.structure_code = normalizeNullableString(payload.structure_code, { upper: true });
+  payload.fixed_monthly_salary = normalizeDecimal(payload.fixed_monthly_salary);
+  payload.annual_ctc_reference = normalizeDecimal(payload.annual_ctc_reference);
   payload.default_monthly_days = normalizeInteger(payload.default_monthly_days);
   payload.decimal_precision = normalizeInteger(payload.decimal_precision);
   payload.is_default = normalizeBoolean(payload.is_default, false);
@@ -677,6 +717,7 @@ export function normalizeSalaryStructurePayload(input) {
   payload.components = Array.isArray(payload.components)
     ? payload.components.map((component, index) => normalizeSalaryComponentPayload(component || {}, index))
     : [];
+  payload.statutory_rules = normalizeSalaryStatutoryRules(payload.statutory_rules || {});
 
   return payload;
 }
@@ -684,6 +725,16 @@ export function normalizeSalaryStructurePayload(input) {
 export function validateSalaryStructurePayload(payload, saveMode) {
   const errors = {};
   const completedMode = saveMode === "completed";
+
+  if (!hasValue(payload.structure_name)) {
+    errors.structure_name = "Structure Name is required.";
+  }
+  if (!hasValue(payload.structure_code)) {
+    errors.structure_code = "Structure Code is required.";
+  }
+  if (!hasValue(payload.effective_from_month)) {
+    errors.effective_from_month = "Effective From Month is required.";
+  }
 
   validateEnum(errors, payload, "employee_category", SALARY_OPTIONS.employee_category, "employee category");
   validateEnum(errors, payload, "salary_frequency", SALARY_OPTIONS.salary_frequency, "salary frequency");
@@ -695,6 +746,16 @@ export function validateSalaryStructurePayload(payload, saveMode) {
   for (const field of ["effective_from_month", "effective_to_month"]) {
     if (payload[field] && !YYYY_MM_RE.test(payload[field])) {
       errors[field] = "Month must be in YYYY-MM format.";
+    }
+  }
+
+  if (payload.effective_from_month && payload.effective_to_month && payload.effective_to_month < payload.effective_from_month) {
+    errors.effective_to_month = "Effective To Month cannot be before Effective From Month.";
+  }
+
+  for (const field of ["fixed_monthly_salary", "annual_ctc_reference"]) {
+    if (payload[field] !== null && payload[field] !== undefined && payload[field] < 0) {
+      errors[field] = `${field === "fixed_monthly_salary" ? "Fixed Monthly Salary" : "Annual CTC Reference"} cannot be negative.`;
     }
   }
 
@@ -716,6 +777,33 @@ export function validateSalaryStructurePayload(payload, saveMode) {
 
   if (payload.is_default && !payload.employee_category) {
     errors.employee_category = "Employee Category is required when marking a structure as default.";
+  }
+
+  const statutoryRules = payload.statutory_rules || {};
+  if (statutoryRules.pf_deduct_on && !PF_DEDUCT_ON_OPTIONS.has(statutoryRules.pf_deduct_on)) {
+    errors["statutory_rules.pf_deduct_on"] = "Select a valid PF deduction basis.";
+  }
+  if (statutoryRules.tds_tax_regime && !TDS_TAX_REGIME_OPTIONS.has(statutoryRules.tds_tax_regime)) {
+    errors["statutory_rules.tds_tax_regime"] = "Select a valid TDS tax regime.";
+  }
+  for (const [field, label] of [
+    ["pf_wage_limit", "PF Wage Limit"],
+    ["pf_employee_rate", "PF Employee Rate"],
+    ["pf_employer_rate", "PF Employer Rate"],
+    ["esi_wage_limit", "ESI Wage Limit"],
+    ["esi_disabled_wage_limit", "ESI Disabled Employee Wage Limit"],
+    ["esi_employee_rate", "ESI Employee Rate"],
+    ["esi_employer_rate", "ESI Employer Rate"],
+    ["pt_deduction_amount", "PT Deduction Amount"],
+    ["tds_annual_salary_estimate", "Annual Salary Estimate"],
+    ["tds_previous_employer_income", "Previous Employer Income"],
+    ["tds_previous_tax_paid", "Previous Tax Paid"],
+    ["tds_monthly_override", "Monthly TDS Override"]
+  ]) {
+    const value = statutoryRules[field];
+    if (value !== null && value !== undefined && value < 0) {
+      errors[`statutory_rules.${field}`] = `${label} cannot be negative.`;
+    }
   }
 
   const activeComponents = payload.components.filter((component) => component.is_active !== false);

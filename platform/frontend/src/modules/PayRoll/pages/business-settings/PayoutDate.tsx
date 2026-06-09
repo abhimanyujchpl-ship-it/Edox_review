@@ -737,11 +737,11 @@ export default function PayoutDate() {
       />
 
       {!selectedEntityId ? (
-        <section className="rounded-2xl border border-slate-200 bg-white p-5">
+        <section className="rounded-2xl border border-slate-200 bg-white px-4 py-3">
           <p className="text-sm font-medium text-slate-900">Please select an entity to manage payroll payout date settings.</p>
         </section>
       ) : entityLoading || loading ? (
-        <section className="rounded-2xl border border-slate-200 bg-white p-5">
+        <section className="rounded-2xl border border-slate-200 bg-white px-4 py-3">
           <p className="text-sm text-slate-600">Loading payout date settings...</p>
         </section>
       ) : loadError ? (

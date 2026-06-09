@@ -2,23 +2,33 @@ import type { SalaryComponentFormValues } from "../../../types/salaryStructure";
 
 type SalaryStructureSummaryCardProps = {
   components: SalaryComponentFormValues[];
+  preview: {
+    fixed_monthly_salary: number;
+    gross_salary: number;
+    employee_deductions: number;
+    net_pay_estimate: number;
+  };
 };
 
 function countBy(components: SalaryComponentFormValues[], predicate: (component: SalaryComponentFormValues) => boolean): number {
   return components.filter((component) => component.is_active && predicate(component)).length;
 }
 
-export default function SalaryStructureSummaryCard({ components }: SalaryStructureSummaryCardProps) {
+function formatAmount(value: number): string {
+  return value.toLocaleString("en-IN", { maximumFractionDigits: 2 });
+}
+
+export default function SalaryStructureSummaryCard({ components, preview }: SalaryStructureSummaryCardProps) {
   const cards = [
-    { label: "Earnings", value: countBy(components, (component) => component.component_type === "earning") },
-    { label: "Deductions", value: countBy(components, (component) => component.component_type === "deduction") },
+    { label: "Fixed Monthly", value: formatAmount(preview.fixed_monthly_salary) },
+    { label: "Gross Salary", value: formatAmount(preview.gross_salary) },
+    { label: "Deductions", value: formatAmount(preview.employee_deductions) },
+    { label: "Net Pay", value: formatAmount(preview.net_pay_estimate) },
+    { label: "Earnings Heads", value: countBy(components, (component) => component.component_type === "earning") },
     {
-      label: "Employer Contributions",
+      label: "Employer Heads",
       value: countBy(components, (component) => component.component_type === "employer_contribution"),
     },
-    { label: "Included in Gross", value: countBy(components, (component) => component.included_in_gross) },
-    { label: "Included in CTC", value: countBy(components, (component) => component.included_in_ctc) },
-    { label: "Shown in Payslip", value: countBy(components, (component) => component.show_in_payslip) },
   ];
 
   return (

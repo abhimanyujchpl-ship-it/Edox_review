@@ -1,35 +1,88 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ChangeEvent, type ReactNode } from "react";
+import { createPortal } from "react-dom";
+import * as XLSX from "xlsx";
 
 import { useAuth } from "../../../../contexts/AuthContext";
 import { useToast } from "../../../../contexts/ToastContext";
+import { exportCsv, exportExcel, type ExportColumn } from "../../../../lib/export";
 import { isLicenseReadOnly } from "../../../../lib/permissions";
 import {
-  fetchSalaryAdvice,
-  generateDraftSalaryAdvice,
-  lockDraftSalaryAdvice,
+  deletePayrollProcessingRow,
+  exportPayrollProcessingRows,
+  fetchPayrollProcessingRow,
+  fetchPayrollProcessingRows,
+  generatePayrollProcessing,
+  importPayrollProcessingRows,
   parsePayrollOperationError,
-  saveDraftSalaryAdvice,
+  savePayrollProcessingSettings,
+  updatePayrollPaymentStatus,
+  updatePayrollProcessingRow,
 } from "../../api/payrollOperationsApi";
 import { usePayRollEntity } from "../../context/PayRollEntityContext";
+import type {
+  PayrollLopCalculationBasis,
+  PayrollMonthlyProcessingRow,
+  PayrollPaymentStatus,
+  PayrollProcessingImportResult,
+} from "../../types/payrollOperations";
 import { PayrollTablePagination, usePayrollPagination } from "../PayrollTablePagination";
-import type { PayrollSalaryAdviceBatch, PayrollSalaryAdviceLine } from "../../types/payrollOperations";
+
+const PAYMENT_STATUS_OPTIONS: Array<{ value: "" | PayrollPaymentStatus; label: string }> = [
+  { value: "", label: "All Status" },
+  { value: "pending", label: "Pending" },
+  { value: "processed", label: "Processed" },
+  { value: "failed", label: "Failed" },
+  { value: "hold", label: "Hold (Manually Paused)" },
+];
+
+const ROW_PAYMENT_STATUS_OPTIONS: Array<{ value: PayrollPaymentStatus; label: string }> = PAYMENT_STATUS_OPTIONS.filter(
+  (option): option is { value: PayrollPaymentStatus; label: string } => Boolean(option.value),
+);
+
+const EMPLOYEE_CATEGORY_OPTIONS = [
+  { value: "", label: "All Categories" },
+  { value: "staff", label: "Staff" },
+  { value: "worker", label: "Worker" },
+  { value: "management", label: "Management" },
+  { value: "contract", label: "Contract" },
+  { value: "consultant", label: "Consultant" },
+];
+
+const LOP_BASIS_OPTIONS: Array<{ value: PayrollLopCalculationBasis; label: string }> = [
+  { value: "calendar_days", label: "Calendar Days" },
+  { value: "working_days", label: "Working Days" },
+];
 
 function currentMonth(): string {
   const date = new Date();
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}`;
 }
 
-function formatStatus(value: string): string {
-  return value
+function formatMoney(value?: number | null): string {
+  return Number(value || 0).toLocaleString("en-IN", {
+    style: "currency",
+    currency: "INR",
+    maximumFractionDigits: 2,
+  });
+}
+
+function formatNumber(value?: number | null): string {
+  return Number(value || 0).toLocaleString("en-IN", { maximumFractionDigits: 2 });
+}
+
+function formatStatus(value?: string | null): string {
+  if (value === "hold") return "Hold (Manually Paused)";
+  return String(value || "pending")
     .split("_")
     .map((item) => item.charAt(0).toUpperCase() + item.slice(1))
     .join(" ");
 }
 
-function statusClasses(status: string): string {
-  if (status === "locked_for_review") return "border-slate-200 bg-slate-100 text-slate-700";
-  if (status === "draft") return "border-amber-200 bg-amber-50 text-amber-700";
-  return "border-emerald-200 bg-emerald-50 text-emerald-700";
+function statusClasses(status?: string | null): string {
+  if (status === "processed") return "border-emerald-200 bg-emerald-50 text-emerald-700";
+  if (status === "failed") return "border-red-200 bg-red-50 text-red-700";
+  if (status === "hold") return "border-slate-200 bg-slate-100 text-slate-700";
+  return "border-amber-200 bg-amber-50 text-amber-700";
 }
 
 function formatLastUpdated(value?: string | null): string {
@@ -39,81 +92,108 @@ function formatLastUpdated(value?: string | null): string {
   return `Last updated ${date.toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" })}`;
 }
 
-function parseNumber(value: string): number {
+function parseAmountInput(value: string): number {
   const parsed = Number(value);
-  return Number.isFinite(parsed) ? parsed : 0;
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
 }
 
-function exportLinesToCsv(batch: PayrollSalaryAdviceBatch) {
-  const headers = [
-    "employee_code",
-    "employee_name",
-    "department",
-    "designation",
-    "pay_days",
-    "lop_days",
-    "earnings_placeholder",
-    "deductions_placeholder",
-    "reimbursements",
-    "loan_advance_recovery_placeholder",
-    "draft_net_payable_placeholder",
-    "status",
-  ];
-  const rows = batch.lines.map((line) => [
-    line.employee_code || "",
-    line.employee_name || "",
-    line.department || "",
-    line.designation || "",
-    line.pay_days,
-    line.lop_days,
-    line.earnings_placeholder,
-    line.deductions_placeholder,
-    line.reimbursements,
-    line.loan_advance_recovery_placeholder,
-    line.draft_net_payable_placeholder,
-    line.status,
-  ]);
-  const csv = [headers, ...rows]
-    .map((row) => row.map((value) => `"${String(value).replace(/"/g, '""')}"`).join(","))
-    .join("\n");
-  const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = `draft-salary-advice-${batch.payroll_month}.csv`;
-  link.click();
-  URL.revokeObjectURL(url);
+function exportPayload(
+  filename: string,
+  payload: { columns: string[]; rows: Record<string, unknown>[] },
+  format: "csv" | "excel",
+) {
+  const columns: ExportColumn<Record<string, unknown>>[] = payload.columns.map((header) => ({
+    header,
+    value: (row) => row[header],
+  }));
+  if (format === "csv") exportCsv(filename, columns, payload.rows);
+  else exportExcel(filename, columns, payload.rows);
 }
+
+function ModalShell({
+  title,
+  subtitle,
+  children,
+  footer,
+  onClose,
+}: {
+  title: string;
+  subtitle?: string;
+  children: ReactNode;
+  footer?: ReactNode;
+  onClose: () => void;
+}) {
+  if (typeof document === "undefined") return null;
+  return createPortal(
+    <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-slate-950/45 p-4 backdrop-blur-sm">
+      <div className="max-h-[88vh] w-full max-w-5xl overflow-hidden rounded-2xl bg-white shadow-2xl">
+        <div className="sticky top-0 z-10 flex items-center justify-between gap-3 border-b border-slate-200 bg-white px-5 py-4">
+          <div>
+            <h2 className="text-sm font-semibold text-slate-900">{title}</h2>
+            {subtitle ? <p className="mt-1 text-xs text-slate-500">{subtitle}</p> : null}
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="h-8 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+          >
+            Close
+          </button>
+        </div>
+        <div className="max-h-[calc(88vh-132px)] overflow-y-auto px-5 py-4">{children}</div>
+        {footer ? <div className="border-t border-slate-200 bg-slate-50 px-5 py-3">{footer}</div> : null}
+      </div>
+    </div>,
+    document.body,
+  );
+}
+
+type EditFormState = {
+  id: number;
+  bonus_incentive: string;
+  ot_amount: string;
+  other_deduction: string;
+  remarks: string;
+};
 
 export default function PayrollSalaryAdvicePage() {
   const { user } = useAuth();
   const toast = useToast();
   const { selectedEntityId, selectedEntityName, loading: entityLoading } = usePayRollEntity();
   const readOnly = isLicenseReadOnly(user);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [payrollMonth, setPayrollMonth] = useState(currentMonth());
   const [department, setDepartment] = useState("");
-  const [employeeGroup, setEmployeeGroup] = useState("");
-  const [batch, setBatch] = useState<PayrollSalaryAdviceBatch | null>(null);
-  const [batches, setBatches] = useState<PayrollSalaryAdviceBatch[]>([]);
-  const [lines, setLines] = useState<PayrollSalaryAdviceLine[]>([]);
+  const [employeeCategory, setEmployeeCategory] = useState("");
+  const [paymentStatus, setPaymentStatus] = useState<"" | PayrollPaymentStatus>("");
+  const [lopBasis, setLopBasis] = useState<PayrollLopCalculationBasis>("calendar_days");
+  const [rows, setRows] = useState<PayrollMonthlyProcessingRow[]>([]);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [loadError, setLoadError] = useState("");
+  const [viewRow, setViewRow] = useState<PayrollMonthlyProcessingRow | null>(null);
+  const [editForm, setEditForm] = useState<EditFormState | null>(null);
+  const [deleteCandidate, setDeleteCandidate] = useState<PayrollMonthlyProcessingRow | null>(null);
+  const [importRows, setImportRows] = useState<Record<string, unknown>[]>([]);
+  const [importResult, setImportResult] = useState<PayrollProcessingImportResult | null>(null);
 
-  async function loadAdvice(entityId: number) {
+  async function loadProcessingRows(entityId: number) {
     setLoading(true);
     setLoadError("");
     try {
-      const data = await fetchSalaryAdvice(entityId, payrollMonth);
-      setBatches(data.batches || []);
-      setBatch(data.active_batch || null);
-      setLines(data.active_batch?.lines || []);
+      const response = await fetchPayrollProcessingRows(entityId, {
+        payrollMonth,
+        department,
+        employeeCategory,
+        paymentStatus,
+      });
+      setRows(response.data || []);
+      if (response.settings?.lop_calculation_basis) setLopBasis(response.settings.lop_calculation_basis);
     } catch (error) {
-      const parsed = parsePayrollOperationError(error, "Unable to load draft salary advice. Please try again.");
+      const parsed = parsePayrollOperationError(error, "Unable to load monthly payroll processing rows.");
       setLoadError(parsed.message);
-      setBatch(null);
-      setLines([]);
+      setRows([]);
     } finally {
       setLoading(false);
     }
@@ -121,148 +201,251 @@ export default function PayrollSalaryAdvicePage() {
 
   useEffect(() => {
     if (!selectedEntityId) {
-      setBatch(null);
-      setBatches([]);
-      setLines([]);
+      setRows([]);
       setLoadError("");
       return;
     }
-    void loadAdvice(selectedEntityId);
-  }, [selectedEntityId, payrollMonth]);
+    void loadProcessingRows(selectedEntityId);
+  }, [selectedEntityId, payrollMonth, department, employeeCategory, paymentStatus]);
 
   const totals = useMemo(() => {
-    return lines.reduce(
-      (acc, line) => ({
-        earnings: acc.earnings + Number(line.earnings_placeholder || 0),
-        deductions: acc.deductions + Number(line.deductions_placeholder || 0),
-        reimbursements: acc.reimbursements + Number(line.reimbursements || 0),
-        loanRecovery: acc.loanRecovery + Number(line.loan_advance_recovery_placeholder || 0),
-        net: acc.net + Number(line.draft_net_payable_placeholder || 0),
+    return rows.reduce(
+      (acc, row) => ({
+        gross: acc.gross + Number(row.gross_earnings || 0),
+        deductions: acc.deductions + Number(row.total_deductions || 0),
+        net: acc.net + Number(row.net_payable || 0),
+        pending: acc.pending + (row.payment_status === "pending" ? 1 : 0),
       }),
-      { earnings: 0, deductions: 0, reimbursements: 0, loanRecovery: 0, net: 0 },
+      { gross: 0, deductions: 0, net: 0, pending: 0 },
     );
-  }, [lines]);
-  const linePagination = usePayrollPagination(lines);
+  }, [rows]);
 
-  function updateLine(lineId: number, field: keyof PayrollSalaryAdviceLine, value: string) {
-    setLines((previous) =>
-      previous.map((line) => {
-        if (line.id !== lineId) return line;
-        const next = {
-          ...line,
-          [field]: parseNumber(value),
-        };
-        next.draft_net_payable_placeholder =
-          Number(next.earnings_placeholder || 0) +
-          Number(next.reimbursements || 0) -
-          Number(next.deductions_placeholder || 0) -
-          Number(next.loan_advance_recovery_placeholder || 0);
-        return next;
-      }),
-    );
+  const lastUpdated = useMemo(() => {
+    return rows.reduce<string | null>((latest, row) => {
+      if (!row.updated_at) return latest;
+      if (!latest) return row.updated_at;
+      return new Date(row.updated_at).getTime() > new Date(latest).getTime() ? row.updated_at : latest;
+    }, null);
+  }, [rows]);
+
+  const pagination = usePayrollPagination(rows, [10, 25, 50, 100]);
+
+  async function handleLopBasisChange(nextBasis: PayrollLopCalculationBasis) {
+    setLopBasis(nextBasis);
+    if (!selectedEntityId || readOnly) return;
+    try {
+      await savePayrollProcessingSettings(selectedEntityId, nextBasis);
+      toast.success("LOP calculation basis saved successfully.");
+    } catch (error) {
+      const parsed = parsePayrollOperationError(error, "Unable to save LOP calculation basis.");
+      toast.error(parsed.message);
+    }
   }
 
-  async function generateDraft(regenerate = false) {
+  async function handleGenerate(regenerate = false) {
     if (!selectedEntityId) {
-      toast.error("Please select an entity to generate draft salary advice.");
+      toast.error("Please select an entity to generate payroll.");
       return;
     }
     if (readOnly) {
-      toast.error("Workspace is read-only. You cannot generate draft salary advice.");
+      toast.error("Workspace is read-only. You cannot generate payroll.");
       return;
     }
     if (!payrollMonth) {
       toast.error("Payroll month is required.");
       return;
     }
-
     setSaving(true);
     try {
-      const response = await generateDraftSalaryAdvice({
+      const response = await generatePayrollProcessing({
         entityId: selectedEntityId,
         payrollMonth,
         department,
-        employeeGroup,
+        employeeCategory,
+        lopCalculationBasis: lopBasis,
+        regenerate,
       });
-      if (!response.data) throw new Error("Empty response from server.");
-      setBatch(response.data);
-      setLines(response.data.lines || []);
-      await loadAdvice(selectedEntityId);
-      toast.success(regenerate ? "Draft salary advice regenerated successfully." : response.message || "Draft salary advice generated successfully.");
+      await loadProcessingRows(selectedEntityId);
+      toast.success(response.message || (regenerate ? "Payroll regenerated successfully." : "Payroll generated successfully."));
     } catch (error) {
-      const parsed = parsePayrollOperationError(error, "Unable to generate draft salary advice.");
+      const parsed = parsePayrollOperationError(error, regenerate ? "Unable to regenerate payroll." : "Unable to generate payroll.");
       toast.error(parsed.message);
     } finally {
       setSaving(false);
     }
   }
 
-  async function saveDraft() {
-    if (!selectedEntityId || !batch) return;
+  async function handleView(row: PayrollMonthlyProcessingRow) {
+    if (!selectedEntityId) return;
+    try {
+      setViewRow(await fetchPayrollProcessingRow(selectedEntityId, row.id));
+    } catch (error) {
+      const parsed = parsePayrollOperationError(error, "Unable to load payroll row details.");
+      toast.error(parsed.message);
+    }
+  }
+
+  function openEdit(row: PayrollMonthlyProcessingRow) {
+    setEditForm({
+      id: row.id,
+      bonus_incentive: String(row.bonus_incentive || 0),
+      ot_amount: String(row.ot_amount || 0),
+      other_deduction: String(row.other_deduction || 0),
+      remarks: row.remarks || "",
+    });
+  }
+
+  async function submitEdit() {
+    if (!selectedEntityId || !editForm) return;
     if (readOnly) {
-      toast.error("Workspace is read-only. You cannot save draft salary advice.");
+      toast.error("Workspace is read-only. You cannot edit payroll rows.");
       return;
     }
     setSaving(true);
     try {
-      const response = await saveDraftSalaryAdvice(selectedEntityId, batch.id, lines);
-      if (!response.data) throw new Error("Empty response from server.");
-      setBatch(response.data);
-      setLines(response.data.lines || []);
-      toast.success(response.message || "Draft salary advice saved successfully.");
+      const response = await updatePayrollProcessingRow(selectedEntityId, editForm.id, {
+        bonus_incentive: parseAmountInput(editForm.bonus_incentive),
+        ot_amount: parseAmountInput(editForm.ot_amount),
+        other_deduction: parseAmountInput(editForm.other_deduction),
+        remarks: editForm.remarks,
+      });
+      if (response.data) {
+        setRows((previous) => previous.map((row) => (row.id === response.data?.id ? response.data : row)));
+      }
+      setEditForm(null);
+      toast.success(response.message || "Payroll row updated successfully.");
     } catch (error) {
-      const parsed = parsePayrollOperationError(error, "Unable to save draft salary advice.");
+      const parsed = parsePayrollOperationError(error, "Unable to update payroll row.");
       toast.error(parsed.message);
     } finally {
       setSaving(false);
     }
   }
 
-  async function lockDraft() {
-    if (!selectedEntityId || !batch) return;
+  async function handlePaymentStatusChange(row: PayrollMonthlyProcessingRow, nextStatus: PayrollPaymentStatus) {
+    if (!selectedEntityId || readOnly) return;
+    const previousRows = rows;
+    setRows((current) => current.map((item) => (item.id === row.id ? { ...item, payment_status: nextStatus } : item)));
+    try {
+      const response = await updatePayrollPaymentStatus(selectedEntityId, row.id, nextStatus);
+      if (response.data) setRows((current) => current.map((item) => (item.id === response.data?.id ? response.data : item)));
+      toast.success(response.message || "Payment status updated successfully.");
+    } catch (error) {
+      setRows(previousRows);
+      const parsed = parsePayrollOperationError(error, "Unable to update payment status.");
+      toast.error(parsed.message);
+    }
+  }
+
+  async function confirmDelete() {
+    if (!selectedEntityId || !deleteCandidate) return;
     if (readOnly) {
-      toast.error("Workspace is read-only. You cannot lock draft salary advice.");
+      toast.error("Workspace is read-only. You cannot delete payroll rows.");
       return;
     }
     setSaving(true);
     try {
-      const response = await lockDraftSalaryAdvice(selectedEntityId, batch.id);
-      if (!response.data) throw new Error("Empty response from server.");
-      setBatch(response.data);
-      setLines(response.data.lines || []);
-      toast.success(response.message || "Draft salary advice locked for review successfully.");
+      const response = await deletePayrollProcessingRow(selectedEntityId, deleteCandidate.id);
+      setRows((previous) => previous.filter((row) => row.id !== deleteCandidate.id));
+      setDeleteCandidate(null);
+      toast.success(response.message || "Payroll row deleted successfully.");
     } catch (error) {
-      const parsed = parsePayrollOperationError(error, "Unable to lock draft salary advice.");
+      const parsed = parsePayrollOperationError(error, "Unable to delete payroll row.");
       toast.error(parsed.message);
     } finally {
       setSaving(false);
     }
+  }
+
+  async function handleExport(format: "csv" | "excel") {
+    if (!selectedEntityId) {
+      toast.error("Please select an entity to export payroll.");
+      return;
+    }
+    try {
+      const payload = await exportPayrollProcessingRows(selectedEntityId, {
+        payrollMonth,
+        department,
+        employeeCategory,
+        paymentStatus,
+      });
+      exportPayload(`monthly_payroll_${payrollMonth}`, payload, format);
+      toast.success(`Payroll ${format === "csv" ? "CSV" : "Excel"} export generated successfully.`);
+    } catch (error) {
+      const parsed = parsePayrollOperationError(error, "Unable to export payroll rows.");
+      toast.error(parsed.message);
+    }
+  }
+
+  async function handleImportFile(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file || !selectedEntityId) return;
+    if (readOnly) {
+      toast.error("Workspace is read-only. You cannot import payroll rows.");
+      return;
+    }
+    try {
+      const buffer = await file.arrayBuffer();
+      const workbook = XLSX.read(buffer, { type: "array" });
+      const firstSheet = workbook.Sheets[workbook.SheetNames[0]];
+      const parsedRows = firstSheet ? XLSX.utils.sheet_to_json<Record<string, unknown>>(firstSheet, { defval: "", raw: false }) : [];
+      if (!parsedRows.length) {
+        toast.error("Uploaded file has no payroll rows.");
+        return;
+      }
+      const result = await importPayrollProcessingRows({ entityId: selectedEntityId, rows: parsedRows, commit: false });
+      setImportRows(parsedRows);
+      setImportResult(result);
+    } catch (error) {
+      const parsed = parsePayrollOperationError(error, "Unable to preview payroll import.");
+      toast.error(parsed.message);
+    }
+  }
+
+  async function commitImport() {
+    if (!selectedEntityId || !importRows.length) return;
+    setSaving(true);
+    try {
+      const result = await importPayrollProcessingRows({ entityId: selectedEntityId, rows: importRows, commit: true });
+      setImportResult(result);
+      await loadProcessingRows(selectedEntityId);
+      toast.success("Payroll import completed successfully.");
+    } catch (error) {
+      const parsed = parsePayrollOperationError(error, "Unable to import payroll rows.");
+      toast.error(parsed.message);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  function exportImportErrors() {
+    if (!importResult?.row_errors.length) return;
+    exportCsv(
+      `payroll_import_errors_${payrollMonth}`,
+      [
+        { header: "Row Number", value: (row) => row.row_number },
+        { header: "Employee Code", value: (row) => row.employee_code },
+        { header: "Errors", value: (row) => row.errors.join("; ") },
+      ],
+      importResult.row_errors,
+    );
   }
 
   return (
     <div className="space-y-4">
-      <section className="rounded-2xl border border-slate-200 bg-white p-5">
+      <section className="rounded-2xl border border-slate-200 bg-white px-4 py-3">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
             <p className="text-[11px] uppercase tracking-wide text-slate-500">Payroll / Attendance Operations</p>
             <h1 className="payroll-hero-title">Generate Salary Advice</h1>
             <p className="mt-1 text-sm text-slate-600">
-              Generate and review draft payroll advice using employee masters, attendance, leave, vouchers, reimbursements, and loan inputs.
+              Generate monthly employee-wise payroll using salary assignments, attendance, leave, LOP, OT, and statutory setup.
             </p>
           </div>
           <div className="flex flex-wrap items-center justify-end gap-2">
-            {batch && lines.length && !readOnly ? (
-              <>
-                <button type="button" disabled={saving || batch.status === "locked_for_review"} onClick={() => void saveDraft()} className="h-9 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50">
-                  Save Draft
-                </button>
-                <button type="button" disabled={saving || batch.status === "locked_for_review"} onClick={() => void lockDraft()} className="h-9 rounded-lg bg-slate-900 px-3 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50">
-                  Lock Draft for Review
-                </button>
-              </>
-            ) : null}
-            <span className={`inline-flex items-center rounded-full border px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wide ${statusClasses(batch?.status || "draft")}`}>
-              {batch ? formatStatus(batch.status) : "Draft Advice"}
+            <span className="inline-flex items-center rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wide text-emerald-700">
+              Monthly Processing
             </span>
           </div>
         </div>
@@ -271,22 +454,22 @@ export default function PayrollSalaryAdvicePage() {
             <span className="font-medium text-slate-900">Selected Entity:</span>
             <span>{selectedEntityName || "Please select an entity to continue."}</span>
           </div>
-          {batch?.updated_at ? (
+          {lastUpdated ? (
             <div className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-600">
               <span className="font-medium text-slate-900">Last Updated:</span>
-              <span>{formatLastUpdated(batch.updated_at)}</span>
+              <span>{formatLastUpdated(lastUpdated)}</span>
             </div>
           ) : null}
         </div>
       </section>
 
       {!selectedEntityId ? (
-        <section className="rounded-2xl border border-slate-200 bg-white p-5">
-          <p className="text-sm font-medium text-slate-900">Please select an entity to generate draft salary advice.</p>
+        <section className="rounded-2xl border border-slate-200 bg-white px-4 py-3">
+          <p className="text-sm font-medium text-slate-900">Please select an entity to generate payroll.</p>
         </section>
       ) : entityLoading || loading ? (
-        <section className="rounded-2xl border border-slate-200 bg-white p-5">
-          <p className="text-sm text-slate-600">Loading draft salary advice...</p>
+        <section className="rounded-2xl border border-slate-200 bg-white px-4 py-3">
+          <p className="text-sm text-slate-600">Loading monthly payroll processing...</p>
         </section>
       ) : loadError ? (
         <section className="rounded-2xl border border-red-200 bg-red-50 p-5">
@@ -295,7 +478,15 @@ export default function PayrollSalaryAdvicePage() {
       ) : (
         <>
           <section className="payroll-form-toolbar payroll-form-toolbar--tall-hero rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
-            <div className="grid gap-3 lg:grid-cols-5">
+            <div className="grid gap-3 xl:grid-cols-6">
+              <label className="block">
+                <span className="text-[11px] font-medium text-slate-600">Entity</span>
+                <input
+                  value={selectedEntityName || ""}
+                  readOnly
+                  className="mt-1 h-9 w-full rounded-lg border border-slate-200 bg-slate-100 px-3 text-xs text-slate-700"
+                />
+              </label>
               <label className="block">
                 <span className="text-[11px] font-medium text-slate-600">Payroll Month *</span>
                 <input
@@ -310,47 +501,119 @@ export default function PayrollSalaryAdvicePage() {
                 <input
                   value={department}
                   onChange={(event) => setDepartment(event.target.value)}
-                  placeholder="Optional"
+                  placeholder="All departments"
                   className="mt-1 h-9 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 text-xs text-slate-700 focus:outline-none focus:ring-2 focus:ring-primary-500/40"
                 />
               </label>
               <label className="block">
-                <span className="text-[11px] font-medium text-slate-600">Employee Group</span>
-                <input
-                  value={employeeGroup}
-                  onChange={(event) => setEmployeeGroup(event.target.value)}
-                  placeholder="Optional"
+                <span className="text-[11px] font-medium text-slate-600">Employee Category</span>
+                <select
+                  value={employeeCategory}
+                  onChange={(event) => setEmployeeCategory(event.target.value)}
                   className="mt-1 h-9 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 text-xs text-slate-700 focus:outline-none focus:ring-2 focus:ring-primary-500/40"
-                />
+                >
+                  {EMPLOYEE_CATEGORY_OPTIONS.map((option) => (
+                    <option key={option.value || "all"} value={option.value}>
+                      {option.label}
+                    </option>
+                  ))}
+                </select>
               </label>
-              <div className="lg:col-span-2 flex flex-wrap items-end gap-2">
-                {!readOnly ? (
-                  <>
-                    <button type="button" disabled={saving} onClick={() => void generateDraft(false)} className="h-9 rounded-lg bg-slate-900 px-3 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50">
-                      Generate Draft
-                    </button>
-                    <button type="button" disabled={saving || !batch} onClick={() => void generateDraft(true)} className="h-9 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50">
-                      Regenerate
-                    </button>
-                  </>
-                ) : null}
-                <button type="button" disabled={!batch} onClick={() => batch && exportLinesToCsv(batch)} className="h-9 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50">
-                  Export Draft Excel
-                </button>
-              </div>
+              <label className="block">
+                <span className="text-[11px] font-medium text-slate-600">Payment Status</span>
+                <select
+                  value={paymentStatus}
+                  onChange={(event) => setPaymentStatus(event.target.value as "" | PayrollPaymentStatus)}
+                  className="mt-1 h-9 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 text-xs text-slate-700 focus:outline-none focus:ring-2 focus:ring-primary-500/40"
+                >
+                  {PAYMENT_STATUS_OPTIONS.map((option) => (
+                    <option key={option.value || "all"} value={option.value}>
+                      {option.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="block">
+                <span className="text-[11px] font-medium text-slate-600">LOP Calculation Basis</span>
+                <select
+                  value={lopBasis}
+                  disabled={readOnly}
+                  onChange={(event) => void handleLopBasisChange(event.target.value as PayrollLopCalculationBasis)}
+                  className="mt-1 h-9 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 text-xs text-slate-700 focus:outline-none focus:ring-2 focus:ring-primary-500/40 disabled:bg-slate-100"
+                >
+                  {LOP_BASIS_OPTIONS.map((option) => (
+                    <option key={option.value} value={option.value}>
+                      {option.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+            <div className="mt-3 flex flex-wrap items-center gap-2">
+              {!readOnly ? (
+                <>
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() => void handleGenerate(false)}
+                    className="h-9 rounded-lg bg-slate-900 px-3 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
+                  >
+                    Generate Payroll
+                  </button>
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() => void handleGenerate(true)}
+                    className="h-9 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                  >
+                    Regenerate Payroll
+                  </button>
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() => fileInputRef.current?.click()}
+                    className="h-9 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                  >
+                    Import
+                  </button>
+                </>
+              ) : null}
+              <button
+                type="button"
+                disabled={!rows.length}
+                onClick={() => void handleExport("excel")}
+                className="h-9 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+              >
+                Export Excel
+              </button>
+              <button
+                type="button"
+                disabled={!rows.length}
+                onClick={() => void handleExport("csv")}
+                className="h-9 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+              >
+                Export CSV
+              </button>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept=".xlsx,.xls,.csv"
+                className="hidden"
+                onChange={(event) => void handleImportFile(event)}
+              />
             </div>
             <p className="mt-3 text-xs text-slate-500">
-              This is draft advice only. Final payout, salary paid status, payslip generation, and statutory filing are not triggered in Phase 2.
+              Option B payroll: fixed monthly salary minus LOP deduction, plus OT and bonus/incentive, minus statutory and other deductions.
             </p>
           </section>
 
           <section className="grid gap-3 lg:grid-cols-5">
             {[
-              ["Batches", batches.length],
-              ["Employees", lines.length],
-              ["Earnings", totals.earnings.toFixed(2)],
-              ["Deductions", totals.deductions.toFixed(2)],
-              ["Draft Net", totals.net.toFixed(2)],
+              ["Employees", rows.length],
+              ["Gross Earnings", formatMoney(totals.gross)],
+              ["Total Deductions", formatMoney(totals.deductions)],
+              ["Net Payable", formatMoney(totals.net)],
+              ["Pending Rows", totals.pending],
             ].map(([label, value]) => (
               <div key={label} className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
                 <p className="text-[11px] uppercase tracking-wide text-slate-500">{label}</p>
@@ -359,10 +622,10 @@ export default function PayrollSalaryAdvicePage() {
             ))}
           </section>
 
-          {batch && lines.length ? (
+          {rows.length ? (
             <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
               <div className="payroll-table-scroll overflow-x-auto">
-                <table className="min-w-[1200px] divide-y divide-slate-100 text-left">
+                <table className="min-w-[2600px] divide-y divide-slate-100 text-left">
                   <thead className="bg-slate-50">
                     <tr>
                       {[
@@ -370,62 +633,382 @@ export default function PayrollSalaryAdvicePage() {
                         "Employee Name",
                         "Department",
                         "Designation",
-                        "Pay Days",
+                        "Salary Structure",
+                        "Payroll Month",
+                        "Working Days",
+                        "Present Days",
+                        "Leave Days",
                         "LOP Days",
-                        "Earnings",
-                        "Deductions",
-                        "Reimbursements",
-                        "Loan/Advance Recovery",
-                        "Draft Net Payable",
-                        "Status",
+                        "Payable Days",
+                        "OT Hours",
+                        "Fixed Monthly Salary",
+                        "Basic",
+                        "HRA",
+                        "Conveyance",
+                        "Special Allowance",
+                        "Bonus / Incentive",
+                        "OT Amount",
+                        "Gross Earnings",
+                        "LOP Deduction",
+                        "PF",
+                        "ESI",
+                        "PT",
+                        "TDS",
+                        "Advance",
+                        "Loan Recovery",
+                        "Other Deduction",
+                        "Total Deductions",
+                        "Net Payable",
+                        "Payment Status",
+                        "Actions",
                       ].map((header) => (
-                        <th key={header} className="px-3 py-3 text-[11px] font-semibold uppercase tracking-wide text-slate-500">{header}</th>
+                        <th key={header} className="px-3 py-3 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                          {header}
+                        </th>
                       ))}
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
-                    {linePagination.pageRows.map((line) => (
-                      <tr key={line.id} className="align-top">
-                        <td className="px-3 py-3 text-xs text-slate-700">{line.employee_code || "-"}</td>
-                        <td className="px-3 py-3 text-xs font-medium text-slate-900">{line.employee_name || "-"}</td>
-                        <td className="px-3 py-3 text-xs text-slate-700">{line.department || "-"}</td>
-                        <td className="px-3 py-3 text-xs text-slate-700">{line.designation || "-"}</td>
-                        {(["pay_days", "lop_days", "earnings_placeholder", "deductions_placeholder", "reimbursements", "loan_advance_recovery_placeholder", "draft_net_payable_placeholder"] as const).map((field) => (
-                          <td key={field} className="px-3 py-3">
-                            <input
-                              type="number"
-                              value={String(line[field] ?? 0)}
-                              disabled={readOnly || batch.status === "locked_for_review"}
-                              onChange={(event) => updateLine(line.id, field, event.target.value)}
-                              className="h-8 w-24 rounded-lg border border-slate-200 bg-white px-2 text-xs text-slate-700 focus:outline-none focus:ring-2 focus:ring-primary-500/40 disabled:bg-slate-100"
-                            />
-                          </td>
-                        ))}
+                    {pagination.pageRows.map((row) => (
+                      <tr key={row.id} className="align-top">
+                        <td className="px-3 py-3 text-xs text-slate-700">{row.employee_code || "-"}</td>
+                        <td className="px-3 py-3 text-xs font-medium text-slate-900">{row.employee_name || "-"}</td>
+                        <td className="px-3 py-3 text-xs text-slate-700">{row.department_name || "-"}</td>
+                        <td className="px-3 py-3 text-xs text-slate-700">{row.designation_name || "-"}</td>
+                        <td className="px-3 py-3 text-xs text-slate-700">{row.salary_structure_name || "-"}</td>
+                        <td className="px-3 py-3 text-xs text-slate-700">{row.payroll_month}</td>
+                        <td className="px-3 py-3 text-xs text-slate-700">{formatNumber(row.working_days)}</td>
+                        <td className="px-3 py-3 text-xs text-slate-700">{formatNumber(row.present_days)}</td>
+                        <td className="px-3 py-3 text-xs text-slate-700">{formatNumber(row.leave_days)}</td>
+                        <td className="px-3 py-3 text-xs text-slate-700">{formatNumber(row.lop_days)}</td>
+                        <td className="px-3 py-3 text-xs font-semibold text-slate-900">{formatNumber(row.payable_days)}</td>
+                        <td className="px-3 py-3 text-xs text-slate-700">{formatNumber(row.ot_hours)}</td>
+                        <td className="px-3 py-3 text-xs text-slate-700">{formatMoney(row.fixed_monthly_salary)}</td>
+                        <td className="px-3 py-3 text-xs text-slate-700">{formatMoney(row.basic)}</td>
+                        <td className="px-3 py-3 text-xs text-slate-700">{formatMoney(row.hra)}</td>
+                        <td className="px-3 py-3 text-xs text-slate-700">{formatMoney(row.conveyance)}</td>
+                        <td className="px-3 py-3 text-xs text-slate-700">{formatMoney(row.special_allowance)}</td>
+                        <td className="px-3 py-3 text-xs text-slate-700">{formatMoney(row.bonus_incentive)}</td>
+                        <td className="px-3 py-3 text-xs text-slate-700">{formatMoney(row.ot_amount)}</td>
+                        <td className="px-3 py-3 text-xs font-semibold text-slate-900">{formatMoney(row.gross_earnings)}</td>
+                        <td className="px-3 py-3 text-xs text-slate-700">{formatMoney(row.lop_deduction)}</td>
+                        <td className="px-3 py-3 text-xs text-slate-700">{formatMoney(row.pf_employee)}</td>
+                        <td className="px-3 py-3 text-xs text-slate-700">{formatMoney(row.esi_employee)}</td>
+                        <td className="px-3 py-3 text-xs text-slate-700">{formatMoney(row.professional_tax)}</td>
+                        <td className="px-3 py-3 text-xs text-slate-700">{formatMoney(row.tds)}</td>
+                        <td className="px-3 py-3 text-xs text-slate-700">{formatMoney(row.advance_deduction)}</td>
+                        <td className="px-3 py-3 text-xs text-slate-700">{formatMoney(row.loan_recovery)}</td>
+                        <td className="px-3 py-3 text-xs text-slate-700">{formatMoney(row.other_deduction)}</td>
+                        <td className="px-3 py-3 text-xs font-semibold text-slate-900">{formatMoney(row.total_deductions)}</td>
+                        <td className="px-3 py-3 text-xs font-semibold text-emerald-700">{formatMoney(row.net_payable)}</td>
                         <td className="px-3 py-3">
-                          <span className="rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-amber-700">
-                            {formatStatus(line.status)}
-                          </span>
+                          <select
+                            value={row.payment_status}
+                            disabled={readOnly}
+                            onChange={(event) => void handlePaymentStatusChange(row, event.target.value as PayrollPaymentStatus)}
+                            className={`h-8 w-44 rounded-lg border px-2 text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-primary-500/40 disabled:opacity-60 ${statusClasses(row.payment_status)}`}
+                          >
+                            {ROW_PAYMENT_STATUS_OPTIONS.map((option) => (
+                              <option key={option.value} value={option.value}>
+                                {option.label}
+                              </option>
+                            ))}
+                          </select>
+                        </td>
+                        <td className="px-3 py-3">
+                          <div className="flex flex-wrap gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => void handleView(row)}
+                              className="h-8 rounded-lg border border-slate-200 bg-white px-2 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
+                            >
+                              View
+                            </button>
+                            <button
+                              type="button"
+                              disabled={readOnly || row.payment_status === "processed"}
+                              onClick={() => openEdit(row)}
+                              className="h-8 rounded-lg border border-slate-200 bg-white px-2 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                            >
+                              Edit
+                            </button>
+                            <button
+                              type="button"
+                              disabled={readOnly || row.payment_status !== "pending"}
+                              onClick={() => setDeleteCandidate(row)}
+                              className="h-8 rounded-lg border border-red-200 bg-red-50 px-2 text-[11px] font-semibold text-red-700 hover:bg-red-100 disabled:opacity-50"
+                              title={row.payment_status !== "pending" ? "Payroll already processed and cannot be deleted." : "Delete pending payroll row"}
+                            >
+                              Delete
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     ))}
                   </tbody>
                 </table>
               </div>
-              <PayrollTablePagination pagination={linePagination} />
+              <PayrollTablePagination pagination={pagination} />
             </section>
           ) : (
             <section className="rounded-2xl border border-slate-200 bg-white p-8 text-center shadow-sm">
-              <p className="text-sm font-semibold text-slate-900">No draft salary advice is available for this entity and month.</p>
-              <p className="mt-2 text-xs text-slate-500">Generate a draft to pull employee master rows and create editable placeholder advice lines.</p>
+              <p className="text-sm font-semibold text-slate-900">No payroll rows are available for {payrollMonth}.</p>
+              <p className="mt-2 text-xs text-slate-500">Generate payroll to create one monthly row per active assigned employee.</p>
               {!readOnly ? (
-                <button type="button" disabled={saving} onClick={() => void generateDraft(false)} className="mt-4 h-9 rounded-lg bg-slate-900 px-3 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50">
-                  Generate Draft
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => void handleGenerate(false)}
+                  className="mt-4 h-9 rounded-lg bg-slate-900 px-3 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
+                >
+                  Generate Payroll
                 </button>
               ) : null}
             </section>
           )}
         </>
       )}
+
+      {viewRow ? (
+        <ModalShell
+          title="Payroll Row Details"
+          subtitle={`${viewRow.employee_code || ""} ${viewRow.employee_name || ""}`.trim()}
+          onClose={() => setViewRow(null)}
+        >
+          <div className="grid gap-4 lg:grid-cols-2">
+            <section className="rounded-2xl border border-slate-200 bg-slate-50 p-4">
+              <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">Earnings</h3>
+              <div className="mt-3 grid grid-cols-2 gap-2 text-xs">
+                {[
+                  ["Basic", viewRow.basic],
+                  ["HRA", viewRow.hra],
+                  ["Conveyance", viewRow.conveyance],
+                  ["Special Allowance", viewRow.special_allowance],
+                  ["Bonus / Incentive", viewRow.bonus_incentive],
+                  ["OT Amount", viewRow.ot_amount],
+                  ["Gross Earnings", viewRow.gross_earnings],
+                ].map(([label, value]) => (
+                  <div key={String(label)} className="rounded-xl border border-slate-200 bg-white p-3">
+                    <p className="text-[11px] text-slate-500">{label}</p>
+                    <p className="mt-1 font-semibold text-slate-900">{formatMoney(Number(value || 0))}</p>
+                  </div>
+                ))}
+              </div>
+            </section>
+            <section className="rounded-2xl border border-slate-200 bg-slate-50 p-4">
+              <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">Deductions</h3>
+              <div className="mt-3 grid grid-cols-2 gap-2 text-xs">
+                {[
+                  ["PF", viewRow.pf_employee],
+                  ["ESI", viewRow.esi_employee],
+                  ["PT", viewRow.professional_tax],
+                  ["TDS", viewRow.tds],
+                  ["Advance", viewRow.advance_deduction],
+                  ["Loan Recovery", viewRow.loan_recovery],
+                  ["Other Deduction", viewRow.other_deduction],
+                  ["LOP Deduction", viewRow.lop_deduction],
+                  ["Total Deductions", viewRow.total_deductions],
+                ].map(([label, value]) => (
+                  <div key={String(label)} className="rounded-xl border border-slate-200 bg-white p-3">
+                    <p className="text-[11px] text-slate-500">{label}</p>
+                    <p className="mt-1 font-semibold text-slate-900">{formatMoney(Number(value || 0))}</p>
+                  </div>
+                ))}
+              </div>
+            </section>
+            <section className="rounded-2xl border border-slate-200 bg-white p-4">
+              <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">Attendance / Leave / LOP / OT</h3>
+              <div className="mt-3 grid grid-cols-2 gap-2 text-xs text-slate-700">
+                <p>Calendar Days: <span className="font-semibold text-slate-900">{formatNumber(viewRow.calendar_days)}</span></p>
+                <p>Working Days: <span className="font-semibold text-slate-900">{formatNumber(viewRow.working_days)}</span></p>
+                <p>Present Days: <span className="font-semibold text-slate-900">{formatNumber(viewRow.present_days)}</span></p>
+                <p>Leave Days: <span className="font-semibold text-slate-900">{formatNumber(viewRow.leave_days)}</span></p>
+                <p>LOP Days: <span className="font-semibold text-slate-900">{formatNumber(viewRow.lop_days)}</span></p>
+                <p>Holiday Days: <span className="font-semibold text-slate-900">{formatNumber(viewRow.holiday_days)}</span></p>
+                <p>Week Off Days: <span className="font-semibold text-slate-900">{formatNumber(viewRow.week_off_days)}</span></p>
+                <p>Payable Days: <span className="font-semibold text-slate-900">{formatNumber(viewRow.payable_days)}</span></p>
+                <p>OT Hours: <span className="font-semibold text-slate-900">{formatNumber(viewRow.ot_hours)}</span></p>
+                <p>LOP Basis: <span className="font-semibold text-slate-900">{formatStatus(String(viewRow.lop_calculation_basis || "calendar_days"))}</span></p>
+              </div>
+            </section>
+            <section className="rounded-2xl border border-emerald-200 bg-emerald-50 p-4">
+              <h3 className="text-xs font-semibold uppercase tracking-wide text-emerald-700">Net Salary</h3>
+              <p className="mt-3 text-2xl font-semibold text-emerald-800">{formatMoney(viewRow.net_payable)}</p>
+              <p className="mt-2 text-xs text-emerald-700">Payment Status: {formatStatus(viewRow.payment_status)}</p>
+              {viewRow.remarks ? <p className="mt-2 text-xs text-slate-600">Remarks: {viewRow.remarks}</p> : null}
+            </section>
+          </div>
+        </ModalShell>
+      ) : null}
+
+      {editForm ? (
+        <ModalShell
+          title="Edit Payroll Row"
+          subtitle="Allowed fields: bonus/incentive, OT amount, other deduction, and remarks."
+          onClose={() => setEditForm(null)}
+          footer={
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setEditForm(null)}
+                className="h-9 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => void submitEdit()}
+                className="h-9 rounded-lg bg-slate-900 px-3 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
+              >
+                Save
+              </button>
+            </div>
+          }
+        >
+          <div className="grid gap-3 md:grid-cols-3">
+            {[
+              ["Bonus / Incentive", "bonus_incentive"],
+              ["OT Amount", "ot_amount"],
+              ["Other Deduction", "other_deduction"],
+            ].map(([label, field]) => (
+              <label key={field} className="block">
+                <span className="text-[11px] font-medium text-slate-600">{label}</span>
+                <input
+                  type="number"
+                  min="0"
+                  value={editForm[field as keyof EditFormState]}
+                  onChange={(event) => setEditForm((current) => (current ? { ...current, [field]: event.target.value } : current))}
+                  className="mt-1 h-9 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 text-xs text-slate-700 focus:outline-none focus:ring-2 focus:ring-primary-500/40"
+                />
+              </label>
+            ))}
+          </div>
+          <label className="mt-3 block">
+            <span className="text-[11px] font-medium text-slate-600">Remarks</span>
+            <textarea
+              value={editForm.remarks}
+              rows={3}
+              onChange={(event) => setEditForm((current) => (current ? { ...current, remarks: event.target.value } : current))}
+              className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700 focus:outline-none focus:ring-2 focus:ring-primary-500/40"
+            />
+          </label>
+        </ModalShell>
+      ) : null}
+
+      {deleteCandidate ? (
+        <ModalShell
+          title="Delete Payroll Row"
+          subtitle="Only pending payroll rows can be deleted."
+          onClose={() => setDeleteCandidate(null)}
+          footer={
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setDeleteCandidate(null)}
+                className="h-9 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => void confirmDelete()}
+                className="h-9 rounded-lg bg-red-600 px-3 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-50"
+              >
+                Delete
+              </button>
+            </div>
+          }
+        >
+          <p className="text-sm text-slate-700">
+            Delete pending payroll row for <span className="font-semibold text-slate-900">{deleteCandidate.employee_name || deleteCandidate.employee_code}</span> in {deleteCandidate.payroll_month}?
+          </p>
+        </ModalShell>
+      ) : null}
+
+      {importResult ? (
+        <ModalShell
+          title="Import Payroll Preview"
+          subtitle="Validate employee code, payroll month, and numeric adjustment fields before saving."
+          onClose={() => {
+            setImportResult(null);
+            setImportRows([]);
+          }}
+          footer={
+            <div className="flex flex-wrap justify-end gap-2">
+              {importResult.row_errors.length ? (
+                <button
+                  type="button"
+                  onClick={exportImportErrors}
+                  className="h-9 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  Export Errors
+                </button>
+              ) : null}
+              <button
+                type="button"
+                onClick={() => {
+                  setImportResult(null);
+                  setImportRows([]);
+                }}
+                className="h-9 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                Close
+              </button>
+              <button
+                type="button"
+                disabled={saving || !importResult.valid_rows}
+                onClick={() => void commitImport()}
+                className="h-9 rounded-lg bg-slate-900 px-3 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
+              >
+                Save Valid Rows
+              </button>
+            </div>
+          }
+        >
+          <div className="grid gap-3 sm:grid-cols-3">
+            {[
+              ["Total Rows", importResult.total_rows],
+              ["Valid Rows", importResult.valid_rows],
+              ["Error Rows", importResult.error_rows],
+            ].map(([label, value]) => (
+              <div key={String(label)} className="rounded-2xl border border-slate-200 bg-slate-50 p-4">
+                <p className="text-[11px] uppercase tracking-wide text-slate-500">{label}</p>
+                <p className="mt-1 text-lg font-semibold text-slate-900">{value}</p>
+              </div>
+            ))}
+          </div>
+          {importResult.row_errors.length ? (
+            <div className="mt-4 overflow-x-auto rounded-2xl border border-red-200">
+              <table className="min-w-full divide-y divide-red-100 text-left">
+                <thead className="bg-red-50">
+                  <tr>
+                    {["Row", "Employee Code", "Errors"].map((header) => (
+                      <th key={header} className="px-3 py-3 text-[11px] font-semibold uppercase tracking-wide text-red-700">
+                        {header}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-red-100">
+                  {importResult.row_errors.map((error) => (
+                    <tr key={`${error.row_number}-${error.employee_code}`}>
+                      <td className="px-3 py-3 text-xs text-slate-700">{error.row_number}</td>
+                      <td className="px-3 py-3 text-xs text-slate-700">{error.employee_code || "-"}</td>
+                      <td className="px-3 py-3 text-xs text-red-700">{error.errors.join("; ")}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <p className="mt-4 rounded-2xl border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-700">
+              All rows are valid. Click Save Valid Rows to apply payroll adjustments.
+            </p>
+          )}
+        </ModalShell>
+      ) : null}
     </div>
   );
 }

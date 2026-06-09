@@ -9,6 +9,18 @@ import type {
   PayrollAttendanceSummary,
   PayrollLeaveDashboard,
   PayrollLeaveDashboardEnvelope,
+  PayrollLopCalculationBasis,
+  PayrollMonthlyProcessingRow,
+  PayrollPaymentStatus,
+  PayrollProcessingExportEnvelope,
+  PayrollProcessingExportPayload,
+  PayrollProcessingGenerateEnvelope,
+  PayrollProcessingImportEnvelope,
+  PayrollProcessingImportResult,
+  PayrollProcessingRowEnvelope,
+  PayrollProcessingRowsEnvelope,
+  PayrollProcessingSettings,
+  PayrollProcessingSettingsEnvelope,
   PayrollSalaryAdviceBatch,
   PayrollSalaryAdviceEnvelope,
   PayrollSalaryAdviceLine,
@@ -208,6 +220,153 @@ export async function lockDraftSalaryAdvice(entityId: number, batchId: number): 
     entity_id: entityId,
   });
   return response.data;
+}
+
+export async function fetchPayrollProcessingSettings(entityId: number): Promise<PayrollProcessingSettings> {
+  const response = await api.get<PayrollProcessingSettingsEnvelope>("/payroll/salary-advice/processing-settings", {
+    params: { entity_id: entityId },
+  });
+  return response.data.data;
+}
+
+export async function savePayrollProcessingSettings(
+  entityId: number,
+  lopCalculationBasis: PayrollLopCalculationBasis,
+): Promise<PayrollProcessingSettingsEnvelope> {
+  const response = await api.put<PayrollProcessingSettingsEnvelope>("/payroll/salary-advice/processing-settings", {
+    entity_id: entityId,
+    lop_calculation_basis: lopCalculationBasis,
+  });
+  return response.data;
+}
+
+export async function fetchPayrollProcessingRows(
+  entityId: number,
+  filters: {
+    payrollMonth: string;
+    department?: string;
+    employeeCategory?: string;
+    paymentStatus?: PayrollPaymentStatus | "";
+  },
+): Promise<PayrollProcessingRowsEnvelope> {
+  const response = await api.get<PayrollProcessingRowsEnvelope>("/payroll/salary-advice/monthly-processing", {
+    params: {
+      entity_id: entityId,
+      payroll_month: filters.payrollMonth,
+      ...(filters.department ? { department: filters.department } : {}),
+      ...(filters.employeeCategory ? { employee_category: filters.employeeCategory } : {}),
+      ...(filters.paymentStatus ? { payment_status: filters.paymentStatus } : {}),
+    },
+  });
+  return response.data;
+}
+
+export async function generatePayrollProcessing({
+  entityId,
+  payrollMonth,
+  department,
+  employeeCategory,
+  lopCalculationBasis,
+  regenerate,
+}: {
+  entityId: number;
+  payrollMonth: string;
+  department?: string;
+  employeeCategory?: string;
+  lopCalculationBasis: PayrollLopCalculationBasis;
+  regenerate?: boolean;
+}): Promise<PayrollProcessingGenerateEnvelope> {
+  const response = await api.post<PayrollProcessingGenerateEnvelope>(
+    regenerate ? "/payroll/salary-advice/regenerate-payroll" : "/payroll/salary-advice/generate-payroll",
+    {
+      entity_id: entityId,
+      payroll_month: payrollMonth,
+      department: department || null,
+      employee_category: employeeCategory || null,
+      lop_calculation_basis: lopCalculationBasis,
+    },
+  );
+  return response.data;
+}
+
+export async function fetchPayrollProcessingRow(entityId: number, rowId: number): Promise<PayrollMonthlyProcessingRow> {
+  const response = await api.get<PayrollProcessingRowEnvelope>(`/payroll/salary-advice/monthly-processing/${rowId}`, {
+    params: { entity_id: entityId },
+  });
+  if (!response.data.data) throw new Error("Payroll row not found.");
+  return response.data.data;
+}
+
+export async function updatePayrollProcessingRow(
+  entityId: number,
+  rowId: number,
+  values: Pick<PayrollMonthlyProcessingRow, "bonus_incentive" | "ot_amount" | "other_deduction"> & { remarks?: string | null },
+): Promise<PayrollProcessingRowEnvelope> {
+  const response = await api.put<PayrollProcessingRowEnvelope>(`/payroll/salary-advice/monthly-processing/${rowId}`, {
+    entity_id: entityId,
+    bonus_incentive: values.bonus_incentive,
+    ot_amount: values.ot_amount,
+    other_deduction: values.other_deduction,
+    remarks: values.remarks || null,
+  });
+  return response.data;
+}
+
+export async function updatePayrollPaymentStatus(
+  entityId: number,
+  rowId: number,
+  paymentStatus: PayrollPaymentStatus,
+): Promise<PayrollProcessingRowEnvelope> {
+  const response = await api.patch<PayrollProcessingRowEnvelope>(`/payroll/salary-advice/monthly-processing/${rowId}/payment-status`, {
+    entity_id: entityId,
+    payment_status: paymentStatus,
+  });
+  return response.data;
+}
+
+export async function deletePayrollProcessingRow(entityId: number, rowId: number): Promise<PayrollProcessingRowEnvelope> {
+  const response = await api.delete<PayrollProcessingRowEnvelope>(`/payroll/salary-advice/monthly-processing/${rowId}`, {
+    params: { entity_id: entityId },
+  });
+  return response.data;
+}
+
+export async function importPayrollProcessingRows({
+  entityId,
+  rows,
+  commit,
+}: {
+  entityId: number;
+  rows: Record<string, unknown>[];
+  commit?: boolean;
+}): Promise<PayrollProcessingImportResult> {
+  const response = await api.post<PayrollProcessingImportEnvelope>("/payroll/salary-advice/monthly-processing/import", {
+    entity_id: entityId,
+    rows,
+    commit: Boolean(commit),
+  });
+  return response.data.data;
+}
+
+export async function exportPayrollProcessingRows(
+  entityId: number,
+  filters: {
+    payrollMonth: string;
+    department?: string;
+    employeeCategory?: string;
+    paymentStatus?: PayrollPaymentStatus | "";
+  },
+): Promise<PayrollProcessingExportPayload> {
+  const response = await api.get<PayrollProcessingExportEnvelope>("/payroll/salary-advice/monthly-processing/export", {
+    params: {
+      entity_id: entityId,
+      payroll_month: filters.payrollMonth,
+      ...(filters.department ? { department: filters.department } : {}),
+      ...(filters.employeeCategory ? { employee_category: filters.employeeCategory } : {}),
+      ...(filters.paymentStatus ? { payment_status: filters.paymentStatus } : {}),
+    },
+  });
+  return response.data.data;
 }
 
 export function parsePayrollOperationError(

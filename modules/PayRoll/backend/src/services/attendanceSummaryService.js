@@ -783,6 +783,18 @@ function calculateActivityStatus(rawStatus, {
   return null;
 }
 
+function statusFromWorkedMinutes(workMinutes, fullDayMinutes, halfDayMinutes, { nonWorkingDay = false } = {}) {
+  const minutes = Number(workMinutes) || 0;
+  if (nonWorkingDay) {
+    if (minutes >= halfDayMinutes) return "present";
+    if (minutes > 0) return "half_day";
+    return "absent";
+  }
+  if (minutes >= fullDayMinutes) return "present";
+  if (minutes >= halfDayMinutes) return "half_day";
+  return "absent";
+}
+
 export function calculateFinalAttendanceStatus(record = {}, currentDate = currentIndiaDate(), rules = {}) {
   const payload = record.payload || {};
   const attendanceDate = normalizeDateText(firstValue(
@@ -809,26 +821,28 @@ export function calculateFinalAttendanceStatus(record = {}, currentDate = curren
   const isHoliday = Boolean(record.isHoliday ?? rules.isHoliday);
   const isWeekOff = Boolean(record.isWeekOff ?? rules.isWeekOff);
   const hasSinglePunch = Boolean((checkInTime && !checkOutTime) || (!checkInTime && checkOutTime));
+  const nonWorkingStatus = isHoliday || normalizedExplicitStatus === "holiday"
+    ? "holiday"
+    : (isWeekOff || normalizedExplicitStatus === "weekly_off" ? "weekly_off" : "");
+  const hasWorkedTime = workMinutes > 0 && Boolean(checkInTime || checkOutTime);
 
   if (!attendanceDate || attendanceDate >= currentDate) {
-    if (isHoliday || normalizedExplicitStatus === "holiday") return "holiday";
-    if (isWeekOff || normalizedExplicitStatus === "weekly_off") return "weekly_off";
     if (leaveStatus === "leave" || normalizedExplicitStatus === "leave") return "leave";
     if (leaveStatus === "lop" || normalizedExplicitStatus === "lop") return "lop";
+    if (nonWorkingStatus && !hasWorkedTime) return nonWorkingStatus;
+    if (nonWorkingStatus && hasWorkedTime) return statusFromWorkedMinutes(workMinutes, fullDayMinutes, halfDayMinutes, { nonWorkingDay: true });
     return normalizedExplicitStatus && !["checked_in", "checked_out"].includes(normalizedExplicitStatus)
       ? normalizedExplicitStatus
-      : (workMinutes >= fullDayMinutes ? "present" : workMinutes >= halfDayMinutes ? "half_day" : "absent");
+      : statusFromWorkedMinutes(workMinutes, fullDayMinutes, halfDayMinutes);
   }
 
-  if (isHoliday || normalizedExplicitStatus === "holiday") return "holiday";
-  if (isWeekOff || normalizedExplicitStatus === "weekly_off") return "weekly_off";
   if (leaveStatus === "leave" || normalizedExplicitStatus === "leave") return "leave";
   if (leaveStatus === "lop" || normalizedExplicitStatus === "lop") return "lop";
   if (hasSinglePunch) return "missed_punch";
+  if (nonWorkingStatus && !hasWorkedTime) return nonWorkingStatus;
+  if (nonWorkingStatus && hasWorkedTime) return statusFromWorkedMinutes(workMinutes, fullDayMinutes, halfDayMinutes, { nonWorkingDay: true });
   if (explicitFinalStatus.has(normalizedExplicitStatus)) return normalizedExplicitStatus;
-  if (workMinutes >= fullDayMinutes) return "present";
-  if (workMinutes >= halfDayMinutes) return "half_day";
-  return "absent";
+  return statusFromWorkedMinutes(workMinutes, fullDayMinutes, halfDayMinutes);
 }
 
 function deriveAttendanceStatus(rawStatus, {

@@ -105,6 +105,8 @@ CREATE TABLE IF NOT EXISTS payroll_salary_structures (
   employee_category VARCHAR(80),
   salary_frequency VARCHAR(50),
   salary_input_basis VARCHAR(80),
+  fixed_monthly_salary NUMERIC(14, 2),
+  annual_ctc_reference NUMERIC(14, 2),
   payable_days_basis VARCHAR(80),
   default_monthly_days INTEGER,
   round_off_rule VARCHAR(80),
@@ -153,6 +155,111 @@ CREATE TABLE IF NOT EXISTS payroll_salary_components (
 )
 `;
 
+const CREATE_SALARY_STATUTORY_RULES_TABLE = `
+CREATE TABLE IF NOT EXISTS payroll_salary_statutory_rules (
+  id SERIAL PRIMARY KEY,
+  salary_structure_id INTEGER NOT NULL REFERENCES payroll_salary_structures(id) ON DELETE CASCADE,
+  entity_id INTEGER NOT NULL,
+  pf_applicable BOOLEAN NOT NULL DEFAULT FALSE,
+  existing_pf_member BOOLEAN NOT NULL DEFAULT FALSE,
+  pf_wage_limit NUMERIC(14, 2) NOT NULL DEFAULT 15000,
+  pf_deduct_on VARCHAR(80) NOT NULL DEFAULT 'wage_ceiling',
+  pf_employee_rate NUMERIC(8, 4) NOT NULL DEFAULT 12,
+  pf_employer_rate NUMERIC(8, 4) NOT NULL DEFAULT 12,
+  esi_applicable BOOLEAN NOT NULL DEFAULT FALSE,
+  esi_wage_limit NUMERIC(14, 2) NOT NULL DEFAULT 21000,
+  esi_disabled_wage_limit NUMERIC(14, 2) NOT NULL DEFAULT 25000,
+  esi_employee_rate NUMERIC(8, 4) NOT NULL DEFAULT 0.75,
+  esi_employer_rate NUMERIC(8, 4) NOT NULL DEFAULT 3.25,
+  esi_continue_until_period_end BOOLEAN NOT NULL DEFAULT TRUE,
+  pt_applicable BOOLEAN NOT NULL DEFAULT FALSE,
+  pt_work_state VARCHAR(120),
+  pt_salary_slab VARCHAR(255),
+  pt_deduction_amount NUMERIC(14, 2) NOT NULL DEFAULT 200,
+  tds_applicable BOOLEAN NOT NULL DEFAULT FALSE,
+  tds_pan_available BOOLEAN NOT NULL DEFAULT TRUE,
+  tds_tax_regime VARCHAR(20) NOT NULL DEFAULT 'new',
+  tds_annual_salary_estimate NUMERIC(14, 2),
+  tds_previous_employer_income NUMERIC(14, 2) NOT NULL DEFAULT 0,
+  tds_previous_tax_paid NUMERIC(14, 2) NOT NULL DEFAULT 0,
+  tds_monthly_override NUMERIC(14, 2),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  created_by INTEGER,
+  updated_by INTEGER
+)
+`;
+
+const CREATE_SALARY_IMPORT_LOGS_TABLE = `
+CREATE TABLE IF NOT EXISTS payroll_salary_import_logs (
+  id SERIAL PRIMARY KEY,
+  entity_id INTEGER NOT NULL,
+  salary_structure_id INTEGER REFERENCES payroll_salary_structures(id) ON DELETE SET NULL,
+  import_type VARCHAR(80) NOT NULL DEFAULT 'salary_structure',
+  file_name VARCHAR(255),
+  total_rows INTEGER NOT NULL DEFAULT 0,
+  valid_rows INTEGER NOT NULL DEFAULT 0,
+  error_rows INTEGER NOT NULL DEFAULT 0,
+  status VARCHAR(50) NOT NULL DEFAULT 'preview',
+  errors JSONB NOT NULL DEFAULT '[]'::jsonb,
+  payload JSONB NOT NULL DEFAULT '{}'::jsonb,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  created_by INTEGER,
+  updated_by INTEGER
+)
+`;
+
+const CREATE_EMPLOYEE_SALARY_ASSIGNMENTS_TABLE = `
+CREATE TABLE IF NOT EXISTS payroll_employee_salary_assignments (
+  id SERIAL PRIMARY KEY,
+  entity_id INTEGER NOT NULL,
+  employee_id INTEGER NOT NULL,
+  employee_code VARCHAR(120),
+  employee_name VARCHAR(255),
+  department_id INTEGER,
+  department_name VARCHAR(255),
+  designation_id INTEGER,
+  designation_name VARCHAR(255),
+  salary_structure_id INTEGER REFERENCES payroll_salary_structures(id) ON DELETE SET NULL,
+  salary_structure_name VARCHAR(255),
+  fixed_monthly_salary NUMERIC(14, 2) NOT NULL DEFAULT 0,
+  annual_ctc NUMERIC(14, 2) NOT NULL DEFAULT 0,
+  pf_applicable BOOLEAN NOT NULL DEFAULT FALSE,
+  existing_pf_member BOOLEAN NOT NULL DEFAULT FALSE,
+  pf_deduct_on VARCHAR(80) NOT NULL DEFAULT 'wage_ceiling',
+  esi_applicable BOOLEAN NOT NULL DEFAULT FALSE,
+  disabled_employee BOOLEAN NOT NULL DEFAULT FALSE,
+  pt_applicable BOOLEAN NOT NULL DEFAULT FALSE,
+  work_state VARCHAR(120),
+  tds_applicable BOOLEAN NOT NULL DEFAULT FALSE,
+  tax_regime VARCHAR(20) NOT NULL DEFAULT 'new',
+  pan_available BOOLEAN NOT NULL DEFAULT TRUE,
+  ot_applicable BOOLEAN NOT NULL DEFAULT FALSE,
+  payroll_start_month VARCHAR(7) NOT NULL,
+  effective_from VARCHAR(7) NOT NULL,
+  effective_to VARCHAR(7),
+  status VARCHAR(50) NOT NULL DEFAULT 'active',
+  created_by INTEGER,
+  updated_by INTEGER,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  deleted_at TIMESTAMPTZ
+)
+`;
+
+const EMPLOYEE_SALARY_ASSIGNMENT_COLUMN_MIGRATIONS = [
+  `ALTER TABLE IF EXISTS payroll_employee_salary_assignments ADD COLUMN IF NOT EXISTS department_name VARCHAR(255)`,
+  `ALTER TABLE IF EXISTS payroll_employee_salary_assignments ADD COLUMN IF NOT EXISTS designation_name VARCHAR(255)`,
+  `ALTER TABLE IF EXISTS payroll_employee_salary_assignments ADD COLUMN IF NOT EXISTS pf_deduct_on VARCHAR(80) NOT NULL DEFAULT 'wage_ceiling'`,
+  `ALTER TABLE IF EXISTS payroll_employee_salary_assignments ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ`
+];
+
+const SALARY_STRUCTURE_COLUMN_MIGRATIONS = [
+  `ALTER TABLE IF EXISTS payroll_salary_structures ADD COLUMN IF NOT EXISTS fixed_monthly_salary NUMERIC(14, 2)`,
+  `ALTER TABLE IF EXISTS payroll_salary_structures ADD COLUMN IF NOT EXISTS annual_ctc_reference NUMERIC(14, 2)`
+];
+
 const SALARY_SCHEMA_INDEXES = [
   `CREATE UNIQUE INDEX IF NOT EXISTS ux_payroll_salary_structures_entity_code
    ON payroll_salary_structures (entity_id, lower(structure_code))
@@ -167,7 +274,22 @@ const SALARY_SCHEMA_INDEXES = [
    ON payroll_salary_structures (entity_id)
    WHERE deleted_at IS NULL`,
   `CREATE INDEX IF NOT EXISTS ix_payroll_salary_components_structure
-   ON payroll_salary_components (salary_structure_id)`
+   ON payroll_salary_components (salary_structure_id)`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS ux_payroll_salary_statutory_rules_structure
+   ON payroll_salary_statutory_rules (salary_structure_id)`,
+  `CREATE INDEX IF NOT EXISTS ix_payroll_salary_statutory_rules_entity
+   ON payroll_salary_statutory_rules (entity_id)`,
+  `CREATE INDEX IF NOT EXISTS ix_payroll_salary_import_logs_entity
+   ON payroll_salary_import_logs (entity_id, created_at DESC)`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS ux_payroll_employee_salary_assignments_active_month
+   ON payroll_employee_salary_assignments (entity_id, employee_id, payroll_start_month)
+   WHERE status = 'active' AND deleted_at IS NULL`,
+  `CREATE INDEX IF NOT EXISTS ix_payroll_employee_salary_assignments_entity
+   ON payroll_employee_salary_assignments (entity_id, status)
+   WHERE deleted_at IS NULL`,
+  `CREATE INDEX IF NOT EXISTS ix_payroll_employee_salary_assignments_employee
+   ON payroll_employee_salary_assignments (entity_id, employee_id)
+   WHERE deleted_at IS NULL`
 ];
 
 const CREATE_MASTER_RECORDS_TABLE = `
@@ -309,6 +431,131 @@ CREATE TABLE IF NOT EXISTS payroll_salary_advice_lines (
 )
 `;
 
+const CREATE_MONTHLY_PROCESSING_TABLE = `
+CREATE TABLE IF NOT EXISTS payroll_monthly_processing (
+  id SERIAL PRIMARY KEY,
+  entity_id INTEGER NOT NULL,
+  payroll_month VARCHAR(7) NOT NULL,
+  employee_id INTEGER NOT NULL,
+  employee_code VARCHAR(120),
+  employee_name VARCHAR(255),
+  department_id INTEGER,
+  department_name VARCHAR(255),
+  designation_id INTEGER,
+  designation_name VARCHAR(255),
+  salary_structure_id INTEGER REFERENCES payroll_salary_structures(id) ON DELETE SET NULL,
+  salary_structure_name VARCHAR(255),
+  employee_category VARCHAR(120),
+  calendar_days NUMERIC(8, 2) NOT NULL DEFAULT 0,
+  working_days NUMERIC(8, 2) NOT NULL DEFAULT 0,
+  present_days NUMERIC(8, 2) NOT NULL DEFAULT 0,
+  leave_days NUMERIC(8, 2) NOT NULL DEFAULT 0,
+  lop_days NUMERIC(8, 2) NOT NULL DEFAULT 0,
+  holiday_days NUMERIC(8, 2) NOT NULL DEFAULT 0,
+  week_off_days NUMERIC(8, 2) NOT NULL DEFAULT 0,
+  payable_days NUMERIC(8, 2) NOT NULL DEFAULT 0,
+  ot_hours NUMERIC(10, 2) NOT NULL DEFAULT 0,
+  fixed_monthly_salary NUMERIC(14, 2) NOT NULL DEFAULT 0,
+  basic NUMERIC(14, 2) NOT NULL DEFAULT 0,
+  hra NUMERIC(14, 2) NOT NULL DEFAULT 0,
+  conveyance NUMERIC(14, 2) NOT NULL DEFAULT 0,
+  special_allowance NUMERIC(14, 2) NOT NULL DEFAULT 0,
+  bonus_incentive NUMERIC(14, 2) NOT NULL DEFAULT 0,
+  ot_amount NUMERIC(14, 2) NOT NULL DEFAULT 0,
+  gross_earnings NUMERIC(14, 2) NOT NULL DEFAULT 0,
+  lop_deduction NUMERIC(14, 2) NOT NULL DEFAULT 0,
+  pf_employee NUMERIC(14, 2) NOT NULL DEFAULT 0,
+  pf_employer NUMERIC(14, 2) NOT NULL DEFAULT 0,
+  esi_employee NUMERIC(14, 2) NOT NULL DEFAULT 0,
+  esi_employer NUMERIC(14, 2) NOT NULL DEFAULT 0,
+  professional_tax NUMERIC(14, 2) NOT NULL DEFAULT 0,
+  tds NUMERIC(14, 2) NOT NULL DEFAULT 0,
+  advance_deduction NUMERIC(14, 2) NOT NULL DEFAULT 0,
+  loan_recovery NUMERIC(14, 2) NOT NULL DEFAULT 0,
+  other_deduction NUMERIC(14, 2) NOT NULL DEFAULT 0,
+  total_deductions NUMERIC(14, 2) NOT NULL DEFAULT 0,
+  net_payable NUMERIC(14, 2) NOT NULL DEFAULT 0,
+  payment_status VARCHAR(50) NOT NULL DEFAULT 'pending',
+  processing_status VARCHAR(50) NOT NULL DEFAULT 'generated',
+  lop_calculation_basis VARCHAR(50) NOT NULL DEFAULT 'calendar_days',
+  remarks TEXT,
+  payload JSONB NOT NULL DEFAULT '{}'::jsonb,
+  created_by INTEGER,
+  updated_by INTEGER,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+)
+`;
+
+const CREATE_PROCESSING_AUDIT_LOGS_TABLE = `
+CREATE TABLE IF NOT EXISTS payroll_processing_audit_logs (
+  id SERIAL PRIMARY KEY,
+  entity_id INTEGER NOT NULL,
+  payroll_month VARCHAR(7),
+  monthly_processing_id INTEGER REFERENCES payroll_monthly_processing(id) ON DELETE SET NULL,
+  employee_id INTEGER,
+  action VARCHAR(120) NOT NULL,
+  previous_value JSONB NOT NULL DEFAULT '{}'::jsonb,
+  new_value JSONB NOT NULL DEFAULT '{}'::jsonb,
+  remarks TEXT,
+  created_by INTEGER,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+)
+`;
+
+const MONTHLY_PROCESSING_COLUMN_MIGRATIONS = [
+  `ALTER TABLE IF EXISTS payroll_monthly_processing ADD COLUMN IF NOT EXISTS entity_id INTEGER`,
+  `ALTER TABLE IF EXISTS payroll_monthly_processing ADD COLUMN IF NOT EXISTS payroll_month VARCHAR(7)`,
+  `ALTER TABLE IF EXISTS payroll_monthly_processing ADD COLUMN IF NOT EXISTS employee_id INTEGER`,
+  `ALTER TABLE IF EXISTS payroll_monthly_processing ADD COLUMN IF NOT EXISTS employee_code VARCHAR(120)`,
+  `ALTER TABLE IF EXISTS payroll_monthly_processing ADD COLUMN IF NOT EXISTS employee_name VARCHAR(255)`,
+  `ALTER TABLE IF EXISTS payroll_monthly_processing ADD COLUMN IF NOT EXISTS department_id INTEGER`,
+  `ALTER TABLE IF EXISTS payroll_monthly_processing ADD COLUMN IF NOT EXISTS department_name VARCHAR(255)`,
+  `ALTER TABLE IF EXISTS payroll_monthly_processing ADD COLUMN IF NOT EXISTS designation_id INTEGER`,
+  `ALTER TABLE IF EXISTS payroll_monthly_processing ADD COLUMN IF NOT EXISTS designation_name VARCHAR(255)`,
+  `ALTER TABLE IF EXISTS payroll_monthly_processing ADD COLUMN IF NOT EXISTS salary_structure_id INTEGER`,
+  `ALTER TABLE IF EXISTS payroll_monthly_processing ADD COLUMN IF NOT EXISTS salary_structure_name VARCHAR(255)`,
+  `ALTER TABLE IF EXISTS payroll_monthly_processing ADD COLUMN IF NOT EXISTS employee_category VARCHAR(120)`,
+  `ALTER TABLE IF EXISTS payroll_monthly_processing ADD COLUMN IF NOT EXISTS calendar_days NUMERIC(8, 2) NOT NULL DEFAULT 0`,
+  `ALTER TABLE IF EXISTS payroll_monthly_processing ADD COLUMN IF NOT EXISTS working_days NUMERIC(8, 2) NOT NULL DEFAULT 0`,
+  `ALTER TABLE IF EXISTS payroll_monthly_processing ADD COLUMN IF NOT EXISTS present_days NUMERIC(8, 2) NOT NULL DEFAULT 0`,
+  `ALTER TABLE IF EXISTS payroll_monthly_processing ADD COLUMN IF NOT EXISTS leave_days NUMERIC(8, 2) NOT NULL DEFAULT 0`,
+  `ALTER TABLE IF EXISTS payroll_monthly_processing ADD COLUMN IF NOT EXISTS lop_days NUMERIC(8, 2) NOT NULL DEFAULT 0`,
+  `ALTER TABLE IF EXISTS payroll_monthly_processing ADD COLUMN IF NOT EXISTS holiday_days NUMERIC(8, 2) NOT NULL DEFAULT 0`,
+  `ALTER TABLE IF EXISTS payroll_monthly_processing ADD COLUMN IF NOT EXISTS week_off_days NUMERIC(8, 2) NOT NULL DEFAULT 0`,
+  `ALTER TABLE IF EXISTS payroll_monthly_processing ADD COLUMN IF NOT EXISTS payable_days NUMERIC(8, 2) NOT NULL DEFAULT 0`,
+  `ALTER TABLE IF EXISTS payroll_monthly_processing ADD COLUMN IF NOT EXISTS ot_hours NUMERIC(10, 2) NOT NULL DEFAULT 0`,
+  `ALTER TABLE IF EXISTS payroll_monthly_processing ADD COLUMN IF NOT EXISTS fixed_monthly_salary NUMERIC(14, 2) NOT NULL DEFAULT 0`,
+  `ALTER TABLE IF EXISTS payroll_monthly_processing ADD COLUMN IF NOT EXISTS basic NUMERIC(14, 2) NOT NULL DEFAULT 0`,
+  `ALTER TABLE IF EXISTS payroll_monthly_processing ADD COLUMN IF NOT EXISTS hra NUMERIC(14, 2) NOT NULL DEFAULT 0`,
+  `ALTER TABLE IF EXISTS payroll_monthly_processing ADD COLUMN IF NOT EXISTS conveyance NUMERIC(14, 2) NOT NULL DEFAULT 0`,
+  `ALTER TABLE IF EXISTS payroll_monthly_processing ADD COLUMN IF NOT EXISTS special_allowance NUMERIC(14, 2) NOT NULL DEFAULT 0`,
+  `ALTER TABLE IF EXISTS payroll_monthly_processing ADD COLUMN IF NOT EXISTS bonus_incentive NUMERIC(14, 2) NOT NULL DEFAULT 0`,
+  `ALTER TABLE IF EXISTS payroll_monthly_processing ADD COLUMN IF NOT EXISTS ot_amount NUMERIC(14, 2) NOT NULL DEFAULT 0`,
+  `ALTER TABLE IF EXISTS payroll_monthly_processing ADD COLUMN IF NOT EXISTS gross_earnings NUMERIC(14, 2) NOT NULL DEFAULT 0`,
+  `ALTER TABLE IF EXISTS payroll_monthly_processing ADD COLUMN IF NOT EXISTS lop_deduction NUMERIC(14, 2) NOT NULL DEFAULT 0`,
+  `ALTER TABLE IF EXISTS payroll_monthly_processing ADD COLUMN IF NOT EXISTS pf_employee NUMERIC(14, 2) NOT NULL DEFAULT 0`,
+  `ALTER TABLE IF EXISTS payroll_monthly_processing ADD COLUMN IF NOT EXISTS pf_employer NUMERIC(14, 2) NOT NULL DEFAULT 0`,
+  `ALTER TABLE IF EXISTS payroll_monthly_processing ADD COLUMN IF NOT EXISTS esi_employee NUMERIC(14, 2) NOT NULL DEFAULT 0`,
+  `ALTER TABLE IF EXISTS payroll_monthly_processing ADD COLUMN IF NOT EXISTS esi_employer NUMERIC(14, 2) NOT NULL DEFAULT 0`,
+  `ALTER TABLE IF EXISTS payroll_monthly_processing ADD COLUMN IF NOT EXISTS professional_tax NUMERIC(14, 2) NOT NULL DEFAULT 0`,
+  `ALTER TABLE IF EXISTS payroll_monthly_processing ADD COLUMN IF NOT EXISTS tds NUMERIC(14, 2) NOT NULL DEFAULT 0`,
+  `ALTER TABLE IF EXISTS payroll_monthly_processing ADD COLUMN IF NOT EXISTS advance_deduction NUMERIC(14, 2) NOT NULL DEFAULT 0`,
+  `ALTER TABLE IF EXISTS payroll_monthly_processing ADD COLUMN IF NOT EXISTS loan_recovery NUMERIC(14, 2) NOT NULL DEFAULT 0`,
+  `ALTER TABLE IF EXISTS payroll_monthly_processing ADD COLUMN IF NOT EXISTS other_deduction NUMERIC(14, 2) NOT NULL DEFAULT 0`,
+  `ALTER TABLE IF EXISTS payroll_monthly_processing ADD COLUMN IF NOT EXISTS total_deductions NUMERIC(14, 2) NOT NULL DEFAULT 0`,
+  `ALTER TABLE IF EXISTS payroll_monthly_processing ADD COLUMN IF NOT EXISTS net_payable NUMERIC(14, 2) NOT NULL DEFAULT 0`,
+  `ALTER TABLE IF EXISTS payroll_monthly_processing ADD COLUMN IF NOT EXISTS payment_status VARCHAR(50) NOT NULL DEFAULT 'pending'`,
+  `ALTER TABLE IF EXISTS payroll_monthly_processing ADD COLUMN IF NOT EXISTS processing_status VARCHAR(50) NOT NULL DEFAULT 'generated'`,
+  `ALTER TABLE IF EXISTS payroll_monthly_processing ADD COLUMN IF NOT EXISTS lop_calculation_basis VARCHAR(50) NOT NULL DEFAULT 'calendar_days'`,
+  `ALTER TABLE IF EXISTS payroll_monthly_processing ADD COLUMN IF NOT EXISTS remarks TEXT`,
+  `ALTER TABLE IF EXISTS payroll_monthly_processing ADD COLUMN IF NOT EXISTS created_by INTEGER`,
+  `ALTER TABLE IF EXISTS payroll_monthly_processing ADD COLUMN IF NOT EXISTS updated_by INTEGER`,
+  `ALTER TABLE IF EXISTS payroll_monthly_processing ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()`,
+  `ALTER TABLE IF EXISTS payroll_monthly_processing ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()`,
+  `ALTER TABLE IF EXISTS payroll_monthly_processing ADD COLUMN IF NOT EXISTS payload JSONB NOT NULL DEFAULT '{}'::jsonb`
+];
+
 const OPERATION_SCHEMA_INDEXES = [
   ...OPERATION_TABLE_NAMES.flatMap((tableName) => [
     `CREATE INDEX IF NOT EXISTS ix_${tableName}_entity_status
@@ -328,7 +575,15 @@ const OPERATION_SCHEMA_INDEXES = [
    ON payroll_salary_advice_batches (entity_id, payroll_month)
    WHERE deleted_at IS NULL`,
   `CREATE INDEX IF NOT EXISTS ix_payroll_salary_advice_lines_batch
-   ON payroll_salary_advice_lines (batch_id)`
+   ON payroll_salary_advice_lines (batch_id)`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS ux_payroll_monthly_processing_entity_employee_month
+   ON payroll_monthly_processing (entity_id, employee_id, payroll_month)`,
+  `CREATE INDEX IF NOT EXISTS ix_payroll_monthly_processing_entity_month
+   ON payroll_monthly_processing (entity_id, payroll_month)`,
+  `CREATE INDEX IF NOT EXISTS ix_payroll_monthly_processing_payment_status
+   ON payroll_monthly_processing (entity_id, payment_status, payroll_month)`,
+  `CREATE INDEX IF NOT EXISTS ix_payroll_processing_audit_logs_entity_month
+   ON payroll_processing_audit_logs (entity_id, payroll_month, created_at DESC)`
 ];
 
 const CREATE_PAYOUT_BATCHES_TABLE = `
@@ -553,7 +808,16 @@ export async function ensurePayrollSchema() {
   await pool.query(CREATE_COMPANY_DETAILS_TABLE);
   await pool.query(CREATE_PAYOUT_SETTINGS_TABLE);
   await pool.query(CREATE_SALARY_STRUCTURES_TABLE);
+  for (const statement of SALARY_STRUCTURE_COLUMN_MIGRATIONS) {
+    await pool.query(statement);
+  }
   await pool.query(CREATE_SALARY_COMPONENTS_TABLE);
+  await pool.query(CREATE_SALARY_STATUTORY_RULES_TABLE);
+  await pool.query(CREATE_SALARY_IMPORT_LOGS_TABLE);
+  await pool.query(CREATE_EMPLOYEE_SALARY_ASSIGNMENTS_TABLE);
+  for (const statement of EMPLOYEE_SALARY_ASSIGNMENT_COLUMN_MIGRATIONS) {
+    await pool.query(statement);
+  }
   await pool.query(CREATE_MASTER_RECORDS_TABLE);
   for (const statement of CREATE_OPERATION_TABLES) {
     await pool.query(statement);
@@ -564,6 +828,11 @@ export async function ensurePayrollSchema() {
   await pool.query(CREATE_ATTENDANCE_IMPORT_BATCHES_TABLE);
   await pool.query(CREATE_SALARY_ADVICE_BATCHES_TABLE);
   await pool.query(CREATE_SALARY_ADVICE_LINES_TABLE);
+  await pool.query(CREATE_MONTHLY_PROCESSING_TABLE);
+  for (const statement of MONTHLY_PROCESSING_COLUMN_MIGRATIONS) {
+    await pool.query(statement);
+  }
+  await pool.query(CREATE_PROCESSING_AUDIT_LOGS_TABLE);
   await pool.query(CREATE_PAYOUT_BATCHES_TABLE);
   await pool.query(CREATE_PAYOUT_LINES_TABLE);
   await pool.query(CREATE_PAYMENT_RECORDS_TABLE);

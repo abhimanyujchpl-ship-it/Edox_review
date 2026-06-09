@@ -1,4 +1,4 @@
-﻿import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 import { useAuth } from "../../../../contexts/AuthContext";
 import { Trash2 } from "lucide-react";
@@ -2115,11 +2115,11 @@ export default function PayrollMasterSetupPage({ config }: { config: MasterSetup
       />
 
       {!selectedEntityId ? (
-        <section className="rounded-2xl border border-slate-200 bg-white p-5">
+        <section className="rounded-2xl border border-slate-200 bg-white px-4 py-3">
           <p className="text-sm font-medium text-slate-900">Please select an entity to manage {config.title}.</p>
         </section>
       ) : entityLoading || loading ? (
-        <section className="rounded-2xl border border-slate-200 bg-white p-5">
+        <section className="rounded-2xl border border-slate-200 bg-white px-4 py-3">
           <p className="text-sm text-slate-600">Loading {config.title}...</p>
         </section>
       ) : loadError ? (

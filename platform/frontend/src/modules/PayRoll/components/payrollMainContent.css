@@ -405,6 +405,81 @@
   box-shadow: 0 26px 58px -38px rgba(12, 24, 53, 0.46) !important;
 }
 
+.payroll-ui-main section[class*="rounded-2xl"][class*="border-slate-200"][class*="bg-white"]:not([class*="overflow-hidden"]):not(.payroll-hero-card):not(.payroll-empty-state):not(.payroll-form-toolbar):not(.payroll-sticky-form-shell):not(.payroll-action-form-shell) {
+  font-size: 0.75rem;
+  line-height: 1.24;
+}
+
+.payroll-ui-main section[class*="rounded-2xl"][class*="border-slate-200"][class*="bg-white"]:not([class*="overflow-hidden"]):not(.payroll-hero-card):not(.payroll-empty-state):not(.payroll-form-toolbar):not(.payroll-sticky-form-shell):not(.payroll-action-form-shell) :where(h2, h3) {
+  font-size: 0.75rem !important;
+  line-height: 1.18 !important;
+}
+
+.payroll-ui-main section[class*="rounded-2xl"][class*="border-slate-200"][class*="bg-white"]:not([class*="overflow-hidden"]):not(.payroll-hero-card):not(.payroll-empty-state):not(.payroll-form-toolbar):not(.payroll-sticky-form-shell):not(.payroll-action-form-shell) :where(p, span, label) {
+  line-height: 1.24 !important;
+}
+
+.payroll-ui-main section[class*="rounded-2xl"][class*="border-slate-200"][class*="bg-white"]:not([class*="overflow-hidden"]):not(.payroll-hero-card):not(.payroll-empty-state):not(.payroll-form-toolbar):not(.payroll-sticky-form-shell):not(.payroll-action-form-shell) :where(.text-sm) {
+  font-size: 0.75rem !important;
+  line-height: 1rem !important;
+}
+
+.payroll-ui-main section[class*="rounded-2xl"][class*="border-slate-200"][class*="bg-white"]:not([class*="overflow-hidden"]):not(.payroll-hero-card):not(.payroll-empty-state):not(.payroll-form-toolbar):not(.payroll-sticky-form-shell):not(.payroll-action-form-shell) :where(.text-xs) {
+  font-size: 0.625rem !important;
+  line-height: 0.875rem !important;
+}
+
+.payroll-ui-main section[class*="rounded-2xl"][class*="border-slate-200"][class*="bg-white"]:not([class*="overflow-hidden"]):not(.payroll-hero-card):not(.payroll-empty-state):not(.payroll-form-toolbar):not(.payroll-sticky-form-shell):not(.payroll-action-form-shell) :where(.text-\[11px\]) {
+  font-size: 0.6rem !important;
+  line-height: 0.78rem !important;
+}
+
+.payroll-ui-main section[class*="rounded-2xl"][class*="border-slate-200"][class*="bg-white"]:not([class*="overflow-hidden"]):not(.payroll-hero-card):not(.payroll-empty-state):not(.payroll-form-toolbar):not(.payroll-sticky-form-shell):not(.payroll-action-form-shell) :where(.mt-4) {
+  margin-top: 0.45rem !important;
+}
+
+.payroll-ui-main section[class*="rounded-2xl"][class*="border-slate-200"][class*="bg-white"]:not([class*="overflow-hidden"]):not(.payroll-hero-card):not(.payroll-empty-state):not(.payroll-form-toolbar):not(.payroll-sticky-form-shell):not(.payroll-action-form-shell) :where(.mt-3) {
+  margin-top: 0.35rem !important;
+}
+
+.payroll-ui-main section[class*="rounded-2xl"][class*="border-slate-200"][class*="bg-white"]:not([class*="overflow-hidden"]):not(.payroll-hero-card):not(.payroll-empty-state):not(.payroll-form-toolbar):not(.payroll-sticky-form-shell):not(.payroll-action-form-shell) :where(.mt-2) {
+  margin-top: 0.25rem !important;
+}
+
+.payroll-ui-main section[class*="rounded-2xl"][class*="border-slate-200"][class*="bg-white"]:not([class*="overflow-hidden"]):not(.payroll-hero-card):not(.payroll-empty-state):not(.payroll-form-toolbar):not(.payroll-sticky-form-shell):not(.payroll-action-form-shell) :where(.gap-4) {
+  gap: 0.45rem !important;
+}
+
+.payroll-ui-main section[class*="rounded-2xl"][class*="border-slate-200"][class*="bg-white"]:not([class*="overflow-hidden"]):not(.payroll-hero-card):not(.payroll-empty-state):not(.payroll-form-toolbar):not(.payroll-sticky-form-shell):not(.payroll-action-form-shell) :where(.gap-3) {
+  gap: 0.35rem !important;
+}
+
+.payroll-ui-main section[class*="rounded-2xl"][class*="border-slate-200"][class*="bg-white"]:not([class*="overflow-hidden"]):not(.payroll-hero-card):not(.payroll-empty-state):not(.payroll-form-toolbar):not(.payroll-sticky-form-shell):not(.payroll-action-form-shell) :where(.gap-2) {
+  gap: 0.25rem !important;
+}
+
+.payroll-ui-main section[class*="rounded-2xl"][class*="border-slate-200"][class*="bg-white"]:not([class*="overflow-hidden"]):not(.payroll-hero-card):not(.payroll-empty-state):not(.payroll-form-toolbar):not(.payroll-sticky-form-shell):not(.payroll-action-form-shell) :where(input:not([type="checkbox"]):not([type="radio"]), select, .payroll-select-control) {
+  min-height: 1.95rem !important;
+  height: 1.95rem !important;
+  padding-top: 0.25rem !important;
+  padding-bottom: 0.25rem !important;
+  font-size: 0.6875rem !important;
+}
+
+.payroll-ui-main section[class*="rounded-2xl"][class*="border-slate-200"][class*="bg-white"]:not([class*="overflow-hidden"]):not(.payroll-hero-card):not(.payroll-empty-state):not(.payroll-form-toolbar):not(.payroll-sticky-form-shell):not(.payroll-action-form-shell) :where(textarea) {
+  min-height: 4rem !important;
+  padding-top: 0.4rem !important;
+  padding-bottom: 0.4rem !important;
+  font-size: 0.6875rem !important;
+}
+
+.payroll-ui-main section[class*="rounded-2xl"][class*="border-slate-200"][class*="bg-white"]:not([class*="overflow-hidden"]):not(.payroll-hero-card):not(.payroll-empty-state):not(.payroll-form-toolbar):not(.payroll-sticky-form-shell):not(.payroll-action-form-shell) :where(button[class*="h-9"], button[class*="h-10"]) {
+  height: 1.95rem !important;
+  padding-left: 0.65rem !important;
+  padding-right: 0.65rem !important;
+  font-size: 0.6875rem !important;
+}
+
 .payroll-ui-main :where(div, section)[class*="rounded-xl"][class*="bg-slate-50"] {
   border-color: rgba(27, 118, 163, 0.14) !important;
   background: linear-gradient(135deg, rgba(240, 249, 255, 0.86), rgba(253, 252, 255, 0.94)) !important;

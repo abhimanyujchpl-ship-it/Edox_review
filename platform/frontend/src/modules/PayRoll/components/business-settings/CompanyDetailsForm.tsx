@@ -55,7 +55,7 @@ function Field({
 
 function CardSection({ title, children }: { title: string; children: ReactNode }) {
   return (
-    <section className="rounded-2xl border border-slate-200 bg-white p-5">
+    <section className="rounded-2xl border border-slate-200 bg-white px-4 py-3">
       <h2 className="text-sm font-semibold text-slate-900">{title}</h2>
       <div className="mt-4 grid grid-cols-1 md:grid-cols-2 gap-4">{children}</div>
     </section>
@@ -386,7 +386,7 @@ export default function CompanyDetailsForm({
         </Field>
       </CardSection>
 
-      <section className="rounded-2xl border border-slate-200 bg-white p-5">
+      <section className="rounded-2xl border border-slate-200 bg-white px-4 py-3">
         <h2 className="text-sm font-semibold text-slate-900">Payroll Branding</h2>
 
         <div className="mt-4 grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -441,7 +441,7 @@ export default function CompanyDetailsForm({
         </div>
       </section>
 
-      <section className="rounded-2xl border border-slate-200 bg-white p-5">
+      <section className="rounded-2xl border border-slate-200 bg-white px-4 py-3">
         <h2 className="text-sm font-semibold text-slate-900">Status</h2>
         <div className="mt-4 grid grid-cols-1 md:grid-cols-2 gap-4">
           <Field label="Setup Status" htmlFor="setup_status">

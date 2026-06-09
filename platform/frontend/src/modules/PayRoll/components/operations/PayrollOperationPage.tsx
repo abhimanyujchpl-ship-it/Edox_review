@@ -56,6 +56,8 @@ type OperationLookupOption = {
   employeeName?: string;
   department?: string;
   designation?: string;
+  reportingManager?: string;
+  reportingManagerId?: number;
   shift?: string;
   weeklyOffRule?: string;
   dateOfJoining?: string;
@@ -70,8 +72,12 @@ const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
 const LEAVE_HISTORY_STATUSES = ["pending", "approved", "rejected", "cancelled", "send_back"];
 const LEAVE_LOCKED_STATUSES = new Set(["approved", "rejected", "cancelled"]);
+const SELF_SERVICE_APPROVAL_PAGE_IDS = new Set(["reimbursements-approval", "leave-applications", "missed-punch", "comp-off-request", "wfh-approval"]);
+const SELF_SERVICE_EDITABLE_STATUSES = new Set(["draft", "pending"]);
 const MISSING_EMPLOYEE_MAPPING_MESSAGE = "No employee record is mapped to this user. Please contact Payroll Admin.";
 const LEAVE_EMPLOYEE_FIELDS = new Set(["employee_id", "employee_code", "employee_name", "department", "designation"]);
+const SELF_SERVICE_EMPLOYEE_FIELDS = new Set(["employee_id", "employee_code", "employee_name", "department", "designation", "reporting_manager", "reporting_to", "email", "employee_email"]);
+const SELF_SERVICE_ADMIN_FIELDS = new Set(["status", "approved_amount", "approver_remarks", "remarks"]);
 const ATTENDANCE_PAGE_IDS = new Set(["attendance", "daily-attendance", "checkin"]);
 const ATTENDANCE_EXPORT_FIELDS = [
   "employee_code",
@@ -591,6 +597,8 @@ function mergeEmployeeOption(existing: OperationLookupOption | undefined, next: 
     employeeName: existing.employeeName || next.employeeName,
     department: existing.department || next.department,
     designation: existing.designation || next.designation,
+    reportingManager: existing.reportingManager || next.reportingManager,
+    reportingManagerId: existing.reportingManagerId || next.reportingManagerId,
     shift: existing.shift || next.shift,
     weeklyOffRule: existing.weeklyOffRule || next.weeklyOffRule,
     dateOfJoining: existing.dateOfJoining || next.dateOfJoining,
@@ -619,6 +627,8 @@ function employeeOptionFromRecord(record: PayrollOperationRecord): OperationLook
   const employeeName = String(record.employee_name || record.payload?.employee_name || "").trim();
   const department = String(record.department || record.payload?.department || "").trim();
   const designation = String(record.payload?.designation || "").trim();
+  const reportingManager = String(record.payload?.reporting_manager || record.payload?.reporting_manager_name || record.payload?.reporting_to || "").trim();
+  const reportingManagerId = Number(record.payload?.reporting_manager_id || 0) || undefined;
   const shift = String(record.shift || record.payload?.shift || record.payload?.shift_mapping || "").trim();
   const weeklyOffRule = firstTextValue(record.payload?.weekly_off_rule, record.payload?.weeklyOffRule);
   const dateOfJoining = isoDateText(record.payload?.date_of_joining || record.payload?.joining_date || record.payload?.join_date || record.payload?.doj);
@@ -632,6 +642,8 @@ function employeeOptionFromRecord(record: PayrollOperationRecord): OperationLook
     employeeName: value,
     department,
     designation,
+    reportingManager,
+    reportingManagerId,
     shift,
     weeklyOffRule: weeklyOffRule || undefined,
     dateOfJoining: dateOfJoining || undefined,
@@ -648,6 +660,8 @@ function employeeOptionFromAccess(access: ReturnType<typeof usePayRollAccess>["a
 
   const department = String(employee?.department || access?.department_id || "").trim();
   const designation = String(employee?.designation || access?.designation_id || "").trim();
+  const reportingManager = String(employeeExtras.reportingManager || employeeExtras.reporting_manager || employeeExtras.reporting_manager_name || "").trim();
+  const reportingManagerId = Number(employeeExtras.reportingManagerId || access?.reporting_manager_id || 0) || undefined;
   const shift = String(employeeExtras.shift || employeeExtras.shiftName || employeeExtras.shift_mapping || "").trim();
   const weeklyOffRule = firstTextValue(employeeExtras.weeklyOffRule, employeeExtras.weekly_off_rule);
   const dateOfJoining = isoDateText(employeeExtras.dateOfJoining || employeeExtras.date_of_joining || employeeExtras.joining_date || employeeExtras.join_date || employeeExtras.doj);
@@ -660,6 +674,8 @@ function employeeOptionFromAccess(access: ReturnType<typeof usePayRollAccess>["a
     employeeName: value,
     department,
     designation,
+    reportingManager,
+    reportingManagerId,
     shift,
     weeklyOffRule: weeklyOffRule || undefined,
     dateOfJoining: dateOfJoining || undefined,
@@ -1171,8 +1187,69 @@ function isLeaveExperience(config: PayrollOperationPageConfig): boolean {
   return isLeaveApplication(config) || isLeaveSummary(config);
 }
 
+function isSelfServiceApprovalPage(config: PayrollOperationPageConfig): boolean {
+  return SELF_SERVICE_APPROVAL_PAGE_IDS.has(config.id);
+}
+
 function isLeaveLockedStatus(status?: string | null): boolean {
   return LEAVE_LOCKED_STATUSES.has(String(status || "").toLowerCase());
+}
+
+function isSelfServiceEditableStatus(status?: string | null): boolean {
+  return SELF_SERVICE_EDITABLE_STATUSES.has(String(status || "").toLowerCase());
+}
+
+function shouldHideSelfServiceField(config: PayrollOperationPageConfig, field: PayrollOperationFieldConfig): boolean {
+  if (SELF_SERVICE_ADMIN_FIELDS.has(field.name)) return true;
+  return config.id === "missed-punch" && ["requested_in_time", "requested_out_time"].includes(field.name);
+}
+
+function selfServiceField(field: PayrollOperationFieldConfig): PayrollOperationFieldConfig {
+  if (SELF_SERVICE_EMPLOYEE_FIELDS.has(field.name) || field.name === "entity") {
+    return {
+      ...field,
+      type: "text",
+      readOnly: true,
+      required: field.required && field.name !== "email" ? field.required : false,
+      dynamicSource: undefined,
+      placeholder: "Auto-filled",
+      label: field.name === "reporting_to" ? "Reporting Manager" : field.label,
+    };
+  }
+  return field;
+}
+
+function selfServiceExtraFields(config: PayrollOperationPageConfig): PayrollOperationFieldConfig[] {
+  const fields: PayrollOperationFieldConfig[] = [
+    { name: "email", label: "Email", type: "text", readOnly: true, placeholder: "Auto-filled" },
+  ];
+  if (["leave-applications", "comp-off-request", "wfh-approval"].includes(config.id)) {
+    fields.push({ name: "reporting_manager", label: "Reporting Manager", type: "text", readOnly: true, placeholder: "Auto-filled" });
+  }
+  if (config.id === "missed-punch") {
+    fields.push(
+      { name: "punch_type", label: "Punch Type", type: "select", required: true, defaultValue: "check_in", options: [
+        { value: "check_in", label: "Check In" },
+        { value: "check_out", label: "Check Out" },
+        { value: "both", label: "Both" },
+      ] },
+      { name: "requested_time", label: "Requested Time", type: "time", required: true },
+      { name: "attachment_placeholder", label: "Attachment", type: "file" },
+    );
+  }
+  if (config.id === "comp-off-request") {
+    fields.push(
+      { name: "work_hours", label: "Work Hours", type: "number" },
+      { name: "attachment_placeholder", label: "Attachment", type: "file" },
+    );
+  }
+  if (config.id === "wfh-approval") {
+    fields.push(
+      { name: "contact_number", label: "Contact Number", type: "text" },
+      { name: "attachment_placeholder", label: "Attachment", type: "file" },
+    );
+  }
+  return fields;
 }
 
 function parseNumber(value: unknown): number | null {
@@ -1301,6 +1378,8 @@ async function fetchEmployeeOptionsForEntity(entityId: number): Promise<Operatio
       const employeeName = String(payload.display_name || payload.employee_name || record.display_name || "").trim();
       const department = String(payload.department || payload.department_name || "").trim();
       const designation = String(payload.designation || payload.designation_name || "").trim();
+      const reportingManager = String(payload.reporting_manager || payload.reporting_manager_name || payload.reporting_to || "").trim();
+      const reportingManagerId = Number(payload.reporting_manager_id || 0) || undefined;
       const shift = String(payload.shift_mapping || payload.shift || "").trim();
       const leaveTemplate = firstTextValue(payload.leave_template_mapping, payload.leave_template, payload.leave_template_id);
       const shiftRule = referenceKeys(shift).map((key) => shiftWeeklyOffMap.get(key)).find(Boolean) || "";
@@ -1320,6 +1399,8 @@ async function fetchEmployeeOptionsForEntity(entityId: number): Promise<Operatio
         employeeName: value,
         department,
         designation,
+        reportingManager,
+        reportingManagerId,
         shift,
         weeklyOffRule,
         dateOfJoining: dateOfJoining || undefined,
@@ -1433,6 +1514,10 @@ function applyEmployeeOption(values: FormValues, employee: OperationLookupOption
     employee_name: employee.employeeName || employee.value,
     department: employee.department || "",
     designation: employee.designation || "",
+    reporting_manager: employee.reportingManager || "",
+    reporting_to: employee.reportingManager || "",
+    email: employee.workEmail || employee.personalEmail || "",
+    employee_email: employee.workEmail || employee.personalEmail || "",
   };
 }
 
@@ -1452,10 +1537,15 @@ function recordMatchesEmployee(record: PayrollOperationRecord, employee: Operati
   );
 }
 
-function validate(config: PayrollOperationPageConfig, values: FormValues, holidayDates: Set<string> = new Set()): Record<string, string> {
+function validate(
+  config: PayrollOperationPageConfig,
+  values: FormValues,
+  holidayDates: Set<string> = new Set(),
+  fields: PayrollOperationFieldConfig[] = config.fields,
+): Record<string, string> {
   const errors: Record<string, string> = {};
 
-  for (const field of config.fields) {
+  for (const field of fields) {
     const raw = values[field.name];
     if (field.required && !hasValue(raw)) {
       errors[field.name] = `${field.label} is required.`;
@@ -1870,6 +1960,20 @@ function recordStatus(record: PayrollOperationRecord): string {
   return normalizeStatusKey(recordStatusValue(record));
 }
 
+function isRecordWeeklyOffDate(record: PayrollOperationRecord): boolean {
+  const attendanceDate = recordAttendanceDate(record);
+  if (!attendanceDate) return recordStatus(record) === "weekly_off";
+  return recordStatus(record) === "weekly_off" || isWeeklyOffDateByRule(attendanceDate, weeklyOffRuleValue(record.payload || {}));
+}
+
+function compOffValueForAttendanceRecord(record: PayrollOperationRecord): number {
+  if (!isRecordWeeklyOffDate(record)) return 0;
+  const status = recordStatus(record);
+  if (status === "present") return 1;
+  if (status === "half_day") return 0.5;
+  return 0;
+}
+
 function isGeneratedMissingAttendanceRecord(record: PayrollOperationRecord): boolean {
   const source = normalizeToken(record.payload?.source);
   if (record.id <= 0 || GENERATED_ATTENDANCE_SOURCES.has(source)) return true;
@@ -1894,7 +1998,7 @@ function buildVisibleAttendanceSummary(records: PayrollOperationRecord[], fallba
   const present = records.filter((record) => presentStatuses.has(recordStatus(record))).length;
   const absent = records.filter((record) => recordStatus(record) === "absent").length;
   const onLeave = records.filter((record) => ["leave", "lop"].includes(recordStatus(record))).length;
-  const weekOff = records.filter((record) => recordStatus(record) === "weekly_off").length;
+  const weekOff = records.reduce((total, record) => total + compOffValueForAttendanceRecord(record), 0);
   const holidays = records.filter((record) => recordStatus(record) === "holiday").length;
   const checkedIn = records.filter((record) => recordStatus(record) === "checked_in").length;
   const checkedOut = records.filter((record) => recordStatus(record) === "checked_out").length;
@@ -1931,7 +2035,7 @@ function AttendanceKpiCards({ records, summary }: { records: PayrollOperationRec
   const cards = [
     { label: "Present", value: visibleSummary.present_today, accent: "text-emerald-700", tone: "from-emerald-50" },
     { label: "Absent", value: visibleSummary.absent_today, accent: "text-red-700", tone: "from-red-50" },
-    { label: "Week Off", value: visibleSummary.week_off || 0, accent: "text-indigo-700", tone: "from-indigo-50" },
+    { label: "Comp off", value: visibleSummary.week_off || 0, accent: "text-indigo-700", tone: "from-indigo-50" },
     { label: "On Leave", value: visibleSummary.on_leave, accent: "text-sky-700", tone: "from-sky-50" },
     { label: "Late Arrivals", value: visibleSummary.late_arrivals, accent: "text-amber-700", tone: "from-amber-50" },
     { label: "Total OT Hours", value: visibleSummary.total_ot_hours, accent: "text-blue-700", tone: "from-blue-50" },
@@ -1965,6 +2069,8 @@ export default function PayrollOperationPage({ config }: { config: PayrollOperat
   const readOnly = isLicenseReadOnly(user);
   const permissions = access?.permissions;
   const isSelfServiceAccess = access?.role_category !== "admin";
+  const isPayrollUserAccess = access?.role_category === "user";
+  const selfServiceApprovalEnabled = isPayrollUserAccess && isSelfServiceApprovalPage(config);
   const dateFilterUsesMonth = usesMonthYearDateFilter(config);
   const adminAttendanceOverviewEnabled = isAttendanceOperationPage(config) && normalizeToken(access?.role_category) === "admin";
 
@@ -2347,8 +2453,13 @@ export default function PayrollOperationPage({ config }: { config: PayrollOperat
 
   const leaveActorLoading = isLeaveExperience(config) && (loadingEmployeeOptions || (isLeaveApplication(config) && loadingPayrollUsers));
   const leaveApplicationBlocked = isLeaveExperience(config) && !canSelectLeaveEmployee && !currentEmployeeOption && !leaveActorLoading;
+  const selfServiceEmployeeLoading = selfServiceApprovalEnabled && (loadingEmployeeOptions || loadingPayrollUsers);
+  const selfServiceApprovalBlocked = selfServiceApprovalEnabled && !currentEmployeeOption && !selfServiceEmployeeLoading;
 
   const visibleRecords = useMemo(() => {
+    if (selfServiceApprovalEnabled && !isLeaveExperience(config)) {
+      return currentEmployeeOption ? records.filter((record) => recordMatchesEmployee(record, currentEmployeeOption)) : [];
+    }
     if (!isLeaveExperience(config)) return records;
     if (isLeaveSummary(config)) {
       return currentEmployeeOption ? records.filter((record) => recordMatchesEmployee(record, currentEmployeeOption)) : [];
@@ -2363,7 +2474,7 @@ export default function PayrollOperationPage({ config }: { config: PayrollOperat
     if (canSelectLeaveEmployee) return records;
     if (!currentEmployeeOption) return [];
     return records.filter((record) => recordMatchesEmployee(record, currentEmployeeOption));
-  }, [canSelectLeaveEmployee, config, currentEmployeeOption, currentPayrollUser, records, user]);
+  }, [canSelectLeaveEmployee, config, currentEmployeeOption, currentPayrollUser, records, selfServiceApprovalEnabled, user]);
 
   const filteredRecords = useMemo(() => {
     return filterOperationRowsBySearch(visibleRecords, config, search);
@@ -2515,16 +2626,17 @@ export default function PayrollOperationPage({ config }: { config: PayrollOperat
   }
 
   useEffect(() => {
-    if (!isLeaveApplication(config) || canSelectLeaveEmployee || !currentEmployeeOption || recordId || mode === "list") return;
-    setValues((previous) => withDerivedLeaveValues(applyEmployeeOption(previous, currentEmployeeOption)));
-    setSavedValues((previous) => applyEmployeeOption(previous, currentEmployeeOption));
+    if (((!isLeaveApplication(config) || canSelectLeaveEmployee) && !selfServiceApprovalEnabled) || !currentEmployeeOption || recordId || mode === "list") return;
+    setValues((previous) => withDerivedLeaveValues(applySelfServiceEmployeeValues(previous)));
+    setSavedValues((previous) => applySelfServiceEmployeeValues(previous));
     setFieldErrors((previous) => {
-      if (!Array.from(LEAVE_EMPLOYEE_FIELDS).some((field) => previous[field])) return previous;
+      const lockedFields = selfServiceApprovalEnabled ? SELF_SERVICE_EMPLOYEE_FIELDS : LEAVE_EMPLOYEE_FIELDS;
+      if (!Array.from(lockedFields).some((field) => previous[field])) return previous;
       const next = { ...previous };
-      LEAVE_EMPLOYEE_FIELDS.forEach((field) => delete next[field]);
+      lockedFields.forEach((field) => delete next[field]);
       return next;
     });
-  }, [canSelectLeaveEmployee, config, currentEmployeeOption, mode, recordId]);
+  }, [canSelectLeaveEmployee, config, currentEmployeeOption, mode, recordId, selfServiceApprovalEnabled, selectedEntityName]);
 
   const leaveBalance = useMemo(() => {
     if (!isLeaveExperience(config)) return null;
@@ -2597,8 +2709,8 @@ export default function PayrollOperationPage({ config }: { config: PayrollOperat
       empty.check_date = empty.check_date || dateFilter;
       empty.punch_date = empty.punch_date || dateFilter;
     }
-    if (isLeaveApplication(config) && !canSelectLeaveEmployee && currentEmployeeOption) {
-      empty = applyEmployeeOption(empty, currentEmployeeOption);
+    if (((isLeaveApplication(config) && !canSelectLeaveEmployee) || selfServiceApprovalEnabled) && currentEmployeeOption) {
+      empty = applySelfServiceEmployeeValues(empty);
     }
     setMode("create");
     setRecordId(null);
@@ -2643,6 +2755,9 @@ export default function PayrollOperationPage({ config }: { config: PayrollOperat
   }
 
   function updateField(fieldName: string, value: string | boolean) {
+    if (selfServiceApprovalEnabled && SELF_SERVICE_EMPLOYEE_FIELDS.has(fieldName)) {
+      return;
+    }
     if (isLeaveApplication(config) && !canSelectLeaveEmployee && LEAVE_EMPLOYEE_FIELDS.has(fieldName)) {
       return;
     }
@@ -2654,8 +2769,8 @@ export default function PayrollOperationPage({ config }: { config: PayrollOperat
           next = applyEmployeeOption(next, selectedEmployee);
         }
       }
-      if (isLeaveApplication(config) && !canSelectLeaveEmployee && currentEmployeeOption) {
-        next = applyEmployeeOption(next, currentEmployeeOption);
+      if (((isLeaveApplication(config) && !canSelectLeaveEmployee) || selfServiceApprovalEnabled) && currentEmployeeOption) {
+        next = selfServiceApprovalEnabled ? applySelfServiceEmployeeValues(next) : applyEmployeeOption(next, currentEmployeeOption);
       }
       return withDerivedLeaveValues(next);
     });
@@ -2680,16 +2795,16 @@ export default function PayrollOperationPage({ config }: { config: PayrollOperat
       toast.error("Workspace is read-only. You cannot save changes.");
       return;
     }
-    if (leaveApplicationBlocked) {
+    if (leaveApplicationBlocked || selfServiceApprovalBlocked) {
       toast.error(MISSING_EMPLOYEE_MAPPING_MESSAGE);
       return;
     }
 
-    const mappedValues = isLeaveApplication(config) && !canSelectLeaveEmployee && currentEmployeeOption
-      ? applyEmployeeOption(values, currentEmployeeOption)
+    const mappedValues = ((isLeaveApplication(config) && !canSelectLeaveEmployee) || selfServiceApprovalEnabled) && currentEmployeeOption
+      ? applySelfServiceEmployeeValues(values)
       : values;
     const submitValues = withDerivedLeaveValues(mappedValues);
-    const errors = validate(config, submitValues, holidayDates);
+    const errors = validate(config, submitValues, holidayDates, formFields);
     if (Object.keys(errors).length) {
       setFieldErrors(errors);
       toast.error("Please fix validation errors before saving.");
@@ -2914,11 +3029,12 @@ export default function PayrollOperationPage({ config }: { config: PayrollOperat
   }
 
   const leaveRecordLocked = isLeaveApplication(config) && isLeaveLockedStatus(currentRecord?.status);
-  const readOnlyForm = readOnly || mode === "view" || leaveRecordLocked || leaveApplicationBlocked;
+  const selfServiceApprovalRecordLocked = selfServiceApprovalEnabled && recordId !== null && !isSelfServiceEditableStatus(currentRecord?.status);
+  const readOnlyForm = readOnly || mode === "view" || leaveRecordLocked || leaveApplicationBlocked || selfServiceApprovalBlocked || selfServiceApprovalRecordLocked;
   const canUseStatusActions = Boolean(permissions?.can_approve) && (!isLeaveApplication(config) || canSelectLeaveEmployee);
   const leaveSelfServicePending = isLeaveApplication(config) && !canSelectLeaveEmployee && leaveActorLoading;
-  const isSelfServiceCreateAllowed = isSelfServiceAccess && isLeaveApplication(config);
-  const canCreateRecord = !isLeaveSummary(config) && !readOnly && !leaveApplicationBlocked && !leaveSelfServicePending && Boolean(permissions?.can_create || isSelfServiceCreateAllowed);
+  const isSelfServiceCreateAllowed = isPayrollUserAccess && isSelfServiceApprovalPage(config);
+  const canCreateRecord = !isLeaveSummary(config) && !readOnly && !leaveApplicationBlocked && !selfServiceApprovalBlocked && !leaveSelfServicePending && Boolean(permissions?.can_create || isSelfServiceCreateAllowed);
   const canEditRecord = !readOnly && Boolean(permissions?.can_edit);
   const canDeleteRecord = !readOnly && Boolean(permissions?.can_delete);
   const canExportAttendance = isAttendanceOperationPage(config) && !readOnly && Boolean(permissions?.can_export);
@@ -2940,8 +3056,39 @@ export default function PayrollOperationPage({ config }: { config: PayrollOperat
   const deleteCandidateLabel = deleteCandidate
     ? displayCell(deleteCandidate.operation_key || deleteCandidate.employee_name || deleteCandidate.payload?.name || deleteCandidate.id)
     : "this row";
+  const formFields = useMemo(() => {
+    if (!selfServiceApprovalEnabled) return config.fields;
+    const baseFields = config.fields
+      .filter((field) => !shouldHideSelfServiceField(config, field))
+      .map(selfServiceField);
+    const existing = new Set(baseFields.map((field) => field.name));
+    const extras = selfServiceExtraFields(config).filter((field) => !existing.has(field.name));
+    return [...baseFields, ...extras];
+  }, [config, selfServiceApprovalEnabled]);
 
-  function fieldForLeaveActor(field: PayrollOperationFieldConfig): PayrollOperationFieldConfig {
+  function applySelfServiceEmployeeValues(nextValues: FormValues): FormValues {
+    if (!selfServiceApprovalEnabled || !currentEmployeeOption) return nextValues;
+    return {
+      ...applyEmployeeOption(nextValues, currentEmployeeOption),
+      entity: selectedEntityName || "",
+      email: currentEmployeeOption.workEmail || currentEmployeeOption.personalEmail || access?.email || "",
+      employee_email: currentEmployeeOption.workEmail || currentEmployeeOption.personalEmail || access?.email || "",
+      reporting_manager: currentEmployeeOption.reportingManager || "",
+      reporting_to: currentEmployeeOption.reportingManager || String(currentEmployeeOption.reportingManagerId || ""),
+    };
+  }
+
+  function canEditOperationRecord(record: PayrollOperationRecord): boolean {
+    if (canEditRecord) return true;
+    return selfServiceApprovalEnabled && record.id > 0 && isSelfServiceEditableStatus(record.status);
+  }
+
+  function canCancelOperationRecord(record: PayrollOperationRecord): boolean {
+    return selfServiceApprovalEnabled && !readOnly && record.id > 0 && String(record.status || "").toLowerCase() === "pending";
+  }
+
+  function fieldForActor(field: PayrollOperationFieldConfig): PayrollOperationFieldConfig {
+    if (selfServiceApprovalEnabled) return selfServiceField(field);
     if (!isLeaveApplication(config) || canSelectLeaveEmployee || field.name !== "employee_name") return field;
     return {
       ...field,
@@ -3006,8 +3153,18 @@ export default function PayrollOperationPage({ config }: { config: PayrollOperat
     return (
       <div className={fromAttendanceDetail ? "flex flex-nowrap items-center gap-1.5 whitespace-nowrap" : "flex flex-wrap gap-1.5"}>
         <button type="button" onClick={viewRecord} className="h-7 rounded-lg border border-slate-200 bg-white px-2 text-[11px] font-medium text-slate-700 hover:bg-slate-50">View</button>
-        {canEditRecord && !generatedMissingRecord && !(isLeaveApplication(config) && isLeaveLockedStatus(record.status)) && record.id > 0 ? (
+        {canEditOperationRecord(record) && !generatedMissingRecord && !(isLeaveApplication(config) && isLeaveLockedStatus(record.status)) && record.id > 0 ? (
           <button type="button" onClick={editRecord} className="h-7 rounded-lg border border-slate-200 bg-white px-2 text-[11px] font-medium text-slate-700 hover:bg-slate-50">Edit</button>
+        ) : null}
+        {canCancelOperationRecord(record) ? (
+          <button
+            type="button"
+            disabled={saving}
+            onClick={() => void updateStatus(record, "cancelled")}
+            className="h-7 rounded-lg border border-amber-200 bg-white px-2 text-[11px] font-medium text-amber-700 hover:bg-amber-50 disabled:opacity-50"
+          >
+            Cancel
+          </button>
         ) : null}
         {!readOnly && canUseStatusActions && record.id > 0 && (config.statusActions || []).map((action) => (
           <button
@@ -3037,7 +3194,7 @@ export default function PayrollOperationPage({ config }: { config: PayrollOperat
 
   return (
     <div className="space-y-4">
-      <section className="rounded-2xl border border-slate-200 bg-white p-5">
+      <section className="rounded-2xl border border-slate-200 bg-white px-4 py-3">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
             <p className="text-[11px] uppercase tracking-wide text-slate-500">Payroll / {config.groupLabel}</p>
@@ -3063,11 +3220,11 @@ export default function PayrollOperationPage({ config }: { config: PayrollOperat
       </section>
 
       {!selectedEntityId ? (
-        <section className="rounded-2xl border border-slate-200 bg-white p-5">
+        <section className="rounded-2xl border border-slate-200 bg-white px-4 py-3">
           <p className="text-sm font-medium text-slate-900">Please select an entity to manage {config.title}.</p>
         </section>
       ) : entityLoading || loading || (adminAttendanceOverviewEnabled && loadingEmployeeOptions) ? (
-        <section className="rounded-2xl border border-slate-200 bg-white p-5">
+        <section className="rounded-2xl border border-slate-200 bg-white px-4 py-3">
           <p className="text-sm text-slate-600">Loading {config.title}...</p>
         </section>
       ) : loadError ? (
@@ -3180,10 +3337,10 @@ export default function PayrollOperationPage({ config }: { config: PayrollOperat
           </section>
           ) : null}
 
-          {leaveApplicationBlocked ? (
+          {leaveApplicationBlocked || selfServiceApprovalBlocked ? (
             <section className="rounded-2xl border border-amber-200 bg-amber-50 p-4">
               <p className="text-sm font-semibold text-amber-900">{MISSING_EMPLOYEE_MAPPING_MESSAGE}</p>
-              <p className="mt-1 text-xs text-amber-700">Leave application is disabled until Payroll Admin maps your login to an Employee Master record.</p>
+              <p className="mt-1 text-xs text-amber-700">Self-service requests are disabled until Payroll Admin maps your login to an Employee Master record.</p>
             </section>
           ) : null}
 
@@ -3262,7 +3419,7 @@ export default function PayrollOperationPage({ config }: { config: PayrollOperat
               <button type="button" onClick={() => { setValues(savedValues); setFieldErrors({}); }} className="h-9 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50">
                 Reset
               </button>
-              {!readOnlyForm && !leaveApplicationBlocked && (
+              {!readOnlyForm && !leaveApplicationBlocked && !selfServiceApprovalBlocked && (
                 <button type="button" disabled={saving} onClick={() => void submit()} className="h-9 rounded-lg bg-slate-900 px-3 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50">
                   {isApprovalsSubmodule ? "Apply" : "Save"}
                 </button>
@@ -3271,10 +3428,10 @@ export default function PayrollOperationPage({ config }: { config: PayrollOperat
           </div>
 
           <div className="payroll-sticky-form-fields mt-4 grid gap-3 lg:grid-cols-2">
-            {leaveApplicationBlocked ? (
+            {leaveApplicationBlocked || selfServiceApprovalBlocked ? (
               <section className="lg:col-span-2 rounded-2xl border border-amber-200 bg-amber-50 p-4">
                 <p className="text-sm font-semibold text-amber-900">{MISSING_EMPLOYEE_MAPPING_MESSAGE}</p>
-                <p className="mt-1 text-xs text-amber-700">You can view existing history, but new leave applications need an Employee Master mapping first.</p>
+                <p className="mt-1 text-xs text-amber-700">You can view existing history, but new self-service requests need an Employee Master mapping first.</p>
               </section>
             ) : null}
             {isLeaveApplication(config) ? (
@@ -3284,8 +3441,8 @@ export default function PayrollOperationPage({ config }: { config: PayrollOperat
                 leaveDays={values.leave_days || ""}
               />
             ) : null}
-            {config.fields.map((field) => {
-              const actorField = fieldForLeaveActor(field);
+            {formFields.map((field) => {
+              const actorField = fieldForActor(field);
               return (
                 <OperationInput
                   key={field.name}

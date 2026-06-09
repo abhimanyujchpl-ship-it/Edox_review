@@ -138,7 +138,7 @@ export default function PayrollTicketsPage() {
 
   return (
     <div className="space-y-4">
-      <section className="rounded-2xl border border-slate-200 bg-white p-5">
+      <section className="rounded-2xl border border-slate-200 bg-white px-4 py-3">
         <p className="text-[11px] uppercase tracking-wide text-slate-500">Payroll / Help & Support</p>
         <h1 className="payroll-hero-title">Tickets</h1>
         <p className="mt-1 text-sm text-slate-600">Payroll issue ticketing with comments and activity tracking.</p>
@@ -148,9 +148,9 @@ export default function PayrollTicketsPage() {
       </section>
 
       {!selectedEntityId ? (
-        <section className="rounded-2xl border border-slate-200 bg-white p-5 text-sm font-medium text-slate-900">Please select an entity to manage tickets.</section>
+        <section className="rounded-2xl border border-slate-200 bg-white px-4 py-3 text-sm font-medium text-slate-900">Please select an entity to manage tickets.</section>
       ) : entityLoading || loading ? (
-        <section className="rounded-2xl border border-slate-200 bg-white p-5 text-sm text-slate-600">Loading tickets...</section>
+        <section className="rounded-2xl border border-slate-200 bg-white px-4 py-3 text-sm text-slate-600">Loading tickets...</section>
       ) : loadError ? (
         <section className="rounded-2xl border border-red-200 bg-red-50 p-5 text-sm text-red-700">{loadError}</section>
       ) : (

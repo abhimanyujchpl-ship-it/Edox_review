@@ -143,7 +143,7 @@ export default function PayrollPayoutControlPage() {
 
   return (
     <div className="space-y-4">
-      <section className="rounded-2xl border border-slate-200 bg-white p-5">
+      <section className="rounded-2xl border border-slate-200 bg-white px-4 py-3">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
             <p className="text-[11px] uppercase tracking-wide text-slate-500">Payroll / Payouts</p>
@@ -163,9 +163,9 @@ export default function PayrollPayoutControlPage() {
       </section>
 
       {!selectedEntityId ? (
-        <section className="rounded-2xl border border-slate-200 bg-white p-5 text-sm font-medium text-slate-900">Please select an entity to manage payout status.</section>
+        <section className="rounded-2xl border border-slate-200 bg-white px-4 py-3 text-sm font-medium text-slate-900">Please select an entity to manage payout status.</section>
       ) : entityLoading || loading ? (
-        <section className="rounded-2xl border border-slate-200 bg-white p-5 text-sm text-slate-600">Loading payout data...</section>
+        <section className="rounded-2xl border border-slate-200 bg-white px-4 py-3 text-sm text-slate-600">Loading payout data...</section>
       ) : loadError ? (
         <section className="rounded-2xl border border-red-200 bg-red-50 p-5 text-sm text-red-700">{loadError}</section>
       ) : (

@@ -210,6 +210,129 @@ export type PayrollLeaveDashboardEnvelope = {
   message?: string | null;
 };
 
+export type PayrollPaymentStatus = "pending" | "processed" | "failed" | "hold";
+
+export type PayrollLopCalculationBasis = "calendar_days" | "working_days";
+
+export type PayrollMonthlyProcessingRow = {
+  id: number;
+  entity_id: number;
+  payroll_month: string;
+  employee_id: number;
+  employee_code?: string | null;
+  employee_name?: string | null;
+  department_id?: number | null;
+  department_name?: string | null;
+  designation_id?: number | null;
+  designation_name?: string | null;
+  salary_structure_id?: number | null;
+  salary_structure_name?: string | null;
+  employee_category?: string | null;
+  calendar_days: number;
+  working_days: number;
+  present_days: number;
+  leave_days: number;
+  lop_days: number;
+  holiday_days: number;
+  week_off_days: number;
+  payable_days: number;
+  ot_hours: number;
+  fixed_monthly_salary: number;
+  basic: number;
+  hra: number;
+  conveyance: number;
+  special_allowance: number;
+  bonus_incentive: number;
+  ot_amount: number;
+  gross_earnings: number;
+  lop_deduction: number;
+  pf_employee: number;
+  pf_employer?: number;
+  esi_employee: number;
+  esi_employer?: number;
+  professional_tax: number;
+  tds: number;
+  advance_deduction: number;
+  loan_recovery: number;
+  other_deduction: number;
+  total_deductions: number;
+  net_payable: number;
+  payment_status: PayrollPaymentStatus;
+  processing_status?: string | null;
+  lop_calculation_basis?: PayrollLopCalculationBasis | string | null;
+  remarks?: string | null;
+  payload: Record<string, unknown>;
+  created_by?: number | null;
+  updated_by?: number | null;
+  created_at?: string | null;
+  updated_at?: string | null;
+};
+
+export type PayrollProcessingSettings = {
+  id?: number | null;
+  lop_calculation_basis: PayrollLopCalculationBasis;
+};
+
+export type PayrollProcessingRowsEnvelope = {
+  success: boolean;
+  data: PayrollMonthlyProcessingRow[];
+  settings?: PayrollProcessingSettings | null;
+  message?: string | null;
+};
+
+export type PayrollProcessingRowEnvelope = {
+  success: boolean;
+  data: PayrollMonthlyProcessingRow | null;
+  message?: string | null;
+};
+
+export type PayrollProcessingGenerateEnvelope = {
+  success: boolean;
+  data: {
+    generated: PayrollMonthlyProcessingRow[];
+    skipped_processed: number;
+    total_assignments: number;
+  };
+  message?: string | null;
+};
+
+export type PayrollProcessingSettingsEnvelope = {
+  success: boolean;
+  data: PayrollProcessingSettings;
+  message?: string | null;
+};
+
+export type PayrollProcessingExportPayload = {
+  columns: string[];
+  rows: Record<string, unknown>[];
+};
+
+export type PayrollProcessingExportEnvelope = {
+  success: boolean;
+  data: PayrollProcessingExportPayload;
+  message?: string | null;
+};
+
+export type PayrollProcessingImportError = {
+  row_number: number;
+  employee_code: string;
+  errors: string[];
+};
+
+export type PayrollProcessingImportResult = {
+  total_rows: number;
+  valid_rows: number;
+  error_rows: number;
+  row_errors: PayrollProcessingImportError[];
+  imported: PayrollMonthlyProcessingRow[];
+};
+
+export type PayrollProcessingImportEnvelope = {
+  success: boolean;
+  data: PayrollProcessingImportResult;
+  message?: string | null;
+};
+
 export type PayrollOperationApiError = {
   message: string;
   fieldErrors: Record<string, string>;

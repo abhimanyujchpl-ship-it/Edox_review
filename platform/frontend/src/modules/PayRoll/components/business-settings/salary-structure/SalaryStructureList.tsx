@@ -1,3 +1,4 @@
+import { useRef } from "react";
 import { Trash2 } from "lucide-react";
 
 import {
@@ -18,6 +19,9 @@ type SalaryStructureListProps = {
   onDuplicate: (record: SalaryStructureRecord) => void;
   onSetDefault: (record: SalaryStructureRecord) => void;
   onDelete: (record: SalaryStructureRecord) => void;
+  onImport: (file: File) => void;
+  onExportList: () => void;
+  onExportComponents: () => void;
 };
 
 function optionLabel<T extends string>(options: Array<{ value: T; label: string }>, value?: T | null): string {
@@ -42,8 +46,12 @@ export default function SalaryStructureList({
   onDuplicate,
   onSetDefault,
   onDelete,
+  onImport,
+  onExportList,
+  onExportComponents,
 }: SalaryStructureListProps) {
   const tablePagination = usePayrollPagination(structures);
+  const importInputRef = useRef<HTMLInputElement | null>(null);
 
   if (loading) {
     return (
@@ -54,7 +62,7 @@ export default function SalaryStructureList({
   }
 
   if (!structures.length) {
-    return <SalaryStructureEmptyState onCreate={onCreate} readOnly={readOnly} />;
+    return <SalaryStructureEmptyState onCreate={onCreate} onImport={onImport} readOnly={readOnly} />;
   }
 
   return (
@@ -65,13 +73,47 @@ export default function SalaryStructureList({
           <p className="text-xs text-slate-500">Entity-wise structure masters. No salary calculation is performed here.</p>
         </div>
         {!readOnly && (
-          <button
-            type="button"
-            onClick={onCreate}
-            className="h-9 rounded-lg bg-slate-900 px-3 text-xs font-semibold text-white hover:bg-slate-800"
-          >
-            Add Salary Structure
-          </button>
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <input
+              ref={importInputRef}
+              type="file"
+              accept=".xlsx,.xls,.csv"
+              className="hidden"
+              onChange={(event) => {
+                const file = event.target.files?.[0];
+                if (file) onImport(file);
+                event.target.value = "";
+              }}
+            />
+            <button
+              type="button"
+              onClick={() => importInputRef.current?.click()}
+              className="h-9 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+            >
+              Import
+            </button>
+            <button
+              type="button"
+              onClick={onExportList}
+              className="h-9 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+            >
+              Export List
+            </button>
+            <button
+              type="button"
+              onClick={onExportComponents}
+              className="h-9 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+            >
+              Export Components
+            </button>
+            <button
+              type="button"
+              onClick={onCreate}
+              className="h-9 rounded-lg bg-slate-900 px-3 text-xs font-semibold text-white hover:bg-slate-800"
+            >
+              Add Salary Structure
+            </button>
+          </div>
         )}
       </div>
 

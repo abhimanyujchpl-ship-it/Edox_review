@@ -27,6 +27,13 @@ const YYYY_MM_DD_RE = /^\d{4}-\d{2}-\d{2}$/;
 const YYYY_MM_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
 const MISSING_EMPLOYEE_MAPPING_MESSAGE = "No employee record is mapped to this user. Please contact Payroll Admin.";
 const LEAVE_STATUS_UPDATE_FORBIDDEN_MESSAGE = "Only Payroll Admin, HR, or Manager can update leave application status.";
+const PAYROLL_APPROVAL_FORBIDDEN_MESSAGE = "You do not have permission to access this payroll approval resource.";
+const SELF_SERVICE_APPROVAL_TABLES = new Set([
+  "payroll_reimbursements",
+  "payroll_missed_punch_requests",
+  "payroll_comp_off_requests",
+  "payroll_wfh_requests"
+]);
 
 function currentIndiaDate() {
   const parts = new Intl.DateTimeFormat("en-CA", {
@@ -75,6 +82,24 @@ function nullableString(value, { upper = false } = {}) {
   const text = String(value).trim();
   if (!text) return null;
   return upper ? text.toUpperCase() : text;
+}
+
+function firstNonEmpty(...values) {
+  for (const value of values) {
+    const text = nullableString(value);
+    if (text) return text;
+  }
+  return null;
+}
+
+function normalizeDateText(value) {
+  if (!value) return null;
+  if (value instanceof Date && !Number.isNaN(value.getTime())) return value.toISOString().slice(0, 10);
+  const text = String(value).trim();
+  if (!text) return null;
+  if (YYYY_MM_DD_RE.test(text)) return text;
+  const parsed = new Date(text);
+  return Number.isNaN(parsed.getTime()) ? null : parsed.toISOString().slice(0, 10);
 }
 
 function normalizeToken(value) {
@@ -444,6 +469,53 @@ function isAttendanceDefinition(definition) {
   return definition.tableName === "payroll_attendance_records";
 }
 
+function canOverwriteAttendanceOnCreate(req) {
+  return !req.payrollAccess?.tracked || isPayrollAdminContext(req.payrollAccess);
+}
+
+function existingManualAttendanceKey(definition, payload = {}, duplicate = {}) {
+  const keyField = definition.operationKeyField;
+  const existingKey = firstNonEmpty(
+    keyField ? payload[keyField] : null,
+    keyField ? duplicate.payload?.[keyField] : null,
+    duplicate.operation_key
+  );
+  return existingKey && !String(existingKey).toUpperCase().startsWith("AUTO-ABSENT-") ? existingKey : null;
+}
+
+function mergeManualAttendancePayload(definition, payload = {}, duplicate = {}) {
+  const merged = {
+    ...(duplicate.payload || {}),
+    ...payload,
+    source: payload.source || "manual_attendance"
+  };
+  const keyField = definition.operationKeyField;
+  const existingKey = existingManualAttendanceKey(definition, payload, duplicate);
+  if (keyField) {
+    if (existingKey) {
+      merged[keyField] = existingKey;
+    } else {
+      delete merged[keyField];
+    }
+  }
+  if (!merged.payroll_month) {
+    merged.payroll_month = firstNonEmpty(duplicate.payroll_month, duplicate.payload?.payroll_month);
+  }
+  return merged;
+}
+
+function isMissedPunchDefinition(definition) {
+  return definition.tableName === "payroll_missed_punch_requests";
+}
+
+function isSelfServiceApprovalDefinition(definition) {
+  return SELF_SERVICE_APPROVAL_TABLES.has(definition.tableName);
+}
+
+function isSelfServiceApprovalRequest(req, definition) {
+  return isSelfServiceApprovalDefinition(definition) && req.payrollAccess?.tracked && !isPayrollAdminContext(req.payrollAccess);
+}
+
 function isFinalLeaveStatus(status) {
   return ["approved", "rejected", "cancelled"].includes(String(status || "").toLowerCase());
 }
@@ -496,7 +568,8 @@ function payrollUserMatchesReportingTo(row, reportingTo) {
     payload.user_name,
     payload.username,
     row?.display_name,
-    row?.record_code
+    row?.record_code,
+    row?.id
   ].map(normalizeToken).filter(Boolean).includes(token);
 }
 
@@ -540,7 +613,11 @@ function employeeFromMasterRow(row) {
     employeeCode: nullableString(payload.employee_code || row.record_code, { upper: true }),
     employeeName: nullableString(payload.display_name || payload.employee_name || row.display_name),
     department: nullableString(payload.department || payload.department_name),
-    designation: nullableString(payload.designation || payload.designation_name)
+    designation: nullableString(payload.designation || payload.designation_name),
+    reportingManager: nullableString(payload.reporting_manager || payload.reporting_manager_name),
+    reportingManagerId: parsePositiveInteger(payload.reporting_manager_id || payload.reporting_manager),
+    workEmail: nullableString(payload.work_email || payload.email),
+    personalEmail: nullableString(payload.personal_email)
   };
 }
 
@@ -611,7 +688,7 @@ async function getLeaveActorContext(req, entityId) {
     return { tracked: false, canSelectEmployee: true, employee: null, payrollUser: null, email, username };
   }
 
-  const employee = await findMappedEmployeeForRequestUser(entityId, email, username);
+  const employee = req.payrollAccess?.employee || await findMappedEmployeeForRequestUser(entityId, email, username);
   if (roleAllowsEmployeeSelection(payrollUser.payload?.payroll_role)) {
     return { tracked: true, canSelectEmployee: true, employee, payrollUser, email, username };
   }
@@ -625,6 +702,10 @@ function applyLeaveActorEmployee(payload, employee) {
   payload.employee_name = employee.employeeName;
   payload.department = employee.department;
   payload.designation = employee.designation;
+  payload.reporting_manager = employee.reportingManager;
+  payload.reporting_to = payload.reporting_to || employee.reportingManager || employee.reportingManagerId || null;
+  payload.email = employee.workEmail;
+  payload.employee_email = employee.workEmail || employee.personalEmail;
   return payload;
 }
 
@@ -866,6 +947,182 @@ async function syncAttendanceFromApprovedWfh(definition, entityId, recordId, pay
   }
 }
 
+function missedPunchRequestedTimes(payload = {}) {
+  const punchType = normalizeToken(payload.punch_type);
+  const requestedTime = firstNonEmpty(payload.requested_time, payload.punch_time);
+  const requestedInTime = firstNonEmpty(
+    payload.requested_in_time,
+    payload.requested_check_in_time,
+    payload.in_time,
+    payload.check_in_time,
+    punchType === "check_in" ? requestedTime : null
+  );
+  const requestedOutTime = firstNonEmpty(
+    payload.requested_out_time,
+    payload.requested_check_out_time,
+    payload.out_time,
+    payload.check_out_time,
+    punchType === "check_out" || punchType === "both" ? requestedTime : null
+  );
+  return { requestedInTime, requestedOutTime };
+}
+
+function approvedMissedPunchAttendancePayload(existingPayload = {}, payload = {}, recordId, punchDate) {
+  const { requestedInTime, requestedOutTime } = missedPunchRequestedTimes(payload);
+  const checkInTime = requestedInTime || firstNonEmpty(existingPayload.check_in_time, existingPayload.in_time);
+  const checkOutTime = requestedOutTime || firstNonEmpty(existingPayload.check_out_time, existingPayload.out_time);
+  return {
+    ...existingPayload,
+    employee_id: resolveEmployeeId(payload) || resolveEmployeeId(existingPayload),
+    employee_code: resolveEmployeeCode(payload) || resolveEmployeeCode(existingPayload),
+    employee_name: resolveEmployeeName(payload) || resolveEmployeeName(existingPayload),
+    attendance_date: punchDate,
+    check_date: firstNonEmpty(existingPayload.check_date, punchDate),
+    payroll_month: firstNonEmpty(existingPayload.payroll_month, punchDate.slice(0, 7)),
+    check_in_time: checkInTime,
+    in_time: checkInTime,
+    check_out_time: checkOutTime,
+    out_time: checkOutTime,
+    requested_in_time: requestedInTime || existingPayload.requested_in_time || null,
+    requested_out_time: requestedOutTime || existingPayload.requested_out_time || null,
+    status: "present",
+    final_status: "present",
+    final_attendance_status: "present",
+    missed_punch_request_id: recordId,
+    missed_punch_status: "approved",
+    correction_source: "missed_punch_approval",
+    remarks: firstNonEmpty(payload.approver_remarks, existingPayload.remarks, "Approved missed punch correction applied.")
+  };
+}
+
+async function upsertApprovedMissedPunchAttendance(entityId, recordId, payload, userId) {
+  const punchDate = normalizeDateText(payload.punch_date || payload.operation_date || payload.date);
+  if (!entityId || !recordId || !punchDate) return null;
+
+  const lookupPayload = {
+    ...payload,
+    attendance_date: punchDate,
+    check_date: punchDate,
+    payroll_month: punchDate.slice(0, 7)
+  };
+  const duplicate = await findDuplicateAttendanceRecord(entityId, lookupPayload);
+  const existingPayload = duplicate?.payload || {};
+  const attendancePayload = approvedMissedPunchAttendancePayload(existingPayload, lookupPayload, recordId, punchDate);
+
+  if (duplicate) {
+    const { rows } = await pool.query(
+      `
+        UPDATE payroll_attendance_records
+        SET employee_id = $1,
+            employee_code = $2,
+            employee_name = $3,
+            payroll_month = $4,
+            operation_date = $5,
+            status = 'present',
+            attendance_status = 'present',
+            payload = $6::jsonb,
+            updated_by = $7,
+            updated_at = NOW()
+        WHERE id = $8
+          AND entity_id = $9
+          AND deleted_at IS NULL
+        RETURNING *
+      `,
+      [
+        resolveEmployeeId(attendancePayload) || duplicate.employee_id,
+        resolveEmployeeCode(attendancePayload) || duplicate.employee_code,
+        resolveEmployeeName(attendancePayload) || duplicate.employee_name,
+        attendancePayload.payroll_month,
+        punchDate,
+        JSON.stringify(attendancePayload),
+        userId,
+        duplicate.id,
+        entityId
+      ]
+    );
+    if (rows[0]) {
+      await syncAttendanceRecordColumns(rows[0].id, entityId, attendancePayload, "present", rows[0]);
+    }
+    return rows[0] || duplicate;
+  }
+
+  const { rows } = await pool.query(
+    `
+      INSERT INTO payroll_attendance_records (
+        entity_id, employee_id, employee_code, employee_name, operation_key, payroll_month,
+        operation_date, status, payload, created_by, updated_by
+      )
+      VALUES ($1, $2, $3, $4, $5, $6, $7, 'present', $8::jsonb, $9, $10)
+      RETURNING *
+    `,
+    [
+      entityId,
+      resolveEmployeeId(attendancePayload),
+      resolveEmployeeCode(attendancePayload),
+      resolveEmployeeName(attendancePayload),
+      `MISSED-PUNCH-${recordId}-${punchDate}`,
+      attendancePayload.payroll_month,
+      punchDate,
+      JSON.stringify(attendancePayload),
+      userId,
+      userId
+    ]
+  );
+  if (rows[0]) {
+    await syncAttendanceRecordColumns(rows[0].id, entityId, attendancePayload, "present", rows[0]);
+  }
+  return rows[0] || null;
+}
+
+async function syncAttendanceFromApprovedMissedPunch(definition, entityId, recordId, payload, userId) {
+  if (!isMissedPunchDefinition(definition)) return;
+  await upsertApprovedMissedPunchAttendance(entityId, recordId, payload, userId);
+}
+
+async function syncApprovedMissedPunchesForPeriod(entityId, { date, month, updatedBy = null } = {}) {
+  if (!entityId) return { syncedCount: 0 };
+  const dateExpression = `
+    COALESCE(
+      NULLIF(payload->>'punch_date', ''),
+      to_char(operation_date, 'YYYY-MM-DD')
+    )
+  `;
+  const params = [entityId];
+  const where = ["entity_id = $1", "deleted_at IS NULL", "status = 'approved'"];
+  const normalizedDate = normalizeDateText(date);
+  if (normalizedDate) {
+    params.push(normalizedDate);
+    where.push(`${dateExpression} = $${params.length}`);
+  } else if (month) {
+    params.push(String(month));
+    where.push(`left(${dateExpression}, 7) = $${params.length}`);
+  }
+
+  const { rows } = await pool.query(
+    `
+      SELECT *
+      FROM payroll_missed_punch_requests
+      WHERE ${where.join(" AND ")}
+      ORDER BY updated_at DESC, id DESC
+    `,
+    params
+  );
+
+  let syncedCount = 0;
+  for (const row of rows) {
+    const payload = {
+      ...(row.payload || {}),
+      employee_id: row.employee_id || row.payload?.employee_id,
+      employee_code: row.employee_code || row.payload?.employee_code,
+      employee_name: row.employee_name || row.payload?.employee_name,
+      operation_date: row.operation_date
+    };
+    await upsertApprovedMissedPunchAttendance(entityId, row.id, payload, updatedBy);
+    syncedCount += 1;
+  }
+  return { syncedCount };
+}
+
 export function createOperationCrudRouter(definitions) {
   const router = Router();
   const orderedDefinitions = [...definitions].sort((left, right) => right.route.length - left.route.length);
@@ -899,6 +1156,11 @@ export function createOperationCrudRouter(definitions) {
         const requestedDate = req.query.date ? String(req.query.date) : "";
         if (isAttendanceDefinition(definition)) {
           await ensureCompletedAbsentRows(entityId, {
+            date: requestedDate || undefined,
+            month: requestedMonth || undefined,
+            updatedBy: parseUserId(req)
+          });
+          await syncApprovedMissedPunchesForPeriod(entityId, {
             date: requestedDate || undefined,
             month: requestedMonth || undefined,
             updatedBy: parseUserId(req)
@@ -1000,7 +1262,7 @@ export function createOperationCrudRouter(definitions) {
             return;
           }
         }
-        const status = isLeaveApplicationDefinition(definition)
+        const status = isLeaveApplicationDefinition(definition) || isSelfServiceApprovalRequest(req, definition)
           ? definition.defaultStatus || "pending"
           : normalizeStatus(definition, req.body?.status);
         payload.status = status;
@@ -1021,7 +1283,15 @@ export function createOperationCrudRouter(definitions) {
         if (isAttendanceDefinition(definition)) {
           const duplicate = await findDuplicateAttendanceRecord(entityId, payload);
           if (duplicate) {
-            res.status(422).json({ detail: duplicateAttendanceMessage(payload) });
+            if (!canOverwriteAttendanceOnCreate(req)) {
+              res.status(422).json({ detail: duplicateAttendanceMessage(payload) });
+              return;
+            }
+            const mergedPayload = mergeManualAttendancePayload(definition, payload, duplicate);
+            const updated = await updateOperation(definition, entityId, duplicate.id, mergedPayload, status, parseUserId(req));
+            await syncAttendanceRecordColumns(duplicate.id, entityId, mergedPayload, status, updated);
+            const responseData = (await enrichAttendanceRows(entityId, [serializeRow(updated)]))[0];
+            res.json({ success: true, data: responseData, message: `${definition.label} updated successfully.` });
             return;
           }
         }
@@ -1032,6 +1302,7 @@ export function createOperationCrudRouter(definitions) {
         }
         if (status === "approved") {
           await syncAttendanceFromApprovedLeave(definition, entityId, inserted.id, payload, parseUserId(req));
+          await syncAttendanceFromApprovedMissedPunch(definition, entityId, inserted.id, payload, parseUserId(req));
           await syncAttendanceFromApprovedWfh(definition, entityId, inserted.id, payload, parseUserId(req));
         }
         if (isLeaveApplicationDefinition(definition)) {
@@ -1129,6 +1400,10 @@ export function createOperationCrudRouter(definitions) {
           res.status(validation.status).json(validation.body);
           return;
         }
+        if (isSelfServiceApprovalRequest(req, definition) && !["draft", "pending"].includes(normalizeToken(current.status))) {
+          res.status(403).json({ detail: PAYROLL_APPROVAL_FORBIDDEN_MESSAGE });
+          return;
+        }
 
         const payload = sanitizePayload(req.body);
         if (isLeaveApplicationDefinition(definition)) {
@@ -1147,6 +1422,10 @@ export function createOperationCrudRouter(definitions) {
         const status = isLeaveApplicationDefinition(definition)
           ? current.status || definition.defaultStatus || "pending"
           : normalizeStatus(definition, req.body?.status || current.status);
+        if (isSelfServiceApprovalRequest(req, definition) && !["draft", "pending"].includes(status)) {
+          res.status(403).json({ detail: PAYROLL_APPROVAL_FORBIDDEN_MESSAGE });
+          return;
+        }
         payload.status = status;
         const errors = validatePayload(definition, payload, status);
         if (isLeaveApplicationDefinition(definition)) {
@@ -1176,6 +1455,7 @@ export function createOperationCrudRouter(definitions) {
         }
         if (status === "approved") {
           await syncAttendanceFromApprovedLeave(definition, entityId, recordId, payload, parseUserId(req));
+          await syncAttendanceFromApprovedMissedPunch(definition, entityId, recordId, payload, parseUserId(req));
           await syncAttendanceFromApprovedWfh(definition, entityId, recordId, payload, parseUserId(req));
         }
         if (isLeaveApplicationDefinition(definition)) {
@@ -1243,6 +1523,10 @@ export function createOperationCrudRouter(definitions) {
           res.status(404).json({ detail: `${definition.label} record not found.` });
           return;
         }
+        if (isSelfServiceApprovalRequest(req, definition) && (status !== "cancelled" || normalizeToken(current.status) !== "pending")) {
+          res.status(403).json({ detail: PAYROLL_APPROVAL_FORBIDDEN_MESSAGE });
+          return;
+        }
 
         if (definition.allowedStatuses?.length && !definition.allowedStatuses.includes(status)) {
           const validation = buildValidationError({ status: "Select a valid status." });
@@ -1275,6 +1559,7 @@ export function createOperationCrudRouter(definitions) {
 
         if (status === "approved") {
           await syncAttendanceFromApprovedLeave(definition, entityId, recordId, payload, parseUserId(req));
+          await syncAttendanceFromApprovedMissedPunch(definition, entityId, recordId, payload, parseUserId(req));
           await syncAttendanceFromApprovedWfh(definition, entityId, recordId, payload, parseUserId(req));
         }
         if (isLeaveApplicationDefinition(definition)) {
