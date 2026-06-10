@@ -53,14 +53,14 @@ type AppButtonProps = Omit<ButtonHTMLAttributes<HTMLButtonElement>, "type" | "di
 
 const variantClasses: Record<AppButtonVariant, string> = {
   primary:
-    "border border-transparent bg-gradient-to-r from-[#0f1c3f] via-[#1e3a8a] to-[#2ec7d3] text-white shadow-[0_10px_24px_rgba(30,58,138,0.24)]",
-  secondary: "border border-slate-200 bg-white text-slate-700 shadow-[0_8px_18px_rgba(15,23,42,0.08)]",
-  ghost: "border border-transparent bg-slate-100/70 text-slate-700 shadow-none",
-  outline: "border border-slate-300 bg-white/90 text-slate-700 shadow-[0_6px_16px_rgba(15,23,42,0.08)]",
-  danger: "border border-rose-700 bg-gradient-to-r from-rose-600 to-red-600 text-white shadow-[0_10px_20px_rgba(220,38,38,0.28)]",
-  warning: "border border-amber-500 bg-gradient-to-r from-amber-400 to-yellow-300 text-slate-900 shadow-[0_10px_20px_rgba(245,158,11,0.24)]",
-  success: "border border-emerald-600 bg-gradient-to-r from-emerald-600 to-teal-500 text-white shadow-[0_10px_24px_rgba(5,150,105,0.25)]",
-  info: "border border-sky-600 bg-gradient-to-r from-sky-600 to-cyan-500 text-white shadow-[0_10px_24px_rgba(14,165,233,0.22)]",
+    "border border-transparent bg-slate-900 text-white shadow-[0_10px_22px_-16px_rgba(15,23,42,0.85)] hover:bg-slate-800",
+  secondary: "border border-slate-200 bg-white text-slate-700 shadow-[0_6px_16px_-14px_rgba(15,23,42,0.45)] hover:bg-slate-50",
+  ghost: "border border-transparent bg-slate-100/70 text-slate-700 shadow-none hover:bg-slate-200/70",
+  outline: "border border-slate-300 bg-white text-slate-700 shadow-none hover:bg-slate-50",
+  danger: "border border-rose-200 bg-rose-600 text-white shadow-[0_10px_20px_-16px_rgba(190,18,60,0.75)] hover:bg-rose-700",
+  warning: "border border-amber-200 bg-amber-50 text-amber-800 shadow-none hover:bg-amber-100",
+  success: "border border-emerald-200 bg-emerald-600 text-white shadow-[0_10px_20px_-16px_rgba(5,150,105,0.75)] hover:bg-emerald-700",
+  info: "border border-blue-200 bg-blue-600 text-white shadow-[0_10px_20px_-16px_rgba(37,99,235,0.7)] hover:bg-blue-700",
   disabled: "border border-slate-200 bg-slate-100 text-slate-400 shadow-none",
 };
 
@@ -72,8 +72,8 @@ const sizeClasses: Record<AppButtonSize, string> = {
 };
 
 const shapeClasses: Record<AppButtonShape, string> = {
-  default: "rounded-xl",
-  soft: "rounded-2xl",
+  default: "rounded-lg",
+  soft: "rounded-xl",
   pill: "rounded-full",
   square: "rounded-md",
   bevel: "app-btn-shape-bevel",
@@ -163,14 +163,14 @@ const animationClassMap: Record<AppButtonAnimation, string> = {
 };
 
 const gradientSlideVariantClasses: Partial<Record<AppButtonVariant, string>> = {
-  primary: "bg-gradient-to-r from-[#0f1c3f] via-[#1e3a8a] to-[#2ec7d3] text-white border-transparent",
-  secondary: "bg-gradient-to-r from-white via-[#eef3ff] to-[#dff6ff] text-slate-800 border-slate-200",
-  ghost: "bg-gradient-to-r from-slate-100 via-slate-50 to-slate-100 text-slate-700 border-transparent",
-  outline: "bg-gradient-to-r from-white via-[#f1f6ff] to-white text-slate-800 border-slate-300",
-  danger: "bg-gradient-to-r from-rose-600 via-red-600 to-rose-500 text-white border-rose-700",
-  warning: "bg-gradient-to-r from-amber-300 via-amber-200 to-yellow-200 text-slate-900 border-amber-500",
-  success: "bg-gradient-to-r from-emerald-600 via-teal-500 to-cyan-500 text-white border-emerald-600",
-  info: "bg-gradient-to-r from-sky-600 via-blue-600 to-cyan-500 text-white border-sky-600",
+  primary: "bg-slate-900 text-white border-transparent",
+  secondary: "bg-white text-slate-800 border-slate-200",
+  ghost: "bg-slate-100 text-slate-700 border-transparent",
+  outline: "bg-white text-slate-800 border-slate-300",
+  danger: "bg-rose-600 text-white border-rose-200",
+  warning: "bg-amber-50 text-amber-800 border-amber-200",
+  success: "bg-emerald-600 text-white border-emerald-200",
+  info: "bg-blue-600 text-white border-blue-200",
 };
 
 const stylePresetClasses: Record<AppButtonStylePreset, string> = {
@@ -179,11 +179,11 @@ const stylePresetClasses: Record<AppButtonStylePreset, string> = {
   glass:
     "border border-slate-200/80 bg-white/55 text-slate-700 shadow-[0_10px_20px_rgba(15,23,42,0.07)] backdrop-blur-md hover:bg-white/70",
   mint:
-    "border border-emerald-500 bg-gradient-to-r from-emerald-500 to-teal-500 text-white shadow-[0_10px_24px_rgba(16,185,129,0.24)]",
+    "border border-emerald-200 bg-emerald-600 text-white shadow-[0_10px_20px_-16px_rgba(5,150,105,0.7)]",
   ocean:
-    "border border-blue-600 bg-gradient-to-r from-blue-600 to-cyan-500 text-white shadow-[0_10px_24px_rgba(37,99,235,0.24)]",
+    "border border-blue-200 bg-blue-600 text-white shadow-[0_10px_20px_-16px_rgba(37,99,235,0.65)]",
   sunset:
-    "border border-orange-500 bg-gradient-to-r from-orange-500 to-rose-500 text-white shadow-[0_10px_24px_rgba(249,115,22,0.24)]",
+    "border border-orange-200 bg-orange-600 text-white shadow-[0_10px_20px_-16px_rgba(234,88,12,0.65)]",
   minimal: "border border-slate-300 bg-white text-slate-600 shadow-none hover:bg-slate-50",
 };
 

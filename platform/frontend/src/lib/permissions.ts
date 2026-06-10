@@ -9,6 +9,7 @@ export const MODULE_PERMISSION_MAP: Record<string, string> = {
   "finance-reporting": "finance_reporting.open",
   "books-closure": "books_closure.open",
   tracker: "tracker.open",
+  team: "team.open",
   books: "books.open",
   "builder-to-portal": "builder_to_portal.open",
   "debtors-followup": "debtors_followup.open",

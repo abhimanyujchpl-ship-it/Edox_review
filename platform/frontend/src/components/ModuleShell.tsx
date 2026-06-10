@@ -503,7 +503,7 @@ export default function ModuleShell({
               title={item.label}
             >
               <item.icon className="w-4 h-4 flex-shrink-0" />
-              <span className={cn("text-xs font-medium whitespace-nowrap", compact && "text-[11px]")}>{item.label}</span>
+              <span className={cn("edox-nav-label text-xs font-medium whitespace-nowrap", compact && "text-[11px]")}>{item.label}</span>
             </div>
           </NavLink>
           {showChildren ? renderSecondaryNav(item.children || [], compact, level + 1) : null}
@@ -516,10 +516,10 @@ export default function ModuleShell({
   const showHoverFlyout = secondaryNavMode !== "hidden" && !secondaryPinned && !!hoverPrimary;
 
   return (
-    <div className="flex h-screen overflow-hidden bg-slate-100">
+    <div className="edox-shell flex h-screen overflow-hidden bg-slate-100">
       <aside
         ref={primaryPanelRef}
-        className="w-[64px] border-r border-slate-200 bg-white flex flex-col relative"
+        className="edox-primary-sidebar w-[64px] border-r border-slate-200 bg-white flex flex-col relative"
         onMouseLeave={() => !secondaryPinned && setHoverPrimaryKey(null)}
       >
         <div className="h-14 border-b border-slate-100 px-1 flex items-center justify-center">
@@ -578,7 +578,7 @@ export default function ModuleShell({
 
         {showHoverFlyout && hoverPrimary && (
           <div
-            className="absolute left-[calc(100%+8px)] w-64 bg-slate-50 border border-slate-200 rounded-3xl shadow-xl z-40 p-3 max-h-[70vh] overflow-y-auto"
+            className="absolute left-[calc(100%+8px)] w-64 bg-slate-50 border border-slate-200 rounded-xl shadow-xl z-40 p-3 max-h-[70vh] overflow-y-auto"
             style={{ top: hoverFlyoutTop }}
             onMouseEnter={() => setHoverPrimaryKey(hoverPrimary.key)}
             onMouseLeave={() => setHoverPrimaryKey(null)}
@@ -596,7 +596,7 @@ export default function ModuleShell({
       </aside>
 
       {showSecondaryAside && (
-        <aside className="w-60 border-r border-slate-200 bg-white flex flex-col">
+        <aside className="edox-secondary-sidebar w-60 border-r border-slate-200 bg-white flex flex-col">
           <div className="h-14 border-b border-slate-100 px-3 flex items-center">
             <div>
               <p className="text-sm font-bold text-slate-900 whitespace-nowrap">{moduleLabel}</p>
@@ -608,7 +608,7 @@ export default function ModuleShell({
       )}
 
       <div className="flex-1 min-w-0 flex flex-col">
-        <header className="h-14 border-b border-slate-200 bg-white px-3 flex items-center gap-2">
+        <header className="edox-topbar h-14 border-b border-slate-200 bg-white px-3 flex items-center gap-2">
           <div className="text-xs text-slate-500 flex items-center">
             <span className="leading-none">{baseAppTitle}</span>
             {topModuleTitle ? (
@@ -619,7 +619,7 @@ export default function ModuleShell({
             ) : null}
           </div>
 
-          <div className="ml-auto flex items-center gap-2">
+          <div className="edox-topbar-controls ml-auto flex items-center gap-2">
             {headerAddon}
 
             {shouldShowBookSelector && books.length > 1 && (
@@ -748,7 +748,7 @@ export default function ModuleShell({
 
         <main
           className={cn(
-            "flex-1 min-w-0 overflow-auto p-4 scrollbar-light",
+            "edox-main flex-1 min-w-0 overflow-auto p-4 scrollbar-light",
             isTdsComplianceRoute
               ? "bg-[linear-gradient(270deg,#ecfdf5_0%,#eff6ff_45%,#fff7ed_100%)]"
               : ""

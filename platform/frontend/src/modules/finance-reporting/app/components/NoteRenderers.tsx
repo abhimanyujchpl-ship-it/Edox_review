@@ -1,11 +1,11 @@
 ﻿// @ts-nocheck
 /**
- * NoteRenderers â€” Note-type-specific table renderers for Notes to Accounts.
+ * NoteRenderers - Note-type-specific table renderers for Notes to Accounts.
  *
  * Renders different table formats based on note.extra.table_format.type:
  *   - simple: Particulars | Current | Previous
  *   - split_current_noncurrent: Two sections (Non-current and Current)
- *   - movement_schedule: Gross block â†’ Depreciation â†’ Net carrying (for PPE / Investment Property)
+ *   - movement_schedule: Gross block -> Depreciation -> Net carrying (for PPE / Investment Property)
  *   - with_ageing: Main table + ECL movement + ageing schedule
  *   - share_capital: Authorized/Issued + reconciliation + holdings
  *   - other_equity: Retained earnings + Capital reserve movements
@@ -692,7 +692,7 @@ function EmptyNote() {
 }
 
 // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
-// SIMPLE TABLE â€” Particulars | Current | Previous
+// SIMPLE TABLE - Particulars | Current | Previous
 // Used by: Note 7, 11, 19, 20, 21, 24, 31
 // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
 
@@ -827,7 +827,7 @@ function SimpleNoteTable({ note, format }: { note: FinancialNote; format: NoteTa
 }
 
 // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
-// SPLIT CURRENT / NON-CURRENT â€” Two partitions
+// SPLIT CURRENT / NON-CURRENT - Two partitions
 // Used by: Note 6, 8, 15, 16
 // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
 
@@ -933,7 +933,7 @@ function SplitCurrentNonCurrentTable({ note, format }: { note: FinancialNote; fo
 }
 
 // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
-// MOVEMENT SCHEDULE â€” Gross Block / Accumulated Depreciation / Net Carrying
+// MOVEMENT SCHEDULE - Gross Block / Accumulated Depreciation / Net Carrying
 // Used by: Note 4 (Investment Property), PPE, Intangible Assets
 // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
 
@@ -1502,7 +1502,7 @@ function MovementScheduleTable({ note, format }: { note: FinancialNote; format: 
 }
 
 // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
-// TRADE RECEIVABLES / PAYABLES WITH AGEING â€” Main rows + ECL movement + Ageing grid
+// TRADE RECEIVABLES / PAYABLES WITH AGEING - Main rows + ECL movement + Ageing grid
 // Used by: Note 9 (Trade Receivables), Note 17 (Trade Payables)
 // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
 
@@ -1654,7 +1654,7 @@ function WithAgeingTable({ note, format }: { note: FinancialNote; format: NoteTa
 }
 
 // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
-// DEFERRED TAX â€” DTA/DTL sections + reconciliation + movement
+// DEFERRED TAX - DTA/DTL sections + reconciliation + movement
 // Used by: Note 10
 // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
 
@@ -1749,7 +1749,7 @@ function DeferredTaxTable({ note, format }: { note: FinancialNote; format: NoteT
 }
 
 // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
-// BORROWINGS â€” NC/Current split + detail tables + pledged assets + changes
+// BORROWINGS - NC/Current split + detail tables + pledged assets + changes
 // Used by: Note 14
 // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
 
@@ -1832,7 +1832,7 @@ function BorrowingsTable({ note, format }: { note: FinancialNote; format: NoteTa
                 <tbody>
                   <tr className="border-b border-slate-50">
                     {dt.columns.map((_, ci) => (
-                      <td key={ci} className="py-1.5 px-3 text-[10px] text-slate-400 text-center">â€”</td>
+                      <td key={ci} className="py-1.5 px-3 text-[10px] text-slate-400 text-center">-</td>
                     ))}
                   </tr>
                 </tbody>
@@ -1890,7 +1890,7 @@ function BorrowingsTable({ note, format }: { note: FinancialNote; format: NoteTa
 }
 
 // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
-// TAX EXPENSE â€” Current/Deferred + Reconciliation
+// TAX EXPENSE - Current/Deferred + Reconciliation
 // Used by: Note 23
 // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
 
@@ -1973,7 +1973,7 @@ function TaxExpenseTable({ note, format }: { note: FinancialNote; format: NoteTa
 }
 
 // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
-// OTHER EQUITY â€” Retained earnings + Capital reserve breakdown
+// OTHER EQUITY - Retained earnings + Capital reserve breakdown
 // Used by: Note 13
 // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
 
@@ -2028,7 +2028,7 @@ function OtherEquityTable({ note, format }: { note: FinancialNote; format: NoteT
 }
 
 // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
-// SHARE CAPITAL â€” Main table + reconciliation + holdings breakdown
+// SHARE CAPITAL - Main table + reconciliation + holdings breakdown
 // Used by: Note 12
 // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
 
@@ -2109,7 +2109,7 @@ function ShareCapitalTable({ note, format }: { note: FinancialNote; format: Note
                 <tbody>
                   <tr className="border-b border-slate-50">
                     {ss.columns.map((_, ci) => (
-                      <td key={ci} className="py-1.5 px-3 text-[10px] text-slate-400 text-center">â€”</td>
+                      <td key={ci} className="py-1.5 px-3 text-[10px] text-slate-400 text-center">-</td>
                     ))}
                   </tr>
                 </tbody>
@@ -2123,7 +2123,7 @@ function ShareCapitalTable({ note, format }: { note: FinancialNote; format: Note
 }
 
 // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
-// REVENUE â€” Income breakdown + sub-tables (reconciliation, timing, contracts)
+// REVENUE - Income breakdown + sub-tables (reconciliation, timing, contracts)
 // Used by: Note 18
 // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
 
@@ -2184,7 +2184,7 @@ function RevenueTable({ note, format }: { note: FinancialNote; format: NoteTable
 }
 
 // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
-// FINANCIAL RATIOS â€” Ratio cards with components
+// FINANCIAL RATIOS - Ratio cards with components
 // Used by: Note 33
 // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
 
@@ -2226,7 +2226,7 @@ function RatiosTable({ note, format }: { note: FinancialNote; format: NoteTableF
 }
 
 // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
-// RELATED PARTY â€” Party list + transactions + balances
+// RELATED PARTY - Party list + transactions + balances
 // Used by: Note 28
 // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
 
@@ -2244,7 +2244,7 @@ function RelatedPartyTable({ note, format }: { note: FinancialNote; format: Note
               {sec.keys.map(k => (
                 <div key={k} className="flex gap-3 text-[10px]">
                   <span className="font-semibold text-slate-600 w-48 shrink-0">{k}</span>
-                  <span className="text-slate-500">{findDataRow(rows, k)?.label ?? 'â€”'}</span>
+                  <span className="text-slate-500">{findDataRow(rows, k)?.label ?? '-'}</span>
                 </div>
               ))}
             </div>
@@ -2271,7 +2271,7 @@ function RelatedPartyTable({ note, format }: { note: FinancialNote; format: Note
 }
 
 // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
-// LIQUIDITY RISK â€” Maturity analysis (5-col matrix)
+// LIQUIDITY RISK - Maturity analysis (5-col matrix)
 // Used by: Note 30
 // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
 
@@ -2325,7 +2325,7 @@ function RiskManagementTable({ note, format }: { note: FinancialNote; format: No
 }
 
 // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
-// LEASES â€” Lease income + future rentals
+// LEASES - Lease income + future rentals
 // Used by: Note 25
 // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
 
@@ -2362,7 +2362,7 @@ function LeasesTable({ note, format }: { note: FinancialNote; format: NoteTableF
 }
 
 // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
-// FINANCIAL INSTRUMENTS â€” Carrying value / Fair value matrix
+// FINANCIAL INSTRUMENTS - Carrying value / Fair value matrix
 // Used by: Note 29
 // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
 
@@ -2410,7 +2410,7 @@ function FinancialInstrumentsTable({ note, format }: { note: FinancialNote; form
 }
 
 // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
-// COMMITMENTS â€” Capital commitments table + contingent text
+// COMMITMENTS - Capital commitments table + contingent text
 // Used by: Note 26
 // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
 
@@ -2480,7 +2480,7 @@ function NarrativeDisclosure({ note, format }: { note: FinancialNote; format: No
 }
 
 // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
-// DISPATCHER â€” Routes to the correct renderer based on table_format.type
+// DISPATCHER - Routes to the correct renderer based on table_format.type
 // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
 
 const RENDERER_MAP: Record<string, React.FC<{ note: FinancialNote; format: NoteTableFormat }>> = {
@@ -2504,7 +2504,7 @@ const RENDERER_MAP: Record<string, React.FC<{ note: FinancialNote; format: NoteT
 };
 
 /**
- * Main export â€” renders the correct note table format based on note.extra.table_format.type.
+ * Main export - renders the correct note table format based on note.extra.table_format.type.
  * Falls back to null (caller should render the legacy editor).
  */
 export function NoteFormatRenderer({

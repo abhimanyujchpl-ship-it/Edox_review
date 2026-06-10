@@ -150,7 +150,7 @@ export default function StatementTable({
       {/* Table */}
       {loading ? (
         <div className="flex items-center justify-center py-16 gap-2 text-sm text-slate-400">
-          <RefreshCw className="w-4 h-4 animate-spin" /> Loading statementâ€¦
+          <RefreshCw className="w-4 h-4 animate-spin" /> Loading statement...
         </div>
       ) : items.length === 0 ? (
         <div className="text-center py-16">
@@ -169,10 +169,10 @@ export default function StatementTable({
                   Note
                 </th>
                 <th className="text-right py-3 px-6 text-[11px] font-bold text-slate-500 uppercase tracking-wider w-[18%]">
-                  Current Period (â‚¹)
+                  Current Period (₹)
                 </th>
                 <th className="text-right py-3 px-6 text-[11px] font-bold text-slate-500 uppercase tracking-wider w-[18%]">
-                  Previous Period (â‚¹)
+                  Previous Period (₹)
                 </th>
                 <th className="text-center py-3 px-3 text-[11px] font-bold text-slate-500 uppercase tracking-wider w-[11%]">
                   Actions
@@ -236,7 +236,7 @@ export default function StatementTable({
                         />
                       ) : (
                         <span className={`tabular-nums ${item.is_total ? 'font-bold text-slate-800' : 'text-slate-600'} ${item.is_heading ? 'text-transparent' : ''}`}>
-                          {item.is_heading ? '' : item.current_amount !== 0 ? fmt(item.current_amount) : 'â€”'}
+                          {item.is_heading ? '' : item.current_amount !== 0 ? fmt(item.current_amount) : '-'}
                         </span>
                       )}
                     </td>
@@ -252,7 +252,7 @@ export default function StatementTable({
                         />
                       ) : (
                         <span className={`tabular-nums ${item.is_total ? 'font-bold text-slate-800' : 'text-slate-600'} ${item.is_heading ? 'text-transparent' : ''}`}>
-                          {item.is_heading ? '' : item.previous_amount !== 0 ? fmt(item.previous_amount) : 'â€”'}
+                          {item.is_heading ? '' : item.previous_amount !== 0 ? fmt(item.previous_amount) : '-'}
                         </span>
                       )}
                     </td>

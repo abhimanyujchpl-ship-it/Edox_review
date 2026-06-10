@@ -123,6 +123,7 @@ const MODULE_ORDER = [
   "finance_reporting",
   "books_closure",
   "tracker",
+  "team",
   "books",
   "debtors_followup",
   "builder_to_portal",
@@ -130,6 +131,10 @@ const MODULE_ORDER = [
 
 const LICENSE_LIMIT_REACHED_MESSAGE =
   "Your license user limit has been reached. Please extend your license or upgrade your plan to add more users.";
+
+const TITLE_LABEL_OVERRIDES: Record<string, string> = {
+  team: "TEAM",
+};
 
 function emptyEditor(): EditorState {
   return {
@@ -211,7 +216,11 @@ function restrictAccessToLicensedScope(
 }
 
 function titleCase(raw: string) {
-  return normalizeKey(raw)
+  const normalized = normalizeKey(raw);
+  if (TITLE_LABEL_OVERRIDES[normalized]) {
+    return TITLE_LABEL_OVERRIDES[normalized];
+  }
+  return normalized
     .replace(/_/g, " ")
     .split(" ")
     .filter(Boolean)

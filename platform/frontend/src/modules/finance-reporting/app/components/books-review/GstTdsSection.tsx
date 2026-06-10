@@ -104,7 +104,7 @@ export default function GstTdsSection() {
             <BarChart data={data.monthly_gst}>
               <CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" />
               <XAxis dataKey="month" tick={{ fontSize: 10 }} />
-              <YAxis tick={{ fontSize: 10 }} tickFormatter={(v: number) => `â‚¹${(v / 100000).toFixed(0)}L`} />
+              <YAxis tick={{ fontSize: 10 }} tickFormatter={(v: number) => `₹${(v / 100000).toFixed(0)}L`} />
               <Tooltip contentStyle={{ fontSize: 11 }} formatter={(v) => [formatCurrency(v as number)]} />
               <Legend wrapperStyle={{ fontSize: 10 }} />
               <Bar dataKey="cgst" stackId="a" fill="#3b82f6" name="CGST" />
@@ -177,7 +177,7 @@ export default function GstTdsSection() {
                   <tr key={i}>
                     <td className="px-3 py-2 whitespace-nowrap">{j.date}</td>
                     <td className="px-3 py-2">{j.voucher_number}</td>
-                    <td className="px-3 py-2 truncate max-w-[250px] text-slate-500">{j.narration || 'â€”'}</td>
+                    <td className="px-3 py-2 truncate max-w-[250px] text-slate-500">{j.narration || '-'}</td>
                     <td className="px-3 py-2 text-right font-medium">{formatCurrency(j.amount)}</td>
                   </tr>
                 ))}

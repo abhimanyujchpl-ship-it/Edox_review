@@ -119,7 +119,7 @@ export default function DisclosureChecklistPage() {
                     <h3 className="text-sm font-medium text-slate-800">{c.name}</h3>
                     <p className="text-xs text-slate-500">
                       {c.checklist_type === 'ind_as' ? 'Ind AS' : c.checklist_type === 'as' ? 'AS' : 'Companies Act'}
-                      {' â€¢ '}{c.completed_items}/{c.total_items} completed
+                      {' - '}{c.completed_items}/{c.total_items} completed
                     </p>
                   </div>
                 </div>
@@ -166,7 +166,7 @@ function ChecklistDetail({ checklist, onBack, onUpdateItem }: { checklist: any; 
 
   return (
     <div className="space-y-3">
-      <button onClick={onBack} className="text-xs text-teal-600 hover:text-teal-700 flex items-center gap-1">â† Back to checklists</button>
+      <button onClick={onBack} className="text-xs text-teal-600 hover:text-teal-700 flex items-center gap-1">{"<-"} Back to checklists</button>
       <div className="bg-white rounded-xl border border-slate-200">
         <div className="p-4 border-b border-slate-200">
           <h2 className="text-base font-bold text-slate-800">{checklist.name}</h2>
@@ -192,7 +192,7 @@ function ChecklistDetail({ checklist, onBack, onUpdateItem }: { checklist: any; 
                         </p>
                         <p className="text-[10px] text-slate-400 mt-0.5">
                           {item.reference}
-                          {item.is_mandatory && <span className="ml-1 text-red-400">â€¢ Mandatory</span>}
+                          {item.is_mandatory && <span className="ml-1 text-red-400">- Mandatory</span>}
                         </p>
                       </div>
                       <span className={`text-[10px] px-1.5 py-0.5 rounded flex-shrink-0 ${

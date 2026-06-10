@@ -89,7 +89,7 @@ export function TabProvider({ children }: { children: React.ReactNode }) {
   const openTab = useCallback(
     (tab: Omit<AppTab, 'pinned'> & { pinned?: boolean }) => {
       setTabs((prev) => {
-        // Already open â†’ do nothing (caller handles navigation)
+        // Already open -> do nothing (caller handles navigation)
         if (prev.some((t) => t.path === tab.path)) return prev;
         const entry: AppTab = { ...tab, pinned: tab.pinned ?? false };
         const next = [...prev, entry];

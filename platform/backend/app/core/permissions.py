@@ -23,6 +23,7 @@ MODULE_KEYS = [
     "finance_reporting",
     "books_closure",
     "tracker",
+    "team",
     "books",
     "builder_to_portal",
     "debtors_followup",
@@ -374,6 +375,7 @@ ROUTE_MODULE_RULES = [
     PermissionRouteRule(prefix="/api/compliance", module="compliance"),
     PermissionRouteRule(prefix="/api/gst-portal", module="gst_portal"),
     PermissionRouteRule(prefix="/api/tracker", module="tracker"),
+    PermissionRouteRule(prefix="/api/team", module="team"),
     PermissionRouteRule(prefix="/api/books-closure", module="books_closure"),
     PermissionRouteRule(prefix="/api/books", module="books"),
     PermissionRouteRule(prefix="/api/debtors-followup", module="debtors_followup"),
@@ -553,6 +555,7 @@ def require_route_permission(
             "gst_portal",
             "finance_reporting",
             "tracker",
+            "team",
             "books",
             "debtors_followup",
         ]

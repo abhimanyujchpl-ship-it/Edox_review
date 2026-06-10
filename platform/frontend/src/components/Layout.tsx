@@ -116,10 +116,10 @@ export default function Layout() {
   );
 
   return (
-    <div className="flex h-screen overflow-hidden bg-slate-100">
+    <div className="edox-shell flex h-screen overflow-hidden bg-slate-100">
       <aside
         className={cn(
-          "border-r border-slate-200 bg-white transition-all duration-200 flex flex-col",
+          "edox-primary-sidebar border-r border-slate-200 bg-white transition-all duration-200 flex flex-col",
           sidebarOpen ? "w-60" : "w-[74px]"
         )}
       >
@@ -147,7 +147,7 @@ export default function Layout() {
                   )}
                 >
                   <item.icon className="w-4 h-4 flex-shrink-0" />
-                  {sidebarOpen && <span>{item.label}</span>}
+                  {sidebarOpen && <span className="edox-nav-label">{item.label}</span>}
                 </div>
               )}
             </NavLink>
@@ -172,7 +172,7 @@ export default function Layout() {
       </aside>
 
       <div className="flex-1 min-w-0 flex flex-col">
-        <header className="h-14 border-b border-slate-200 bg-white px-3 flex items-center gap-2">
+        <header className="edox-topbar h-14 border-b border-slate-200 bg-white px-3 flex items-center gap-2">
           <button
             onClick={() => setSidebarOpen((open) => !open)}
             className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-700 transition-colors"
@@ -184,7 +184,7 @@ export default function Layout() {
             {NAV_ITEMS.find((item) => item.to === location.pathname)?.label || "Edox"}
           </div>
 
-          <div className="ml-auto flex items-center gap-2">
+          <div className="edox-topbar-controls ml-auto flex items-center gap-2">
             <select
               value={selectedCompanyId ?? ""}
               onChange={(event) => setSelectedCompanyId(event.target.value ? Number(event.target.value) : null)}
@@ -217,8 +217,8 @@ export default function Layout() {
           </div>
         </header>
 
-        <main className="flex-1 overflow-auto p-4 scrollbar-light">
-          <div className="animate-fade-up">
+        <main className="edox-main flex-1 overflow-auto p-4 scrollbar-light">
+          <div className="edox-page-surface animate-fade-up">
             <Outlet />
           </div>
         </main>

@@ -96,7 +96,7 @@ export default function BooksReviewSectionPage() {
       {/* Footer note */}
       <div className="bg-slate-50 border border-slate-200 rounded-xl px-4 py-3 text-center">
         <p className="text-xs text-slate-500">
-          All analytics derived exclusively from Tally voucher and ledger data â€” no integrations required.
+          All analytics derived exclusively from Tally voucher and ledger data - no integrations required.
         </p>
       </div>
     </div>

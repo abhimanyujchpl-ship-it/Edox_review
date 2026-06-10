@@ -570,7 +570,7 @@ export default function PeriodSelector({
       <div className="px-5 py-3">
         {loading ? (
           <div className="flex items-center gap-2 text-xs text-slate-400 py-2">
-            <RefreshCw className="w-3.5 h-3.5 animate-spin" /> Loading periodsâ€¦
+            <RefreshCw className="w-3.5 h-3.5 animate-spin" /> Loading periods...
           </div>
         ) : periods.length === 0 ? (
           <p className="text-xs text-slate-400 py-2">
@@ -591,7 +591,7 @@ export default function PeriodSelector({
                 }`}
               >
                 <span className="font-medium">{p.name}</span>
-                <span className="text-[10px] text-slate-400">{fmtDate(p.start_date)} â€“ {fmtDate(p.end_date)}</span>
+                <span className="text-[10px] text-slate-400">{fmtDate(p.start_date)} - {fmtDate(p.end_date)}</span>
                 {p.status === 'draft' && (
                   <span className="px-1.5 py-0.5 rounded text-[9px] font-semibold bg-amber-100 text-amber-700">Draft</span>
                 )}
@@ -694,7 +694,7 @@ export default function PeriodSelector({
         <div className="mx-5 mb-3 px-4 py-3 rounded-xl bg-blue-50 border border-blue-200 max-h-80 overflow-y-auto">
           <div className="flex items-center justify-between mb-2">
             <h4 className="text-xs font-bold text-blue-800">
-              Mapping Preview â€” {preview.period.name} (
+              Mapping Preview - {preview.period.name} (
               {preview.total_ledgers} ledgers, {preview.total_voucher_lines}{' '}
               {preview.source === 'trial_balance' ? 'trial-balance lines' : 'accounts with transactions'})
             </h4>

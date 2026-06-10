@@ -323,7 +323,7 @@ export default function TrialBalancePage() {
             <div key={i} className={`rounded-xl border border-slate-200 p-3 ${c.color}`}>
               <p className="text-xs font-medium opacity-70">{c.label}</p>
               <p className="text-lg font-bold mt-1">
-                {c.raw ? c.value : `â‚¹${formatAmount(c.value || 0, displayFormat, decimals)}`}
+                {c.raw ? c.value : `₹${formatAmount(c.value || 0, displayFormat, decimals)}`}
               </p>
             </div>
           ))}
@@ -383,13 +383,13 @@ export default function TrialBalancePage() {
               <div key={v.id} className="flex items-center justify-between px-4 py-2 text-xs">
                 <div>
                   <span className="font-medium text-slate-700">v{v.version}</span>
-                  <span className="ml-2 text-slate-500">{v.from_date} â†’ {v.to_date}</span>
+                  <span className="ml-2 text-slate-500">{v.from_date} {"->"} {v.to_date}</span>
                   <span className={`ml-2 px-1.5 py-0.5 rounded text-[10px] font-medium ${v.status === 'final' ? 'bg-green-100 text-green-700' : v.status === 'reviewed' ? 'bg-amber-100 text-amber-700' : 'bg-slate-100 text-slate-600'}`}>
                     {v.status}
                   </span>
-                  {v.is_balanced && <span className="ml-1 text-[10px] text-green-600">âœ“ Balanced</span>}
+                  {v.is_balanced && <span className="ml-1 text-[10px] text-green-600">✓ Balanced</span>}
                 </div>
-                <span className="text-slate-400">Dr: â‚¹{Number(v.total_debit || 0).toLocaleString('en-IN')}</span>
+                <span className="text-slate-400">Dr: ₹{Number(v.total_debit || 0).toLocaleString('en-IN')}</span>
               </div>
             ))}
           </div>

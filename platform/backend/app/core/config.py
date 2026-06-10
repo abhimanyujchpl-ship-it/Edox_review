@@ -54,6 +54,12 @@ class Settings(BaseSettings):
     SMTP_TIMEOUT_SECONDS: float = 15.0
     EDOX_APP_URL: str = ""
     MASTER_ADMIN_URL: str = ""
+    TEAM_UPLOAD_DIR: str = "uploads/team"
+    TEAM_MAX_ATTACHMENT_FILES: int = 5
+    TEAM_MAX_ATTACHMENT_SIZE_BYTES: int = 10 * 1024 * 1024
+    TEAM_AUTOMATION_ENABLED: bool = True
+    TEAM_AUTOMATION_INTERVAL_SECONDS: int = 900
+    TEAM_PUBLIC_SHARE_SECRET: str = ""
 
     @field_validator("SMTP_PORT", mode="before")
     @classmethod
@@ -78,6 +84,24 @@ class Settings(BaseSettings):
                 return 15.0
             return float(text)
         return float(value)
+
+    @field_validator("TEAM_MAX_ATTACHMENT_FILES", "TEAM_MAX_ATTACHMENT_SIZE_BYTES", "TEAM_AUTOMATION_INTERVAL_SECONDS", mode="before")
+    @classmethod
+    def _normalize_team_positive_int(cls, value, info):
+        defaults = {
+            "TEAM_MAX_ATTACHMENT_FILES": 5,
+            "TEAM_MAX_ATTACHMENT_SIZE_BYTES": 10 * 1024 * 1024,
+            "TEAM_AUTOMATION_INTERVAL_SECONDS": 900,
+        }
+        default = defaults.get(info.field_name, 1)
+        if value is None:
+            return default
+        if isinstance(value, str):
+            text = value.strip()
+            if not text:
+                return default
+            value = int(text)
+        return max(1, int(value))
 
     @property
     def allowed_origins_list(self) -> List[str]:

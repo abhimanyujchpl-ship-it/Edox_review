@@ -137,7 +137,7 @@ function normalizeKeyToken(value: unknown): string {
 function normalizeDisplayLabel(value: unknown): string {
   return normalizeToken(value)
     .replace(/^less[:\s-]*/g, '')
-    .replace(/^[-â€“â€”\s]+/g, '')
+    .replace(/^[---\s]+/g, '')
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -328,7 +328,7 @@ function BalanceChip({
 
   return (
     <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[9px] font-semibold bg-red-50 text-red-600`}>
-      <XCircle className="w-2.5 h-2.5" /> Ã¢â€šÂ¹{fmt(result.difference)} diff
+      <XCircle className="w-2.5 h-2.5" /> ₹{fmt(result.difference)} diff
     </span>
   );
 }
@@ -435,7 +435,7 @@ function NoteTableEditor({
         if (current.rows.length > 0 || current.headerLabel !== null) result.push(current);
         current = { headerLabel: r.label, rows: [] };
       } else if (t === 'subtotal' || t === 'total') {
-        // skip Ã¢â‚¬â€ we render computed totals instead
+        // skip - we render computed totals instead
       } else {
         current.rows.push({ row: r, idx: i });
       }
@@ -471,8 +471,8 @@ function NoteTableEditor({
               {si === 0 && (
                 <tr className="border-b border-slate-200">
                   <th className="text-left py-1.5 pr-4 text-[10px] font-bold text-slate-400 uppercase w-[50%]">Particulars</th>
-                  <th className="text-right py-1.5 px-3 text-[10px] font-bold text-slate-400 uppercase w-[22%]">Current Year (Ã¢â€šÂ¹)</th>
-                  <th className="text-right py-1.5 px-3 text-[10px] font-bold text-slate-400 uppercase w-[22%]">Previous Year (Ã¢â€šÂ¹)</th>
+                  <th className="text-right py-1.5 px-3 text-[10px] font-bold text-slate-400 uppercase w-[22%]">Current Year (₹)</th>
+                  <th className="text-right py-1.5 px-3 text-[10px] font-bold text-slate-400 uppercase w-[22%]">Previous Year (₹)</th>
                   <th className="w-6" />
                 </tr>
               )}
@@ -520,7 +520,7 @@ function NoteTableEditor({
                 />
               </div>
               <div>
-                <label className="block text-[9px] font-bold text-slate-400 mb-0.5">Current (Ã¢â€šÂ¹)</label>
+                <label className="block text-[9px] font-bold text-slate-400 mb-0.5">Current (₹)</label>
                 <input
                   type="number"
                   value={newCurrent}
@@ -529,7 +529,7 @@ function NoteTableEditor({
                 />
               </div>
               <div>
-                <label className="block text-[9px] font-bold text-slate-400 mb-0.5">Previous (Ã¢â€šÂ¹)</label>
+                <label className="block text-[9px] font-bold text-slate-400 mb-0.5">Previous (₹)</label>
                 <input
                   type="number"
                   value={newPrevious}
@@ -578,7 +578,7 @@ function NoteTableEditor({
 
       {saving && (
         <div className="text-[10px] text-teal-600 flex items-center gap-1">
-          <Loader2 className="w-2.5 h-2.5 animate-spin" /> SavingÃ¢â‚¬Â¦
+          <Loader2 className="w-2.5 h-2.5 animate-spin" /> Saving...
         </div>
       )}
 
@@ -703,7 +703,7 @@ function NoteTextEditor({
         onChange={e => { setValue(e.target.value); setDirty(true); }}
         rows={6}
         className="w-full px-3 py-2 rounded-lg border border-slate-200 text-xs bg-white focus:outline-none focus:ring-2 focus:ring-teal-500/40 resize-y"
-        placeholder="Enter disclosure note textÃ¢â‚¬Â¦"
+        placeholder="Enter disclosure note text..."
       />
       {dirty && (
         <button
@@ -739,19 +739,19 @@ function NoteBalanceBar({ result }: { result?: NoteValidationResult }) {
       <div className="flex items-center gap-6">
         <div>
           <div className="text-[9px] font-bold uppercase opacity-60">Note Total</div>
-          <div className="font-bold tabular-nums">Ã¢â€šÂ¹ {fmt(result.note_total)}</div>
+          <div className="font-bold tabular-nums">₹ {fmt(result.note_total)}</div>
         </div>
         <div className="w-px h-8 bg-current opacity-20" />
         <div>
           <div className="text-[9px] font-bold uppercase opacity-60">Statement Balance</div>
-          <div className="font-bold tabular-nums">Ã¢â€šÂ¹ {fmt(result.statement_balance)}</div>
+          <div className="font-bold tabular-nums">₹ {fmt(result.statement_balance)}</div>
         </div>
         {!match && (
           <>
             <div className="w-px h-8 bg-current opacity-20" />
             <div>
               <div className="text-[9px] font-bold uppercase opacity-60">Difference</div>
-              <div className="font-bold tabular-nums text-red-600">Ã¢â€šÂ¹ {fmt(result.difference)}</div>
+              <div className="font-bold tabular-nums text-red-600">₹ {fmt(result.difference)}</div>
             </div>
           </>
         )}
@@ -1292,8 +1292,8 @@ export default function NotesToAccountsPage({
   }, [sortedNotes, validationResults]);
 
   const frameworkLabel = standard === 'ind_as'
-    ? 'Ind AS Ã¢â‚¬â€ Schedule III Division II'
-    : 'Companies Act 2013 Ã¢â‚¬â€ Schedule III';
+    ? 'Ind AS - Schedule III Division II'
+    : 'Companies Act 2013 - Schedule III';
 
   return (
     <div
@@ -1367,7 +1367,7 @@ export default function NotesToAccountsPage({
         </div>
       ) : loading ? (
         <div className="flex-1 flex items-center justify-center gap-2 text-slate-400 text-sm">
-          <Loader2 className="w-4 h-4 animate-spin" /> Loading notesÃ¢â‚¬Â¦
+          <Loader2 className="w-4 h-4 animate-spin" /> Loading notes...
         </div>
       ) : (
         <div className="flex-1 flex overflow-hidden">

@@ -59,7 +59,7 @@ export default function VarianceSection() {
           <LineChart data={data.monthly}>
             <CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" />
             <XAxis dataKey="month" tick={{ fontSize: 10 }} />
-            <YAxis tick={{ fontSize: 10 }} tickFormatter={(v: number) => `â‚¹${(v / 100000).toFixed(0)}L`} />
+            <YAxis tick={{ fontSize: 10 }} tickFormatter={(v: number) => `₹${(v / 100000).toFixed(0)}L`} />
             <Tooltip contentStyle={{ fontSize: 11 }} formatter={(v) => [formatCurrency(v as number)]} />
             <Legend wrapperStyle={{ fontSize: 10 }} />
             {Object.entries(colors).map(([key, color]) => (
@@ -103,7 +103,7 @@ export default function VarianceSection() {
                       {formatCurrency(Math.abs(m.change))}
                     </span>
                   </td>
-                  <td className="px-3 py-2 text-right">{m.pct_change != null ? `${m.pct_change.toFixed(0)}%` : 'â€”'}</td>
+                  <td className="px-3 py-2 text-right">{m.pct_change != null ? `${m.pct_change.toFixed(0)}%` : '-'}</td>
                 </tr>
               ))}
               {data.top_movers.length === 0 && (

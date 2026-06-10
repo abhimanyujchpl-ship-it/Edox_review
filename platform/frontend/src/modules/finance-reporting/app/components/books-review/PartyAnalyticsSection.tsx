@@ -77,8 +77,8 @@ export default function PartyAnalyticsSection() {
           <ResponsiveContainer width="100%" height={300}>
             <BarChart data={parties.slice(0, 10)} layout="vertical">
               <CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" />
-              <XAxis type="number" tick={{ fontSize: 10 }} tickFormatter={(v: number) => `â‚¹${(v / 100000).toFixed(0)}L`} />
-              <YAxis type="category" dataKey="name" width={120} tick={{ fontSize: 9 }} tickFormatter={(v: string) => v.length > 18 ? v.slice(0, 18) + 'â€¦' : v} />
+              <XAxis type="number" tick={{ fontSize: 10 }} tickFormatter={(v: number) => `₹${(v / 100000).toFixed(0)}L`} />
+              <YAxis type="category" dataKey="name" width={120} tick={{ fontSize: 9 }} tickFormatter={(v: string) => v.length > 18 ? v.slice(0, 18) + '...' : v} />
               <Tooltip formatter={(v) => [formatCurrency(v as number)]} contentStyle={{ fontSize: 11 }} />
               <Bar dataKey="amount" fill={view === 'customers' ? '#3b82f6' : '#8b5cf6'} radius={[0, 4, 4, 0]} />
             </BarChart>
@@ -109,7 +109,7 @@ export default function PartyAnalyticsSection() {
             <LineChart data={data.monthly_trend}>
               <CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" />
               <XAxis dataKey="month" tick={{ fontSize: 10 }} />
-              <YAxis tick={{ fontSize: 10 }} tickFormatter={(v: number) => `â‚¹${(v / 100000).toFixed(0)}L`} />
+              <YAxis tick={{ fontSize: 10 }} tickFormatter={(v: number) => `₹${(v / 100000).toFixed(0)}L`} />
               <Tooltip contentStyle={{ fontSize: 11 }} formatter={(v) => [formatCurrency(v as number)]} />
               <Legend wrapperStyle={{ fontSize: 9 }} />
               {Array.from(trendParties).slice(0, 5).map((party, i) => (

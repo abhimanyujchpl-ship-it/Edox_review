@@ -1,6 +1,6 @@
 ﻿// @ts-nocheck
 /**
- * MonthlyGrid â€” Month-by-month breakdown of financial statements.
+ * MonthlyGrid - Month-by-month breakdown of financial statements.
  *
  * Features:
  *  - Statement selector: P&L (default), Balance Sheet, Cash Flow, Notes
@@ -239,7 +239,7 @@ export default function MonthlyGrid({
       {/* Grid */}
       {loading ? (
         <div className="flex items-center justify-center py-20 gap-2 text-sm text-slate-400">
-          <RefreshCw className="w-4 h-4 animate-spin" /> Computing monthly dataâ€¦
+          <RefreshCw className="w-4 h-4 animate-spin" /> Computing monthly data...
         </div>
       ) : isNotesView ? (
         /* â”€â”€ Notes accordion view â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ */
@@ -312,7 +312,7 @@ export default function MonthlyGrid({
                               </th>
                             ))}
                             <th className="px-3 py-2 text-right text-[10px] font-bold text-teal-600 uppercase tracking-wider min-w-[110px] border-l border-slate-100 bg-teal-50/40">
-                              {group.is_bs ? 'Balance (â‚¹)' : 'Total (â‚¹)'}
+                              {group.is_bs ? 'Balance (₹)' : 'Total (₹)'}
                             </th>
                           </tr>
                         </thead>
@@ -352,7 +352,7 @@ export default function MonthlyGrid({
               );
             })}
             <div className="text-[10px] text-slate-400 px-1">
-              All amounts in â‚¹. Computed from voucher transactions{viewMode === 'quarterly' ? ' (quarterly aggregations)' : ''}.
+              All amounts in ₹. Computed from voucher transactions{viewMode === 'quarterly' ? ' (quarterly aggregations)' : ''}.
             </div>
           </div>
         )
@@ -386,7 +386,7 @@ export default function MonthlyGrid({
                     </th>
                   ))}
                   <th className="px-3 py-3 text-right text-[11px] font-bold text-teal-600 uppercase tracking-wider min-w-[110px] border-l border-slate-200 bg-teal-50/50">
-                    {isBS ? 'Balance (â‚¹)' : 'Total (â‚¹)'}
+                    {isBS ? 'Balance (₹)' : 'Total (₹)'}
                   </th>
                 </tr>
               </thead>
@@ -403,7 +403,7 @@ export default function MonthlyGrid({
                       key={idx}
                       className={`border-b border-slate-100 ${rowClass(row)}`}
                     >
-                      {/* Label â€” sticky */}
+                      {/* Label - sticky */}
                       <td className={`sticky left-0 z-10 px-4 py-2.5 border-r border-slate-100 ${
                         row.is_heading ? 'bg-slate-100' : row.is_total ? 'bg-teal-50' : 'bg-white'
                       }`}>
@@ -463,7 +463,7 @@ export default function MonthlyGrid({
             </table>
           </div>
           <div className="px-4 py-2 border-t border-slate-100 bg-slate-50 text-[10px] text-slate-400">
-            All amounts in â‚¹. Computed from voucher transactions
+            All amounts in ₹. Computed from voucher transactions
             {viewMode === 'quarterly' ? ' (quarterly aggregations)' : ''}.
           </div>
         </div>
