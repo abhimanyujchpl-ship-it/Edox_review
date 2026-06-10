@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { Plus, RefreshCw, ShieldCheck, Trash2, UserCog, X } from "lucide-react";
+import { Plus, RefreshCw, Search, ShieldCheck, Trash2, UserCog, X } from "lucide-react";
 
 import api from "../../../lib/api";
 import { useAuth } from "../../../contexts/AuthContext";
@@ -256,16 +256,21 @@ function parseAssignableAccessError(err: any): { code: string | null; message: s
   }
 
   const status = Number(err?.response?.status) || null;
-  const detailPayload = err?.response?.data?.detail as string | ApiErrorPayload | undefined;
+  const responsePayload = err?.response?.data as ApiErrorPayload & { detail?: string | ApiErrorPayload } | undefined;
+  const detailPayload = responsePayload?.detail as string | ApiErrorPayload | undefined;
   const code =
     detailPayload && typeof detailPayload === "object" && typeof detailPayload.code === "string"
       ? detailPayload.code
+      : responsePayload && typeof responsePayload.code === "string"
+      ? responsePayload.code
       : null;
   const detail =
     typeof detailPayload === "string"
       ? detailPayload
       : detailPayload && typeof detailPayload.detail === "string"
       ? detailPayload.detail
+      : responsePayload && typeof responsePayload.detail === "string"
+      ? responsePayload.detail
       : "";
 
   if (code === "LICENSE_EXPIRED") {
@@ -355,6 +360,8 @@ function AdminLicenseAssignmentsPage({ onLegacyFallback }: { onLegacyFallback: (
   const [showEditor, setShowEditor] = useState(false);
   const [editor, setEditor] = useState<EditorState>(emptyEditor());
   const [fieldErrors, setFieldErrors] = useState<FormErrors>({});
+  const [groupSearch, setGroupSearch] = useState("");
+  const [entitySearch, setEntitySearch] = useState("");
 
   const activeAssignments = useMemo(
     () => assignments.filter((item) => item.status === "active" || item.status === "pending"),
@@ -380,6 +387,18 @@ function AdminLicenseAssignmentsPage({ onLegacyFallback }: { onLegacyFallback: (
     const licensedSet = new Set(licensedKeys);
     return uniqueKeys([...MODULE_ORDER.filter((moduleKey) => licensedSet.has(moduleKey)), ...licensedKeys]);
   }, [normalizedAssignableModules, licenseEntitiesByModule, licensedModuleSet]);
+
+  const filteredGroups = useMemo(() => {
+    const query = groupSearch.trim().toLowerCase();
+    if (!query) return groups;
+    return groups.filter((group) => [group.name, group.id].join(" ").toLowerCase().includes(query));
+  }, [groupSearch, groups]);
+
+  const filteredEntities = useMemo(() => {
+    const query = entitySearch.trim().toLowerCase();
+    if (!query) return entities;
+    return entities.filter((entity) => [entity.display_name, entity.id].join(" ").toLowerCase().includes(query));
+  }, [entities, entitySearch]);
 
   const licenseLimitReached = Boolean(license) && (license?.available_slots ?? 0) <= 0;
   const assignmentActionsBlocked = readOnly || Boolean(assignableAccessError) || !license;
@@ -485,6 +504,13 @@ function AdminLicenseAssignmentsPage({ onLegacyFallback }: { onLegacyFallback: (
   useEffect(() => {
     loadPage();
   }, []);
+
+  useEffect(() => {
+    if (!showEditor) {
+      setGroupSearch("");
+      setEntitySearch("");
+    }
+  }, [showEditor]);
 
   async function fetchLatestAssignableSnapshot(): Promise<{ ok: boolean; message?: string; moduleSet: Set<string>; entitiesByModule: Record<string, string[]> }> {
     try {
@@ -1200,14 +1226,36 @@ function AdminLicenseAssignmentsPage({ onLegacyFallback }: { onLegacyFallback: (
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <Field label="Groups">
-                  <div className="rounded-xl border border-slate-200 p-3 max-h-40 overflow-y-auto space-y-1.5">
+                  <div className="rounded-xl border border-slate-200 p-3 max-h-[320px] overflow-y-auto space-y-2">
+                    {groups.length > 8 ? (
+                      <div className="sticky top-0 z-10 -mx-1 bg-white pb-2">
+                        <div className="flex h-8 items-center gap-2 rounded-md border border-slate-200 bg-slate-50 px-2">
+                          <Search className="h-3.5 w-3.5 text-slate-400" />
+                          <input
+                            value={groupSearch}
+                            onChange={(event) => setGroupSearch(event.target.value)}
+                            placeholder="Search groups..."
+                            className="h-full min-w-0 flex-1 bg-transparent text-xs text-slate-700 outline-none placeholder:text-slate-400"
+                          />
+                        </div>
+                      </div>
+                    ) : null}
                     {groups.length === 0 ? (
                       <p className="text-[11px] text-slate-400">No groups</p>
+                    ) : filteredGroups.length === 0 ? (
+                      <p className="text-[11px] text-slate-400">No results found</p>
                     ) : (
-                      groups.map((group) => {
+                      filteredGroups.map((group) => {
                         const selected = editor.group_ids.includes(group.id);
                         return (
-                          <label key={group.id} className="flex items-center gap-2 text-xs text-slate-700">
+                          <label
+                            key={group.id}
+                            title={group.name}
+                            className={[
+                              "flex items-center gap-2 rounded-md px-2 py-1.5 text-xs",
+                              selected ? "bg-primary-50 text-primary-700" : "text-slate-700 hover:bg-slate-50",
+                            ].join(" ")}
+                          >
                             <input
                               type="checkbox"
                               checked={selected}
@@ -1218,7 +1266,7 @@ function AdminLicenseAssignmentsPage({ onLegacyFallback }: { onLegacyFallback: (
                                 }))
                               }
                             />
-                            {group.name}
+                            <span className="min-w-0 flex-1 truncate">{group.name}</span>
                           </label>
                         );
                       })
@@ -1227,14 +1275,36 @@ function AdminLicenseAssignmentsPage({ onLegacyFallback }: { onLegacyFallback: (
                 </Field>
 
                 <Field label="Business Entities">
-                  <div className="rounded-xl border border-slate-200 p-3 max-h-40 overflow-y-auto space-y-1.5">
+                  <div className="rounded-xl border border-slate-200 p-3 max-h-[320px] overflow-y-auto space-y-2">
+                    {entities.length > 8 ? (
+                      <div className="sticky top-0 z-10 -mx-1 bg-white pb-2">
+                        <div className="flex h-8 items-center gap-2 rounded-md border border-slate-200 bg-slate-50 px-2">
+                          <Search className="h-3.5 w-3.5 text-slate-400" />
+                          <input
+                            value={entitySearch}
+                            onChange={(event) => setEntitySearch(event.target.value)}
+                            placeholder="Search entities..."
+                            className="h-full min-w-0 flex-1 bg-transparent text-xs text-slate-700 outline-none placeholder:text-slate-400"
+                          />
+                        </div>
+                      </div>
+                    ) : null}
                     {entities.length === 0 ? (
                       <p className="text-[11px] text-slate-400">No entities</p>
+                    ) : filteredEntities.length === 0 ? (
+                      <p className="text-[11px] text-slate-400">No results found</p>
                     ) : (
-                      entities.map((entity) => {
+                      filteredEntities.map((entity) => {
                         const selected = editor.entity_ids.includes(entity.id);
                         return (
-                          <label key={entity.id} className="flex items-center gap-2 text-xs text-slate-700">
+                          <label
+                            key={entity.id}
+                            title={entity.display_name}
+                            className={[
+                              "flex items-center gap-2 rounded-md px-2 py-1.5 text-xs",
+                              selected ? "bg-primary-50 text-primary-700" : "text-slate-700 hover:bg-slate-50",
+                            ].join(" ")}
+                          >
                             <input
                               type="checkbox"
                               checked={selected}
@@ -1245,7 +1315,7 @@ function AdminLicenseAssignmentsPage({ onLegacyFallback }: { onLegacyFallback: (
                                 }))
                               }
                             />
-                            {entity.display_name}
+                            <span className="min-w-0 flex-1 truncate">{entity.display_name}</span>
                           </label>
                         );
                       })

@@ -4,7 +4,10 @@ import { CircleUserRound, LogOut, Mail, Menu, Phone } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 
 import api from "../lib/api";
+import { getNavigationMatch } from "../config/navigationRegistry";
 import LicenseStatusBanner from "./LicenseStatusBanner";
+import EdoxPageHeader from "./EdoxPageHeader";
+import SearchableSelect from "./SearchableSelect";
 import { type AccessibleLicense, useAuth } from "../contexts/AuthContext";
 import { canAccessModule } from "../lib/permissions";
 import { cn } from "../lib/utils";
@@ -118,6 +121,31 @@ function getBestMatchingPrimary(pathname: string, primaryItems: PrimaryNavItem[]
   return bestPrimary;
 }
 
+function getBestMatchingSecondary(pathname: string, primaryItems: PrimaryNavItem[]): SecondaryNavLinkItem | null {
+  let bestSecondary: SecondaryNavLinkItem | null = null;
+  let bestScore = -1;
+
+  function visit(items: SecondaryNavItem[]) {
+    for (const item of items) {
+      if (item.type === "divider") continue;
+      const matches = item.matchChildren ? pathMatches(pathname, item.to) : pathEquals(pathname, item.to);
+      if (matches && item.to.length > bestScore) {
+        bestSecondary = item;
+        bestScore = item.to.length;
+      }
+      if (item.children?.length) {
+        visit(item.children);
+      }
+    }
+  }
+
+  for (const primary of primaryItems) {
+    visit(primary.items);
+  }
+
+  return bestSecondary;
+}
+
 function secondaryNavModeKey(userId?: number) {
   return `${SECONDARY_NAV_MODE_PREFIX}:${userId ?? "anonymous"}`;
 }
@@ -172,22 +200,19 @@ export default function ModuleShell({
     [activePrimaryKey, primaryItems]
   );
 
+  const activeSecondary = useMemo(
+    () => getBestMatchingSecondary(location.pathname, primaryItems),
+    [location.pathname, primaryItems]
+  );
+
   const hoverPrimary = useMemo(
     () => primaryItems.find((item) => item.key === hoverPrimaryKey) || null,
     [hoverPrimaryKey, primaryItems]
   );
 
-  const selectedCompany = useMemo(
-    () => companies.find((company) => company.id === selectedCompanyId) || null,
-    [companies, selectedCompanyId]
-  );
   const selectedCompanyIsAvailable = useMemo(
     () => !selectedCompanyId || companies.some((company) => company.id === selectedCompanyId),
     [companies, selectedCompanyId]
-  );
-  const selectedBook = useMemo(
-    () => books.find((book) => book.id === selectedBookId) || null,
-    [books, selectedBookId]
   );
 
   const accessibleLicenses = useMemo<AccessibleLicense[]>(
@@ -215,6 +240,7 @@ export default function ModuleShell({
     () => moduleOptions.filter((option) => canAccessModule(user, option.key)),
     [moduleOptions, user]
   );
+  const navigationMatch = useMemo(() => getNavigationMatch(location.pathname), [location.pathname]);
 
   useEffect(() => {
     setSecondaryPinned(readSecondaryPinnedPreference(user?.id));
@@ -623,40 +649,42 @@ export default function ModuleShell({
             {headerAddon}
 
             {shouldShowBookSelector && books.length > 1 && (
-              <select
+              <SearchableSelect
+                options={books}
                 value={selectedBookId ?? ""}
-                onChange={(event) => setSelectedBookId(event.target.value ? Number(event.target.value) : null)}
-                className="h-8 min-w-[280px] px-3 rounded-lg border border-slate-200 bg-slate-50 text-xs text-slate-700 focus:outline-none focus:ring-2 focus:ring-primary-500/40"
+                onChange={(nextValue) => setSelectedBookId(nextValue ? Number(nextValue) : null)}
+                getValue={(book) => book.id}
+                getLabel={(book) => book.book_name}
+                getSubLabel={(book) => book.tally_company_name || ""}
+                getSearchText={(book) => [book.book_name, book.tally_company_name, book.id].filter(Boolean).join(" ")}
+                placeholder={loadingBooks ? "Loading books..." : "Select book"}
+                searchPlaceholder="Search books..."
                 disabled={!selectedCompanyId || loadingBooks}
-                title={selectedBook?.book_name || selectedBook?.tally_company_name || ""}
-              >
-                {books.map((book) => (
-                  <option key={book.id} value={book.id}>
-                    {book.book_name}
-                    {book.tally_company_name ? ` (${book.tally_company_name})` : ""}
-                  </option>
-                ))}
-              </select>
+                className="min-w-[280px] max-w-[340px]"
+                triggerClassName="h-8"
+              />
             )}
 
             {showCompanySelector && (
-              <select
+              <SearchableSelect
+                options={companies}
                 value={selectedCompanyId ?? ""}
-                onChange={(event) => setSelectedCompanyId(event.target.value ? Number(event.target.value) : null)}
-                className="h-8 min-w-[280px] px-3 rounded-lg border border-slate-200 bg-slate-50 text-xs text-slate-700 focus:outline-none focus:ring-2 focus:ring-primary-500/40"
+                onChange={(nextValue) => setSelectedCompanyId(nextValue ? Number(nextValue) : null)}
+                getValue={(company) => company.id}
+                getLabel={(company) => company.display_name || company.tally_company_name || `Entity ${company.id}`}
+                getSubLabel={(company) =>
+                  company.tally_company_name && company.tally_company_name !== company.display_name
+                    ? company.tally_company_name
+                    : ""
+                }
+                getSearchText={(company) => [company.display_name, company.tally_company_name, company.id].filter(Boolean).join(" ")}
+                placeholder={loadingCompanies ? "Loading entities..." : companies.length === 0 ? "No entities" : "Select entity"}
+                searchPlaceholder="Search entities..."
+                loading={loadingCompanies}
                 disabled={loadingCompanies || companies.length === 0}
-                title={selectedCompany?.display_name || selectedCompany?.tally_company_name}
-              >
-                {companies.length === 0 ? (
-                  <option value="">{loadingCompanies ? "Loading entities..." : "No entities"}</option>
-                ) : (
-                  companies.map((company) => (
-                    <option key={company.id} value={company.id}>
-                      {company.display_name || company.tally_company_name}
-                    </option>
-                  ))
-                )}
-              </select>
+                className="min-w-[280px] max-w-[340px]"
+                triggerClassName="h-8"
+              />
             )}
 
             <div className="relative" ref={moduleMenuRef}>
@@ -724,17 +752,19 @@ export default function ModuleShell({
                     {accessibleLicenses.length > 1 ? (
                       <div className="space-y-1">
                         <p className="text-[10px] uppercase tracking-wide text-slate-400">Current License</p>
-                        <select
+                        <SearchableSelect
+                          options={accessibleLicenses}
                           value={selectedLicense?.id ?? ""}
-                          onChange={(event) => setSelectedLicenseId(event.target.value ? Number(event.target.value) : null)}
-                          className="w-full h-8 px-2 rounded-lg border border-slate-200 bg-slate-50 text-xs text-slate-700 focus:outline-none focus:ring-2 focus:ring-primary-500/40"
-                        >
-                          {accessibleLicenses.map((license) => (
-                            <option key={license.id} value={license.id}>
-                              {license.license_name}
-                            </option>
-                          ))}
-                        </select>
+                          onChange={(nextValue) => setSelectedLicenseId(nextValue ? Number(nextValue) : null)}
+                          getValue={(license) => license.id}
+                          getLabel={(license) => license.license_name}
+                          getSubLabel={(license) => license.owner_username || ""}
+                          getSearchText={(license) => [license.license_name, license.owner_username, license.id].filter(Boolean).join(" ")}
+                          placeholder="Select license"
+                          searchPlaceholder="Search licenses..."
+                          className="w-full"
+                          triggerClassName="h-8"
+                        />
                       </div>
                     ) : (
                       <p>License: {licenseName || "-"}</p>
@@ -754,6 +784,13 @@ export default function ModuleShell({
               : ""
           )}
         >
+          <EdoxPageHeader
+            moduleKey={navigationMatch.module?.key}
+            moduleLabel={moduleLabel}
+            moduleDashboardPath={navigationMatch.module?.dashboardPath}
+            currentPageLabel={activeSecondary?.label || navigationMatch.route?.label || activePrimary?.label || moduleLabel}
+            subtitle={activePrimary?.label && activePrimary.label !== moduleLabel ? activePrimary.label : appSubtitle}
+          />
           <LicenseStatusBanner />
           <div className="module-page-outlet w-full min-w-0 animate-fade-up">
             <Outlet />

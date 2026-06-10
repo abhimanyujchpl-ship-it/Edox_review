@@ -3,6 +3,7 @@ import json
 import re
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, status
+from fastapi.encoders import jsonable_encoder
 from sqlalchemy import func, text
 from sqlalchemy.orm import Session
 
@@ -62,7 +63,7 @@ def _raise_api_error(status_code: int, code: str, detail: str, **extra: object) 
     for key, value in extra.items():
         if value is not None:
             payload[key] = value
-    raise HTTPException(status_code=status_code, detail=payload)
+    raise HTTPException(status_code=status_code, detail=jsonable_encoder(payload))
 
 
 def require_workspace_admin(current_user: LocalAuthUser = Depends(get_current_user)) -> LocalAuthUser:

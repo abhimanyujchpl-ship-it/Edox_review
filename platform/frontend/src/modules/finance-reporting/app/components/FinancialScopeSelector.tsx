@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Filter, RefreshCw } from 'lucide-react';
 
 import api from '../lib/api';
+import SearchableSelect from '../../../../components/SearchableSelect';
 import { useCompany } from '../contexts/CompanyContext';
 import {
   readFinancialScope,
@@ -34,16 +35,6 @@ interface Props {
   variant?: 'card' | 'compact';
   className?: string;
   onScopeChange?: (scope: FinancialScopeFilters) => void;
-}
-
-function toSelectValue(value?: number | null): string {
-  return value && value > 0 ? String(value) : '';
-}
-
-function parseSelectValue(raw: string): number | null {
-  if (!raw) return null;
-  const parsed = Number(raw);
-  return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
 }
 
 function scopesEqual(a: FinancialScopeFilters, b: FinancialScopeFilters): boolean {
@@ -161,15 +152,15 @@ export default function FinancialScopeSelector({
     (scope.branch_id ? 1 : 0) + (scope.entity_gstin_id ? 1 : 0) + (scope.entity_book_id ? 1 : 0);
 
   const handleBranchChange = (value: string) => {
-    const nextValue = parseSelectValue(value);
+    const nextValue = value ? Number(value) : null;
     applyScope({ ...scope, branch_id: nextValue });
   };
   const handleGstinChange = (value: string) => {
-    const nextValue = parseSelectValue(value);
+    const nextValue = value ? Number(value) : null;
     applyScope({ ...scope, entity_gstin_id: nextValue });
   };
   const handleBookChange = (value: string) => {
-    const nextValue = parseSelectValue(value);
+    const nextValue = value ? Number(value) : null;
     applyScope({ ...scope, entity_book_id: nextValue });
   };
 
@@ -178,53 +169,57 @@ export default function FinancialScopeSelector({
       <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
         <div>
           <label className="block text-[10px] font-semibold text-slate-500 mb-1">Branch</label>
-          <select
-            value={toSelectValue(scope.branch_id)}
-            onChange={(event) => handleBranchChange(event.target.value)}
-            className="h-8 px-2.5 rounded-lg border border-slate-200 text-xs bg-white focus:outline-none focus:ring-2 focus:ring-teal-500/40 w-full"
-          >
-            <option value="">All branches</option>
-            {branches.map((branch) => (
-              <option key={branch.id} value={branch.id}>
-                {branch.branch_name}
-                {branch.is_active === false ? ' (inactive)' : ''}
-              </option>
-            ))}
-          </select>
+          <SearchableSelect
+            options={branches}
+            value={scope.branch_id ?? null}
+            onChange={(value) => handleBranchChange(value ? String(value) : '')}
+            getValue={(branch) => branch.id}
+            getLabel={(branch) => branch.branch_name || `Branch ${branch.id}`}
+            getSubLabel={(branch) => branch.is_active === false ? 'Inactive' : ''}
+            getSearchText={(branch) => [branch.branch_name, branch.id].filter(Boolean).join(' ')}
+            showAllOption
+            allOptionLabel="All branches"
+            searchPlaceholder="Search branches..."
+            loading={loading}
+            error={error}
+            triggerClassName="h-8 bg-white focus:ring-teal-500/40"
+          />
         </div>
         <div>
           <label className="block text-[10px] font-semibold text-slate-500 mb-1">GSTIN</label>
-          <select
-            value={toSelectValue(scope.entity_gstin_id)}
-            onChange={(event) => handleGstinChange(event.target.value)}
-            className="h-8 px-2.5 rounded-lg border border-slate-200 text-xs bg-white focus:outline-none focus:ring-2 focus:ring-teal-500/40 w-full"
-          >
-            <option value="">All GSTINs</option>
-            {gstins.map((gstin) => (
-              <option key={gstin.id} value={gstin.id}>
-                {gstin.gstin}
-                {gstin.state_name ? ` - ${gstin.state_name}` : ''}
-                {gstin.is_active === false ? ' (inactive)' : ''}
-              </option>
-            ))}
-          </select>
+          <SearchableSelect
+            options={gstins}
+            value={scope.entity_gstin_id ?? null}
+            onChange={(value) => handleGstinChange(value ? String(value) : '')}
+            getValue={(gstin) => gstin.id}
+            getLabel={(gstin) => gstin.gstin || `GSTIN ${gstin.id}`}
+            getSubLabel={(gstin) => [gstin.state_name, gstin.is_active === false ? 'Inactive' : ''].filter(Boolean).join(' - ')}
+            getSearchText={(gstin) => [gstin.gstin, gstin.state_name, gstin.id].filter(Boolean).join(' ')}
+            showAllOption
+            allOptionLabel="All GSTINs"
+            searchPlaceholder="Search GSTINs..."
+            loading={loading}
+            error={error}
+            triggerClassName="h-8 bg-white focus:ring-teal-500/40"
+          />
         </div>
         <div>
           <label className="block text-[10px] font-semibold text-slate-500 mb-1">Books / Tally</label>
-          <select
-            value={toSelectValue(scope.entity_book_id)}
-            onChange={(event) => handleBookChange(event.target.value)}
-            className="h-8 px-2.5 rounded-lg border border-slate-200 text-xs bg-white focus:outline-none focus:ring-2 focus:ring-teal-500/40 w-full"
-          >
-            <option value="">All books</option>
-            {books.map((book) => (
-              <option key={book.id} value={book.id}>
-                {book.book_name}
-                {book.tally_company_name ? ` - ${book.tally_company_name}` : ''}
-                {book.is_active === false ? ' (inactive)' : ''}
-              </option>
-            ))}
-          </select>
+          <SearchableSelect
+            options={books}
+            value={scope.entity_book_id ?? null}
+            onChange={(value) => handleBookChange(value ? String(value) : '')}
+            getValue={(book) => book.id}
+            getLabel={(book) => book.book_name || `Book ${book.id}`}
+            getSubLabel={(book) => [book.tally_company_name, book.is_active === false ? 'Inactive' : ''].filter(Boolean).join(' - ')}
+            getSearchText={(book) => [book.book_name, book.tally_company_name, book.id].filter(Boolean).join(' ')}
+            showAllOption
+            allOptionLabel="All books"
+            searchPlaceholder="Search books..."
+            loading={loading}
+            error={error}
+            triggerClassName="h-8 bg-white focus:ring-teal-500/40"
+          />
         </div>
       </div>
 

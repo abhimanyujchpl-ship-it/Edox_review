@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 import {
   BookOpen,
@@ -19,6 +19,7 @@ import {
 import api from "../lib/api";
 import { useAuth } from "../contexts/AuthContext";
 import { cn } from "../lib/utils";
+import SearchableSelect from "./SearchableSelect";
 
 type Company = {
   id: number;
@@ -110,11 +111,6 @@ export default function Layout() {
     );
   }, [selectedCompanyId]);
 
-  const selectedCompany = useMemo(
-    () => companies.find((company) => company.id === selectedCompanyId) || null,
-    [companies, selectedCompanyId]
-  );
-
   return (
     <div className="edox-shell flex h-screen overflow-hidden bg-slate-100">
       <aside
@@ -185,23 +181,21 @@ export default function Layout() {
           </div>
 
           <div className="edox-topbar-controls ml-auto flex items-center gap-2">
-            <select
-              value={selectedCompanyId ?? ""}
-              onChange={(event) => setSelectedCompanyId(event.target.value ? Number(event.target.value) : null)}
-              className="h-8 min-w-[260px] px-3 rounded-lg border border-slate-200 bg-slate-50 text-xs text-slate-700 focus:outline-none focus:ring-2 focus:ring-primary-500/40"
+            <SearchableSelect
+              options={companies}
+              value={selectedCompanyId}
+              onChange={(nextValue) => setSelectedCompanyId(nextValue ? Number(nextValue) : null)}
+              getValue={(company) => company.id}
+              getLabel={(company) => company.display_name || company.tally_company_name || `Entity ${company.id}`}
+              getSubLabel={(company) => company.tally_company_name && company.tally_company_name !== company.display_name ? company.tally_company_name : ""}
+              getSearchText={(company) => [company.display_name, company.tally_company_name, company.id].filter(Boolean).join(" ")}
+              placeholder={loadingCompanies ? "Loading entities..." : "No entities"}
+              searchPlaceholder="Search entities..."
+              loading={loadingCompanies}
               disabled={loadingCompanies || companies.length === 0}
-              title={selectedCompany?.display_name || selectedCompany?.tally_company_name}
-            >
-              {companies.length === 0 ? (
-                <option value="">{loadingCompanies ? "Loading entities..." : "No entities"}</option>
-              ) : (
-                companies.map((company) => (
-                  <option key={company.id} value={company.id}>
-                    {company.display_name || company.tally_company_name}
-                  </option>
-                ))
-              )}
-            </select>
+              className="min-w-[260px] max-w-[320px]"
+              triggerClassName="h-8"
+            />
 
             <button
               onClick={() => loadCompanies()}

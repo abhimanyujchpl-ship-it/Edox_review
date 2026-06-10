@@ -4,6 +4,7 @@ import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 
 import { useToast } from "../../../contexts/ToastContext";
 import ExportButtons from "../../../components/ExportButtons";
+import SearchableSelect from "../../../components/SearchableSelect";
 import { exportCsv, exportExcel, type ExportColumn } from "../../../lib/export";
 import { cn, formatDate, formatDateTime, formatNumber } from "../../../lib/utils";
 import {
@@ -524,18 +525,19 @@ function TaskFormFields({
         </select>
       </Field>
       <Field label="Client (Optional)">
-        <select
-          value={form.client_id}
-          onChange={(event) => setForm((current) => ({ ...current, client_id: event.target.value ? Number(event.target.value) : "" }))}
-          className={teamInputClass}
-        >
-          <option value="">Inherit project primary client</option>
-          {clientOptions.map((client) => (
-            <option key={client.id} value={client.id}>
-              {client.label}
-            </option>
-          ))}
-        </select>
+        <SearchableSelect
+          options={clientOptions}
+          value={form.client_id || null}
+          onChange={(value) => setForm((current) => ({ ...current, client_id: value ? Number(value) : "" }))}
+          getValue={(client) => client.id}
+          getLabel={(client) => client.label || `Client ${client.id}`}
+          getSubLabel={(client) => client.client_code || ""}
+          getSearchText={(client) => [client.label, client.client_code, client.company_id, client.team_client_id].filter(Boolean).join(" ")}
+          showAllOption
+          allOptionLabel="Inherit project primary client"
+          searchPlaceholder="Search clients..."
+          triggerClassName={teamInputClass}
+        />
       </Field>
       <Field label="Assignee">
         <select

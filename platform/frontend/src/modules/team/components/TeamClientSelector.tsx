@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { useLocation } from "react-router-dom";
 
 import { SELECTED_LICENSE_EVENT } from "../../../lib/authStorage";
+import SearchableSelect from "../../../components/SearchableSelect";
 import { getTeamClientDropdown, teamErrorMessage, type TeamClientDropdownOption } from "../api";
 import { useTeamContext } from "../TeamContext";
 
@@ -44,7 +45,6 @@ export default function TeamClientSelector() {
   const [loadError, setLoadError] = useState("");
 
   const isVisible = shouldShowTeamClientSelector(location.pathname);
-  const selectedClient = clients.find((item) => item.id === selectedClientId) || null;
 
   useEffect(() => {
     if (!isVisible) return undefined;
@@ -92,25 +92,22 @@ export default function TeamClientSelector() {
   }
 
   return (
-    <select
-      value={selectedClientId ?? ""}
-      onChange={(event) => setSelectedClientId(event.target.value ? Number(event.target.value) : null)}
-      className="h-8 min-w-[280px] rounded-lg border border-slate-200 bg-slate-50 px-3 text-xs text-slate-700 focus:outline-none focus:ring-2 focus:ring-slate-300"
+    <SearchableSelect
+      options={clients}
+      value={selectedClientId}
+      onChange={(nextValue) => setSelectedClientId(nextValue ? Number(nextValue) : null)}
+      getValue={(client) => client.id}
+      getLabel={(client) => client.label || `Client ${client.id}`}
+      getSubLabel={(client) => client.client_code || ""}
+      getSearchText={(client) => [client.label, client.client_code, client.company_id, client.team_client_id].filter(Boolean).join(" ")}
+      showAllOption
+      allOptionLabel={loading ? "Loading clients..." : loadError ? "Client filter unavailable" : "All Clients"}
+      searchPlaceholder="Search clients..."
+      loading={loading}
+      error={loadError}
       disabled={loading || (!clients.length && !loadError)}
-      title={selectedClient?.label || "All Clients"}
-    >
-      <option value="">
-        {loading
-          ? "Loading clients..."
-          : loadError
-            ? "Client filter unavailable"
-            : "All Clients"}
-      </option>
-      {clients.map((client) => (
-        <option key={client.id} value={client.id}>
-          {client.label || `Client ${client.id}`}
-        </option>
-      ))}
-    </select>
+      className="min-w-[280px] max-w-[340px]"
+      triggerClassName="h-8 focus:ring-slate-300"
+    />
   );
 }

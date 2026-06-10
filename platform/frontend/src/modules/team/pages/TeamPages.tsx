@@ -4,6 +4,7 @@ import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom"
 import { useAuth } from "../../../contexts/AuthContext";
 import { useToast } from "../../../contexts/ToastContext";
 import ExportButtons from "../../../components/ExportButtons";
+import SearchableSelect from "../../../components/SearchableSelect";
 import { exportCsv, exportExcel, type ExportColumn } from "../../../lib/export";
 import { hasEntityAccess } from "../../../lib/permissions";
 import { formatDate, formatDateTime, formatNumber } from "../../../lib/utils";
@@ -203,6 +204,18 @@ function normalizeTeamPan(value: string | null | undefined) {
 
 function normalizeTeamGstin(value: string | null | undefined) {
   return normalizeTeamText(value).toUpperCase();
+}
+
+function teamClientLabel(client: Partial<TeamClient> & Partial<TeamClientDropdownOption>) {
+  return client.label || client.display_name || client.tally_company_name || `Client ${client.id}`;
+}
+
+function teamClientSubLabel(client: Partial<TeamClient> & Partial<TeamClientDropdownOption>) {
+  return [client.client_code, client.gstin, client.pan, client.email].filter(Boolean).join(" | ");
+}
+
+function teamClientSearchText(client: Partial<TeamClient> & Partial<TeamClientDropdownOption>) {
+  return [teamClientLabel(client), teamClientSubLabel(client), client.company_id, client.team_client_id, client.id].filter(Boolean).join(" ");
 }
 
 function emptyTeamClientForm(): TeamClientFormState {
@@ -604,24 +617,24 @@ function TaskBuilderCard({
     >
       <div className="grid gap-4 lg:grid-cols-2">
         <Field label="Client">
-          <select
-            value={form.client_id}
-            onChange={(event) =>
+          <SearchableSelect
+            options={clients}
+            value={form.client_id || null}
+            onChange={(value) =>
               setForm((prev) => ({
                 ...prev,
-                client_id: event.target.value ? Number(event.target.value) : "",
+                client_id: value ? Number(value) : "",
                 project_id: "",
               }))
             }
-            className={teamInputClass}
-          >
-            <option value="">Select client</option>
-            {clients.map((client) => (
-              <option key={client.id} value={client.id}>
-                {client.display_name || client.tally_company_name || `Client ${client.id}`}
-              </option>
-            ))}
-          </select>
+            getValue={(client) => client.id}
+            getLabel={teamClientLabel}
+            getSubLabel={teamClientSubLabel}
+            getSearchText={teamClientSearchText}
+            placeholder="Select client"
+            searchPlaceholder="Search clients..."
+            triggerClassName={teamInputClass}
+          />
         </Field>
         <Field label="Project (Optional)">
           <select
@@ -1148,18 +1161,18 @@ export function TeamProjectsPage() {
       <TeamPanel title="Create Project" description="Add a new TEAM project without leaving the workspace.">
         <div className="grid gap-4 lg:grid-cols-2">
           <Field label="Client">
-            <select
-              value={form.client_id}
-              onChange={(event) => setForm((prev) => ({ ...prev, client_id: event.target.value ? Number(event.target.value) : "" }))}
-              className={teamInputClass}
-            >
-              <option value="">Select client</option>
-              {clients.map((client) => (
-                <option key={client.id} value={client.id}>
-                  {client.display_name || client.tally_company_name || `Client ${client.id}`}
-                </option>
-              ))}
-            </select>
+            <SearchableSelect
+              options={clients}
+              value={form.client_id || null}
+              onChange={(value) => setForm((prev) => ({ ...prev, client_id: value ? Number(value) : "" }))}
+              getValue={(client) => client.id}
+              getLabel={teamClientLabel}
+              getSubLabel={teamClientSubLabel}
+              getSearchText={teamClientSearchText}
+              placeholder="Select client"
+              searchPlaceholder="Search clients..."
+              triggerClassName={teamInputClass}
+            />
           </Field>
           <Field label="Project Name">
             <input
@@ -1475,24 +1488,24 @@ export function TeamTasksPage() {
       <TeamPanel title="Create Task" description="Add new TEAM work items with optional project, approval, and recurrence details.">
         <div className="grid gap-4 lg:grid-cols-2">
           <Field label="Client">
-            <select
-              value={form.client_id}
-              onChange={(event) =>
+            <SearchableSelect
+              options={clients}
+              value={form.client_id || null}
+              onChange={(value) =>
                 setForm((prev) => ({
                   ...prev,
-                  client_id: event.target.value ? Number(event.target.value) : "",
+                  client_id: value ? Number(value) : "",
                   project_id: "",
                 }))
               }
-              className={teamInputClass}
-            >
-              <option value="">Select client</option>
-              {clients.map((client) => (
-                <option key={client.id} value={client.id}>
-                  {client.display_name || client.tally_company_name || `Client ${client.id}`}
-                </option>
-              ))}
-            </select>
+              getValue={(client) => client.id}
+              getLabel={teamClientLabel}
+              getSubLabel={teamClientSubLabel}
+              getSearchText={teamClientSearchText}
+              placeholder="Select client"
+              searchPlaceholder="Search clients..."
+              triggerClassName={teamInputClass}
+            />
           </Field>
           <Field label="Project (Optional)">
             <select
@@ -2378,14 +2391,19 @@ export function TeamClientsPage() {
             <input value={form.legal_name} onChange={(event) => setForm((prev) => ({ ...prev, legal_name: event.target.value }))} className={teamInputClass} />
           </Field>
           <Field label="Linked EDOX Entity">
-            <select value={form.company_id} onChange={(event) => setForm((prev) => ({ ...prev, company_id: event.target.value ? Number(event.target.value) : "" }))} className={teamInputClass}>
-              <option value="">Not linked</option>
-              {entityOptions.map((option) => (
-                <option key={option.id} value={option.id}>
-                  {option.display_name || option.tally_company_name || `Entity ${option.id}`}
-                </option>
-              ))}
-            </select>
+            <SearchableSelect
+              options={entityOptions}
+              value={form.company_id || null}
+              onChange={(value) => setForm((prev) => ({ ...prev, company_id: value ? Number(value) : "" }))}
+              getValue={(option) => option.id}
+              getLabel={(option) => option.display_name || option.tally_company_name || `Entity ${option.id}`}
+              getSubLabel={(option) => option.tally_company_name && option.tally_company_name !== option.display_name ? option.tally_company_name : ""}
+              getSearchText={(option) => [option.display_name, option.tally_company_name, option.gstin, option.pan, option.entity_code, option.id].filter(Boolean).join(" ")}
+              showAllOption
+              allOptionLabel="Not linked"
+              searchPlaceholder="Search entities..."
+              triggerClassName={teamInputClass}
+            />
           </Field>
           <Field label="Series No">
             <input value={form.series_no} onChange={(event) => setForm((prev) => ({ ...prev, series_no: event.target.value.replace(/[^\d]/g, "") }))} className={teamInputClass} />
@@ -2882,19 +2900,20 @@ export function TeamChatPage() {
       <TeamPanel title="Compose Message" description="Messages can be posted to a selected client context or as general TEAM notes.">
         <div className="grid gap-4 lg:grid-cols-[280px,1fr]">
           <Field label="Client Context">
-            <select
-              value={composeClientId}
-              onChange={(event) => setComposeClientId(event.target.value ? Number(event.target.value) : "")}
-              className={teamInputClass}
+            <SearchableSelect
+              options={clients}
+              value={composeClientId || null}
+              onChange={(value) => setComposeClientId(value ? Number(value) : "")}
+              getValue={(client) => client.id}
+              getLabel={teamClientLabel}
+              getSubLabel={teamClientSubLabel}
+              getSearchText={teamClientSearchText}
+              showAllOption
+              allOptionLabel={selectedClientId !== null ? "Using selected client" : "General TEAM Chat"}
+              searchPlaceholder="Search clients..."
               disabled={selectedClientId !== null}
-            >
-              <option value="">{selectedClientId !== null ? "Using selected client" : "General TEAM Chat"}</option>
-              {clients.map((client) => (
-                <option key={client.id} value={client.id}>
-                  {client.display_name || client.tally_company_name || `Client ${client.id}`}
-                </option>
-              ))}
-            </select>
+              triggerClassName={teamInputClass}
+            />
           </Field>
           <Field label="Message">
             <textarea
@@ -3390,18 +3409,19 @@ export function TeamSavedViewsPage() {
       <TeamPanel title="Create Saved View">
         <div className="grid gap-4 lg:grid-cols-3">
           <Field label="Client (Optional)">
-            <select
-              value={form.client_id}
-              onChange={(event) => setForm((prev) => ({ ...prev, client_id: event.target.value ? Number(event.target.value) : "" }))}
-              className={teamInputClass}
-            >
-              <option value="">All Clients</option>
-              {clients.map((client) => (
-                <option key={client.id} value={client.id}>
-                  {client.display_name || client.tally_company_name || `Client ${client.id}`}
-                </option>
-              ))}
-            </select>
+            <SearchableSelect
+              options={clients}
+              value={form.client_id || null}
+              onChange={(value) => setForm((prev) => ({ ...prev, client_id: value ? Number(value) : "" }))}
+              getValue={(client) => client.id}
+              getLabel={teamClientLabel}
+              getSubLabel={teamClientSubLabel}
+              getSearchText={teamClientSearchText}
+              showAllOption
+              allOptionLabel="All Clients"
+              searchPlaceholder="Search clients..."
+              triggerClassName={teamInputClass}
+            />
           </Field>
           <Field label="Feature">
             <select
@@ -3574,18 +3594,19 @@ export function TeamShareLinksPage() {
       <TeamPanel title="Create Share Link">
         <div className="grid gap-4 lg:grid-cols-2">
           <Field label="Client (Optional)">
-            <select
-              value={form.client_id}
-              onChange={(event) => setForm((prev) => ({ ...prev, client_id: event.target.value ? Number(event.target.value) : "" }))}
-              className={teamInputClass}
-            >
-              <option value="">All Clients</option>
-              {clients.map((client) => (
-                <option key={client.id} value={client.id}>
-                  {client.display_name || client.tally_company_name || `Client ${client.id}`}
-                </option>
-              ))}
-            </select>
+            <SearchableSelect
+              options={clients}
+              value={form.client_id || null}
+              onChange={(value) => setForm((prev) => ({ ...prev, client_id: value ? Number(value) : "" }))}
+              getValue={(client) => client.id}
+              getLabel={teamClientLabel}
+              getSubLabel={teamClientSubLabel}
+              getSearchText={teamClientSearchText}
+              showAllOption
+              allOptionLabel="All Clients"
+              searchPlaceholder="Search clients..."
+              triggerClassName={teamInputClass}
+            />
           </Field>
           <Field label="Feature">
             <select
