@@ -11,6 +11,7 @@ import type {
   PayrollLeaveDashboardEnvelope,
   PayrollLopCalculationBasis,
   PayrollMonthlyProcessingRow,
+  PayrollMissedPunchTreatment,
   PayrollPaymentStatus,
   PayrollProcessingExportEnvelope,
   PayrollProcessingExportPayload,
@@ -232,10 +233,12 @@ export async function fetchPayrollProcessingSettings(entityId: number): Promise<
 export async function savePayrollProcessingSettings(
   entityId: number,
   lopCalculationBasis: PayrollLopCalculationBasis,
+  missedPunchTreatment?: PayrollMissedPunchTreatment,
 ): Promise<PayrollProcessingSettingsEnvelope> {
   const response = await api.put<PayrollProcessingSettingsEnvelope>("/payroll/salary-advice/processing-settings", {
     entity_id: entityId,
     lop_calculation_basis: lopCalculationBasis,
+    ...(missedPunchTreatment ? { missed_punch_payroll_treatment: missedPunchTreatment } : {}),
   });
   return response.data;
 }
@@ -267,6 +270,7 @@ export async function generatePayrollProcessing({
   department,
   employeeCategory,
   lopCalculationBasis,
+  missedPunchTreatment,
   regenerate,
 }: {
   entityId: number;
@@ -274,6 +278,7 @@ export async function generatePayrollProcessing({
   department?: string;
   employeeCategory?: string;
   lopCalculationBasis: PayrollLopCalculationBasis;
+  missedPunchTreatment?: PayrollMissedPunchTreatment;
   regenerate?: boolean;
 }): Promise<PayrollProcessingGenerateEnvelope> {
   const response = await api.post<PayrollProcessingGenerateEnvelope>(
@@ -284,6 +289,7 @@ export async function generatePayrollProcessing({
       department: department || null,
       employee_category: employeeCategory || null,
       lop_calculation_basis: lopCalculationBasis,
+      missed_punch_payroll_treatment: missedPunchTreatment || null,
     },
   );
   return response.data;

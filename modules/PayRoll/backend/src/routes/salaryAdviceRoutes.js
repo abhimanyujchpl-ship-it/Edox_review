@@ -1,6 +1,7 @@
 import { Router } from "express";
 
 import { pool } from "../config/db.js";
+import { calculatePayrollAttendanceSummary } from "../services/payrollAttendanceSummaryService.js";
 
 const YYYY_MM_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
 
@@ -123,6 +124,7 @@ function validateMonth(raw) {
 
 const PAYMENT_STATUS_VALUES = new Set(["pending", "processed", "failed", "hold"]);
 const LOP_BASIS_VALUES = new Set(["calendar_days", "working_days"]);
+const MISSED_PUNCH_TREATMENT_VALUES = new Set(["treat_as_lop", "hold", "present_until_approval"]);
 const PROCESSING_SETTING_CODE = "DEFAULT";
 
 class PayrollValidationError extends Error {
@@ -137,6 +139,10 @@ class PayrollValidationError extends Error {
 function handlePayrollRouteError(error, res, next) {
   if (error instanceof PayrollValidationError) {
     res.status(error.status).json({ detail: { message: error.message, errors: error.errors || {} } });
+    return;
+  }
+  if (error?.status === 422) {
+    res.status(422).json({ detail: { message: error.message || "Payroll validation failed.", errors: error.errors || {} } });
     return;
   }
   next(error);
@@ -158,10 +164,16 @@ const MONTHLY_PROCESSING_WRITE_FIELDS = [
   "calendar_days",
   "working_days",
   "present_days",
+  "half_day_count",
   "leave_days",
+  "paid_leave_days",
+  "unpaid_leave_days",
   "lop_days",
   "holiday_days",
   "week_off_days",
+  "absent_days",
+  "missed_punch_days",
+  "not_recorded_days",
   "payable_days",
   "ot_hours",
   "fixed_monthly_salary",
@@ -172,6 +184,7 @@ const MONTHLY_PROCESSING_WRITE_FIELDS = [
   "bonus_incentive",
   "ot_amount",
   "gross_earnings",
+  "per_day_salary",
   "lop_deduction",
   "pf_employee",
   "pf_employer",
@@ -195,10 +208,16 @@ const MONTHLY_PROCESSING_NUMERIC_FIELDS = [
   "calendar_days",
   "working_days",
   "present_days",
+  "half_day_count",
   "leave_days",
+  "paid_leave_days",
+  "unpaid_leave_days",
   "lop_days",
   "holiday_days",
   "week_off_days",
+  "absent_days",
+  "missed_punch_days",
+  "not_recorded_days",
   "payable_days",
   "ot_hours",
   "fixed_monthly_salary",
@@ -209,6 +228,7 @@ const MONTHLY_PROCESSING_NUMERIC_FIELDS = [
   "bonus_incentive",
   "ot_amount",
   "gross_earnings",
+  "per_day_salary",
   "lop_deduction",
   "pf_employee",
   "pf_employer",
@@ -381,6 +401,15 @@ function serializeProcessingRow(row) {
   for (const field of MONTHLY_PROCESSING_NUMERIC_FIELDS) {
     serialized[field] = Number(row[field] || 0);
   }
+  const divisor = serialized.lop_calculation_basis === "working_days"
+    ? serialized.working_days
+    : serialized.calendar_days;
+  if (serialized.per_day_salary <= 0 && serialized.fixed_monthly_salary > 0 && divisor > 0) {
+    serialized.per_day_salary = roundMoney(serialized.fixed_monthly_salary / divisor);
+  }
+  if (serialized.lop_deduction <= 0 && serialized.per_day_salary > 0 && serialized.lop_days > 0) {
+    serialized.lop_deduction = roundMoney(serialized.per_day_salary * serialized.lop_days);
+  }
   return serialized;
 }
 
@@ -455,16 +484,23 @@ async function loadProcessingSettings(entityId) {
   );
   const payload = rows[0]?.payload || {};
   const basis = LOP_BASIS_VALUES.has(payload.lop_calculation_basis) ? payload.lop_calculation_basis : "calendar_days";
+  const missedPunchTreatment = MISSED_PUNCH_TREATMENT_VALUES.has(payload.missed_punch_payroll_treatment)
+    ? payload.missed_punch_payroll_treatment
+    : "treat_as_lop";
   return {
     id: rows[0]?.id || null,
-    lop_calculation_basis: basis
+    lop_calculation_basis: basis,
+    missed_punch_payroll_treatment: missedPunchTreatment
   };
 }
 
-async function saveProcessingSettings({ entityId, lopCalculationBasis, userId }) {
-  const basis = LOP_BASIS_VALUES.has(lopCalculationBasis) ? lopCalculationBasis : "calendar_days";
+async function saveProcessingSettings({ entityId, lopCalculationBasis, missedPunchTreatment, userId }) {
   const existing = await loadProcessingSettings(entityId);
-  const payload = { lop_calculation_basis: basis };
+  const basis = LOP_BASIS_VALUES.has(lopCalculationBasis) ? lopCalculationBasis : "calendar_days";
+  const treatment = MISSED_PUNCH_TREATMENT_VALUES.has(missedPunchTreatment)
+    ? missedPunchTreatment
+    : existing.missed_punch_payroll_treatment || "treat_as_lop";
+  const payload = { lop_calculation_basis: basis, missed_punch_payroll_treatment: treatment };
   if (existing.id) {
     const { rows } = await pool.query(
       `
@@ -480,7 +516,11 @@ async function saveProcessingSettings({ entityId, lopCalculationBasis, userId })
       `,
       [JSON.stringify(payload), userId, existing.id, entityId]
     );
-    return { id: rows[0].id, lop_calculation_basis: rows[0].payload.lop_calculation_basis };
+    return {
+      id: rows[0].id,
+      lop_calculation_basis: rows[0].payload.lop_calculation_basis,
+      missed_punch_payroll_treatment: rows[0].payload.missed_punch_payroll_treatment
+    };
   }
   const { rows } = await pool.query(
     `
@@ -492,10 +532,67 @@ async function saveProcessingSettings({ entityId, lopCalculationBasis, userId })
     `,
     [entityId, PROCESSING_SETTING_CODE, JSON.stringify(payload), userId]
   );
-  return { id: rows[0].id, lop_calculation_basis: rows[0].payload.lop_calculation_basis };
+  return {
+    id: rows[0].id,
+    lop_calculation_basis: rows[0].payload.lop_calculation_basis,
+    missed_punch_payroll_treatment: rows[0].payload.missed_punch_payroll_treatment
+  };
 }
 
-async function loadProcessingRows({ entityId, payrollMonth, department, employeeCategory, paymentStatus }) {
+async function refreshProcessingRowAttendanceForDisplay(row, settings) {
+  const serialized = serializeProcessingRow(row);
+  if (!serialized || serialized.payment_status === "processed" || !serialized.employee_id || !serialized.entity_id || !serialized.payroll_month) {
+    return serialized;
+  }
+
+  const assignment = await loadActiveAssignmentForEmployee(serialized.entity_id, serialized.payroll_month, serialized.employee_id);
+  const fixedMonthlySalary = normalizeDecimal(assignment?.fixed_monthly_salary, serialized.fixed_monthly_salary);
+  const summary = await calculatePayrollAttendanceSummary(
+    serialized.employee_id,
+    serialized.entity_id,
+    serialized.payroll_month,
+    settings?.lop_calculation_basis || serialized.lop_calculation_basis || "calendar_days",
+    {
+      fixedMonthlySalary,
+      employeePayload: assignment?.employee_payload || {},
+      missedPunchTreatment: settings?.missed_punch_payroll_treatment || "treat_as_lop"
+    }
+  );
+  return recalculateProcessingRow({
+    ...serialized,
+    fixed_monthly_salary: fixedMonthlySalary || serialized.fixed_monthly_salary,
+    calendar_days: summary.calendarDays,
+    working_days: summary.workingDays,
+    present_days: summary.presentDays,
+    half_day_count: summary.halfDayCount,
+    leave_days: summary.leaveDays,
+    paid_leave_days: summary.paidLeaveDays,
+    unpaid_leave_days: summary.unpaidLeaveDays,
+    lop_days: summary.lopDays,
+    holiday_days: summary.holidayDays,
+    week_off_days: summary.weekOffDays,
+    absent_days: summary.absentDays,
+    missed_punch_days: summary.missedPunchDays,
+    not_recorded_days: summary.notRecordedDays,
+    payable_days: summary.payableDays,
+    ot_hours: summary.otHours,
+    per_day_salary: summary.perDaySalary,
+    lop_deduction: summary.lopDeduction,
+    lop_calculation_basis: summary.lopBasis,
+    payment_status: summary.requiresAttention ? "hold" : serialized.payment_status,
+    processing_status: summary.requiresAttention
+      ? "attention_required"
+      : serialized.processing_status === "attention_required" ? "generated" : serialized.processing_status,
+    payload: {
+      ...(serialized.payload || {}),
+      lop_basis: summary.lopBasis,
+      per_day_salary: summary.perDaySalary,
+      attendance_summary: summary
+    }
+  });
+}
+
+async function loadProcessingRows({ entityId, payrollMonth, department, employeeCategory, paymentStatus, settings }) {
   const params = [entityId, payrollMonth];
   const where = ["entity_id = $1", "payroll_month = $2"];
   if (department) {
@@ -519,7 +616,8 @@ async function loadProcessingRows({ entityId, payrollMonth, department, employee
     `,
     params
   );
-  return rows.map(serializeProcessingRow);
+  const processingSettings = settings || await loadProcessingSettings(entityId);
+  return Promise.all(rows.map((row) => refreshProcessingRowAttendanceForDisplay(row, processingSettings)));
 }
 
 async function getProcessingRow(entityId, recordId) {
@@ -527,7 +625,8 @@ async function getProcessingRow(entityId, recordId) {
     `SELECT * FROM payroll_monthly_processing WHERE id = $1 AND entity_id = $2 LIMIT 1`,
     [recordId, entityId]
   );
-  return serializeProcessingRow(rows[0]);
+  if (!rows[0]) return null;
+  return refreshProcessingRowAttendanceForDisplay(rows[0], await loadProcessingSettings(entityId));
 }
 
 async function auditProcessingChange(client, { entityId, payrollMonth, rowId, employeeId, action, previousValue = {}, newValue = {}, remarks = null, userId = null }) {
@@ -981,18 +1080,41 @@ function buildValidatedAttendanceSummary({ assignment, attendance, leave, holida
   };
 }
 
-function buildPayrollRow({ assignment, components, attendance, leave, recovery, holidayDates, payrollMonth, lopBasis }) {
-  const monthRange = monthDateRange(payrollMonth);
-  const attendanceSummary = buildValidatedAttendanceSummary({ assignment, attendance, leave, holidayDates, payrollMonth });
+async function buildPayrollRow({ assignment, components, recovery, payrollMonth, lopBasis, missedPunchTreatment }) {
+  const fixedMonthlySalary = normalizeDecimal(assignment.fixed_monthly_salary, 0);
+  let attendanceSummary;
+  try {
+    attendanceSummary = await calculatePayrollAttendanceSummary(
+      assignment.employee_id,
+      assignment.entity_id,
+      payrollMonth,
+      lopBasis,
+      {
+        fixedMonthlySalary,
+        employeePayload: assignment.employee_payload || {},
+        missedPunchTreatment
+      }
+    );
+  } catch (error) {
+    if (error?.status === 422) {
+      throw new PayrollValidationError(
+        `Attendance/payroll summary validation failed for employee ${assignment.employee_code || assignment.employee_name}.`,
+        {
+          employee_code: assignment.employee_code || "",
+          employee_name: assignment.employee_name || "",
+          conflicts: error.errors || []
+        }
+      );
+    }
+    throw error;
+  }
   const workingDays = attendanceSummary.workingDays;
   const presentDays = attendanceSummary.presentDays;
   const leaveDays = attendanceSummary.leaveDays;
   const lopDays = attendanceSummary.lopDays;
   const otHours = assignment.ot_applicable ? normalizeDecimal(attendanceSummary.otHours, 0) : 0;
-  const fixedMonthlySalary = normalizeDecimal(assignment.fixed_monthly_salary, 0);
   const earnings = calculateEarningsFromComponents({ assignment, components, otHours, workingDays });
-  const perDayDivisor = lopBasis === "working_days" ? Math.max(workingDays, 1) : monthRange.totalDays;
-  const lopDeduction = roundMoney((fixedMonthlySalary / perDayDivisor) * lopDays);
+  const lopDeduction = roundMoney(attendanceSummary.lopDeduction);
   const statutory = calculateStatutory({ assignment, earnings, fixedMonthlySalary });
   return recalculateProcessingRow({
     entity_id: assignment.entity_id,
@@ -1010,15 +1132,22 @@ function buildPayrollRow({ assignment, components, attendance, leave, recovery, 
     calendar_days: attendanceSummary.calendarDays,
     working_days: workingDays,
     present_days: presentDays,
+    half_day_count: attendanceSummary.halfDayCount,
     leave_days: leaveDays,
+    paid_leave_days: attendanceSummary.paidLeaveDays,
+    unpaid_leave_days: attendanceSummary.unpaidLeaveDays,
     lop_days: lopDays,
     holiday_days: attendanceSummary.holidayDays,
     week_off_days: attendanceSummary.weekOffDays,
+    absent_days: attendanceSummary.absentDays,
+    missed_punch_days: attendanceSummary.missedPunchDays,
+    not_recorded_days: attendanceSummary.notRecordedDays,
     payable_days: attendanceSummary.payableDays,
     ot_hours: roundMoney(otHours),
     fixed_monthly_salary: fixedMonthlySalary,
     ...earnings,
     gross_earnings: 0,
+    per_day_salary: attendanceSummary.perDaySalary,
     lop_deduction: lopDeduction,
     ...statutory,
     advance_deduction: roundMoney(recovery.advance || 0),
@@ -1026,18 +1155,17 @@ function buildPayrollRow({ assignment, components, attendance, leave, recovery, 
     other_deduction: 0,
     total_deductions: 0,
     net_payable: 0,
-    payment_status: "pending",
-    processing_status: "generated",
-    lop_calculation_basis: lopBasis,
-    remarks: null,
+    payment_status: attendanceSummary.paymentStatus,
+    processing_status: attendanceSummary.processingStatus,
+    lop_calculation_basis: attendanceSummary.lopBasis,
+    remarks: attendanceSummary.requiresAttention ? "Missed punch attendance requires payroll review." : null,
     payload: {
       calculation_method: "option_b",
-      lop_basis: lopBasis,
-      per_day_divisor: perDayDivisor,
-      per_day_salary: roundMoney(fixedMonthlySalary / perDayDivisor),
+      lop_basis: attendanceSummary.lopBasis,
+      missed_punch_payroll_treatment: missedPunchTreatment,
+      per_day_salary: attendanceSummary.perDaySalary,
       ot_rate: earnings.ot_rate,
       attendance_summary: attendanceSummary,
-      leave_summary: leave,
       recovery_summary: recovery
     }
   });
@@ -1050,7 +1178,7 @@ async function upsertGeneratedPayrollRow(client, row, userId) {
     userId,
     userId
   ];
-  const updateFields = MONTHLY_PROCESSING_WRITE_FIELDS.filter((field) => !["entity_id", "employee_id", "payroll_month", "payment_status"].includes(field));
+  const updateFields = MONTHLY_PROCESSING_WRITE_FIELDS.filter((field) => !["entity_id", "employee_id", "payroll_month"].includes(field));
   const { rows } = await client.query(
     `
       INSERT INTO payroll_monthly_processing (${columns.join(", ")})
@@ -1060,7 +1188,7 @@ async function upsertGeneratedPayrollRow(client, row, userId) {
         ${updateFields.map((field) => `${field} = EXCLUDED.${field}`).join(", ")},
         updated_by = EXCLUDED.updated_by,
         updated_at = NOW()
-      WHERE payroll_monthly_processing.payment_status = 'pending'
+      WHERE payroll_monthly_processing.payment_status <> 'processed'
       RETURNING *
     `,
     values
@@ -1068,14 +1196,10 @@ async function upsertGeneratedPayrollRow(client, row, userId) {
   return serializeProcessingRow(rows[0]);
 }
 
-async function generatePayroll({ entityId, payrollMonth, department, employeeCategory, lopBasis, userId }) {
-  const monthRange = monthDateRange(payrollMonth);
-  const [assignments, attendanceByEmployee, leaveByEmployee, recoveryByEmployee, holidayDates] = await Promise.all([
+async function generatePayroll({ entityId, payrollMonth, department, employeeCategory, lopBasis, missedPunchTreatment, userId }) {
+  const [assignments, recoveryByEmployee] = await Promise.all([
     loadActiveAssignments(entityId, payrollMonth),
-    loadAttendanceSummary(entityId, payrollMonth, monthRange),
-    loadLeaveSummary(entityId, payrollMonth, monthRange),
-    loadRecoverySummary(entityId, payrollMonth),
-    loadHolidayDates(entityId, monthRange)
+    loadRecoverySummary(entityId, payrollMonth)
   ]);
   const filteredAssignments = assignments.filter((assignment) => {
     if (department && !String(assignment.department_name || "").toLowerCase().includes(department.toLowerCase())) return false;
@@ -1091,15 +1215,13 @@ async function generatePayroll({ entityId, payrollMonth, department, employeeCat
   try {
     await client.query("BEGIN");
     for (const assignment of filteredAssignments) {
-      const row = buildPayrollRow({
+      const row = await buildPayrollRow({
         assignment,
         components: componentsByStructure.get(assignment.salary_structure_id) || [],
-        attendance: attendanceByEmployee.get(assignment.employee_id) || { byDate: new Map() },
-        leave: leaveByEmployee.get(assignment.employee_id) || { byDate: new Map() },
         recovery: recoveryByEmployee.get(assignment.employee_id) || { advance: 0, loan: 0 },
-        holidayDates,
         payrollMonth,
-        lopBasis
+        lopBasis,
+        missedPunchTreatment
       });
       const saved = await upsertGeneratedPayrollRow(client, row, userId);
       if (saved) {
@@ -1128,24 +1250,18 @@ async function generatePayroll({ entityId, payrollMonth, department, employeeCat
   return { generated, skipped_processed: skippedProcessed, total_assignments: filteredAssignments.length };
 }
 
-async function createPayrollRowForImport(client, { entityId, payrollMonth, assignment, lopBasis, userId }) {
-  const monthRange = monthDateRange(payrollMonth);
-  const [componentsByStructure, attendanceByEmployee, leaveByEmployee, recoveryByEmployee, holidayDates] = await Promise.all([
+async function createPayrollRowForImport(client, { entityId, payrollMonth, assignment, lopBasis, missedPunchTreatment, userId }) {
+  const [componentsByStructure, recoveryByEmployee] = await Promise.all([
     loadComponentsByStructure(entityId, assignment.salary_structure_id ? [assignment.salary_structure_id] : []),
-    loadAttendanceSummary(entityId, payrollMonth, monthRange),
-    loadLeaveSummary(entityId, payrollMonth, monthRange),
-    loadRecoverySummary(entityId, payrollMonth),
-    loadHolidayDates(entityId, monthRange)
+    loadRecoverySummary(entityId, payrollMonth)
   ]);
-  const row = buildPayrollRow({
+  const row = await buildPayrollRow({
     assignment,
     components: componentsByStructure.get(assignment.salary_structure_id) || [],
-    attendance: attendanceByEmployee.get(assignment.employee_id) || { byDate: new Map() },
-    leave: leaveByEmployee.get(assignment.employee_id) || { byDate: new Map() },
     recovery: recoveryByEmployee.get(assignment.employee_id) || { advance: 0, loan: 0 },
-    holidayDates,
     payrollMonth,
-    lopBasis
+    lopBasis,
+    missedPunchTreatment
   });
   return upsertGeneratedPayrollRow(client, row, userId);
 }
@@ -1200,10 +1316,16 @@ function exportProcessingRows(rows) {
       "Calendar Days": row.calendar_days,
       "Working Days": row.working_days,
       "Present Days": row.present_days,
+      "Half Day Count": row.half_day_count,
       "Leave Days": row.leave_days,
+      "Paid Leave Days": row.paid_leave_days,
+      "Unpaid Leave Days": row.unpaid_leave_days,
       "LOP Days": row.lop_days,
       "Holiday Days": row.holiday_days,
       "Week Off Days": row.week_off_days,
+      "Absent Days": row.absent_days,
+      "Missed Punch Days": row.missed_punch_days,
+      "Not Recorded Days": row.not_recorded_days,
       "Payable Days": row.payable_days,
       "OT Hours": row.ot_hours,
       "Fixed Monthly Salary": row.fixed_monthly_salary,
@@ -1214,6 +1336,7 @@ function exportProcessingRows(rows) {
       "Bonus / Incentive": row.bonus_incentive,
       "OT Amount": row.ot_amount,
       "Gross Earnings": row.gross_earnings,
+      "Per Day Salary": row.per_day_salary,
       "LOP Deduction": row.lop_deduction,
       "PF": row.pf_employee,
       "ESI": row.esi_employee,
@@ -1259,7 +1382,20 @@ router.put("/processing-settings", async (req, res, next) => {
       res.status(422).json({ detail: { message: "Select a valid LOP Calculation Basis.", errors: { lop_calculation_basis: "Select Calendar Days or Working Days." } } });
       return;
     }
-    res.json({ success: true, data: await saveProcessingSettings({ entityId, lopCalculationBasis: basis, userId: parseUserId(req) }), message: "Payroll processing settings saved successfully." });
+    const existingSettings = await loadProcessingSettings(entityId);
+    const treatment = MISSED_PUNCH_TREATMENT_VALUES.has(normalizeToken(req.body?.missed_punch_payroll_treatment))
+      ? normalizeToken(req.body?.missed_punch_payroll_treatment)
+      : existingSettings.missed_punch_payroll_treatment;
+    res.json({
+      success: true,
+      data: await saveProcessingSettings({
+        entityId,
+        lopCalculationBasis: basis,
+        missedPunchTreatment: treatment,
+        userId: parseUserId(req)
+      }),
+      message: "Payroll processing settings saved successfully."
+    });
   } catch (error) {
     handlePayrollRouteError(error, res, next);
   }
@@ -1282,14 +1418,16 @@ router.get("/monthly-processing", async (req, res, next) => {
       res.status(422).json({ detail: { message: "Select a valid payment status.", errors: { payment_status: "Invalid payment status." } } });
       return;
     }
+    const settings = await loadProcessingSettings(entityId);
     const rows = await loadProcessingRows({
       entityId,
       payrollMonth,
       department: nullableString(req.query.department),
       employeeCategory: nullableString(req.query.employee_category),
-      paymentStatus
+      paymentStatus,
+      settings
     });
-    res.json({ success: true, data: rows, settings: await loadProcessingSettings(entityId) });
+    res.json({ success: true, data: rows, settings });
   } catch (error) {
     handlePayrollRouteError(error, res, next);
   }
@@ -1311,23 +1449,28 @@ router.post("/generate-payroll", async (req, res, next) => {
       res.status(422).json({ detail: { message: error, errors: { payroll_month: error } } });
       return;
     }
+    const settings = await loadProcessingSettings(entityId);
     const basis = LOP_BASIS_VALUES.has(normalizeToken(req.body?.lop_calculation_basis))
       ? normalizeToken(req.body?.lop_calculation_basis)
-      : (await loadProcessingSettings(entityId)).lop_calculation_basis;
-    await saveProcessingSettings({ entityId, lopCalculationBasis: basis, userId: parseUserId(req) });
+      : settings.lop_calculation_basis;
+    const missedPunchTreatment = MISSED_PUNCH_TREATMENT_VALUES.has(normalizeToken(req.body?.missed_punch_payroll_treatment))
+      ? normalizeToken(req.body?.missed_punch_payroll_treatment)
+      : settings.missed_punch_payroll_treatment;
+    await saveProcessingSettings({ entityId, lopCalculationBasis: basis, missedPunchTreatment, userId: parseUserId(req) });
     const result = await generatePayroll({
       entityId,
       payrollMonth,
       department: nullableString(req.body?.department),
       employeeCategory: nullableString(req.body?.employee_category),
       lopBasis: basis,
+      missedPunchTreatment,
       userId: parseUserId(req)
     });
     res.json({
       success: true,
       data: result,
       message: result.skipped_processed
-        ? `Payroll generated. ${result.skipped_processed} non-pending row(s) were not overwritten.`
+        ? `Payroll generated. ${result.skipped_processed} processed row(s) were not overwritten.`
         : "Payroll generated successfully."
     });
   } catch (error) {
@@ -1351,27 +1494,32 @@ router.post("/regenerate-payroll", async (req, res, next) => {
       res.status(422).json({ detail: { message: error, errors: { payroll_month: error } } });
       return;
     }
+    const settings = await loadProcessingSettings(entityId);
     const basis = LOP_BASIS_VALUES.has(normalizeToken(req.body?.lop_calculation_basis))
       ? normalizeToken(req.body?.lop_calculation_basis)
-      : (await loadProcessingSettings(entityId)).lop_calculation_basis;
-    await saveProcessingSettings({ entityId, lopCalculationBasis: basis, userId: parseUserId(req) });
+      : settings.lop_calculation_basis;
+    const missedPunchTreatment = MISSED_PUNCH_TREATMENT_VALUES.has(normalizeToken(req.body?.missed_punch_payroll_treatment))
+      ? normalizeToken(req.body?.missed_punch_payroll_treatment)
+      : settings.missed_punch_payroll_treatment;
+    await saveProcessingSettings({ entityId, lopCalculationBasis: basis, missedPunchTreatment, userId: parseUserId(req) });
     const result = await generatePayroll({
       entityId,
       payrollMonth,
       department: nullableString(req.body?.department),
       employeeCategory: nullableString(req.body?.employee_category),
       lopBasis: basis,
+      missedPunchTreatment,
       userId: parseUserId(req)
     });
     res.json({
       success: true,
       data: result,
       message: result.skipped_processed
-        ? `Payroll regenerated. ${result.skipped_processed} non-pending row(s) were not overwritten.`
+        ? `Payroll regenerated. ${result.skipped_processed} processed row(s) were not overwritten.`
         : "Payroll regenerated successfully."
     });
   } catch (error) {
-    next(error);
+    handlePayrollRouteError(error, res, next);
   }
 });
 
@@ -1493,6 +1641,7 @@ router.post("/monthly-processing/import", async (req, res, next) => {
               payrollMonth: item.payroll_month,
               assignment: item.assignment,
               lopBasis: settings.lop_calculation_basis,
+              missedPunchTreatment: settings.missed_punch_payroll_treatment,
               userId: parseUserId(req)
             });
           }

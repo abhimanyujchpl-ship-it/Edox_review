@@ -55,6 +55,7 @@ type OperationLookupOption = {
   employeeCode?: string;
   employeeName?: string;
   department?: string;
+  departmentCode?: string;
   designation?: string;
   reportingManager?: string;
   reportingManagerId?: number;
@@ -424,6 +425,7 @@ function fieldLabel(field: string): string {
     late_by: "Late By",
     early_exit: "Early Exit",
     location_name: "Location",
+    source_type: "Source",
   };
   if (overrides[field]) return overrides[field];
   return field.replace(/_/g, " ").replace(/\b\w/g, (char) => char.toUpperCase());
@@ -449,6 +451,56 @@ function displayAttendanceFieldCell(record: PayrollOperationRecord, field: strin
   if (ATTENDANCE_TIME_FIELDS.has(field)) return "-";
   if (ATTENDANCE_DURATION_FIELDS.has(field) && parseDurationCell(value) === 0) return "-";
   return displayFieldCell(field, value);
+}
+
+function attendanceLocationDisplay(record: PayrollOperationRecord, value: unknown): string {
+  const locationText = firstTextValue(
+    value,
+    record.location_name,
+    record.payload?.location_name,
+    record.payload?.location_address,
+    record.payload?.locationAddress,
+    record.payload?.check_in_location_address,
+    record.payload?.check_out_location_address,
+    record.payload?.location_placeholder,
+    record.payload?.location,
+    record.payload?.check_in_location,
+    record.payload?.check_out_location,
+  );
+  const displayValue = stripLocationCoordinates(locationText);
+  if (displayValue !== "-") return displayValue;
+  return !isGeneratedMissingAttendanceRecord(record) && (hasInTime(record) || hasOutTime(record)) ? "Location missing" : "-";
+}
+
+function attendanceSourceLabel(record: PayrollOperationRecord): string {
+  const status = recordStatus(record);
+  const source = normalizeToken(record.payload?.source);
+  if (status === "weekly_off") return "System Calendar";
+  if (status === "holiday") return "System Calendar";
+  if (status === "leave" || status === "lop") return "Leave Record";
+  if (status === "not_recorded") return "Not Due Yet";
+  if (isGeneratedMissingAttendanceRecord(record)) {
+    return status === "absent" ? "Auto Absent" : "System Generated";
+  }
+  if (source.includes("self_checkin") || hasInTime(record) || hasOutTime(record)) return "Punch Record";
+  return "Attendance Record";
+}
+
+function attendanceSourceBadgeClasses(record: PayrollOperationRecord): string {
+  const status = recordStatus(record);
+  if (status === "weekly_off" || status === "holiday") return "bg-indigo-50 text-indigo-700";
+  if (status === "leave" || status === "lop") return "bg-amber-50 text-amber-700";
+  if (status === "absent") return "bg-rose-50 text-rose-700";
+  if (status === "not_recorded") return "bg-slate-100 text-slate-600";
+  if (status === "missed_punch") return "bg-pink-50 text-pink-700";
+  return "bg-emerald-50 text-emerald-700";
+}
+
+function displaySelfServiceAttendanceFieldCell(record: PayrollOperationRecord, field: string, value: unknown): string {
+  if (field === "source_type") return attendanceSourceLabel(record);
+  if (field === "location_name") return attendanceLocationDisplay(record, value);
+  if (ATTENDANCE_DURATION_FIELDS.has(field) && recordStatus(record) === "missed_punch" && parseDurationCell(value) === 0) return "-";
+  return displayAttendanceFieldCell(record, field, value);
 }
 
 function isAttendanceOperationPage(config: PayrollOperationPageConfig): boolean {
@@ -530,6 +582,14 @@ function firstTextValue(...values: unknown[]): string {
   return "";
 }
 
+function formatDepartmentDisplay(department: unknown, departmentCode?: unknown): string {
+  const departmentText = String(department ?? "").trim();
+  const codeText = String(departmentCode ?? "").trim();
+  if (!departmentText) return codeText;
+  if (!codeText || normalizeToken(departmentText).includes(normalizeToken(codeText))) return departmentText;
+  return `${departmentText} (${codeText})`;
+}
+
 function weeklyOffRuleValue(payload: Record<string, unknown> = {}): string {
   return firstTextValue(
     payload.weekly_off_rule,
@@ -596,6 +656,7 @@ function mergeEmployeeOption(existing: OperationLookupOption | undefined, next: 
     employeeCode: existing.employeeCode || next.employeeCode,
     employeeName: existing.employeeName || next.employeeName,
     department: existing.department || next.department,
+    departmentCode: existing.departmentCode || next.departmentCode,
     designation: existing.designation || next.designation,
     reportingManager: existing.reportingManager || next.reportingManager,
     reportingManagerId: existing.reportingManagerId || next.reportingManagerId,
@@ -622,10 +683,15 @@ function recordMatchesAttendancePeriod(record: PayrollOperationRecord, period: s
   return date === attendanceOverviewDate(period);
 }
 
+function usesCurrentDayAttendanceOverview(config: PayrollOperationPageConfig): boolean {
+  return config.id === "daily-attendance" || config.id === "checkin";
+}
+
 function employeeOptionFromRecord(record: PayrollOperationRecord): OperationLookupOption {
   const employeeCode = String(record.employee_code || record.payload?.employee_code || "").trim();
   const employeeName = String(record.employee_name || record.payload?.employee_name || "").trim();
-  const department = String(record.department || record.payload?.department || "").trim();
+  const departmentCode = firstTextValue(record.payload?.department_code, record.payload?.departmentCode, record.payload?.department_record_code);
+  const department = formatDepartmentDisplay(record.department || record.payload?.department || record.payload?.department_name, departmentCode);
   const designation = String(record.payload?.designation || "").trim();
   const reportingManager = String(record.payload?.reporting_manager || record.payload?.reporting_manager_name || record.payload?.reporting_to || "").trim();
   const reportingManagerId = Number(record.payload?.reporting_manager_id || 0) || undefined;
@@ -641,6 +707,7 @@ function employeeOptionFromRecord(record: PayrollOperationRecord): OperationLook
     employeeCode,
     employeeName: value,
     department,
+    departmentCode: departmentCode || undefined,
     designation,
     reportingManager,
     reportingManagerId,
@@ -658,7 +725,8 @@ function employeeOptionFromAccess(access: ReturnType<typeof usePayRollAccess>["a
   const employeeName = String(access?.employee_name || employee?.employeeName || "").trim();
   if (!employeeId && !employeeCode && !employeeName) return null;
 
-  const department = String(employee?.department || access?.department_id || "").trim();
+  const departmentCode = firstTextValue(employeeExtras.departmentCode, employeeExtras.department_code, employeeExtras.department_record_code);
+  const department = formatDepartmentDisplay(employee?.department || access?.department_id || "", departmentCode);
   const designation = String(employee?.designation || access?.designation_id || "").trim();
   const reportingManager = String(employeeExtras.reportingManager || employeeExtras.reporting_manager || employeeExtras.reporting_manager_name || "").trim();
   const reportingManagerId = Number(employeeExtras.reportingManagerId || access?.reporting_manager_id || 0) || undefined;
@@ -673,6 +741,7 @@ function employeeOptionFromAccess(access: ReturnType<typeof usePayRollAccess>["a
     employeeCode,
     employeeName: value,
     department,
+    departmentCode: departmentCode || undefined,
     designation,
     reportingManager,
     reportingManagerId,
@@ -750,6 +819,71 @@ function syntheticAttendanceRecord(
   };
 }
 
+function enrichAttendanceRecordForEmployee(record: PayrollOperationRecord, employee: OperationLookupOption): PayrollOperationRecord {
+  const employeeCode = employee.employeeCode || record.employee_code || String(record.payload?.employee_code || "");
+  const employeeName = employee.employeeName || record.employee_name || String(record.payload?.employee_name || employee.value || "");
+  const departmentCode = employee.departmentCode || firstTextValue(record.payload?.department_code, record.payload?.departmentCode, record.payload?.department_record_code);
+  const department = employee.department || formatDepartmentDisplay(record.department || record.payload?.department || record.payload?.department_name || "", departmentCode);
+  const designation = employee.designation || String(record.payload?.designation || "");
+  const shift = employee.shift || record.shift || String(record.payload?.shift || record.payload?.shift_mapping || "");
+  const weeklyOffRule = employee.weeklyOffRule || firstTextValue(record.payload?.weekly_off_rule, record.payload?.weeklyOffRule);
+  const payload = {
+    ...(record.payload || {}),
+    employee_id: employee.employeeId || record.employee_id || record.payload?.employee_id || null,
+    employee_code: employeeCode,
+    employee_name: employeeName,
+    department,
+    department_code: departmentCode || "",
+    designation,
+    shift,
+    weekly_off_rule: weeklyOffRule || "",
+    date_of_joining: employee.dateOfJoining || record.payload?.date_of_joining || "",
+  };
+  return {
+    ...record,
+    employee_id: employee.employeeId || record.employee_id || null,
+    employee_code: employeeCode,
+    employee_name: employeeName,
+    department,
+    shift,
+    payload,
+  };
+}
+
+function normalizeSelfServiceAttendanceRecord(record: PayrollOperationRecord, employee: OperationLookupOption): PayrollOperationRecord {
+  const enriched = enrichAttendanceRecordForEmployee(record, employee);
+  if (!isGeneratedMissingAttendanceRecord(enriched)) return enriched;
+  const attendanceDate = recordAttendanceDate(enriched);
+  if (!attendanceDate) return enriched;
+  const currentStatus = recordStatus(enriched);
+  const nextStatus = attendanceDate >= currentDate()
+    ? "not_recorded"
+    : isWeeklyOffDateForEmployee(attendanceDate, employee)
+      ? "weekly_off"
+      : currentStatus === "not_recorded"
+        ? "absent"
+        : currentStatus;
+  if (nextStatus === currentStatus) return enriched;
+  const payload = {
+    ...(enriched.payload || {}),
+    status: nextStatus,
+    final_status: nextStatus,
+    final_attendance_status: nextStatus,
+    remarks: nextStatus === "weekly_off"
+      ? "System-generated weekly off from employee weekly-off rule."
+      : nextStatus === "absent"
+        ? "System-generated absent because no check-in/check-out was recorded for this completed date."
+        : "Attendance is not recorded yet for this date.",
+  };
+  return {
+    ...enriched,
+    status: nextStatus,
+    final_status: nextStatus,
+    final_attendance_status: nextStatus,
+    payload,
+  };
+}
+
 function monthStartDate(month: string): string | null {
   return MONTH_RE.test(month) ? `${month}-01` : null;
 }
@@ -806,6 +940,12 @@ function isWeeklyOffDateByRule(dateText: string, ruleText?: string): boolean {
     return day === 0 || (day === 6 && [2, 4].includes(weekNumberInMonth(dateText)));
   }
   if (rule.includes("sun_only") || rule.includes("sunday")) return day === 0;
+  if (rule.includes("saturday")) return day === 6;
+  if (rule.includes("friday")) return day === 5;
+  if (rule.includes("thursday")) return day === 4;
+  if (rule.includes("wednesday")) return day === 3;
+  if (rule.includes("tuesday")) return day === 2;
+  if (rule.includes("monday")) return day === 1;
   return false;
 }
 
@@ -871,11 +1011,9 @@ function syntheticSelfServiceAttendanceRecord(
 ): PayrollOperationRecord {
   const dateField = attendanceDateField(config);
   const completedDate = date < currentDate();
-  const status = config.id === "checkin"
-    ? "not_recorded"
-    : completedDate
-      ? isWeeklyOffDateForEmployee(date, employee) ? "weekly_off" : "absent"
-      : "not_recorded";
+  const status = completedDate
+    ? isWeeklyOffDateForEmployee(date, employee) ? "weekly_off" : "absent"
+    : "not_recorded";
   const payload: Record<string, unknown> = {
     source: "self_service_attendance_missing_day",
     employee_id: employee.employeeId || null,
@@ -891,7 +1029,9 @@ function syntheticSelfServiceAttendanceRecord(
     late_by: "",
     early_exit: "",
     status,
-    remarks: completedDate ? "No attendance was recorded for this completed date." : "Attendance is not recorded yet for this date.",
+    remarks: status === "weekly_off"
+      ? "System-generated weekly off from employee weekly-off rule."
+      : status === "absent" ? "System-generated absent because no check-in/check-out was recorded for this completed date." : "Attendance is not recorded yet for this date.",
     [dateField]: date,
   };
   const numericDate = Number(date.replace(/-/g, "")) || index + 1;
@@ -928,6 +1068,7 @@ function buildAttendanceDetailTimelineRows({
 }): PayrollOperationRecord[] {
   const employeeRows = records
     .filter((record) => recordMatchesEmployee(record, employee))
+    .map((record) => enrichAttendanceRecordForEmployee(record, employee))
     .sort((a, b) => attendanceRecordSortValue(b) - attendanceRecordSortValue(a));
   const dateMap = new Map<string, PayrollOperationRecord>();
   employeeRows.forEach((record) => {
@@ -963,6 +1104,7 @@ function buildSelfServiceAttendanceTimelineRows({
 }): PayrollOperationRecord[] {
   const employeeRows = records
     .filter((record) => recordMatchesEmployee(record, employee))
+    .map((record) => normalizeSelfServiceAttendanceRecord(record, employee))
     .sort((a, b) => attendanceRecordSortValue(b) - attendanceRecordSortValue(a));
   const dateMap = new Map<string, PayrollOperationRecord>();
   employeeRows.forEach((record) => {
@@ -978,6 +1120,23 @@ function buildSelfServiceAttendanceTimelineRows({
     const dateCompare = recordAttendanceDate(b).localeCompare(recordAttendanceDate(a));
     return dateCompare || attendanceRecordSortValue(b) - attendanceRecordSortValue(a);
   });
+}
+
+function selfServiceAttendanceListFields(config: PayrollOperationPageConfig): string[] {
+  const fields = [...config.listFields];
+  const insertAfter = (field: string, afterField: string) => {
+    if (fields.includes(field)) return;
+    const afterIndex = fields.indexOf(afterField);
+    fields.splice(afterIndex >= 0 ? afterIndex + 1 : fields.length, 0, field);
+  };
+  const insertBefore = (field: string, beforeField: string) => {
+    if (fields.includes(field)) return;
+    const beforeIndex = fields.indexOf(beforeField);
+    fields.splice(beforeIndex >= 0 ? beforeIndex : fields.length, 0, field);
+  };
+  insertAfter("shift", "department");
+  insertBefore("source_type", "status");
+  return fields;
 }
 
 function buildAdminAttendanceOverviewRows({
@@ -1026,8 +1185,13 @@ function buildAdminAttendanceOverviewRows({
     upsertEmployee(employeeOptionFromRecord(record));
   });
 
+  const overviewDate = attendanceOverviewDate(period);
   const scopedRecords = sortAttendanceRowsNewestFirst(
-    records.filter((record) => recordMatchesAttendancePeriod(record, period)),
+    records.filter((record) => (
+      usesCurrentDayAttendanceOverview(config)
+        ? recordAttendanceDate(record) === overviewDate
+        : recordMatchesAttendancePeriod(record, period)
+    )),
   );
   const recordMap = new Map<string, PayrollOperationRecord>();
   scopedRecords.forEach((record) => {
@@ -1039,7 +1203,6 @@ function buildAdminAttendanceOverviewRows({
     if (!recordMap.has(canonicalKey)) recordMap.set(canonicalKey, record);
   });
 
-  const overviewDate = attendanceOverviewDate(period);
   const employeeRows = Array.from(employeeMap.entries()).map(([key, employee], index) => {
     return recordMap.get(key) || (includeSynthetic ? syntheticAttendanceRecord(config, entityId, employee, overviewDate, index) : null);
   }).filter((record): record is PayrollOperationRecord => record !== null);
@@ -1376,7 +1539,8 @@ async function fetchEmployeeOptionsForEntity(entityId: number): Promise<Operatio
       const payload = record.payload || {};
       const employeeCode = String(payload.employee_code || record.record_code || "").trim();
       const employeeName = String(payload.display_name || payload.employee_name || record.display_name || "").trim();
-      const department = String(payload.department || payload.department_name || "").trim();
+      const departmentCode = firstTextValue(payload.department_code, payload.departmentCode, payload.department_record_code);
+      const department = formatDepartmentDisplay(payload.department || payload.department_name || payload.employee_department || "", departmentCode);
       const designation = String(payload.designation || payload.designation_name || "").trim();
       const reportingManager = String(payload.reporting_manager || payload.reporting_manager_name || payload.reporting_to || "").trim();
       const reportingManagerId = Number(payload.reporting_manager_id || 0) || undefined;
@@ -1398,6 +1562,7 @@ async function fetchEmployeeOptionsForEntity(entityId: number): Promise<Operatio
         employeeCode,
         employeeName: value,
         department,
+        departmentCode: departmentCode || undefined,
         designation,
         reportingManager,
         reportingManagerId,
@@ -1934,11 +2099,22 @@ function derivePreviousFinalAttendanceStatus(record: PayrollOperationRecord): st
   return "absent";
 }
 
+function deriveLivePunchStatus(record: PayrollOperationRecord): string {
+  if (!hasInTime(record) && !hasOutTime(record)) return "";
+  if (hasInTime(record) && !hasOutTime(record)) return "checked_in";
+  if (hasInTime(record) && hasOutTime(record)) return derivePreviousFinalAttendanceStatus(record);
+  return "missed_punch";
+}
+
 function recordStatusValue(record: PayrollOperationRecord): string {
   const attendanceDate = recordAttendanceDate(record);
   const isToday = Boolean(attendanceDate && attendanceDate === currentDate());
   const finalStatus = firstStatusText(record.final_status, record.payload?.final_status);
   const finalStatusKey = normalizeStatusKey(finalStatus);
+  if (isToday && ["not_recorded", "absent"].includes(finalStatusKey)) {
+    const liveStatus = deriveLivePunchStatus(record);
+    if (liveStatus) return liveStatus;
+  }
   if (finalStatus && (isToday || !LIVE_PUNCH_STATUS_KEYS.has(finalStatusKey))) return finalStatus;
 
   const activityStatus = firstStatusText(record.activity_status, record.payload?.activity_status);
@@ -1946,10 +2122,17 @@ function recordStatusValue(record: PayrollOperationRecord): string {
 
   const storedFinalStatus = firstStatusText(record.final_attendance_status, record.payload?.final_attendance_status);
   const storedFinalStatusKey = normalizeStatusKey(storedFinalStatus);
+  if (isToday && ["not_recorded", "absent"].includes(storedFinalStatusKey)) {
+    const liveStatus = deriveLivePunchStatus(record);
+    if (liveStatus) return liveStatus;
+  }
   if (storedFinalStatus && !LIVE_PUNCH_STATUS_KEYS.has(storedFinalStatusKey)) return storedFinalStatus;
 
   const rawStatus = firstStatusText(record.status, record.payload?.status);
   const rawStatusKey = normalizeStatusKey(rawStatus);
+  if (isToday && ["not_recorded", "absent"].includes(rawStatusKey) && (hasInTime(record) || hasOutTime(record))) {
+    return deriveLivePunchStatus(record);
+  }
   if (attendanceDate && attendanceDate < currentDate() && LIVE_PUNCH_STATUS_KEYS.has(rawStatusKey)) {
     return derivePreviousFinalAttendanceStatus(record);
   }
@@ -2121,7 +2304,7 @@ export default function PayrollOperationPage({ config }: { config: PayrollOperat
   const [attendanceExportFormat, setAttendanceExportFormat] = useState<AttendanceExportFormat | "">("");
 
   const needsEmployeeOptions = useMemo(
-    () => adminAttendanceOverviewEnabled || isLeaveExperience(config) || config.fields.some((field) => field.dynamicSource === "payroll_employees"),
+    () => isAttendanceOperationPage(config) || adminAttendanceOverviewEnabled || isLeaveExperience(config) || config.fields.some((field) => field.dynamicSource === "payroll_employees"),
     [adminAttendanceOverviewEnabled, config],
   );
 
@@ -2537,6 +2720,21 @@ export default function PayrollOperationPage({ config }: { config: PayrollOperat
     statusFilter,
     visibleRecords,
   ]);
+
+  useEffect(() => {
+    if (!selfServiceAttendanceTimelineEnabled || !selectedEntityId) return undefined;
+    const entityId = selectedEntityId;
+    const refreshSelfServiceAttendance = () => {
+      if (document.visibilityState === "hidden") return;
+      void loadRecords(entityId);
+    };
+    window.addEventListener("focus", refreshSelfServiceAttendance);
+    document.addEventListener("visibilitychange", refreshSelfServiceAttendance);
+    return () => {
+      window.removeEventListener("focus", refreshSelfServiceAttendance);
+      document.removeEventListener("visibilitychange", refreshSelfServiceAttendance);
+    };
+  }, [config.id, dateFilter, monthFilter, selectedEntityId, selfServiceAttendanceTimelineEnabled, statusFilter]);
 
   const tableRecords = useMemo(() => {
     const selectedRows = adminAttendanceOverviewEnabled
@@ -3053,6 +3251,12 @@ export default function PayrollOperationPage({ config }: { config: PayrollOperat
   }, [attendanceDetailEmployee, attendanceDetailMonth, attendanceDetailRows, config, selectedEntityId]);
   const tablePagination = usePayrollPagination(tableRecords, selfServiceAttendanceTimelineEnabled ? [31, 50, 100] : undefined);
   const attendanceDetailPagination = usePayrollPagination(attendanceDetailVisibleRecords, [5, 10, 25]);
+  const visibleListFields = useMemo(
+    () => (selfServiceAttendanceTimelineEnabled ? selfServiceAttendanceListFields(config) : config.listFields),
+    [config, selfServiceAttendanceTimelineEnabled],
+  );
+  const showSelfServiceAttendanceActions = selfServiceAttendanceTimelineEnabled && config.id === "checkin";
+  const showTableActions = !selfServiceAttendanceTimelineEnabled || showSelfServiceAttendanceActions;
   const deleteCandidateLabel = deleteCandidate
     ? displayCell(deleteCandidate.operation_key || deleteCandidate.employee_name || deleteCandidate.payload?.name || deleteCandidate.id)
     : "this row";
@@ -3103,7 +3307,9 @@ export default function PayrollOperationPage({ config }: { config: PayrollOperat
   function renderTableCell(record: PayrollOperationRecord, field: string, fromAttendanceDetail = false) {
     const value = field === "status" ? recordStatusValue(record) : getRecordValue(record, field);
     const displayOption = fieldOptionsByName[field]?.find((option) => String(option.value) === String(value));
-    const displayValue = displayOption?.label || displayAttendanceFieldCell(record, field, value);
+    const displayValue = displayOption?.label || (selfServiceAttendanceTimelineEnabled
+      ? displaySelfServiceAttendanceFieldCell(record, field, value)
+      : displayAttendanceFieldCell(record, field, value));
     const metricBadgeClasses = isAttendanceOperationPage(config) ? attendanceMetricBadgeClasses(record, field, value, displayValue) : null;
     const cellClassName = fromAttendanceDetail
       ? "px-4 py-4 align-top text-xs leading-5 text-slate-700"
@@ -3113,6 +3319,14 @@ export default function PayrollOperationPage({ config }: { config: PayrollOperat
         {field === "status" ? (
           <span className={`${ATTENDANCE_BADGE_BASE_CLASSES} ${statusClasses(recordStatusValue(record))}`}>
             {statusBadgeLabel(recordStatusValue(record))}
+          </span>
+        ) : field === "source_type" ? (
+          <span className={`${ATTENDANCE_BADGE_BASE_CLASSES} ${attendanceSourceBadgeClasses(record)}`}>
+            {displayValue}
+          </span>
+        ) : field === "location_name" && displayValue === "Location missing" ? (
+          <span className={`${ATTENDANCE_BADGE_BASE_CLASSES} bg-rose-50 text-rose-700`}>
+            {displayValue}
           </span>
         ) : metricBadgeClasses ? (
           <span className={`${ATTENDANCE_BADGE_BASE_CLASSES} ${metricBadgeClasses}`}>
@@ -3126,9 +3340,45 @@ export default function PayrollOperationPage({ config }: { config: PayrollOperat
   }
 
   function renderRowActions(record: PayrollOperationRecord, fromAttendanceDetail = false) {
+    if (selfServiceAttendanceTimelineEnabled) {
+      const status = recordStatus(record);
+      if (showSelfServiceAttendanceActions && status === "missed_punch" && !readOnly && isPayrollUserAccess) {
+        const openCorrection = () => {
+          const params = new URLSearchParams();
+          if (selectedEntityId) params.set("entityId", String(selectedEntityId));
+          const punchDate = recordAttendanceDate(record);
+          if (punchDate) params.set("punchDate", punchDate);
+          window.location.href = `/module/payroll/approvals/missed-punch${params.toString() ? `?${params.toString()}` : ""}`;
+        };
+        return (
+          <button type="button" onClick={openCorrection} className="inline-flex h-8 min-w-[7.5rem] items-center justify-center whitespace-nowrap rounded-lg border border-pink-200 bg-white px-3 text-[11px] font-semibold text-pink-700 hover:bg-pink-50">
+            Request Correction
+          </button>
+        );
+      }
+      const actionLabel = status === "not_recorded"
+        ? "No action yet"
+        : status === "weekly_off"
+          ? "System week off"
+          : status === "holiday"
+            ? "System holiday"
+            : status === "absent"
+              ? "Auto absent"
+              : "No action needed";
+      return <span className="text-[11px] font-medium text-slate-400">{actionLabel}</span>;
+    }
+
     const generatedMissingRecord = isGeneratedMissingAttendanceRecord(record);
     if (generatedMissingRecord && (fromAttendanceDetail || !adminAttendanceOverviewEnabled)) {
-      return <span className="text-[11px] font-medium text-slate-400">No record</span>;
+      const generatedStatus = recordStatus(record);
+      const generatedLabel = generatedStatus === "weekly_off"
+        ? "System week off"
+        : generatedStatus === "holiday"
+          ? "System holiday"
+          : generatedStatus === "absent"
+            ? "Auto absent"
+            : "System generated";
+      return <span className="text-[11px] font-medium text-slate-400">{generatedLabel}</span>;
     }
 
     const viewRecord = () => {
@@ -3223,7 +3473,7 @@ export default function PayrollOperationPage({ config }: { config: PayrollOperat
         <section className="rounded-2xl border border-slate-200 bg-white px-4 py-3">
           <p className="text-sm font-medium text-slate-900">Please select an entity to manage {config.title}.</p>
         </section>
-      ) : entityLoading || loading || (adminAttendanceOverviewEnabled && loadingEmployeeOptions) ? (
+      ) : entityLoading || loading || ((adminAttendanceOverviewEnabled || selfServiceAttendanceTimelineEnabled) && loadingEmployeeOptions) ? (
         <section className="rounded-2xl border border-slate-200 bg-white px-4 py-3">
           <p className="text-sm text-slate-600">Loading {config.title}...</p>
         </section>
@@ -3369,7 +3619,7 @@ export default function PayrollOperationPage({ config }: { config: PayrollOperat
                   <table className="min-w-full divide-y divide-slate-100 text-left">
                     <thead className="bg-slate-50">
                       <tr>
-                        {[...config.listFields, "Actions"].map((field) => (
+                        {[...visibleListFields, ...(showTableActions ? ["Actions"] : [])].map((field) => (
                           <th key={field} className="px-4 py-3 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
                             {fieldLabel(field)}
                           </th>
@@ -3379,10 +3629,12 @@ export default function PayrollOperationPage({ config }: { config: PayrollOperat
                     <tbody className="divide-y divide-slate-100">
                       {tablePagination.pageRows.map((record) => (
                         <tr key={record.id} className="align-top">
-                          {config.listFields.map((field) => renderTableCell(record, field))}
-                          <td className="px-4 py-3">
-                            {renderRowActions(record)}
-                          </td>
+                          {visibleListFields.map((field) => renderTableCell(record, field))}
+                          {showTableActions ? (
+                            <td className="px-4 py-3">
+                              {renderRowActions(record)}
+                            </td>
+                          ) : null}
                         </tr>
                       ))}
                     </tbody>

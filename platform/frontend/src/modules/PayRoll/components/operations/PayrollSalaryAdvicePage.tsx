@@ -21,6 +21,7 @@ import {
 import { usePayRollEntity } from "../../context/PayRollEntityContext";
 import type {
   PayrollLopCalculationBasis,
+  PayrollMissedPunchTreatment,
   PayrollMonthlyProcessingRow,
   PayrollPaymentStatus,
   PayrollProcessingImportResult,
@@ -51,6 +52,12 @@ const EMPLOYEE_CATEGORY_OPTIONS = [
 const LOP_BASIS_OPTIONS: Array<{ value: PayrollLopCalculationBasis; label: string }> = [
   { value: "calendar_days", label: "Calendar Days" },
   { value: "working_days", label: "Working Days" },
+];
+
+const MISSED_PUNCH_TREATMENT_OPTIONS: Array<{ value: PayrollMissedPunchTreatment; label: string }> = [
+  { value: "treat_as_lop", label: "Treat as LOP" },
+  { value: "hold", label: "Pending / Hold Payroll" },
+  { value: "present_until_approval", label: "Present Until Approval" },
 ];
 
 function currentMonth(): string {
@@ -168,6 +175,7 @@ export default function PayrollSalaryAdvicePage() {
   const [employeeCategory, setEmployeeCategory] = useState("");
   const [paymentStatus, setPaymentStatus] = useState<"" | PayrollPaymentStatus>("");
   const [lopBasis, setLopBasis] = useState<PayrollLopCalculationBasis>("calendar_days");
+  const [missedPunchTreatment, setMissedPunchTreatment] = useState<PayrollMissedPunchTreatment>("treat_as_lop");
   const [rows, setRows] = useState<PayrollMonthlyProcessingRow[]>([]);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -181,6 +189,10 @@ export default function PayrollSalaryAdvicePage() {
   async function loadProcessingRows(entityId: number) {
     setLoading(true);
     setLoadError("");
+    setRows([]);
+    setViewRow(null);
+    setEditForm(null);
+    setDeleteCandidate(null);
     try {
       const response = await fetchPayrollProcessingRows(entityId, {
         payrollMonth,
@@ -190,6 +202,7 @@ export default function PayrollSalaryAdvicePage() {
       });
       setRows(response.data || []);
       if (response.settings?.lop_calculation_basis) setLopBasis(response.settings.lop_calculation_basis);
+      if (response.settings?.missed_punch_payroll_treatment) setMissedPunchTreatment(response.settings.missed_punch_payroll_treatment);
     } catch (error) {
       const parsed = parsePayrollOperationError(error, "Unable to load monthly payroll processing rows.");
       setLoadError(parsed.message);
@@ -230,14 +243,43 @@ export default function PayrollSalaryAdvicePage() {
 
   const pagination = usePayrollPagination(rows, [10, 25, 50, 100]);
 
+  async function saveProcessingSettingChange(nextBasis: PayrollLopCalculationBasis, nextMissedPunchTreatment: PayrollMissedPunchTreatment) {
+    if (!selectedEntityId || readOnly) return;
+    await savePayrollProcessingSettings(selectedEntityId, nextBasis, nextMissedPunchTreatment);
+    if (rows.length) {
+      await generatePayrollProcessing({
+        entityId: selectedEntityId,
+        payrollMonth,
+        department,
+        employeeCategory,
+        lopCalculationBasis: nextBasis,
+        missedPunchTreatment: nextMissedPunchTreatment,
+        regenerate: true,
+      });
+    }
+    await loadProcessingRows(selectedEntityId);
+  }
+
   async function handleLopBasisChange(nextBasis: PayrollLopCalculationBasis) {
     setLopBasis(nextBasis);
     if (!selectedEntityId || readOnly) return;
     try {
-      await savePayrollProcessingSettings(selectedEntityId, nextBasis);
-      toast.success("LOP calculation basis saved successfully.");
+      await saveProcessingSettingChange(nextBasis, missedPunchTreatment);
+      toast.success(rows.length ? "LOP basis saved and pending payroll rows recalculated." : "LOP calculation basis saved successfully.");
     } catch (error) {
       const parsed = parsePayrollOperationError(error, "Unable to save LOP calculation basis.");
+      toast.error(parsed.message);
+    }
+  }
+
+  async function handleMissedPunchTreatmentChange(nextTreatment: PayrollMissedPunchTreatment) {
+    setMissedPunchTreatment(nextTreatment);
+    if (!selectedEntityId || readOnly) return;
+    try {
+      await saveProcessingSettingChange(lopBasis, nextTreatment);
+      toast.success(rows.length ? "Missed punch setting saved and pending payroll rows recalculated." : "Missed punch setting saved successfully.");
+    } catch (error) {
+      const parsed = parsePayrollOperationError(error, "Unable to save missed punch payroll treatment.");
       toast.error(parsed.message);
     }
   }
@@ -263,6 +305,7 @@ export default function PayrollSalaryAdvicePage() {
         department,
         employeeCategory,
         lopCalculationBasis: lopBasis,
+        missedPunchTreatment,
         regenerate,
       });
       await loadProcessingRows(selectedEntityId);
@@ -548,6 +591,21 @@ export default function PayrollSalaryAdvicePage() {
                   ))}
                 </select>
               </label>
+              <label className="block">
+                <span className="text-[11px] font-medium text-slate-600">Missed Punch Treatment</span>
+                <select
+                  value={missedPunchTreatment}
+                  disabled={readOnly}
+                  onChange={(event) => void handleMissedPunchTreatmentChange(event.target.value as PayrollMissedPunchTreatment)}
+                  className="mt-1 h-9 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 text-xs text-slate-700 focus:outline-none focus:ring-2 focus:ring-primary-500/40 disabled:bg-slate-100"
+                >
+                  {MISSED_PUNCH_TREATMENT_OPTIONS.map((option) => (
+                    <option key={option.value} value={option.value}>
+                      {option.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
             </div>
             <div className="mt-3 flex flex-wrap items-center gap-2">
               {!readOnly ? (
@@ -625,7 +683,7 @@ export default function PayrollSalaryAdvicePage() {
           {rows.length ? (
             <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
               <div className="payroll-table-scroll overflow-x-auto">
-                <table className="min-w-[2600px] divide-y divide-slate-100 text-left">
+                <table className="min-w-[3300px] divide-y divide-slate-100 text-left">
                   <thead className="bg-slate-50">
                     <tr>
                       {[
@@ -635,10 +693,19 @@ export default function PayrollSalaryAdvicePage() {
                         "Designation",
                         "Salary Structure",
                         "Payroll Month",
+                        "Calendar Days",
                         "Working Days",
                         "Present Days",
+                        "Half Day Count",
                         "Leave Days",
+                        "Paid Leave Days",
+                        "Unpaid Leave Days",
                         "LOP Days",
+                        "Holiday Days",
+                        "Week Off Days",
+                        "Absent Days",
+                        "Missed Punch Days",
+                        "Not Recorded Days",
                         "Payable Days",
                         "OT Hours",
                         "Fixed Monthly Salary",
@@ -649,6 +716,7 @@ export default function PayrollSalaryAdvicePage() {
                         "Bonus / Incentive",
                         "OT Amount",
                         "Gross Earnings",
+                        "Per Day Salary",
                         "LOP Deduction",
                         "PF",
                         "ESI",
@@ -677,10 +745,19 @@ export default function PayrollSalaryAdvicePage() {
                         <td className="px-3 py-3 text-xs text-slate-700">{row.designation_name || "-"}</td>
                         <td className="px-3 py-3 text-xs text-slate-700">{row.salary_structure_name || "-"}</td>
                         <td className="px-3 py-3 text-xs text-slate-700">{row.payroll_month}</td>
+                        <td className="px-3 py-3 text-xs text-slate-700">{formatNumber(row.calendar_days)}</td>
                         <td className="px-3 py-3 text-xs text-slate-700">{formatNumber(row.working_days)}</td>
                         <td className="px-3 py-3 text-xs text-slate-700">{formatNumber(row.present_days)}</td>
+                        <td className="px-3 py-3 text-xs text-slate-700">{formatNumber(row.half_day_count)}</td>
                         <td className="px-3 py-3 text-xs text-slate-700">{formatNumber(row.leave_days)}</td>
+                        <td className="px-3 py-3 text-xs text-slate-700">{formatNumber(row.paid_leave_days)}</td>
+                        <td className="px-3 py-3 text-xs text-slate-700">{formatNumber(row.unpaid_leave_days)}</td>
                         <td className="px-3 py-3 text-xs text-slate-700">{formatNumber(row.lop_days)}</td>
+                        <td className="px-3 py-3 text-xs text-slate-700">{formatNumber(row.holiday_days)}</td>
+                        <td className="px-3 py-3 text-xs text-slate-700">{formatNumber(row.week_off_days)}</td>
+                        <td className="px-3 py-3 text-xs text-slate-700">{formatNumber(row.absent_days)}</td>
+                        <td className="px-3 py-3 text-xs text-slate-700">{formatNumber(row.missed_punch_days)}</td>
+                        <td className="px-3 py-3 text-xs text-slate-700">{formatNumber(row.not_recorded_days)}</td>
                         <td className="px-3 py-3 text-xs font-semibold text-slate-900">{formatNumber(row.payable_days)}</td>
                         <td className="px-3 py-3 text-xs text-slate-700">{formatNumber(row.ot_hours)}</td>
                         <td className="px-3 py-3 text-xs text-slate-700">{formatMoney(row.fixed_monthly_salary)}</td>
@@ -691,6 +768,7 @@ export default function PayrollSalaryAdvicePage() {
                         <td className="px-3 py-3 text-xs text-slate-700">{formatMoney(row.bonus_incentive)}</td>
                         <td className="px-3 py-3 text-xs text-slate-700">{formatMoney(row.ot_amount)}</td>
                         <td className="px-3 py-3 text-xs font-semibold text-slate-900">{formatMoney(row.gross_earnings)}</td>
+                        <td className="px-3 py-3 text-xs text-slate-700">{formatMoney(row.per_day_salary)}</td>
                         <td className="px-3 py-3 text-xs text-slate-700">{formatMoney(row.lop_deduction)}</td>
                         <td className="px-3 py-3 text-xs text-slate-700">{formatMoney(row.pf_employee)}</td>
                         <td className="px-3 py-3 text-xs text-slate-700">{formatMoney(row.esi_employee)}</td>
@@ -822,13 +900,21 @@ export default function PayrollSalaryAdvicePage() {
                 <p>Calendar Days: <span className="font-semibold text-slate-900">{formatNumber(viewRow.calendar_days)}</span></p>
                 <p>Working Days: <span className="font-semibold text-slate-900">{formatNumber(viewRow.working_days)}</span></p>
                 <p>Present Days: <span className="font-semibold text-slate-900">{formatNumber(viewRow.present_days)}</span></p>
+                <p>Half Day Count: <span className="font-semibold text-slate-900">{formatNumber(viewRow.half_day_count)}</span></p>
                 <p>Leave Days: <span className="font-semibold text-slate-900">{formatNumber(viewRow.leave_days)}</span></p>
+                <p>Paid Leave Days: <span className="font-semibold text-slate-900">{formatNumber(viewRow.paid_leave_days)}</span></p>
+                <p>Unpaid Leave Days: <span className="font-semibold text-slate-900">{formatNumber(viewRow.unpaid_leave_days)}</span></p>
                 <p>LOP Days: <span className="font-semibold text-slate-900">{formatNumber(viewRow.lop_days)}</span></p>
                 <p>Holiday Days: <span className="font-semibold text-slate-900">{formatNumber(viewRow.holiday_days)}</span></p>
                 <p>Week Off Days: <span className="font-semibold text-slate-900">{formatNumber(viewRow.week_off_days)}</span></p>
+                <p>Absent Days: <span className="font-semibold text-slate-900">{formatNumber(viewRow.absent_days)}</span></p>
+                <p>Missed Punch Days: <span className="font-semibold text-slate-900">{formatNumber(viewRow.missed_punch_days)}</span></p>
+                <p>Not Recorded Days: <span className="font-semibold text-slate-900">{formatNumber(viewRow.not_recorded_days)}</span></p>
                 <p>Payable Days: <span className="font-semibold text-slate-900">{formatNumber(viewRow.payable_days)}</span></p>
                 <p>OT Hours: <span className="font-semibold text-slate-900">{formatNumber(viewRow.ot_hours)}</span></p>
                 <p>LOP Basis: <span className="font-semibold text-slate-900">{formatStatus(String(viewRow.lop_calculation_basis || "calendar_days"))}</span></p>
+                <p>Per Day Salary: <span className="font-semibold text-slate-900">{formatMoney(viewRow.per_day_salary)}</span></p>
+                <p>LOP Deduction: <span className="font-semibold text-slate-900">{formatMoney(viewRow.lop_deduction)}</span></p>
               </div>
             </section>
             <section className="rounded-2xl border border-emerald-200 bg-emerald-50 p-4">

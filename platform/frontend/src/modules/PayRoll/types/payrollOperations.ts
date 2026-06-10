@@ -213,6 +213,7 @@ export type PayrollLeaveDashboardEnvelope = {
 export type PayrollPaymentStatus = "pending" | "processed" | "failed" | "hold";
 
 export type PayrollLopCalculationBasis = "calendar_days" | "working_days";
+export type PayrollMissedPunchTreatment = "treat_as_lop" | "hold" | "present_until_approval";
 
 export type PayrollMonthlyProcessingRow = {
   id: number;
@@ -231,10 +232,16 @@ export type PayrollMonthlyProcessingRow = {
   calendar_days: number;
   working_days: number;
   present_days: number;
+  half_day_count: number;
   leave_days: number;
+  paid_leave_days: number;
+  unpaid_leave_days: number;
   lop_days: number;
   holiday_days: number;
   week_off_days: number;
+  absent_days: number;
+  missed_punch_days: number;
+  not_recorded_days: number;
   payable_days: number;
   ot_hours: number;
   fixed_monthly_salary: number;
@@ -245,6 +252,7 @@ export type PayrollMonthlyProcessingRow = {
   bonus_incentive: number;
   ot_amount: number;
   gross_earnings: number;
+  per_day_salary: number;
   lop_deduction: number;
   pf_employee: number;
   pf_employer?: number;
@@ -271,6 +279,7 @@ export type PayrollMonthlyProcessingRow = {
 export type PayrollProcessingSettings = {
   id?: number | null;
   lop_calculation_basis: PayrollLopCalculationBasis;
+  missed_punch_payroll_treatment?: PayrollMissedPunchTreatment;
 };
 
 export type PayrollProcessingRowsEnvelope = {
