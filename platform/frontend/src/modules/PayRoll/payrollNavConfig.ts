@@ -138,13 +138,6 @@ export const PAYROLL_PRIMARY_NAV: PayrollPrimaryNavItem[] = [
         description: "Bulk attendance summaries, approval readiness, and period-level attendance validation will be handled here.",
       },
       {
-        id: "attendance-salary-advice",
-        label: "Generate Salary Advice",
-        path: "/module/payroll/attendance-management/generate-salary-advice",
-        icon: IndianRupee,
-        description: "Salary advice generation workflow, validation checkpoints, and batch lifecycle controls will be enabled here.",
-      },
-      {
         id: "attendance-daily",
         label: "Daily Attendance",
         path: "/module/payroll/attendance-management/daily-attendance",
@@ -433,6 +426,13 @@ export const PAYROLL_PRIMARY_NAV: PayrollPrimaryNavItem[] = [
         path: "/module/payroll/business-settings/salary-structure",
         icon: IndianRupee,
         description: "Salary structure definitions, component templates, and pay component governance will be configured here.",
+      },
+      {
+        id: "business-salary-advice",
+        label: "Generate Salary Advice",
+        path: "/module/payroll/business-settings/generate-salary-advice",
+        icon: IndianRupee,
+        description: "Salary advice generation workflow, validation checkpoints, and batch lifecycle controls will be enabled here.",
       },
       {
         id: "business-compliance-details",

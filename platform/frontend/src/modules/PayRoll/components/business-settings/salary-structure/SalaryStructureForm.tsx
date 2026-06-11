@@ -341,7 +341,7 @@ export default function SalaryStructureForm({
           readOnly={readOnly}
           onChange={(components) => update("components", components)}
           quickAddItems={[
-            { label: "Add Basic", component: { component_name: "Basic", component_code: "BASIC", calculation_method: "percentage_of_fixed_monthly_salary", calculation_value: "40", affect_pf_wages: true, affect_esi_wages: true } },
+            { label: "Add Basic +DA", component: { component_name: "Basic + DA", component_code: "BASIC_DA", calculation_method: "percentage_of_fixed_monthly_salary", calculation_value: "40", affect_pf_wages: true, affect_esi_wages: true } },
             { label: "Add HRA", component: { component_name: "HRA", component_code: "HRA", calculation_method: "percentage_of_basic", calculation_value: "40" } },
             { label: "Add Conveyance", component: { component_name: "Conveyance Allowance", component_code: "CONVEYANCE", calculation_method: "fixed_amount", calculation_value: "0" } },
             { label: "Add Special Allowance", component: { component_name: "Special Allowance", component_code: "SPECIAL_ALLOWANCE", calculation_method: "manual_entry" } },

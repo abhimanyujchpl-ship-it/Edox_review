@@ -96,6 +96,7 @@ export const EARNING_METHOD_OPTIONS: Array<Option<SalaryCalculationMethod>> = [
   { value: "fixed_amount", label: "Fixed Amount" },
   { value: "percentage_of_fixed_monthly_salary", label: "Percentage of Fixed Monthly Salary" },
   { value: "percentage_of_ctc", label: "Percentage of CTC" },
+  { value: "percentage_of_gross", label: "Percentage of Gross Salary" },
   { value: "percentage_of_basic", label: "Percentage of Basic" },
   { value: "manual_entry", label: "Manual Input" },
   { value: "attendance_based", label: "Attendance Based" },
@@ -105,6 +106,7 @@ export const EARNING_METHOD_OPTIONS: Array<Option<SalaryCalculationMethod>> = [
 export const DEDUCTION_METHOD_OPTIONS: Array<Option<SalaryCalculationMethod>> = [
   { value: "fixed_amount", label: "Fixed Amount" },
   { value: "percentage_of_fixed_monthly_salary", label: "Percentage of Fixed Monthly Salary" },
+  { value: "percentage_of_gross", label: "Percentage of Gross Salary" },
   { value: "percentage_of_basic", label: "Percentage of Basic" },
   { value: "statutory_rule", label: "Statutory Rule" },
   { value: "manual_entry", label: "Manual Input" },
@@ -115,6 +117,7 @@ export const EMPLOYER_CONTRIBUTION_METHOD_OPTIONS: Array<Option<SalaryCalculatio
   { value: "percentage_of_fixed_monthly_salary", label: "Percentage of Fixed Monthly Salary" },
   { value: "percentage_of_basic", label: "Percentage of Basic" },
   { value: "percentage_of_ctc", label: "Percentage of CTC" },
+  { value: "percentage_of_gross", label: "Percentage of Gross Salary" },
   { value: "statutory_rule", label: "Statutory Rule" },
   { value: "manual_entry", label: "Manual Input" },
 ];
@@ -583,8 +586,8 @@ export function createEmptySalaryStructureForm(entityName = ""): SalaryStructure
 export function createDefaultMonthlyTemplateComponents(): SalaryComponentFormValues[] {
   return [
     createSalaryComponent("earning", 1, {
-      component_name: "Basic",
-      component_code: "BASIC",
+      component_name: "Basic + DA",
+      component_code: "BASIC_DA",
       calculation_method: "percentage_of_fixed_monthly_salary",
       calculation_value: "40",
       affect_pf_wages: true,

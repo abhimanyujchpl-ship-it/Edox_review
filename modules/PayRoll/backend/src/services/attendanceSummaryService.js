@@ -682,7 +682,12 @@ async function loadAttendanceRuleContext(entityId) {
 function matchesAnyReference(allowedValues, candidates) {
   const allowed = parseStringList(allowedValues).map(normalizeToken).filter(Boolean);
   if (!allowed.length) return true;
-  const candidateSet = new Set(candidates.map(normalizeToken).filter(Boolean));
+  const normalizedCandidates = candidates.map(normalizeToken).filter(Boolean);
+  if (!normalizedCandidates.length) return true;
+  const allowedNumericOnly = allowed.every((item) => /^\d+$/.test(item));
+  const candidateHasNumeric = normalizedCandidates.some((item) => /^\d+$/.test(item));
+  if (allowedNumericOnly && !candidateHasNumeric) return true;
+  const candidateSet = new Set(normalizedCandidates);
   return allowed.some((item) => candidateSet.has(item));
 }
 
@@ -1199,6 +1204,7 @@ export async function enrichAttendanceRows(entityId, rows) {
       department: enrichedPayload.department,
       shift: enrichedPayload.shift,
       location_name: enrichedPayload.location_name,
+      attendance_status: metrics.status,
       activity_status: metrics.activityStatus,
       final_attendance_status: metrics.finalAttendanceStatus,
       final_status: metrics.status,

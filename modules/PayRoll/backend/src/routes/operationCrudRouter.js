@@ -343,10 +343,11 @@ function validatePayload(definition, payload, status) {
 
 function serializeRow(row) {
   if (!row) return null;
+  const payload = normalizeMissedPunchPayload(row.payload || {});
   return {
     ...row,
     amount: row.amount === null || row.amount === undefined ? null : Number(row.amount),
-    payload: row.payload || {},
+    payload,
     created_at: toIsoDateTime(row.created_at),
     updated_at: toIsoDateTime(row.updated_at),
     deleted_at: toIsoDateTime(row.deleted_at)
@@ -506,6 +507,14 @@ function mergeManualAttendancePayload(definition, payload = {}, duplicate = {}) 
 
 function isMissedPunchDefinition(definition) {
   return definition.tableName === "payroll_missed_punch_requests";
+}
+
+function isDecidedMissedPunchRow(definition, row) {
+  return isMissedPunchDefinition(definition) && ["approved", "rejected", "send_back", "cancelled"].includes(normalizeToken(row?.status || row?.payload?.status));
+}
+
+function isMissedPunchDecisionStatus(definition, status) {
+  return isMissedPunchDefinition(definition) && ["approved", "rejected", "send_back"].includes(normalizeToken(status));
 }
 
 function isSelfServiceApprovalDefinition(definition) {
@@ -967,6 +976,27 @@ function missedPunchRequestedTimes(payload = {}) {
   return { requestedInTime, requestedOutTime };
 }
 
+function normalizeMissedPunchPayload(payload = {}) {
+  const normalized = { ...(payload || {}) };
+  const { requestedInTime, requestedOutTime } = missedPunchRequestedTimes(normalized);
+  if (!hasValue(normalized.punch_type)) {
+    if (requestedInTime && requestedOutTime) {
+      normalized.punch_type = "both";
+    } else if (requestedOutTime) {
+      normalized.punch_type = "check_out";
+    } else if (requestedInTime) {
+      normalized.punch_type = "check_in";
+    }
+  }
+  if (!hasValue(normalized.requested_in_time) && requestedInTime) {
+    normalized.requested_in_time = requestedInTime;
+  }
+  if (!hasValue(normalized.requested_out_time) && requestedOutTime) {
+    normalized.requested_out_time = requestedOutTime;
+  }
+  return normalized;
+}
+
 function approvedMissedPunchAttendancePayload(existingPayload = {}, payload = {}, recordId, punchDate) {
   const { requestedInTime, requestedOutTime } = missedPunchRequestedTimes(payload);
   const checkInTime = requestedInTime || firstNonEmpty(existingPayload.check_in_time, existingPayload.in_time);
@@ -1243,7 +1273,7 @@ export function createOperationCrudRouter(definitions) {
           return;
         }
 
-        const payload = sanitizePayload(req.body);
+        let payload = sanitizePayload(req.body);
         if (isLeaveApplicationDefinition(definition)) {
           const leaveActor = await getLeaveActorContext(req, entityId);
           if (!leaveActor.canSelectEmployee) {
@@ -1261,6 +1291,9 @@ export function createOperationCrudRouter(definitions) {
             res.status(validation.status).json(validation.body);
             return;
           }
+        }
+        if (definition.tableName === "payroll_missed_punch_requests") {
+          payload = normalizeMissedPunchPayload(payload);
         }
         const status = isLeaveApplicationDefinition(definition) || isSelfServiceApprovalRequest(req, definition)
           ? definition.defaultStatus || "pending"
@@ -1395,6 +1428,10 @@ export function createOperationCrudRouter(definitions) {
           res.status(404).json({ detail: `${definition.label} record not found.` });
           return;
         }
+        if (isDecidedMissedPunchRow(definition, current)) {
+          res.status(403).json({ detail: "Decided missed punch requests are view-only." });
+          return;
+        }
         if (isLeaveApplicationDefinition(definition) && isFinalLeaveStatus(current.status)) {
           const validation = buildValidationError({ status: "Approved, rejected, and cancelled leave applications cannot be modified." });
           res.status(validation.status).json(validation.body);
@@ -1405,7 +1442,7 @@ export function createOperationCrudRouter(definitions) {
           return;
         }
 
-        const payload = sanitizePayload(req.body);
+        let payload = sanitizePayload(req.body);
         if (isLeaveApplicationDefinition(definition)) {
           if (leaveActor && !leaveActor.canSelectEmployee) {
             applyLeaveActorEmployee(payload, leaveActor.employee);
@@ -1418,6 +1455,9 @@ export function createOperationCrudRouter(definitions) {
             res.status(validation.status).json(validation.body);
             return;
           }
+        }
+        if (definition.tableName === "payroll_missed_punch_requests") {
+          payload = normalizeMissedPunchPayload(payload);
         }
         const status = isLeaveApplicationDefinition(definition)
           ? current.status || definition.defaultStatus || "pending"
@@ -1523,6 +1563,10 @@ export function createOperationCrudRouter(definitions) {
           res.status(404).json({ detail: `${definition.label} record not found.` });
           return;
         }
+        if (isDecidedMissedPunchRow(definition, current)) {
+          res.status(403).json({ detail: "Decided missed punch requests are view-only." });
+          return;
+        }
         if (isSelfServiceApprovalRequest(req, definition) && (status !== "cancelled" || normalizeToken(current.status) !== "pending")) {
           res.status(403).json({ detail: PAYROLL_APPROVAL_FORBIDDEN_MESSAGE });
           return;
@@ -1530,6 +1574,11 @@ export function createOperationCrudRouter(definitions) {
 
         if (definition.allowedStatuses?.length && !definition.allowedStatuses.includes(status)) {
           const validation = buildValidationError({ status: "Select a valid status." });
+          res.status(validation.status).json(validation.body);
+          return;
+        }
+        if (isMissedPunchDecisionStatus(definition, status) && !hasValue(req.body?.remarks)) {
+          const validation = buildValidationError({ remarks: "Remark is required." });
           res.status(validation.status).json(validation.body);
           return;
         }
@@ -1599,6 +1648,10 @@ export function createOperationCrudRouter(definitions) {
         }
         if (!scopedRow) {
           res.status(404).json({ detail: `${definition.label} record not found.` });
+          return;
+        }
+        if (isDecidedMissedPunchRow(definition, scopedRow)) {
+          res.status(403).json({ detail: "Decided missed punch requests are view-only." });
           return;
         }
 

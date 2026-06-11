@@ -375,7 +375,7 @@ export const PAYROLL_OPERATION_PAGE_CONFIGS: PayrollOperationPageConfig[] = [
     addButtonLabel: "Add Missed Punch Request",
     emptyStateText: "No missed punch requests are available.",
     nameField: "employee_name",
-    listFields: ["employee_name", "punch_date", "requested_in_time", "requested_out_time", "status"],
+    listFields: ["employee_name", "punch_date", "punch_type", "requested_in_time", "requested_out_time", "status", "approver_remarks"],
     showStatusFilter: true,
     statusOptions: approvalStatusOptions,
     statusActions: approvalActions,

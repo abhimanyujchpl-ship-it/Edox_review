@@ -73,6 +73,10 @@ function formatMoney(value?: number | null): string {
   });
 }
 
+function moneyToneClass(value?: number | null): string {
+  return Number(value || 0) < 0 ? "text-red-700" : "text-emerald-700";
+}
+
 function formatNumber(value?: number | null): string {
   return Number(value || 0).toLocaleString("en-IN", { maximumFractionDigits: 2 });
 }
@@ -83,6 +87,16 @@ function formatStatus(value?: string | null): string {
     .split("_")
     .map((item) => item.charAt(0).toUpperCase() + item.slice(1))
     .join(" ");
+}
+
+function formatPayrollMonthLabel(value?: string | null): string {
+  const text = String(value || "").trim();
+  const match = /^(\d{4})-(\d{2})$/.exec(text);
+  if (!match) return text || "-";
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  if (!Number.isInteger(year) || !Number.isInteger(month) || month < 1 || month > 12) return text;
+  return new Date(year, month - 1, 1).toLocaleDateString("en-IN", { month: "long", year: "numeric" });
 }
 
 function statusClasses(status?: string | null): string {
@@ -104,6 +118,166 @@ function parseAmountInput(value: string): number {
   return Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
 }
 
+function toRecord(value: unknown): Record<string, unknown> {
+  return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
+}
+
+function normalizeSummaryNumber(value: unknown): number {
+  if (value === null || value === undefined || value === "") return 0;
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function summaryNumber(row: PayrollMonthlyProcessingRow, ...keys: string[]): number {
+  const rowRecord = row as unknown as Record<string, unknown>;
+  const payload = toRecord(row.payload);
+  const nestedSummary = toRecord(payload.attendance_summary);
+  for (const source of [rowRecord, payload, nestedSummary]) {
+    for (const key of keys) {
+      if (source[key] !== undefined && source[key] !== null && source[key] !== "") {
+        return normalizeSummaryNumber(source[key]);
+      }
+    }
+  }
+  return 0;
+}
+
+type AttendanceSummarySection = {
+  title: string;
+  fields: Array<{ label: string; value: number }>;
+};
+
+type AttendanceSummaryModalState = {
+  title: string;
+  subtitle?: string;
+  sections: AttendanceSummarySection[];
+};
+
+function employeeAttendanceSummary(row: PayrollMonthlyProcessingRow): AttendanceSummaryModalState {
+  const payableDays = summaryNumber(row, "payable_days", "payableDays");
+  const finalPayableDays = summaryNumber(row, "final_payable_days", "finalPayableDays") || payableDays;
+  const monthLabel = formatPayrollMonthLabel(row.payroll_month);
+  return {
+    title: `Attendance Summary – ${row.employee_code || "-"} ${row.employee_name || "-"} – ${monthLabel}`,
+    sections: [
+      {
+        title: "Month Setup",
+        fields: [
+          { label: "Calendar Days", value: summaryNumber(row, "calendar_days", "calendarDays") },
+          { label: "Working Days", value: summaryNumber(row, "working_days", "workingDays") },
+          { label: "Holidays", value: summaryNumber(row, "holiday_days", "holidayDays") },
+          { label: "Week Off Days", value: summaryNumber(row, "week_off_days", "weekOffDays") },
+        ],
+      },
+      {
+        title: "Attendance Status",
+        fields: [
+          { label: "Present Days", value: summaryNumber(row, "present_days", "presentDays") },
+          { label: "Half Days", value: summaryNumber(row, "half_day_count", "halfDays", "halfDayCount") },
+          { label: "Absent Days", value: summaryNumber(row, "absent_days", "absentDays") },
+          { label: "Missed Punch Days", value: summaryNumber(row, "missed_punch_days", "missedPunchDays") },
+          { label: "Not Recorded Days", value: summaryNumber(row, "not_recorded_days", "notRecordedDays") },
+        ],
+      },
+      {
+        title: "Leave & LOP",
+        fields: [
+          { label: "Leave Days", value: summaryNumber(row, "leave_days", "leaveDays") },
+          { label: "Paid Leave", value: summaryNumber(row, "paid_leave_days", "paidLeaveDays") },
+          { label: "Unpaid Leave", value: summaryNumber(row, "unpaid_leave_days", "unpaidLeaveDays") },
+          { label: "Approved Leave", value: summaryNumber(row, "approved_leave_days", "approvedLeaveDays") },
+          { label: "Pending Leave", value: summaryNumber(row, "pending_leave_days", "pendingLeaveDays") },
+          { label: "LOP Days", value: summaryNumber(row, "lop_days", "lopDays") },
+        ],
+      },
+      {
+        title: "Payroll Impact",
+        fields: [
+          { label: "Payable Days", value: payableDays },
+          { label: "OT Hours", value: summaryNumber(row, "ot_hours", "otHours") },
+          { label: "Late Coming", value: summaryNumber(row, "late_coming", "lateComing", "late_arrivals", "lateArrivals") },
+          { label: "Early Leaving", value: summaryNumber(row, "early_leaving", "earlyLeaving", "early_exit", "earlyExit") },
+          { label: "Short Hours", value: summaryNumber(row, "short_hours", "shortHours") },
+          { label: "Comp-Off", value: summaryNumber(row, "comp_off", "compOff", "comp_off_days", "compOffDays") },
+          { label: "Final Payable Days", value: finalPayableDays },
+        ],
+      },
+    ],
+  };
+}
+
+function monthlyAttendanceSummary(rows: PayrollMonthlyProcessingRow[], payrollMonth: string): AttendanceSummaryModalState {
+  const aggregate = rows.reduce((acc, row) => {
+    for (const key of Object.keys(acc)) {
+      if (key === "final_payable_days") continue;
+      acc[key] += summaryNumber(row, key, key.replace(/_([a-z])/g, (_, letter: string) => letter.toUpperCase()));
+    }
+    acc.final_payable_days += summaryNumber(row, "final_payable_days", "finalPayableDays") || summaryNumber(row, "payable_days", "payableDays");
+    return acc;
+  }, {
+    calendar_days: 0,
+    working_days: 0,
+    holiday_days: 0,
+    week_off_days: 0,
+    present_days: 0,
+    half_day_count: 0,
+    absent_days: 0,
+    missed_punch_days: 0,
+    not_recorded_days: 0,
+    leave_days: 0,
+    paid_leave_days: 0,
+    unpaid_leave_days: 0,
+    approved_leave_days: 0,
+    pending_leave_days: 0,
+    lop_days: 0,
+    payable_days: 0,
+    ot_hours: 0,
+    late_coming: 0,
+    early_leaving: 0,
+    short_hours: 0,
+    comp_off: 0,
+    final_payable_days: 0,
+  } as Record<string, number>);
+
+  const syntheticRow = {
+    id: 0,
+    entity_id: 0,
+    employee_id: 0,
+    payroll_month: payrollMonth,
+    employee_code: "All",
+    employee_name: `${rows.length} Employees`,
+    payment_status: "pending",
+    payload: {},
+    ...aggregate,
+  } as PayrollMonthlyProcessingRow;
+
+  return {
+    ...employeeAttendanceSummary(syntheticRow),
+    title: `Monthly Attendance Summary - ${formatPayrollMonthLabel(payrollMonth)}`,
+    subtitle: `${rows.length} employee row${rows.length === 1 ? "" : "s"} currently loaded`,
+  };
+}
+
+function AttendanceSummaryCards({ sections }: { sections: AttendanceSummarySection[] }) {
+  return (
+    <div className="grid gap-3 md:grid-cols-2">
+      {sections.map((section) => (
+        <section key={section.title} className="rounded-2xl border border-slate-200 bg-slate-50 p-4">
+          <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">{section.title}</h3>
+          <div className="mt-3 grid gap-2 sm:grid-cols-2">
+            {section.fields.map((field) => (
+              <div key={`${section.title}-${field.label}`} className="rounded-xl border border-slate-200 bg-white p-3">
+                <p className="text-[11px] text-slate-500">{field.label}</p>
+                <p className="mt-1 text-sm font-semibold text-slate-900">{formatNumber(field.value)}</p>
+              </div>
+            ))}
+          </div>
+        </section>
+      ))}
+    </div>
+  );
+}
+
 function exportPayload(
   filename: string,
   payload: { columns: string[]; rows: Record<string, unknown>[] },
@@ -123,17 +297,21 @@ function ModalShell({
   children,
   footer,
   onClose,
+  closeLabel = "Close",
+  size = "lg",
 }: {
   title: string;
   subtitle?: string;
   children: ReactNode;
   footer?: ReactNode;
   onClose: () => void;
+  closeLabel?: string;
+  size?: "md" | "lg";
 }) {
   if (typeof document === "undefined") return null;
   return createPortal(
     <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-slate-950/45 p-4 backdrop-blur-sm">
-      <div className="max-h-[88vh] w-full max-w-5xl overflow-hidden rounded-2xl bg-white shadow-2xl">
+      <div className={`max-h-[88vh] w-full overflow-hidden rounded-2xl bg-white shadow-2xl ${size === "md" ? "max-w-3xl" : "max-w-5xl"}`}>
         <div className="sticky top-0 z-10 flex items-center justify-between gap-3 border-b border-slate-200 bg-white px-5 py-4">
           <div>
             <h2 className="text-sm font-semibold text-slate-900">{title}</h2>
@@ -142,9 +320,10 @@ function ModalShell({
           <button
             type="button"
             onClick={onClose}
-            className="h-8 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+            aria-label="Close"
+            className={`h-8 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 ${closeLabel === "×" ? "w-8 px-0 text-lg leading-none" : "px-3"}`}
           >
-            Close
+            {closeLabel}
           </button>
         </div>
         <div className="max-h-[calc(88vh-132px)] overflow-y-auto px-5 py-4">{children}</div>
@@ -181,6 +360,7 @@ export default function PayrollSalaryAdvicePage() {
   const [saving, setSaving] = useState(false);
   const [loadError, setLoadError] = useState("");
   const [viewRow, setViewRow] = useState<PayrollMonthlyProcessingRow | null>(null);
+  const [attendanceSummaryModal, setAttendanceSummaryModal] = useState<AttendanceSummaryModalState | null>(null);
   const [editForm, setEditForm] = useState<EditFormState | null>(null);
   const [deleteCandidate, setDeleteCandidate] = useState<PayrollMonthlyProcessingRow | null>(null);
   const [importRows, setImportRows] = useState<Record<string, unknown>[]>([]);
@@ -191,6 +371,7 @@ export default function PayrollSalaryAdvicePage() {
     setLoadError("");
     setRows([]);
     setViewRow(null);
+    setAttendanceSummaryModal(null);
     setEditForm(null);
     setDeleteCandidate(null);
     try {
@@ -216,6 +397,7 @@ export default function PayrollSalaryAdvicePage() {
     if (!selectedEntityId) {
       setRows([]);
       setLoadError("");
+      setAttendanceSummaryModal(null);
       return;
     }
     void loadProcessingRows(selectedEntityId);
@@ -639,6 +821,15 @@ export default function PayrollSalaryAdvicePage() {
               <button
                 type="button"
                 disabled={!rows.length}
+                title={!rows.length ? "Monthly attendance summary will be available after payroll generation." : "View monthly attendance summary"}
+                onClick={() => setAttendanceSummaryModal(monthlyAttendanceSummary(rows, payrollMonth))}
+                className="h-9 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+              >
+                Monthly Attendance Summary
+              </button>
+              <button
+                type="button"
+                disabled={!rows.length}
                 onClick={() => void handleExport("excel")}
                 className="h-9 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
               >
@@ -730,7 +921,7 @@ export default function PayrollSalaryAdvicePage() {
                         "Payment Status",
                         "Actions",
                       ].map((header) => (
-                        <th key={header} className="px-3 py-3 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                        <th key={header} className={`px-3 py-3 text-[11px] font-semibold uppercase tracking-wide text-slate-500 ${header === "Net Payable" ? "min-w-[8.5rem] whitespace-nowrap" : ""}`}>
                           {header}
                         </th>
                       ))}
@@ -778,7 +969,7 @@ export default function PayrollSalaryAdvicePage() {
                         <td className="px-3 py-3 text-xs text-slate-700">{formatMoney(row.loan_recovery)}</td>
                         <td className="px-3 py-3 text-xs text-slate-700">{formatMoney(row.other_deduction)}</td>
                         <td className="px-3 py-3 text-xs font-semibold text-slate-900">{formatMoney(row.total_deductions)}</td>
-                        <td className="px-3 py-3 text-xs font-semibold text-emerald-700">{formatMoney(row.net_payable)}</td>
+                        <td className={`min-w-[8.5rem] whitespace-nowrap px-3 py-3 text-xs font-semibold ${moneyToneClass(row.net_payable)}`}>{formatMoney(row.net_payable)}</td>
                         <td className="px-3 py-3">
                           <select
                             value={row.payment_status}
@@ -794,13 +985,20 @@ export default function PayrollSalaryAdvicePage() {
                           </select>
                         </td>
                         <td className="px-3 py-3">
-                          <div className="flex flex-wrap gap-1.5">
+                          <div className="flex flex-nowrap items-center gap-1.5 whitespace-nowrap">
                             <button
                               type="button"
                               onClick={() => void handleView(row)}
                               className="h-8 rounded-lg border border-slate-200 bg-white px-2 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
                             >
                               View
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setAttendanceSummaryModal(employeeAttendanceSummary(row))}
+                              className="h-8 rounded-lg border border-slate-200 bg-white px-2 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
+                            >
+                              Att. Summary
                             </button>
                             <button
                               type="button"
@@ -846,6 +1044,18 @@ export default function PayrollSalaryAdvicePage() {
           )}
         </>
       )}
+
+      {attendanceSummaryModal ? (
+        <ModalShell
+          title={attendanceSummaryModal.title}
+          subtitle={attendanceSummaryModal.subtitle}
+          onClose={() => setAttendanceSummaryModal(null)}
+          closeLabel="×"
+          size="md"
+        >
+          <AttendanceSummaryCards sections={attendanceSummaryModal.sections} />
+        </ModalShell>
+      ) : null}
 
       {viewRow ? (
         <ModalShell

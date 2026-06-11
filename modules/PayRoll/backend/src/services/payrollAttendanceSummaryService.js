@@ -67,9 +67,15 @@ function referenceKeys(...values) {
 }
 
 function hasMatchingReference(configuredValues, actualValues) {
-  const configured = new Set(referenceKeys(configuredValues));
+  const configuredKeys = referenceKeys(configuredValues);
+  const configured = new Set(configuredKeys);
   if (!configured.size) return true;
-  return referenceKeys(actualValues).some((key) => configured.has(key));
+  const actualKeys = referenceKeys(actualValues);
+  if (!actualKeys.length) return true;
+  const configuredNumericOnly = configuredKeys.every((key) => /^\d+$/.test(key));
+  const actualHasNumeric = actualKeys.some((key) => /^\d+$/.test(key));
+  if (configuredNumericOnly && !actualHasNumeric) return true;
+  return actualKeys.some((key) => configured.has(key));
 }
 
 function currentIndiaDate() {

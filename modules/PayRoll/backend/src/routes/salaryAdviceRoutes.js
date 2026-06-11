@@ -875,6 +875,7 @@ function componentAmount(component, context) {
   if (method === "percentage_of_fixed_monthly_salary") return context.fixedMonthlySalary * value / 100;
   if (method === "percentage_of_basic") return context.basic * value / 100;
   if (method === "percentage_of_ctc") return (context.annualCtc / 12) * value / 100;
+  if (method === "percentage_of_gross") return (context.grossSoFar || context.fixedMonthlySalary) * value / 100;
   return 0;
 }
 
@@ -887,18 +888,23 @@ function calculateEarningsFromComponents({ assignment, components, otHours, work
     return needles.some((needle) => token.includes(needle));
   });
   const basicComponent = findComponent("basic");
-  const context = { fixedMonthlySalary, annualCtc, basic: 0 };
+  const context = { fixedMonthlySalary, annualCtc, basic: 0, grossSoFar: 0 };
   const basic = basicComponent ? componentAmount(basicComponent, context) : fixedMonthlySalary * 0.4;
   context.basic = basic;
+  context.grossSoFar += basic;
   const hraComponent = findComponent("hra");
   const conveyanceComponent = findComponent("conveyance");
   const specialComponent = findComponent("special");
   const bonusComponent = findComponent("bonus", "incentive");
   const otComponent = findComponent("overtime", "ot");
   const hra = hraComponent ? componentAmount(hraComponent, context) : basic * 0.4;
+  context.grossSoFar += hra;
   const conveyance = conveyanceComponent ? componentAmount(conveyanceComponent, context) : 0;
+  context.grossSoFar += conveyance;
   let specialAllowance = specialComponent ? componentAmount(specialComponent, context) : 0;
+  context.grossSoFar += specialAllowance;
   const bonusIncentive = bonusComponent ? componentAmount(bonusComponent, context) : 0;
+  context.grossSoFar += bonusIncentive;
   const baseWithoutSpecial = basic + hra + conveyance;
   if (baseWithoutSpecial + specialAllowance < fixedMonthlySalary) {
     specialAllowance += fixedMonthlySalary - baseWithoutSpecial - specialAllowance;

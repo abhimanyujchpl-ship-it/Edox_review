@@ -58,7 +58,7 @@ function calculatePreview(values: SalaryStructureFormValues) {
     .sort((first, second) => numeric(first.display_order) - numeric(second.display_order));
   const basicComponent = components.find((component) => (
     component.component_type === "earning" &&
-    (component.component_code.toUpperCase() === "BASIC" || component.component_name.trim().toLowerCase() === "basic")
+    (["BASIC", "BASIC_DA"].includes(component.component_code.toUpperCase()) || component.component_name.trim().toLowerCase().startsWith("basic"))
   ));
   const basicAmount = basicComponent
     ? roundAmount(amountForComponent(basicComponent, fixedMonthlySalary, annualCtcReference, 0, 0), values)

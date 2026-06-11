@@ -1247,7 +1247,7 @@ function calculateSalaryPreview(payload) {
   let basicAmount = 0;
   const basicComponent = components.find((component) => (
     component.component_type === "earning" &&
-    (String(component.component_code || "").toUpperCase() === "BASIC" || String(component.component_name || "").trim().toLowerCase() === "basic")
+    (["BASIC", "BASIC_DA"].includes(String(component.component_code || "").toUpperCase()) || String(component.component_name || "").trim().toLowerCase().startsWith("basic"))
   ));
   if (basicComponent) {
     basicAmount = roundSalaryAmount(salaryComponentPreviewAmount(basicComponent, {
@@ -1272,7 +1272,7 @@ function calculateSalaryPreview(payload) {
   }
 
   if (!basicAmount) {
-    basicAmount = earningLines.find((line) => String(line.component_code || "").toUpperCase() === "BASIC")?.amount || 0;
+    basicAmount = earningLines.find((line) => ["BASIC", "BASIC_DA"].includes(String(line.component_code || "").toUpperCase()))?.amount || 0;
   }
   const earningsTotal = roundSalaryAmount(earningLines.reduce((sum, line) => sum + line.amount, 0), roundRule, precision);
   const grossSalary = roundSalaryAmount(grossSoFar || earningsTotal, roundRule, precision);
@@ -1403,6 +1403,8 @@ function normalizeImportCalculationMethod(value) {
     percentage_of_monthly_salary: "percentage_of_fixed_monthly_salary",
     percentage_of_basic: "percentage_of_basic",
     percentage_of_ctc: "percentage_of_ctc",
+    percentage_of_gross: "percentage_of_gross",
+    percentage_of_gross_salary: "percentage_of_gross",
     manual_input: "manual_entry",
     manual_entry: "manual_entry",
     attendance_based: "attendance_based",

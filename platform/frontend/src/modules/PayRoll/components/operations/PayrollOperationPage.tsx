@@ -26,6 +26,10 @@ type FormValues = Record<string, string | boolean>;
 type Mode = "list" | "create" | "edit" | "view";
 type SelfCheckMode = "check_in" | "check_out";
 type AttendanceExportFormat = "csv" | "excel";
+type StatusActionPrompt = {
+  record: PayrollOperationRecord;
+  action: { value: string; label: string };
+};
 type SelfCheckLocationDetails = {
   address: string;
   latitude: number | null;
@@ -426,6 +430,8 @@ function fieldLabel(field: string): string {
     early_exit: "Early Exit",
     location_name: "Location",
     source_type: "Source",
+    punch_type: "Missed Punch Type",
+    approver_remarks: "Remark",
   };
   if (overrides[field]) return overrides[field];
   return field.replace(/_/g, " ").replace(/\b\w/g, (char) => char.toUpperCase());
@@ -443,6 +449,12 @@ function stripLocationCoordinates(value: unknown): string {
 function displayFieldCell(field: string, value: unknown): string {
   if (field === "location_name") return stripLocationCoordinates(value);
   if (["attendance_date", "check_date", "operation_date"].includes(field)) return normalizeDateCell(value);
+  if (field === "punch_type") {
+    const punchType = normalizeToken(value);
+    if (punchType === "check_in") return "Check In";
+    if (punchType === "check_out") return "Check Out";
+    if (punchType === "both") return "Check In / Check Out";
+  }
   return displayCell(value);
 }
 
@@ -791,8 +803,10 @@ function syntheticAttendanceRecord(
   employee: OperationLookupOption,
   date: string,
   index: number,
+  holidayDates: Set<string> = new Set(),
 ): PayrollOperationRecord {
   const dateField = attendanceDateField(config);
+  const status = isHolidayDateForAttendance(date, holidayDates) ? "holiday" : "not_recorded";
   const payload: Record<string, unknown> = {
     employee_id: employee.employeeId || null,
     employee_code: employee.employeeCode || "",
@@ -802,7 +816,8 @@ function syntheticAttendanceRecord(
     shift: employee.shift || "",
     weekly_off_rule: employee.weeklyOffRule || "",
     date_of_joining: employee.dateOfJoining || "",
-    status: "not_recorded",
+    status,
+    remarks: missingAttendanceRemark(status, false),
     [dateField]: date,
   };
   return {
@@ -813,7 +828,7 @@ function syntheticAttendanceRecord(
     employee_name: employee.employeeName || employee.value,
     department: employee.department || "",
     shift: employee.shift || "",
-    status: "not_recorded",
+    status,
     payload,
     ...(dateField === "attendance_date" ? { attendance_date: date } : { check_date: date }),
   };
@@ -953,18 +968,35 @@ function isWeeklyOffDateForEmployee(dateText: string, employee: OperationLookupO
   return isWeeklyOffDateByRule(dateText, employee.weeklyOffRule);
 }
 
+function isHolidayDateForAttendance(dateText: string, holidayDates: Set<string>): boolean {
+  return holidayDates.has(dateText);
+}
+
+function missingAttendanceStatus(dateText: string, employee: OperationLookupOption, holidayDates: Set<string>): string {
+  if (isHolidayDateForAttendance(dateText, holidayDates)) return "holiday";
+  return isWeeklyOffDateForEmployee(dateText, employee) ? "weekly_off" : "absent";
+}
+
+function missingAttendanceRemark(status: string, completedDate: boolean): string {
+  if (status === "holiday") return "System-generated holiday from Holiday Settings.";
+  if (status === "weekly_off") return "System-generated weekly off from employee weekly-off rule.";
+  if (status === "absent") return "System-generated absent because no check-in/check-out was recorded for this completed date.";
+  return completedDate ? "No attendance was recorded for this completed date." : "Attendance is not recorded yet for this date.";
+}
+
 function syntheticAttendanceDetailRecord(
   config: PayrollOperationPageConfig,
   entityId: number,
   employee: OperationLookupOption,
   date: string,
   index: number,
+  holidayDates: Set<string> = new Set(),
 ): PayrollOperationRecord {
   const dateField = attendanceDateField(config);
   const completedDate = date < currentDate();
-  const status = completedDate
-    ? isWeeklyOffDateForEmployee(date, employee) ? "weekly_off" : "absent"
-    : "not_recorded";
+  const status = isHolidayDateForAttendance(date, holidayDates)
+    ? "holiday"
+    : completedDate ? missingAttendanceStatus(date, employee, holidayDates) : "not_recorded";
   const payload: Record<string, unknown> = {
     source: "attendance_detail_missing_day",
     employee_id: employee.employeeId || null,
@@ -980,7 +1012,7 @@ function syntheticAttendanceDetailRecord(
     late_by: "",
     early_exit: "",
     status,
-    remarks: completedDate ? "No attendance was recorded for this completed date." : "Attendance is not recorded yet for this date.",
+    remarks: missingAttendanceRemark(status, completedDate),
     [dateField]: date,
   };
   const numericDate = Number(date.replace(/-/g, "")) || index + 1;
@@ -1008,12 +1040,13 @@ function syntheticSelfServiceAttendanceRecord(
   employee: OperationLookupOption,
   date: string,
   index: number,
+  holidayDates: Set<string> = new Set(),
 ): PayrollOperationRecord {
   const dateField = attendanceDateField(config);
   const completedDate = date < currentDate();
-  const status = completedDate
-    ? isWeeklyOffDateForEmployee(date, employee) ? "weekly_off" : "absent"
-    : "not_recorded";
+  const status = isHolidayDateForAttendance(date, holidayDates)
+    ? "holiday"
+    : completedDate ? missingAttendanceStatus(date, employee, holidayDates) : "not_recorded";
   const payload: Record<string, unknown> = {
     source: "self_service_attendance_missing_day",
     employee_id: employee.employeeId || null,
@@ -1029,9 +1062,7 @@ function syntheticSelfServiceAttendanceRecord(
     late_by: "",
     early_exit: "",
     status,
-    remarks: status === "weekly_off"
-      ? "System-generated weekly off from employee weekly-off rule."
-      : status === "absent" ? "System-generated absent because no check-in/check-out was recorded for this completed date." : "Attendance is not recorded yet for this date.",
+    remarks: missingAttendanceRemark(status, completedDate),
     [dateField]: date,
   };
   const numericDate = Number(date.replace(/-/g, "")) || index + 1;
@@ -1059,12 +1090,14 @@ function buildAttendanceDetailTimelineRows({
   employee,
   entityId,
   month,
+  holidayDates,
 }: {
   config: PayrollOperationPageConfig;
   records: PayrollOperationRecord[];
   employee: OperationLookupOption;
   entityId: number | null;
   month: string;
+  holidayDates: Set<string>;
 }): PayrollOperationRecord[] {
   const employeeRows = records
     .filter((record) => recordMatchesEmployee(record, employee))
@@ -1078,7 +1111,7 @@ function buildAttendanceDetailTimelineRows({
 
   const monthDates = entityId ? attendanceMonthDates(month, employee) : [];
   const timelineRows = monthDates.map((date, index) => (
-    dateMap.get(date) || syntheticAttendanceDetailRecord(config, entityId || 0, employee, date, index)
+    dateMap.get(date) || syntheticAttendanceDetailRecord(config, entityId || 0, employee, date, index, holidayDates)
   ));
 
   const timelineDateSet = new Set(monthDates);
@@ -1095,12 +1128,14 @@ function buildSelfServiceAttendanceTimelineRows({
   employee,
   entityId,
   month,
+  holidayDates,
 }: {
   config: PayrollOperationPageConfig;
   records: PayrollOperationRecord[];
   employee: OperationLookupOption;
   entityId: number | null;
   month: string;
+  holidayDates: Set<string>;
 }): PayrollOperationRecord[] {
   const employeeRows = records
     .filter((record) => recordMatchesEmployee(record, employee))
@@ -1114,7 +1149,7 @@ function buildSelfServiceAttendanceTimelineRows({
 
   const monthDates = entityId ? attendanceMonthDates(month, employee) : [];
   const timelineRows = monthDates.map((date, index) => (
-    dateMap.get(date) || syntheticSelfServiceAttendanceRecord(config, entityId || 0, employee, date, index)
+    dateMap.get(date) || syntheticSelfServiceAttendanceRecord(config, entityId || 0, employee, date, index, holidayDates)
   ));
   return timelineRows.sort((a, b) => {
     const dateCompare = recordAttendanceDate(b).localeCompare(recordAttendanceDate(a));
@@ -1146,6 +1181,7 @@ function buildAdminAttendanceOverviewRows({
   entityId,
   period,
   includeSynthetic,
+  holidayDates,
 }: {
   config: PayrollOperationPageConfig;
   records: PayrollOperationRecord[];
@@ -1153,6 +1189,7 @@ function buildAdminAttendanceOverviewRows({
   entityId: number;
   period: string;
   includeSynthetic: boolean;
+  holidayDates: Set<string>;
 }): PayrollOperationRecord[] {
   const employeeMap = new Map<string, OperationLookupOption>();
   const employeeAliases = new Map<string, string>();
@@ -1204,7 +1241,7 @@ function buildAdminAttendanceOverviewRows({
   });
 
   const employeeRows = Array.from(employeeMap.entries()).map(([key, employee], index) => {
-    return recordMap.get(key) || (includeSynthetic ? syntheticAttendanceRecord(config, entityId, employee, overviewDate, index) : null);
+    return recordMap.get(key) || (includeSynthetic ? syntheticAttendanceRecord(config, entityId, employee, overviewDate, index, holidayDates) : null);
   }).filter((record): record is PayrollOperationRecord => record !== null);
 
   if (employeeRows.length) return employeeRows;
@@ -2273,6 +2310,8 @@ export default function PayrollOperationPage({ config }: { config: PayrollOperat
   const [loadError, setLoadError] = useState("");
   const [lastUpdatedText, setLastUpdatedText] = useState("");
   const [deleteCandidate, setDeleteCandidate] = useState<PayrollOperationRecord | null>(null);
+  const [statusActionPrompt, setStatusActionPrompt] = useState<StatusActionPrompt | null>(null);
+  const [statusActionRemark, setStatusActionRemark] = useState("");
   const [employeeOptions, setEmployeeOptions] = useState<OperationLookupOption[]>([]);
   const [leaveTypeOptions, setLeaveTypeOptions] = useState<OperationLookupOption[]>([]);
   const [payrollUserRecords, setPayrollUserRecords] = useState<PayrollMasterRecord[]>([]);
@@ -2311,6 +2350,10 @@ export default function PayrollOperationPage({ config }: { config: PayrollOperat
   const needsLeaveTypeOptions = useMemo(
     () => isLeaveExperience(config) || config.fields.some((field) => field.dynamicSource === "payroll_leave_types"),
     [config],
+  );
+  const needsHolidayDates = useMemo(
+    () => isAttendanceOperationPage(config) || needsLeaveTypeOptions,
+    [config, needsLeaveTypeOptions],
   );
 
   const needsLeaveApproverOptions = useMemo(
@@ -2507,7 +2550,7 @@ export default function PayrollOperationPage({ config }: { config: PayrollOperat
   }, [needsPayrollUserRecords, selectedEntityId, lookupRefreshToken]);
 
   useEffect(() => {
-    if (!needsLeaveTypeOptions) return;
+    if (!needsLeaveTypeOptions && !needsHolidayDates) return;
     if (!selectedEntityId) {
       setLeaveTypeOptions([]);
       setHolidayDates(new Set());
@@ -2520,8 +2563,8 @@ export default function PayrollOperationPage({ config }: { config: PayrollOperat
       setLoadingLeaveTypeOptions(true);
       try {
         const [leaveTypesResult, holidaysResult] = await Promise.allSettled([
-          fetchLeaveTypeOptionsForEntity(entityId),
-          fetchHolidayDatesForEntity(entityId),
+          needsLeaveTypeOptions ? fetchLeaveTypeOptionsForEntity(entityId) : Promise.resolve([]),
+          needsHolidayDates ? fetchHolidayDatesForEntity(entityId) : Promise.resolve(new Set<string>()),
         ]);
         if (!cancelled) {
           setLeaveTypeOptions(leaveTypesResult.status === "fulfilled" ? leaveTypesResult.value : []);
@@ -2541,10 +2584,10 @@ export default function PayrollOperationPage({ config }: { config: PayrollOperat
     return () => {
       cancelled = true;
     };
-  }, [needsLeaveTypeOptions, selectedEntityId, lookupRefreshToken]);
+  }, [needsHolidayDates, needsLeaveTypeOptions, selectedEntityId, lookupRefreshToken]);
 
   useEffect(() => {
-    if (!needsEmployeeOptions && !needsLeaveTypeOptions && !needsLeaveApproverOptions && !needsPayrollUserRecords) return;
+    if (!needsEmployeeOptions && !needsLeaveTypeOptions && !needsHolidayDates && !needsLeaveApproverOptions && !needsPayrollUserRecords) return;
     const refresh = () => setLookupRefreshToken((current) => current + 1);
     window.addEventListener("payroll-master-records-updated", refresh);
     window.addEventListener("focus", refresh);
@@ -2552,7 +2595,7 @@ export default function PayrollOperationPage({ config }: { config: PayrollOperat
       window.removeEventListener("payroll-master-records-updated", refresh);
       window.removeEventListener("focus", refresh);
     };
-  }, [needsEmployeeOptions, needsLeaveApproverOptions, needsLeaveTypeOptions, needsPayrollUserRecords]);
+  }, [needsEmployeeOptions, needsHolidayDates, needsLeaveApproverOptions, needsLeaveTypeOptions, needsPayrollUserRecords]);
 
   useEffect(() => {
     setShowLeaveHistory(false);
@@ -2673,6 +2716,7 @@ export default function PayrollOperationPage({ config }: { config: PayrollOperat
       entityId: selectedEntityId,
       period: adminAttendanceOverviewPeriod,
       includeSynthetic: !statusFilter,
+      holidayDates,
     });
     return filterOperationRowsBySearch(overviewRows, config, search);
   }, [
@@ -2680,6 +2724,7 @@ export default function PayrollOperationPage({ config }: { config: PayrollOperat
     adminAttendanceOverviewPeriod,
     config,
     employeeOptions,
+    holidayDates,
     search,
     selectedEntityId,
     statusFilter,
@@ -2705,6 +2750,7 @@ export default function PayrollOperationPage({ config }: { config: PayrollOperat
       employee: currentEmployeeOption,
       entityId: selectedEntityId,
       month: selfServiceAttendanceTimelineMonth,
+      holidayDates,
     });
     const statusScopedRows = statusFilter
       ? timelineRows.filter((record) => recordStatus(record) === normalizeStatusKey(statusFilter))
@@ -2713,6 +2759,7 @@ export default function PayrollOperationPage({ config }: { config: PayrollOperat
   }, [
     config,
     currentEmployeeOption,
+    holidayDates,
     search,
     selectedEntityId,
     selfServiceAttendanceTimelineEnabled,
@@ -3036,7 +3083,7 @@ export default function PayrollOperationPage({ config }: { config: PayrollOperat
     }
   }
 
-  async function updateStatus(record: PayrollOperationRecord, status: string) {
+  async function updateStatus(record: PayrollOperationRecord, status: string, remarksOverride?: string) {
     if (!selectedEntityId) return;
     if (readOnly) {
       toast.error("Workspace is read-only. You cannot update approval status.");
@@ -3044,7 +3091,7 @@ export default function PayrollOperationPage({ config }: { config: PayrollOperat
     }
     setSaving(true);
     try {
-      const remarks = String(record.payload?.approver_remarks || record.payload?.remarks || "");
+      const remarks = remarksOverride ?? String(record.payload?.approver_remarks || record.payload?.remarks || "");
       const response = await updateOperationStatus(config.apiPath, selectedEntityId, record.id, status, remarks);
       await loadRecords(selectedEntityId);
       toast.success(response.message || `${config.title} status updated successfully.`);
@@ -3054,6 +3101,24 @@ export default function PayrollOperationPage({ config }: { config: PayrollOperat
     } finally {
       setSaving(false);
     }
+  }
+
+  function closeStatusActionPrompt() {
+    if (saving) return;
+    setStatusActionPrompt(null);
+    setStatusActionRemark("");
+  }
+
+  async function confirmStatusActionPrompt() {
+    if (!statusActionPrompt) return;
+    const remark = statusActionRemark.trim();
+    if (!remark) {
+      toast.error("Remark is required.");
+      return;
+    }
+    await updateStatus(statusActionPrompt.record, statusActionPrompt.action.value, remark);
+    setStatusActionPrompt(null);
+    setStatusActionRemark("");
   }
 
   function refreshSelfCheckLocation() {
@@ -3247,8 +3312,9 @@ export default function PayrollOperationPage({ config }: { config: PayrollOperat
       employee: attendanceDetailEmployee,
       entityId: selectedEntityId,
       month: attendanceDetailMonth || currentMonth(),
+      holidayDates,
     });
-  }, [attendanceDetailEmployee, attendanceDetailMonth, attendanceDetailRows, config, selectedEntityId]);
+  }, [attendanceDetailEmployee, attendanceDetailMonth, attendanceDetailRows, config, holidayDates, selectedEntityId]);
   const tablePagination = usePayrollPagination(tableRecords, selfServiceAttendanceTimelineEnabled ? [31, 50, 100] : undefined);
   const attendanceDetailPagination = usePayrollPagination(attendanceDetailVisibleRecords, [5, 10, 25]);
   const visibleListFields = useMemo(
@@ -3287,6 +3353,14 @@ export default function PayrollOperationPage({ config }: { config: PayrollOperat
     return selfServiceApprovalEnabled && record.id > 0 && isSelfServiceEditableStatus(record.status);
   }
 
+  function isDecidedMissedPunchRecord(record: PayrollOperationRecord): boolean {
+    return config.id === "missed-punch" && ["approved", "rejected", "send_back", "cancelled"].includes(normalizeToken(record.status || record.payload?.status));
+  }
+
+  function shouldPromptMissedPunchStatusAction(actionValue: string): boolean {
+    return config.id === "missed-punch" && ["approved", "rejected", "send_back"].includes(normalizeToken(actionValue));
+  }
+
   function canCancelOperationRecord(record: PayrollOperationRecord): boolean {
     return selfServiceApprovalEnabled && !readOnly && record.id > 0 && String(record.status || "").toLowerCase() === "pending";
   }
@@ -3322,6 +3396,10 @@ export default function PayrollOperationPage({ config }: { config: PayrollOperat
           </span>
         ) : field === "source_type" ? (
           <span className={`${ATTENDANCE_BADGE_BASE_CLASSES} ${attendanceSourceBadgeClasses(record)}`}>
+            {displayValue}
+          </span>
+        ) : field === "punch_type" ? (
+          <span className={`${ATTENDANCE_BADGE_BASE_CLASSES} ${normalizeToken(value) === "check_out" ? "bg-red-50 text-red-700" : "bg-green-50 text-green-700"}`}>
             {displayValue}
           </span>
         ) : field === "location_name" && displayValue === "Location missing" ? (
@@ -3393,18 +3471,20 @@ export default function PayrollOperationPage({ config }: { config: PayrollOperat
       openRecord(record, "view");
     };
     const editRecord = () => {
+      if (isDecidedMissedPunchRecord(record)) return;
       if (fromAttendanceDetail) {
         openRecordFromAttendanceDetail(record, "edit");
         return;
       }
       openRecord(record, "edit");
     };
+    const decidedMissedPunch = isDecidedMissedPunchRecord(record);
 
     return (
       <div className={fromAttendanceDetail ? "flex flex-nowrap items-center gap-1.5 whitespace-nowrap" : "flex flex-wrap gap-1.5"}>
         <button type="button" onClick={viewRecord} className="h-7 rounded-lg border border-slate-200 bg-white px-2 text-[11px] font-medium text-slate-700 hover:bg-slate-50">View</button>
         {canEditOperationRecord(record) && !generatedMissingRecord && !(isLeaveApplication(config) && isLeaveLockedStatus(record.status)) && record.id > 0 ? (
-          <button type="button" onClick={editRecord} className="h-7 rounded-lg border border-slate-200 bg-white px-2 text-[11px] font-medium text-slate-700 hover:bg-slate-50">Edit</button>
+          <button type="button" disabled={decidedMissedPunch} onClick={editRecord} className="h-7 rounded-lg border border-slate-200 bg-white px-2 text-[11px] font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50">Edit</button>
         ) : null}
         {canCancelOperationRecord(record) ? (
           <button
@@ -3420,8 +3500,15 @@ export default function PayrollOperationPage({ config }: { config: PayrollOperat
           <button
             key={action.value}
             type="button"
-            disabled={saving || record.status === action.value}
-            onClick={() => void updateStatus(record, action.value)}
+            disabled={saving || decidedMissedPunch || record.status === action.value}
+            onClick={() => {
+              if (shouldPromptMissedPunchStatusAction(action.value)) {
+                setStatusActionPrompt({ record, action });
+                setStatusActionRemark("");
+                return;
+              }
+              void updateStatus(record, action.value);
+            }}
             className="h-7 rounded-lg border border-slate-200 bg-white px-2 text-[11px] font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
           >
             {action.label}
@@ -3430,8 +3517,9 @@ export default function PayrollOperationPage({ config }: { config: PayrollOperat
         {canDeleteRecord && record.id > 0 ? (
           <button
             type="button"
+            disabled={decidedMissedPunch}
             onClick={() => setDeleteCandidate(record)}
-            className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-rose-200 bg-white text-rose-600 hover:bg-rose-50"
+            className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-rose-200 bg-white text-rose-600 hover:bg-rose-50 disabled:opacity-50"
             title={`Delete ${config.title}`}
             aria-label={`Delete ${config.title}`}
           >
@@ -3968,6 +4056,53 @@ export default function PayrollOperationPage({ config }: { config: PayrollOperat
                 className="h-8 rounded-lg bg-slate-900 px-3 text-xs font-semibold text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 Export
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {statusActionPrompt ? (
+        <div
+          className="fixed inset-0 z-[160] flex items-center justify-center bg-slate-900/40 px-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="missed-punch-status-title"
+        >
+          <div className="w-full max-w-sm rounded-2xl bg-white p-5 shadow-xl">
+            <p id="missed-punch-status-title" className="text-sm font-semibold text-slate-900">
+              {statusActionPrompt.action.label} Missed Punch
+            </p>
+            <p className="mt-1 text-xs leading-5 text-slate-500">
+              Enter a remark before updating this missed punch request.
+            </p>
+            <label className="mt-4 block">
+              <span className="text-[11px] font-medium text-slate-600">Remark</span>
+              <input
+                value={statusActionRemark}
+                onChange={(event) => setStatusActionRemark(event.target.value)}
+                className="mt-1 h-9 w-full rounded-lg border border-slate-200 bg-white px-3 text-xs text-slate-700 focus:outline-none focus:ring-2 focus:ring-primary-500/40 disabled:bg-slate-100"
+                placeholder="Enter remark"
+                disabled={saving}
+                autoFocus
+              />
+            </label>
+            <div className="mt-4 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={closeStatusActionPrompt}
+                className="h-8 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                disabled={saving}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => void confirmStatusActionPrompt()}
+                className="h-8 rounded-lg bg-slate-900 px-3 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-60"
+                disabled={saving || !statusActionRemark.trim()}
+              >
+                {statusActionPrompt.action.label}
               </button>
             </div>
           </div>
