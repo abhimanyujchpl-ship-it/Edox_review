@@ -8,9 +8,13 @@ import {
   LayoutDashboard,
   ListChecks,
   MessageSquare,
+  Paperclip,
   Repeat,
+  Search,
   Settings2,
+  Share2,
   ShieldCheck,
+  Star,
   Users,
 } from "lucide-react";
 
@@ -32,7 +36,11 @@ const PRIMARY_ITEMS: TeamPrimaryNavItem[] = [
     key: "dashboard",
     label: "Dashboard",
     icon: LayoutDashboard,
-    items: [{ to: "/team/dashboard", label: "Dashboard", icon: LayoutDashboard, entityKey: "dashboard" }],
+    items: [
+      { to: "/team/dashboard", label: "Dashboard", icon: LayoutDashboard, entityKey: "dashboard" },
+      { to: "/team/dashboard/saved-views", label: "Saved Views", icon: Star, entityKey: "saved_views" },
+      { to: "/team/dashboard/search", label: "Global Search", icon: Search, entityKey: "global_search" },
+    ],
   },
   {
     key: "projects",
@@ -44,7 +52,10 @@ const PRIMARY_ITEMS: TeamPrimaryNavItem[] = [
     key: "tasks",
     label: "Tasks",
     icon: ClipboardList,
-    items: [{ to: "/team/tasks", label: "Tasks", icon: ClipboardList, entityKey: "tasks" }],
+    items: [
+      { to: "/team/tasks", label: "Tasks", icon: ClipboardList, entityKey: "tasks" },
+      { to: "/team/attachments", label: "Attachments", icon: Paperclip, entityKey: "attachments" },
+    ],
   },
   {
     key: "calendar",
@@ -106,7 +117,10 @@ const PRIMARY_ITEMS: TeamPrimaryNavItem[] = [
     key: "settings",
     label: "Settings",
     icon: Settings2,
-    items: [{ to: "/team/settings", label: "Settings", icon: Settings2, entityKey: "team_settings" }],
+    items: [
+      { to: "/team/settings", label: "Settings", icon: Settings2, entityKey: "team_settings" },
+      { to: "/team/share-links", label: "Share Links", icon: Share2, entityKey: "share_links" },
+    ],
   },
 ];
 

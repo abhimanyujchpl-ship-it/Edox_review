@@ -113,6 +113,20 @@ class PermissionCoreTests(unittest.TestCase):
             "gst_portal.view",
         )
 
+    def test_team_routes_map_to_team_module(self):
+        self.assertEqual(
+            _required_permission_for_request("/api/team/tasks", "GET"),
+            "team.view",
+        )
+        self.assertEqual(
+            _required_permission_for_request("/api/team/tasks", "POST"),
+            "team.create",
+        )
+        self.assertEqual(
+            _required_permission_for_request("/api/team/approvals/42/approve", "PATCH"),
+            "team.approve",
+        )
+
     def test_tds_routes_map_to_compliance_module(self):
         self.assertEqual(
             _required_permission_for_request("/api/compliance/tds/jobs", "POST"),

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
-import { CircleUserRound, LogOut, Mail, Menu, Phone } from "lucide-react";
+import { CircleUserRound, LogOut, Mail, Menu, Phone, X } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 
 import api from "../lib/api";
@@ -180,6 +180,7 @@ export default function ModuleShell({
 
   const [moduleMenuOpen, setModuleMenuOpen] = useState(false);
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
   const [loadingCompanies, setLoadingCompanies] = useState(true);
   const [loadingBooks, setLoadingBooks] = useState(false);
@@ -263,6 +264,10 @@ export default function ModuleShell({
       setActivePrimaryKey(matched.key);
     }
   }, [activePrimaryKey, location.pathname, primaryItems]);
+
+  useEffect(() => {
+    setMobileNavOpen(false);
+  }, [location.pathname]);
 
   useEffect(() => {
     function onPointerDown(event: MouseEvent) {
@@ -538,14 +543,104 @@ export default function ModuleShell({
     });
   }
 
+  function renderMobileNavItems(items: SecondaryNavItem[], level = 0) {
+    return items.map((item) => {
+      if (item.type === "divider") {
+        return <div key={item.key} role="separator" className="my-2 border-t border-slate-200" />;
+      }
+
+      const isActive = item.matchChildren ? pathMatches(location.pathname, item.to) : pathEquals(location.pathname, item.to);
+      const showChildren = Array.isArray(item.children) && item.children.length > 0 && pathMatches(location.pathname, item.to);
+      return (
+        <div key={item.to}>
+          <NavLink to={item.to} onClick={() => setMobileNavOpen(false)}>
+            <div
+              className={cn(
+                "mb-1 flex min-h-10 items-center gap-2 rounded-lg px-2.5 py-2 text-xs font-medium transition-colors",
+                level > 0 && "ml-4",
+                isActive ? "bg-slate-900 text-white" : "text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+              )}
+              title={item.label}
+            >
+              <item.icon className="h-4 w-4 shrink-0" />
+              <span className="min-w-0 truncate">{item.label}</span>
+            </div>
+          </NavLink>
+          {showChildren ? renderMobileNavItems(item.children || [], level + 1) : null}
+        </div>
+      );
+    });
+  }
+
   const showSecondaryAside = secondaryNavMode !== "hidden" && secondaryPinned;
   const showHoverFlyout = secondaryNavMode !== "hidden" && !secondaryPinned && !!hoverPrimary;
 
   return (
     <div className="edox-shell flex h-screen overflow-hidden bg-slate-100">
+      {mobileNavOpen ? (
+        <div className="fixed inset-0 z-[70] md:hidden">
+          <button
+            type="button"
+            className="absolute inset-0 bg-slate-900/35"
+            onClick={() => setMobileNavOpen(false)}
+            aria-label="Close navigation"
+          />
+          <aside className="relative flex h-full w-[min(20rem,calc(100vw-2rem))] flex-col border-r border-slate-200 bg-white shadow-xl">
+            <div className="flex h-14 items-center justify-between border-b border-slate-100 px-3">
+              <div className="min-w-0">
+                <p className="truncate text-sm font-bold text-slate-900">{moduleLabel}</p>
+                <p className="truncate text-[10px] text-slate-500">{activePrimary?.label || appSubtitle}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setMobileNavOpen(false)}
+                className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900"
+                title="Close navigation"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <nav className="flex-1 overflow-y-auto p-3">
+              {primaryItems.map((item) => (
+                <section key={item.key} className="mb-3">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      handlePrimaryClick(item);
+                      setMobileNavOpen(false);
+                    }}
+                    className={cn(
+                      "mb-1 flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-semibold transition-colors",
+                      activePrimary?.key === item.key ? "bg-slate-100 text-slate-900" : "text-slate-500 hover:bg-slate-50 hover:text-slate-900"
+                    )}
+                    title={item.label}
+                  >
+                    <item.icon className="h-4 w-4 shrink-0" />
+                    <span className="min-w-0 truncate">{item.label}</span>
+                  </button>
+                  {renderMobileNavItems(item.items)}
+                </section>
+              ))}
+            </nav>
+            <div className="border-t border-slate-100 p-3">
+              <button
+                onClick={() => {
+                  logout();
+                  navigate("/login");
+                }}
+                className="flex h-10 w-full items-center justify-center gap-2 rounded-lg text-xs font-medium text-slate-600 transition-colors hover:bg-red-50 hover:text-red-600"
+                title="Sign Out"
+              >
+                <LogOut className="h-4 w-4" />
+                Sign Out
+              </button>
+            </div>
+          </aside>
+        </div>
+      ) : null}
       <aside
         ref={primaryPanelRef}
-        className="edox-primary-sidebar w-[64px] border-r border-slate-200 bg-white flex flex-col relative"
+        className="edox-primary-sidebar relative hidden w-[64px] flex-col border-r border-slate-200 bg-white md:flex"
         onMouseLeave={() => !secondaryPinned && setHoverPrimaryKey(null)}
       >
         <div className="h-14 border-b border-slate-100 px-1 flex items-center justify-center">
@@ -622,7 +717,7 @@ export default function ModuleShell({
       </aside>
 
       {showSecondaryAside && (
-        <aside className="edox-secondary-sidebar w-60 border-r border-slate-200 bg-white flex flex-col">
+        <aside className="edox-secondary-sidebar hidden w-60 flex-col border-r border-slate-200 bg-white md:flex">
           <div className="h-14 border-b border-slate-100 px-3 flex items-center">
             <div>
               <p className="text-sm font-bold text-slate-900 whitespace-nowrap">{moduleLabel}</p>
@@ -634,8 +729,17 @@ export default function ModuleShell({
       )}
 
       <div className="flex-1 min-w-0 flex flex-col">
-        <header className="edox-topbar h-14 border-b border-slate-200 bg-white px-3 flex items-center gap-2">
-          <div className="text-xs text-slate-500 flex items-center">
+        <header className="edox-topbar min-h-14 border-b border-slate-200 bg-white px-3 py-2 flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setMobileNavOpen(true)}
+            className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900 md:hidden"
+            title="Open navigation"
+          >
+            <Menu className="h-4 w-4" />
+          </button>
+
+          <div className="min-w-0 flex flex-1 items-center text-xs text-slate-500 sm:flex-none">
             <span className="leading-none">{baseAppTitle}</span>
             {topModuleTitle ? (
               <>
@@ -645,7 +749,7 @@ export default function ModuleShell({
             ) : null}
           </div>
 
-          <div className="edox-topbar-controls ml-auto flex items-center gap-2">
+          <div className="edox-topbar-controls ml-auto flex w-full min-w-0 flex-wrap items-center justify-end gap-2 sm:w-auto">
             {headerAddon}
 
             {shouldShowBookSelector && books.length > 1 && (
