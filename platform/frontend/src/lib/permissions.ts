@@ -27,9 +27,35 @@ function normalizeModuleKey(value: string): string {
   return KEY_ALIASES[key] || key;
 }
 
+function hasExplicitAccessPayload(user: AuthUser): boolean {
+  return Boolean(
+    user.permissions?.length ||
+      user.modules?.length ||
+      user.allowed_features?.length ||
+      user.effective_features?.length ||
+      user.allowed_access?.modules?.length ||
+      user.effective_access?.modules?.length ||
+      user.license_allowed_features?.length ||
+      user.license_allowed_access?.modules?.length ||
+      user.assignable_features?.length ||
+      user.assignable_access?.modules?.length ||
+      Object.keys(user.allowed_access?.entities || {}).length ||
+      Object.keys(user.effective_access?.entities || {}).length ||
+      Object.keys(user.license_allowed_access?.entities || {}).length ||
+      Object.keys(user.assignable_access?.entities || {}).length
+  );
+}
+
+function hasLegacyAdminAccess(user: AuthUser | null): boolean {
+  if (!user) return false;
+  const role = (user.role || "").toUpperCase();
+  return (role === "ADMIN" || role === "MASTER_ADMIN") && !hasExplicitAccessPayload(user);
+}
+
 export function hasPermission(user: AuthUser | null, permission: string): boolean {
   if (!user) return false;
   if ((user.role || "").toUpperCase() === "MASTER_ADMIN") return true;
+  if (hasLegacyAdminAccess(user)) return true;
   const wanted = normalizePermission(permission);
   const direct = (user.permissions || []).map(normalizePermission);
   if (direct.includes(wanted)) {
@@ -72,6 +98,8 @@ export function hasAnyPermission(user: AuthUser | null, permissions: string[]): 
 }
 
 export function canAccessModule(user: AuthUser | null, moduleKey: string): boolean {
+  if (!user) return false;
+  if (hasLegacyAdminAccess(user)) return true;
   const normalizedKey = normalizeModuleKey(moduleKey);
   const effectiveModules = (user?.effective_access?.modules || []).map(normalizeModuleKey);
   if (user?.license_id) {
@@ -101,6 +129,7 @@ export function canOpenModule(user: AuthUser | null, moduleKey: string): boolean
 export function hasEntityAccess(user: AuthUser | null, moduleKey: string, entityKey: string): boolean {
   if (!user) return false;
   if ((user.role || "").toUpperCase() === "MASTER_ADMIN") return true;
+  if (hasLegacyAdminAccess(user)) return true;
 
   const normalizedModule = normalizeModuleKey(moduleKey);
   const normalizedEntity = normalizeModuleKey(entityKey);

@@ -76,7 +76,7 @@ export const MODULE_OPTIONS: ModuleOption[] = [
   {
     key: "books",
     label: "Books",
-    to: "/module/books",
+    to: "/books/overview",
     icon: BookOpen,
     description: "General books module"
   }

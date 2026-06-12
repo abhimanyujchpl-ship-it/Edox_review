@@ -1,0 +1,56 @@
+import {
+  BookOpen,
+  CreditCard,
+  LayoutDashboard,
+  MapPinned,
+  ReceiptText,
+  Scale,
+  ShoppingCart,
+  TrendingUp,
+  WalletCards,
+} from "lucide-react";
+
+import ModuleShell, { PrimaryNavItem } from "../../../components/ModuleShell";
+import { MODULE_OPTIONS } from "../../../pages/module/moduleOptions";
+
+const PRIMARY_ITEMS: PrimaryNavItem[] = [
+  {
+    key: "overview",
+    label: "Overview",
+    icon: LayoutDashboard,
+    items: [
+      { to: "/books/overview", label: "Overview", icon: LayoutDashboard },
+      { to: "/books/sales", label: "Sales", icon: ReceiptText },
+      { to: "/books/purchase", label: "Purchase", icon: ShoppingCart },
+      { to: "/books/payments", label: "Payments", icon: CreditCard },
+      { to: "/books/ledger", label: "Receipts", icon: BookOpen },
+      { to: "/books/profit-loss", label: "Profit & Loss", icon: TrendingUp },
+      { to: "/books/balance-sheet", label: "Balance Sheet", icon: Scale },
+    ],
+  },
+  {
+    key: "masters",
+    label: "Masters",
+    icon: MapPinned,
+    items: [
+      { to: "/books/masters", label: "Masters", icon: MapPinned, matchChildren: true },
+    ],
+  },
+];
+
+export default function BooksModuleLayout() {
+  const booksIcon = MODULE_OPTIONS.find((moduleItem) => moduleItem.key === "books")?.icon || WalletCards;
+
+  return (
+    <ModuleShell
+      appTitle="Edox"
+      appSubtitle="Books"
+      moduleLabel="Books"
+      appIcon={booksIcon}
+      primaryItems={PRIMARY_ITEMS}
+      moduleOptions={MODULE_OPTIONS}
+      showCompanySelector
+      mobileSecondaryNav
+    />
+  );
+}

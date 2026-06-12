@@ -19,9 +19,7 @@ function lazyNamed<TModule, TKey extends keyof TModule>(loader: () => Promise<TM
 }
 
 const AdminModuleLayout = lazy(() => import("./pages/module/AdminModuleLayout"));
-const ModuleComingSoonPage = lazy(() => import("./pages/module/ModuleComingSoonPage"));
 const ModuleHomePage = lazy(() => import("./pages/module/ModuleHomePage"));
-const PlaceholderModuleLayout = lazy(() => import("./pages/module/PlaceholderModuleLayout"));
 const TrackerModuleLayout = lazy(() => import("./pages/module/TrackerModuleLayout"));
 const TrackerRentPage = lazy(() => import("./modules/tracker/TrackerRentPage"));
 const TrackerDashboardPage = lazy(() => import("./modules/tracker/TrackerDashboardPage"));
@@ -98,8 +96,17 @@ const KycCustomersPage = lazyNamed(() => import("./modules/kyc/pages/KycPages"),
 const KycContactsPage = lazyNamed(() => import("./modules/kyc/pages/KycPages"), "KycContactsPage");
 const KycTeamPage = lazyNamed(() => import("./modules/kyc/pages/KycPages"), "KycTeamPage");
 const FinanceReportingModuleLayout = lazy(() => import("./modules/finance-reporting/layout/FinanceReportingModuleLayout"));
+const BooksModuleLayout = lazy(() => import("./modules/books/layout/BooksModuleLayout"));
 const BooksClosureModuleLayout = lazy(() => import("./modules/books-closure/layout/BooksClosureModuleLayout"));
 const BooksClosurePage = lazy(() => import("./modules/books-closure/pages/BooksClosurePage"));
+const BooksOverviewPage = lazyNamed(() => import("./modules/books/pages/BooksPages"), "BooksOverviewPage");
+const BooksMastersPage = lazyNamed(() => import("./modules/books/pages/BooksPages"), "BooksMastersPage");
+const BooksSalesPage = lazyNamed(() => import("./modules/books/pages/BooksPages"), "BooksSalesPage");
+const BooksPurchasePage = lazyNamed(() => import("./modules/books/pages/BooksPages"), "BooksPurchasePage");
+const BooksPaymentsPage = lazyNamed(() => import("./modules/books/pages/BooksPages"), "BooksPaymentsPage");
+const BooksLedgerPage = lazyNamed(() => import("./modules/books/pages/BooksPages"), "BooksLedgerPage");
+const BooksProfitLossPage = lazyNamed(() => import("./modules/books/pages/BooksPages"), "BooksProfitLossPage");
+const BooksBalanceSheetPage = lazyNamed(() => import("./modules/books/pages/BooksPages"), "BooksBalanceSheetPage");
 const AdjustmentsPage = lazy(() => import("./modules/finance-reporting/app/pages/AdjustmentsPage"));
 const AnalyticsDashboardPage = lazy(() => import("./modules/finance-reporting/app/pages/AnalyticsDashboardPage"));
 const AnnexuresPage = lazy(() => import("./modules/finance-reporting/app/pages/AnnexuresPage"));
@@ -224,6 +231,13 @@ function FinanceLegacyRedirect() {
   return <Navigate to={next} replace />;
 }
 
+function BooksLegacyRedirect() {
+  const location = useLocation();
+  const suffix = location.pathname.replace(/^\/module\/books\/?/, "");
+  const nextPath = suffix ? `/books/${suffix}` : "/books/overview";
+  return <Navigate to={`${nextPath}${location.search}${location.hash}`} replace />;
+}
+
 function MasterAdminProtectedRoute({ children }: { children: ReactNode }) {
   const { user, loading } = useMasterAdminAuth();
   if (loading) {
@@ -244,9 +258,6 @@ function AppRoutes() {
   if (loading && !isMasterAdminPath) {
     return <div className="min-h-screen flex items-center justify-center text-slate-500">Loading...</div>;
   }
-
-  const connectorsIcon = MODULE_OPTIONS.find((moduleItem) => moduleItem.key === "connectors")?.icon || MODULE_OPTIONS[0].icon;
-  const booksIcon = MODULE_OPTIONS.find((moduleItem) => moduleItem.key === "books")?.icon || connectorsIcon;
 
   return (
     <Routes>
@@ -711,17 +722,37 @@ function AppRoutes() {
       </Route>
 
       <Route
-        path="/module/books"
+        path="/books"
         element={
           <ProtectedRoute>
             <PermissionRoute permission="books.open">
-              <PlaceholderModuleLayout moduleLabel="Books" moduleTo="/module/books" appIcon={booksIcon} />
+              <BooksModuleLayout />
             </PermissionRoute>
           </ProtectedRoute>
         }
       >
-        <Route index element={<ModuleComingSoonPage moduleLabel="Books" />} />
+        <Route index element={<Navigate to="overview" replace />} />
+        <Route path="overview" element={<BooksOverviewPage />} />
+        <Route path="masters" element={<BooksMastersPage />} />
+        <Route path="masters/:masterTab" element={<BooksMastersPage />} />
+        <Route path="sales" element={<BooksSalesPage />} />
+        <Route path="purchase" element={<BooksPurchasePage />} />
+        <Route path="payments" element={<BooksPaymentsPage />} />
+        <Route path="ledger" element={<BooksLedgerPage />} />
+        <Route path="profit-loss" element={<BooksProfitLossPage />} />
+        <Route path="balance-sheet" element={<BooksBalanceSheetPage />} />
       </Route>
+
+      <Route
+        path="/module/books/*"
+        element={
+          <ProtectedRoute>
+            <PermissionRoute permission="books.open">
+              <BooksLegacyRedirect />
+            </PermissionRoute>
+          </ProtectedRoute>
+        }
+      />
 
       <Route path="*" element={<NotFoundPage />} />
     </Routes>

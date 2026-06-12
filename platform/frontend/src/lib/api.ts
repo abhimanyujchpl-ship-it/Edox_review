@@ -2,6 +2,11 @@ import axios, { type AxiosInstance, type AxiosRequestConfig, type AxiosResponse 
 import { AUTH_TOKEN_KEY, SELECTED_LICENSE_KEY } from "./authStorage";
 
 const SELECTED_COMPANY_KEY = "selected_company_id";
+const SELECTED_COMPANY_EVENT = "selected-company-id-change";
+const SELECTED_COMPANY_NAME_KEY = "selected_company_name";
+const SELECTED_ENTITY_NAME_KEY = "selected_entity_name";
+const SELECTED_COMPANY_NAME_CAMEL_KEY = "selectedCompanyName";
+const SELECTED_ENTITY_NAME_CAMEL_KEY = "selectedEntityName";
 const SELECTED_ENTITY_GSTIN_KEY = "selected_entity_gstin_id";
 const SELECTED_ENTITY_GSTIN_COMPANY_KEY = "selected_entity_gstin_company_id";
 const SELECTED_ENTITY_GSTIN_VALIDATION_KEY = "selected_entity_gstin_validated";
@@ -10,6 +15,7 @@ const GST_AUTOMATION_TIMEOUT_MS = 25 * 60 * 1000;
 const DEFAULT_EDOX_API_BASE_URL = "/api";
 const MASTER_ADMIN_LOCAL_BASE_PATTERN = /^https?:\/\/(localhost|127\.0\.0\.1):8017(\/|$)/i;
 const SHARED_GET_CACHE_TTL_MS = 5000;
+const COMPANY_SELECTION_CACHE_TTL_MS = 30_000;
 
 function normalizeBaseUrl(rawValue: unknown): string {
   const raw = String(rawValue || "").trim();
@@ -32,6 +38,22 @@ export const EDOX_API_BASE_URL = MASTER_ADMIN_LOCAL_BASE_PATTERN.test(configured
   : MASTER_ADMIN_LOCAL_BASE_PATTERN.test(sharedApiBaseUrl)
     ? DEFAULT_EDOX_API_BASE_URL
     : configuredEdoxBaseUrl || sharedApiBaseUrl || DEFAULT_EDOX_API_BASE_URL;
+
+type CompanySelectionOption = {
+  id: number;
+  name: string;
+  is_active: boolean;
+};
+
+let companySelectionCache:
+  | {
+      expiresAt: number;
+      token: string | null;
+      licenseId: number | null;
+      rows: CompanySelectionOption[];
+    }
+  | null = null;
+let companySelectionRequest: Promise<CompanySelectionOption[]> | null = null;
 
 function getSelectedCompanyId(): number | null {
   const raw = localStorage.getItem(SELECTED_COMPANY_KEY);
@@ -99,6 +121,96 @@ function getAuthToken(): string | null {
   return legacy || null;
 }
 
+function clearCurrentEntityGstinStorage() {
+  localStorage.removeItem(SELECTED_ENTITY_GSTIN_KEY);
+  localStorage.removeItem(SELECTED_ENTITY_GSTIN_COMPANY_KEY);
+  localStorage.removeItem(SELECTED_ENTITY_GSTIN_VALIDATION_KEY);
+}
+
+function persistSelectedCompany(company: CompanySelectionOption | null) {
+  if (!company) {
+    localStorage.removeItem(SELECTED_COMPANY_KEY);
+    localStorage.removeItem(SELECTED_COMPANY_NAME_KEY);
+    localStorage.removeItem(SELECTED_ENTITY_NAME_KEY);
+    localStorage.removeItem(SELECTED_COMPANY_NAME_CAMEL_KEY);
+    localStorage.removeItem(SELECTED_ENTITY_NAME_CAMEL_KEY);
+    clearCurrentEntityGstinStorage();
+    window.dispatchEvent(new CustomEvent(SELECTED_COMPANY_EVENT, { detail: { companyId: null, companyName: null, entityName: null } }));
+    return;
+  }
+
+  localStorage.setItem(SELECTED_COMPANY_KEY, String(company.id));
+  localStorage.setItem(SELECTED_COMPANY_NAME_KEY, company.name);
+  localStorage.setItem(SELECTED_ENTITY_NAME_KEY, company.name);
+  localStorage.setItem(SELECTED_COMPANY_NAME_CAMEL_KEY, company.name);
+  localStorage.setItem(SELECTED_ENTITY_NAME_CAMEL_KEY, company.name);
+  clearCurrentEntityGstinStorage();
+  window.dispatchEvent(
+    new CustomEvent(SELECTED_COMPANY_EVENT, {
+      detail: { companyId: company.id, companyName: company.name, entityName: company.name },
+    }),
+  );
+}
+
+function normalizeCompanySelectionRows(payload: unknown): CompanySelectionOption[] {
+  if (!Array.isArray(payload)) return [];
+  return payload
+    .map((item) => {
+      if (!item || typeof item !== "object") return null;
+      const row = item as Record<string, unknown>;
+      const id = Number(row.id);
+      if (!Number.isInteger(id) || id <= 0) return null;
+      const name =
+        String(row.display_name || row.tally_company_name || row.name || row.gstin || "").trim() ||
+        `Entity ${id}`;
+      return {
+        id,
+        name,
+        is_active: row.is_active !== false,
+      } satisfies CompanySelectionOption;
+    })
+    .filter((item): item is CompanySelectionOption => item !== null);
+}
+
+async function fetchCompanySelectionOptions(): Promise<CompanySelectionOption[]> {
+  const token = getAuthToken();
+  if (!token) return [];
+  const licenseId = getSelectedLicenseId();
+  const now = Date.now();
+  if (
+    companySelectionCache &&
+    companySelectionCache.expiresAt > now &&
+    companySelectionCache.token === token &&
+    companySelectionCache.licenseId === licenseId
+  ) {
+    return companySelectionCache.rows;
+  }
+
+  if (companySelectionRequest) return companySelectionRequest;
+
+  const headers: Record<string, string> = { Authorization: `Bearer ${token}` };
+  if (licenseId) headers["x-license-id"] = String(licenseId);
+
+  companySelectionRequest = axios
+    .get(`${resolveApiBaseUrl()}/companies`, { headers, timeout: 30_000 })
+    .then((response) => {
+      const rows = normalizeCompanySelectionRows(response.data);
+      companySelectionCache = {
+        expiresAt: Date.now() + COMPANY_SELECTION_CACHE_TTL_MS,
+        token,
+        licenseId,
+        rows,
+      };
+      return rows;
+    })
+    .catch(() => [])
+    .finally(() => {
+      companySelectionRequest = null;
+    });
+
+  return companySelectionRequest;
+}
+
 function setRequestHeader(config: { headers?: unknown }, key: string, value: string): void {
   const headers = (config.headers ??= {}) as Record<string, unknown> & {
     set?: (name: string, val: string) => void;
@@ -125,6 +237,114 @@ function shouldAttachCompany(url: string): boolean {
 function shouldAttachEntityGstin(url: string): boolean {
   const clean = url.replace(/^\//, "");
   return clean.startsWith("gst-portal/") || clean.startsWith("compliance/gst/");
+}
+
+function readConfigParamNumber(config: AxiosRequestConfig, key: string): number | null {
+  const params = config.params;
+  if (!params) return null;
+  if (params instanceof URLSearchParams) return parsePositiveStorageValue(params.get(key));
+  if (typeof params !== "object") return null;
+  const value = (params as Record<string, unknown>)[key];
+  return parsePositiveStorageValue(value == null ? null : String(value));
+}
+
+function writeConfigParam(config: AxiosRequestConfig, key: string, value: number): void {
+  const params = config.params;
+  if (params instanceof URLSearchParams) {
+    params.set(key, String(value));
+    return;
+  }
+  config.params = {
+    ...((params && typeof params === "object" ? params : {}) as Record<string, unknown>),
+    [key]: value,
+  };
+}
+
+function readUrlQueryNumber(url: string, key: string): number | null {
+  const queryIndex = url.indexOf("?");
+  if (queryIndex < 0) return null;
+  const hashIndex = url.indexOf("#", queryIndex);
+  const query = url.slice(queryIndex + 1, hashIndex >= 0 ? hashIndex : undefined);
+  return parsePositiveStorageValue(new URLSearchParams(query).get(key));
+}
+
+function writeUrlQueryParam(url: string, key: string, value: number): string {
+  const queryIndex = url.indexOf("?");
+  if (queryIndex < 0) return url;
+  const hashIndex = url.indexOf("#", queryIndex);
+  const path = url.slice(0, queryIndex);
+  const query = url.slice(queryIndex + 1, hashIndex >= 0 ? hashIndex : undefined);
+  const hash = hashIndex >= 0 ? url.slice(hashIndex) : "";
+  const params = new URLSearchParams(query);
+  params.set(key, String(value));
+  const nextQuery = params.toString();
+  return `${path}${nextQuery ? `?${nextQuery}` : ""}${hash}`;
+}
+
+function pathCompanyId(cleanPath: string): number | null {
+  const match = cleanPath.match(/^companies\/(\d+)(?:\/|$)/);
+  return match ? parsePositiveStorageValue(match[1]) : null;
+}
+
+function rewritePathCompanyId(url: string, companyId: number): string {
+  return url.replace(/(companies\/)\d+(?=\/|$)/, `$1${companyId}`);
+}
+
+function shouldValidateCompanySelection(cleanPath: string): boolean {
+  return shouldAttachCompany(cleanPath) || pathCompanyId(cleanPath) !== null;
+}
+
+async function ensureValidCompanySelection(config: AxiosRequestConfig, cleanPath: string): Promise<void> {
+  if (!shouldValidateCompanySelection(cleanPath)) return;
+
+  const url = config.url || "";
+  const pathId = pathCompanyId(cleanPath);
+  const queryCompanyId = readUrlQueryNumber(url, "company_id");
+  const paramCompanyId = readConfigParamNumber(config, "company_id");
+  const storedCompanyId = getSelectedCompanyId();
+  const requestedCompanyId =
+    pathId || paramCompanyId || queryCompanyId || (shouldAttachCompany(cleanPath) ? storedCompanyId : null);
+  if (!requestedCompanyId) return;
+
+  const companies = await fetchCompanySelectionOptions();
+  if (!companies.length) return;
+
+  const requestedCompany = companies.find((company) => company.id === requestedCompanyId);
+  const storedCompany = storedCompanyId ? companies.find((company) => company.id === storedCompanyId) : null;
+  const nextCompany =
+    requestedCompany ||
+    storedCompany ||
+    companies.find((company) => company.is_active) ||
+    companies[0];
+  if (!nextCompany) return;
+
+  if (!requestedCompany || storedCompanyId !== nextCompany.id) {
+    persistSelectedCompany(nextCompany);
+    clearSharedGetCache();
+  }
+
+  if (pathId && pathId !== nextCompany.id) {
+    config.url = rewritePathCompanyId(config.url || "", nextCompany.id);
+  }
+
+  if (queryCompanyId && queryCompanyId !== nextCompany.id) {
+    config.url = writeUrlQueryParam(config.url || "", "company_id", nextCompany.id);
+  }
+
+  if (!readUrlQueryNumber(config.url || "", "company_id") && paramCompanyId !== nextCompany.id && shouldAttachCompany(cleanPath)) {
+    writeConfigParam(config, "company_id", nextCompany.id);
+  }
+
+  if (cleanPath.startsWith("compliance/tds/")) {
+    const queryEntityId = readUrlQueryNumber(config.url || "", "entity_id");
+    const paramEntityId = readConfigParamNumber(config, "entity_id");
+    if (queryEntityId && queryEntityId !== nextCompany.id) {
+      config.url = writeUrlQueryParam(config.url || "", "entity_id", nextCompany.id);
+    }
+    if (paramEntityId && paramEntityId !== nextCompany.id) {
+      writeConfigParam(config, "entity_id", nextCompany.id);
+    }
+  }
 }
 
 function routeGstPortalApiUrl(url: string): string {
@@ -305,7 +525,7 @@ const rawGet = api.get.bind(api);
   return request as Promise<R>;
 };
 
-api.interceptors.request.use((config) => {
+api.interceptors.request.use(async (config) => {
   const authToken = getAuthToken();
   const selectedLicenseId = getSelectedLicenseId();
   if (authToken) {
@@ -315,13 +535,10 @@ api.interceptors.request.use((config) => {
     }
   }
 
-  const selectedCompanyId = getSelectedCompanyId();
-  const selectedEntityGstinId = getSelectedEntityGstinId(selectedCompanyId);
-  const selectedWorkspaceId = getSelectedWorkspaceId();
   const url = routeGstPortalApiUrl(config.url || "");
   config.url = url;
   const method = (config.method || "get").toLowerCase();
-  const clean = url.replace(/^\//, "");
+  let clean = stripApiPrefix(url);
 
   if (clean.startsWith("compliance/gst/automation/") || clean.startsWith("gst-portal/automation/")) {
     config.timeout = Math.max(Number(config.timeout || 0), GST_AUTOMATION_TIMEOUT_MS);
@@ -334,17 +551,22 @@ api.interceptors.request.use((config) => {
     };
   }
 
-  if (selectedCompanyId && shouldAttachCompany(url)) {
-    config.params = {
-      ...(config.params || {}),
-      company_id: (config.params as Record<string, unknown> | undefined)?.company_id ?? selectedCompanyId
-    };
+  await ensureValidCompanySelection(config, clean);
+  clean = stripApiPrefix(config.url || "");
 
-    if (selectedEntityGstinId && shouldAttachEntityGstin(url)) {
-      config.params = {
-        ...(config.params || {}),
-        entity_gstin_id: (config.params as Record<string, unknown> | undefined)?.entity_gstin_id ?? selectedEntityGstinId
-      };
+  const selectedCompanyId = getSelectedCompanyId();
+  const selectedEntityGstinId = getSelectedEntityGstinId(selectedCompanyId);
+  const selectedWorkspaceId = getSelectedWorkspaceId();
+
+  if (selectedCompanyId && shouldAttachCompany(clean)) {
+    if (!readUrlQueryNumber(config.url || "", "company_id") && readConfigParamNumber(config, "company_id") !== selectedCompanyId) {
+      writeConfigParam(config, "company_id", selectedCompanyId);
+    }
+
+    if (selectedEntityGstinId && shouldAttachEntityGstin(clean)) {
+      if (!readUrlQueryNumber(config.url || "", "entity_gstin_id") && readConfigParamNumber(config, "entity_gstin_id") !== selectedEntityGstinId) {
+        writeConfigParam(config, "entity_gstin_id", selectedEntityGstinId);
+      }
       setRequestHeader(config, "x-selected-entity-gstin-id", String(selectedEntityGstinId));
     }
 

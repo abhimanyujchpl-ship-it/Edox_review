@@ -2,7 +2,10 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 import json
 import logging
+import os
+import shutil
 import secrets
+import subprocess
 import time
 import zipfile
 
@@ -485,13 +488,8 @@ def _collector_v2_download_artifact() -> tuple[Path, str]:
 
     agent_dir = connectors_root / "collector_agent_v2"
     exe_path = agent_dir / "dist" / "TallyCollectorV2.exe"
-    if exe_path.exists():
-        return exe_path, "application/octet-stream"
-
-    dist_dir = connectors_root / "collector_dist"
-    dist_dir.mkdir(parents=True, exist_ok=True)
-    zip_path = dist_dir / "tally_collector_agent_v2.zip"
-    files = [
+    repo_root = connectors_root.parent.parent
+    source_files = [
         agent_dir / "README.md",
         agent_dir / "run_collector.bat",
         agent_dir / "build_installer.ps1",
@@ -503,13 +501,84 @@ def _collector_v2_download_artifact() -> tuple[Path, str]:
         agent_dir / "dotnet" / "Program.cs",
         agent_dir / "dotnet" / "TallyCollector.csproj",
     ]
-    if not all(p.exists() for p in files):
+    if not all(p.exists() for p in source_files):
         raise HTTPException(status_code=500, detail="Collector V2 package files missing on server")
 
-    with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
-        for f in files:
-            zf.write(f, arcname=str(f.relative_to(agent_dir)))
-    return zip_path, "application/zip"
+    newest_source_mtime = max(p.stat().st_mtime for p in source_files)
+    if not exe_path.exists() or exe_path.stat().st_mtime < newest_source_mtime:
+        local_dotnet = repo_root / ".runtime" / "dotnet" / ("dotnet.exe" if os.name == "nt" else "dotnet")
+        dotnet_path = str(local_dotnet) if local_dotnet.exists() else shutil.which("dotnet")
+        if not dotnet_path:
+            raise HTTPException(
+                status_code=500,
+                detail="Collector V2 executable is not built and the .NET SDK is not installed on this server.",
+            )
+
+        publish_dir = agent_dir / "dotnet" / "publish" / "win-x64"
+        dist_dir = agent_dir / "dist"
+        project_path = agent_dir / "dotnet" / "TallyCollector.csproj"
+        if publish_dir.exists():
+            shutil.rmtree(publish_dir)
+        publish_dir.mkdir(parents=True, exist_ok=True)
+        dist_dir.mkdir(parents=True, exist_ok=True)
+
+        command = [
+            dotnet_path,
+            "publish",
+            str(project_path),
+            "-c",
+            "Release",
+            "-r",
+            "win-x64",
+            "--self-contained",
+            "true",
+            "/p:PublishSingleFile=true",
+            "/p:IncludeNativeLibrariesForSelfExtract=true",
+            "/p:PublishTrimmed=false",
+            "-o",
+            str(publish_dir),
+        ]
+        build_env = os.environ.copy()
+        dotnet_home = repo_root / ".runtime" / "dotnet-home"
+        nuget_packages = repo_root / ".runtime" / "nuget-packages"
+        appdata = repo_root / ".runtime" / "appdata"
+        for directory in (dotnet_home, nuget_packages, appdata):
+            directory.mkdir(parents=True, exist_ok=True)
+        build_env.setdefault("DOTNET_CLI_HOME", str(dotnet_home))
+        build_env.setdefault("NUGET_PACKAGES", str(nuget_packages))
+        build_env.setdefault("DOTNET_CLI_TELEMETRY_OPTOUT", "1")
+        if os.name == "nt":
+            build_env.setdefault("APPDATA", str(appdata))
+        if local_dotnet.exists():
+            build_env["PATH"] = f"{local_dotnet.parent}{os.pathsep}{build_env.get('PATH', '')}"
+        try:
+            completed = subprocess.run(
+                command,
+                cwd=str(agent_dir),
+                capture_output=True,
+                text=True,
+                timeout=600,
+                check=False,
+                env=build_env,
+            )
+        except subprocess.TimeoutExpired as exc:
+            logger.exception("Collector V2 build timed out")
+            raise HTTPException(status_code=500, detail="Collector V2 executable build timed out.") from exc
+
+        if completed.returncode != 0:
+            build_log = "\n".join(part.strip() for part in (completed.stderr, completed.stdout) if part and part.strip())
+            logger.error("Collector V2 build failed: %s", build_log[-4000:])
+            detail = "Collector V2 executable build failed."
+            if "No .NET SDKs were found" in build_log:
+                detail = "Collector V2 executable is not built and the .NET SDK is not installed on this server."
+            raise HTTPException(status_code=500, detail=detail)
+
+        published_exe = publish_dir / "TallyCollectorV2.exe"
+        if not published_exe.exists():
+            raise HTTPException(status_code=500, detail="Collector V2 build completed but executable was not created.")
+        shutil.copy2(published_exe, exe_path)
+
+    return exe_path, "application/vnd.microsoft.portable-executable"
 
 
 def _iso_to_compact(iso_date: str | None) -> str | None:

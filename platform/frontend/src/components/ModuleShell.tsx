@@ -77,6 +77,7 @@ type ModuleShellProps = {
   secondaryNavMode?: "default" | "hidden";
   showBookSelector?: boolean;
   showGstinSelector?: boolean;
+  mobileSecondaryNav?: boolean;
 };
 
 const SELECTED_COMPANY_KEY = "selected_company_id";
@@ -196,7 +197,8 @@ export default function ModuleShell({
   headerAddon = null,
   secondaryNavMode = "default",
   showBookSelector = false,
-  showGstinSelector = false
+  showGstinSelector = false,
+  mobileSecondaryNav = false
 }: ModuleShellProps) {
   const { user, logout, selectedLicenseId, setSelectedLicenseId } = useAuth();
   const navigate = useNavigate();
@@ -249,6 +251,9 @@ export default function ModuleShell({
     () => !selectedCompanyId || companies.some((company) => company.id === selectedCompanyId),
     [companies, selectedCompanyId]
   );
+  const companySelectionReady =
+    !showCompanySelector ||
+    (!loadingCompanies && (companies.length === 0 || Boolean(selectedCompanyId && selectedCompanyIsAvailable)));
   const selectedBook = useMemo(
     () => books.find((book) => book.id === selectedBookId) || null,
     [books, selectedBookId]
@@ -684,8 +689,36 @@ export default function ModuleShell({
     });
   }
 
+  function renderMobileSecondaryNav(items: SecondaryNavItem[]) {
+    return items.map((item) => {
+      if (item.type === "divider") {
+        return <div key={item.key} role="separator" className="h-7 border-l border-slate-200" />;
+      }
+
+      const isActive = item.matchChildren ? pathMatches(location.pathname, item.to) : pathEquals(location.pathname, item.to);
+      return (
+        <NavLink key={item.to} to={item.to} onClick={() => setHoverPrimaryKey(null)} className="flex-shrink-0">
+          <div
+            className={cn(
+              "inline-flex h-9 items-center gap-2 rounded-lg px-3 text-xs font-medium transition-colors",
+              isActive
+                ? "bg-slate-900 text-white"
+                : "border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 hover:text-slate-900"
+            )}
+            title={item.label}
+          >
+            <item.icon className="h-4 w-4 flex-shrink-0" />
+            <span className="whitespace-nowrap">{item.label}</span>
+          </div>
+        </NavLink>
+      );
+    });
+  }
+
   const showSecondaryAside = secondaryNavMode !== "hidden" && secondaryPinned;
   const showHoverFlyout = secondaryNavMode !== "hidden" && !secondaryPinned && !!hoverPrimary;
+  const showMobileSecondaryNav =
+    mobileSecondaryNav && secondaryNavMode !== "hidden" && Boolean(activePrimary?.items?.some((item) => item.type !== "divider"));
 
   return (
     <div className="flex h-screen overflow-hidden bg-slate-100">
@@ -768,7 +801,7 @@ export default function ModuleShell({
       </aside>
 
       {showSecondaryAside && (
-        <aside className="w-60 border-r border-slate-200 bg-white flex flex-col">
+        <aside className={cn("w-60 border-r border-slate-200 bg-white flex-col", mobileSecondaryNav ? "hidden md:flex" : "flex")}>
           <div className="h-14 border-b border-slate-100 px-3 flex items-center">
             <div>
               <p className="text-sm font-bold text-slate-900 whitespace-nowrap">{moduleLabel}</p>
@@ -954,9 +987,20 @@ export default function ModuleShell({
               : ""
           )}
         >
+          {showMobileSecondaryNav ? (
+            <nav className="md:hidden -mx-1 mb-3 overflow-x-auto pb-1">
+              <div className="flex min-w-max gap-2 px-1">{renderMobileSecondaryNav(activePrimary?.items || [])}</div>
+            </nav>
+          ) : null}
           <LicenseStatusBanner />
           <div className="module-page-outlet w-full min-w-0 animate-fade-up">
-            <Outlet />
+            {companySelectionReady ? (
+              <Outlet />
+            ) : (
+              <div className="rounded-xl border border-slate-200 bg-white p-6 text-sm text-slate-500">
+                Loading workspace...
+              </div>
+            )}
           </div>
         </main>
       </div>

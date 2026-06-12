@@ -542,7 +542,7 @@ export default function SyncPage() {
 
   async function downloadCollectorApp(version: "legacy" | "v2") {
     const endpoint = version === "v2" ? "/sync/collector/v2/download" : "/sync/collector/download";
-    const fallbackFilename = version === "v2" ? "tally_collector_agent_v2.zip" : "tally_collector_agent.zip";
+    const fallbackFilename = version === "v2" ? "TallyCollectorV2.exe" : "tally_collector_agent.zip";
     setDownloadingCollector(version);
     try {
       const response = await api.get<Blob>(endpoint, {
