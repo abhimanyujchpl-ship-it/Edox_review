@@ -88,7 +88,7 @@ export default function SalaryStructureForm({
   const inputClass =
     "mt-1 h-9 w-full rounded-lg border border-slate-200 bg-white px-3 text-xs text-slate-700 focus:outline-none focus:ring-2 focus:ring-primary-500/40 disabled:bg-slate-100";
   const textareaClass =
-    "mt-1 min-h-[82px] w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-700 focus:outline-none focus:ring-2 focus:ring-primary-500/40 disabled:bg-slate-100";
+    "mt-1 min-h-[64px] w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-700 focus:outline-none focus:ring-2 focus:ring-primary-500/40 disabled:bg-slate-100";
 
   return (
     <div className="grid gap-4">
@@ -158,7 +158,7 @@ export default function SalaryStructureForm({
           </div>
 
           <div className="payroll-sticky-form-fields mt-4 space-y-4">
-            <div className="grid gap-3 lg:grid-cols-2">
+            <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
               <label>
                 <span className="text-[11px] font-medium text-slate-600">Entity Name</span>
                 <input value={values.entity_name} readOnly className={`${inputClass} bg-slate-100`} />
@@ -227,7 +227,7 @@ export default function SalaryStructureForm({
                 />
                 <FieldError message={fieldErrors.effective_to_month} />
               </label>
-              <label className="lg:col-span-2">
+              <label className="sm:col-span-2 xl:col-span-2">
                 <span className="text-[11px] font-medium text-slate-600">Description</span>
                 <textarea
                   value={values.description}
@@ -249,7 +249,7 @@ export default function SalaryStructureForm({
             <p className="text-sm font-semibold text-slate-900">Salary Basis</p>
             <p className="mt-1 text-xs text-slate-500">Monthly salary is the primary basis. Annual CTC is saved only as a reference.</p>
           </div>
-          <div className="mt-4 grid gap-3 lg:grid-cols-2">
+          <div className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
             <label>
               <span className="text-[11px] font-medium text-slate-600">Salary Input Basis</span>
               <PayrollSelect

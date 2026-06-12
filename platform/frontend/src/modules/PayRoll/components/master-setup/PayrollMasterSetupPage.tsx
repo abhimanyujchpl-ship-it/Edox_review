@@ -486,6 +486,11 @@ function FieldError({ message }: { message?: string }) {
   return <p className="mt-1 text-[11px] text-red-600">{message}</p>;
 }
 
+function shouldUseCompactTextarea(fieldName: string): boolean {
+  const normalizedName = fieldName.toLowerCase();
+  return ["description", "reason", "remark", "message", "comment"].some((keyword) => normalizedName.includes(keyword));
+}
+
 function normalizeSelectedValues(value: FormValue): string[] {
   if (Array.isArray(value)) return value.map((item) => String(item)).filter(Boolean);
   if (typeof value === "string") return parseStringArray(value);
@@ -839,7 +844,7 @@ function MultiSelectInput({
   }
 
   return (
-    <label className={`block ${field.dynamicSource ? "" : "lg:col-span-2"}`}>
+    <label className={`block ${field.dynamicSource ? "" : "sm:col-span-2"}`}>
       <span className="text-[11px] font-medium text-slate-600">{field.label}{field.required ? " *" : ""}</span>
       <PayrollMultiSelect
         value={selectedValues}
@@ -1088,13 +1093,14 @@ function MasterInput({
   }
 
   if (field.type === "textarea") {
+    const compactTextarea = shouldUseCompactTextarea(field.name);
     return (
-      <label className="block lg:col-span-2">
+      <label className={`block ${compactTextarea ? "sm:col-span-2 xl:col-span-2" : "sm:col-span-2 xl:col-span-4"}`}>
         <span className="text-[11px] font-medium text-slate-600">{field.label}{field.required ? " *" : ""}</span>
         <textarea
           value={String(value || "")}
           disabled={disabled}
-          rows={field.rows || 3}
+          rows={field.rows || (compactTextarea ? 2 : 3)}
           placeholder={field.placeholder}
           onChange={(event) => onChange(event.target.value)}
           className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-700 focus:outline-none focus:ring-2 focus:ring-primary-500/40 disabled:bg-slate-100"
@@ -2271,7 +2277,7 @@ export default function PayrollMasterSetupPage({ config }: { config: MasterSetup
             </div>
           </div>
 
-          <div className="payroll-sticky-form-fields mt-4 grid gap-3 lg:grid-cols-2">
+          <div className="payroll-sticky-form-fields mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
             {config.fields.map((field) => {
               const fieldDisabled = readOnlyForm || saving || (lockShiftMappingEmployeeField && field.name === "employee_name");
               return (
@@ -2288,12 +2294,12 @@ export default function PayrollMasterSetupPage({ config }: { config: MasterSetup
               );
             })}
             {lockShiftMappingEmployeeField && mode !== "list" && !currentUserEmployeeOption ? (
-              <div className="lg:col-span-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2.5 text-xs font-medium text-amber-800">
+              <div className="sm:col-span-2 xl:col-span-4 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2.5 text-xs font-medium text-amber-800">
                 No employee record is mapped to this user. Please contact Payroll Admin.
               </div>
             ) : null}
             {config.id === "employees" && (employeeSuggestions.designation || employeeSuggestions.reportingManager) ? (
-              <div className="lg:col-span-2 rounded-xl border border-slate-200 bg-slate-50 p-3">
+              <div className="sm:col-span-2 xl:col-span-4 rounded-xl border border-slate-200 bg-slate-50 p-3">
                 <p className="text-xs font-semibold text-slate-900">Smart suggestions</p>
                 <p className="mt-1 text-[11px] text-slate-500">Suggestions are optional and will not overwrite values unless you apply them.</p>
                 <div className="mt-3 flex flex-wrap gap-2">

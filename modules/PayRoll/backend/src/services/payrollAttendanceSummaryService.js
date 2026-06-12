@@ -334,18 +334,38 @@ function attendanceRecordDate(row) {
 
 function attendanceRecordStatus(row, dateText) {
   const payload = row.payload || {};
-  const rawStatus = firstText(
+  const statusValues = [
     row.final_attendance_status,
     row.attendance_status,
     payload.final_attendance_status,
     payload.attendance_status,
     payload.final_status,
     payload.status,
+    payload.day_status,
+    payload.day_type,
+    payload.attendance_type,
+    payload.test_scenario,
     row.status
-  );
+  ];
+  const rawStatus = firstText(...statusValues);
   const status = normalizeAttendanceStatus(rawStatus);
   const inTime = firstText(row.check_in_time, row.in_time, payload.check_in_time, payload.in_time);
   const outTime = firstText(row.check_out_time, row.out_time, payload.check_out_time, payload.out_time);
+  const explicitHalfDayCount = Math.max(
+    normalizeDecimal(row.half_day_count, 0),
+    normalizeDecimal(payload.half_day_count, 0),
+    normalizeDecimal(payload.halfDayCount, 0)
+  );
+  const explicitLopDays = Math.max(
+    normalizeDecimal(row.lop_days, 0),
+    normalizeDecimal(payload.lop_days, 0),
+    normalizeDecimal(payload.lopDays, 0)
+  );
+  const hasHalfDayMarker = statusValues.some((value) => normalizeAttendanceStatus(value) === "half_day")
+    || parseBooleanFlag(payload.half_day || payload.is_half_day)
+    || explicitHalfDayCount > 0
+    || (explicitLopDays > 0 && explicitLopDays < 1 && (inTime || outTime));
+  if (hasHalfDayMarker && ["present", "checked_in", "half_day", ""].includes(status)) return "half_day";
   if (status === "checked_in" && inTime && !outTime && dateText < currentIndiaDate()) return "missed_punch";
   if (status === "checked_in") return "present";
   if (!status && inTime && !outTime && dateText < currentIndiaDate()) return "missed_punch";

@@ -19,9 +19,9 @@ type CompanyDetailsFormProps = {
 };
 
 const inputClass =
-  "w-full h-10 px-3 rounded-lg border border-slate-200 bg-white text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-primary-500/40 disabled:bg-slate-50 disabled:text-slate-500";
+  "w-full h-9 px-3 rounded-lg border border-slate-200 bg-white text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-primary-500/40 disabled:bg-slate-50 disabled:text-slate-500";
 const textareaClass =
-  "w-full min-h-[90px] px-3 py-2 rounded-lg border border-slate-200 bg-white text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-primary-500/40 disabled:bg-slate-50 disabled:text-slate-500";
+  "w-full min-h-[64px] px-3 py-2 rounded-lg border border-slate-200 bg-white text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-primary-500/40 disabled:bg-slate-50 disabled:text-slate-500";
 
 function currentDate(): string {
   const date = new Date();
@@ -57,7 +57,7 @@ function CardSection({ title, children }: { title: string; children: ReactNode }
   return (
     <section className="rounded-2xl border border-slate-200 bg-white px-4 py-3">
       <h2 className="text-sm font-semibold text-slate-900">{title}</h2>
-      <div className="mt-4 grid grid-cols-1 md:grid-cols-2 gap-4">{children}</div>
+      <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">{children}</div>
     </section>
   );
 }
@@ -389,7 +389,7 @@ export default function CompanyDetailsForm({
       <section className="rounded-2xl border border-slate-200 bg-white px-4 py-3">
         <h2 className="text-sm font-semibold text-slate-900">Payroll Branding</h2>
 
-        <div className="mt-4 grid grid-cols-1 md:grid-cols-2 gap-4">
+        <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
           <Field label="Company Logo" htmlFor="logo_upload" error={errors.logo_url}>
             <input
               id="logo_upload"
@@ -443,7 +443,7 @@ export default function CompanyDetailsForm({
 
       <section className="rounded-2xl border border-slate-200 bg-white px-4 py-3">
         <h2 className="text-sm font-semibold text-slate-900">Status</h2>
-        <div className="mt-4 grid grid-cols-1 md:grid-cols-2 gap-4">
+        <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
           <Field label="Setup Status" htmlFor="setup_status">
             <input id="setup_status" className={`${inputClass} bg-slate-50`} value={values.setup_status} readOnly />
           </Field>

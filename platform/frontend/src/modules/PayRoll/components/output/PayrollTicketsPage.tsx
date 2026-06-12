@@ -157,7 +157,7 @@ export default function PayrollTicketsPage() {
         <>
           {!readOnly ? (
             <section className="payroll-form-toolbar payroll-form-toolbar--tall-hero rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
-              <div className="grid gap-3 lg:grid-cols-3">
+              <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
                 <input value={values.employee_code} onChange={(event) => setValues({ ...values, employee_code: event.target.value })} placeholder="Employee code" className="h-9 rounded-lg border border-slate-200 bg-white px-3 text-xs text-slate-700 focus:outline-none focus:ring-2 focus:ring-primary-500/40" />
                 <input value={values.employee_name} onChange={(event) => setValues({ ...values, employee_name: event.target.value })} placeholder="Employee name" className="h-9 rounded-lg border border-slate-200 bg-white px-3 text-xs text-slate-700 focus:outline-none focus:ring-2 focus:ring-primary-500/40" />
                 <PayrollSelect
@@ -179,7 +179,7 @@ export default function PayrollTicketsPage() {
                   options={statuses.map((item) => ({ value: item, label: label(item) }))}
                   placeholder="Select status"
                 />
-                <textarea value={values.description} onChange={(event) => setValues({ ...values, description: event.target.value })} placeholder="Description" rows={3} className="lg:col-span-3 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-700 focus:outline-none focus:ring-2 focus:ring-primary-500/40" />
+                <textarea value={values.description} onChange={(event) => setValues({ ...values, description: event.target.value })} placeholder="Description" rows={2} className="min-h-[64px] rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-700 focus:outline-none focus:ring-2 focus:ring-primary-500/40 sm:col-span-2 xl:col-span-2" />
               </div>
               {fieldErrors.description ? <p className="mt-2 text-[11px] text-red-600">{fieldErrors.description}</p> : null}
               <div className="mt-4 flex justify-end gap-2">

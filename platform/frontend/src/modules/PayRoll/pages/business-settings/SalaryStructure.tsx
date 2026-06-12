@@ -757,8 +757,8 @@ export default function SalaryStructure() {
                       selected ? "bg-slate-900 text-white" : "text-slate-600 hover:bg-slate-50"
                     }`}
                   >
-                    <span className="block text-xs font-semibold">{tab.label}</span>
-                    <span className={`mt-0.5 block text-[10px] ${selected ? "text-slate-200" : "text-slate-400"}`}>{tab.description}</span>
+                    <span className="block text-[13.2px] font-semibold">{tab.label}</span>
+                    <span className={`mt-0.5 block text-[11px] ${selected ? "text-slate-200" : "text-slate-400"}`}>{tab.description}</span>
                   </button>
                 );
               })}

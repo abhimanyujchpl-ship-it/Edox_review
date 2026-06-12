@@ -244,6 +244,11 @@ export type PayrollMonthlyProcessingRow = {
   not_recorded_days: number;
   payable_days: number;
   ot_hours: number;
+  comp_off?: number;
+  comp_off_claimed?: number;
+  comp_off_claimed_total?: number;
+  comp_off_earned_total?: number;
+  comp_off_balance?: number;
   fixed_monthly_salary: number;
   basic: number;
   hra: number;

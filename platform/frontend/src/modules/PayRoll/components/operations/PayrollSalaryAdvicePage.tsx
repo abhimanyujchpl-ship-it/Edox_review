@@ -99,6 +99,12 @@ function formatPayrollMonthLabel(value?: string | null): string {
   return new Date(year, month - 1, 1).toLocaleDateString("en-IN", { month: "long", year: "numeric" });
 }
 
+function formatDayCountLabel(value: number): string {
+  const rounded = Number(value.toFixed(2));
+  const unit = rounded > 0 && rounded <= 1 ? "Day" : "Days";
+  return `${formatNumber(rounded)} ${unit}`;
+}
+
 function statusClasses(status?: string | null): string {
   if (status === "processed") return "border-emerald-200 bg-emerald-50 text-emerald-700";
   if (status === "failed") return "border-red-200 bg-red-50 text-red-700";
@@ -132,7 +138,7 @@ function summaryNumber(row: PayrollMonthlyProcessingRow, ...keys: string[]): num
   const rowRecord = row as unknown as Record<string, unknown>;
   const payload = toRecord(row.payload);
   const nestedSummary = toRecord(payload.attendance_summary);
-  for (const source of [rowRecord, payload, nestedSummary]) {
+  for (const source of [nestedSummary, rowRecord, payload]) {
     for (const key of keys) {
       if (source[key] !== undefined && source[key] !== null && source[key] !== "") {
         return normalizeSummaryNumber(source[key]);
@@ -142,9 +148,54 @@ function summaryNumber(row: PayrollMonthlyProcessingRow, ...keys: string[]): num
   return 0;
 }
 
+function summaryMaxNumber(row: PayrollMonthlyProcessingRow, ...keys: string[]): number {
+  const rowRecord = row as unknown as Record<string, unknown>;
+  const payload = toRecord(row.payload);
+  const nestedSummary = toRecord(payload.attendance_summary);
+  const values: number[] = [];
+  for (const source of [nestedSummary, rowRecord, payload]) {
+    for (const key of keys) {
+      if (source[key] !== undefined && source[key] !== null && source[key] !== "") {
+        values.push(normalizeSummaryNumber(source[key]));
+      }
+    }
+  }
+  return values.length ? Math.max(...values) : 0;
+}
+
+function halfDayCountFromByDate(row: PayrollMonthlyProcessingRow): number {
+  const payload = toRecord(row.payload);
+  const nestedSummary = toRecord(payload.attendance_summary);
+  const byDate = Array.isArray(nestedSummary.byDate) ? nestedSummary.byDate : [];
+  return byDate.reduce((total, item) => {
+    const day = toRecord(item);
+    const explicitCount = normalizeSummaryNumber(day.half_day_count ?? day.halfDayCount);
+    if (explicitCount > 0) return total + explicitCount;
+    const status = String(day.final_status ?? day.finalStatus ?? day.status ?? "").trim().toLowerCase();
+    return total + (["half_day", "halfday", "half-day"].includes(status) ? 1 : 0);
+  }, 0);
+}
+
+function halfDayCountValue(row: PayrollMonthlyProcessingRow): number {
+  return Math.max(
+    summaryMaxNumber(row, "half_day_count", "halfDays", "halfDayCount"),
+    halfDayCountFromByDate(row),
+  );
+}
+
+function compOffBalanceValue(row: PayrollMonthlyProcessingRow): number {
+  const balance = summaryMaxNumber(row, "comp_off_balance", "compOffBalance", "comp_off", "compOff", "comp_off_days", "compOffDays");
+  const claimed = summaryMaxNumber(row, "comp_off_claimed", "compOffClaimed", "comp_off_claimed_total", "compOffClaimedTotal");
+  const halfDayEquivalent = Number((halfDayCountValue(row) * 0.5).toFixed(2));
+  if (halfDayEquivalent > 0 && claimed <= 0 && (balance <= 0 || balance > halfDayEquivalent)) {
+    return halfDayEquivalent;
+  }
+  return balance;
+}
+
 type AttendanceSummarySection = {
   title: string;
-  fields: Array<{ label: string; value: number }>;
+  fields: Array<{ label: string; value: number; helperText?: string }>;
 };
 
 type AttendanceSummaryModalState = {
@@ -156,6 +207,7 @@ type AttendanceSummaryModalState = {
 function employeeAttendanceSummary(row: PayrollMonthlyProcessingRow): AttendanceSummaryModalState {
   const payableDays = summaryNumber(row, "payable_days", "payableDays");
   const finalPayableDays = summaryNumber(row, "final_payable_days", "finalPayableDays") || payableDays;
+  const halfDayCount = halfDayCountValue(row);
   const monthLabel = formatPayrollMonthLabel(row.payroll_month);
   return {
     title: `Attendance Summary – ${row.employee_code || "-"} ${row.employee_name || "-"} – ${monthLabel}`,
@@ -173,10 +225,11 @@ function employeeAttendanceSummary(row: PayrollMonthlyProcessingRow): Attendance
         title: "Attendance Status",
         fields: [
           { label: "Present Days", value: summaryNumber(row, "present_days", "presentDays") },
-          { label: "Half Days", value: summaryNumber(row, "half_day_count", "halfDays", "halfDayCount") },
+          { label: "Half Day Count", value: halfDayCount, helperText: `Equivalent: ${formatDayCountLabel(halfDayCount * 0.5)}` },
           { label: "Absent Days", value: summaryNumber(row, "absent_days", "absentDays") },
           { label: "Missed Punch Days", value: summaryNumber(row, "missed_punch_days", "missedPunchDays") },
           { label: "Not Recorded Days", value: summaryNumber(row, "not_recorded_days", "notRecordedDays") },
+          { label: "Comp-Off Claimed", value: summaryNumber(row, "comp_off_claimed", "compOffClaimed") },
         ],
       },
       {
@@ -195,10 +248,7 @@ function employeeAttendanceSummary(row: PayrollMonthlyProcessingRow): Attendance
         fields: [
           { label: "Payable Days", value: payableDays },
           { label: "OT Hours", value: summaryNumber(row, "ot_hours", "otHours") },
-          { label: "Late Coming", value: summaryNumber(row, "late_coming", "lateComing", "late_arrivals", "lateArrivals") },
-          { label: "Early Leaving", value: summaryNumber(row, "early_leaving", "earlyLeaving", "early_exit", "earlyExit") },
-          { label: "Short Hours", value: summaryNumber(row, "short_hours", "shortHours") },
-          { label: "Comp-Off", value: summaryNumber(row, "comp_off", "compOff", "comp_off_days", "compOffDays") },
+          { label: "Comp-Off Balance", value: compOffBalanceValue(row) },
           { label: "Final Payable Days", value: finalPayableDays },
         ],
       },
@@ -210,7 +260,11 @@ function monthlyAttendanceSummary(rows: PayrollMonthlyProcessingRow[], payrollMo
   const aggregate = rows.reduce((acc, row) => {
     for (const key of Object.keys(acc)) {
       if (key === "final_payable_days") continue;
-      acc[key] += summaryNumber(row, key, key.replace(/_([a-z])/g, (_, letter: string) => letter.toUpperCase()));
+      acc[key] += key === "half_day_count"
+        ? halfDayCountValue(row)
+        : ["comp_off_balance", "comp_off"].includes(key)
+          ? compOffBalanceValue(row)
+        : summaryNumber(row, key, key.replace(/_([a-z])/g, (_, letter: string) => letter.toUpperCase()));
     }
     acc.final_payable_days += summaryNumber(row, "final_payable_days", "finalPayableDays") || summaryNumber(row, "payable_days", "payableDays");
     return acc;
@@ -232,9 +286,8 @@ function monthlyAttendanceSummary(rows: PayrollMonthlyProcessingRow[], payrollMo
     lop_days: 0,
     payable_days: 0,
     ot_hours: 0,
-    late_coming: 0,
-    early_leaving: 0,
-    short_hours: 0,
+    comp_off_claimed: 0,
+    comp_off_balance: 0,
     comp_off: 0,
     final_payable_days: 0,
   } as Record<string, number>);
@@ -269,6 +322,7 @@ function AttendanceSummaryCards({ sections }: { sections: AttendanceSummarySecti
               <div key={`${section.title}-${field.label}`} className="rounded-xl border border-slate-200 bg-white p-3">
                 <p className="text-[11px] text-slate-500">{field.label}</p>
                 <p className="mt-1 text-sm font-semibold text-slate-900">{formatNumber(field.value)}</p>
+                {field.helperText ? <p className="mt-1 text-[11px] font-medium text-slate-500">{field.helperText}</p> : null}
               </div>
             ))}
           </div>
@@ -1180,13 +1234,13 @@ export default function PayrollSalaryAdvicePage() {
               </label>
             ))}
           </div>
-          <label className="mt-3 block">
+          <label className="mt-3 block max-w-md">
             <span className="text-[11px] font-medium text-slate-600">Remarks</span>
             <textarea
               value={editForm.remarks}
-              rows={3}
+              rows={2}
               onChange={(event) => setEditForm((current) => (current ? { ...current, remarks: event.target.value } : current))}
-              className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700 focus:outline-none focus:ring-2 focus:ring-primary-500/40"
+              className="mt-1 min-h-[64px] w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700 focus:outline-none focus:ring-2 focus:ring-primary-500/40"
             />
           </label>
         </ModalShell>

@@ -150,7 +150,7 @@ export default function PayrollNotificationsPage() {
         <>
           {!readOnly ? (
             <section className="payroll-form-toolbar payroll-form-toolbar--tall-hero rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
-              <div className="grid gap-3 lg:grid-cols-2">
+              <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
                 <label>
                   <span className="text-[11px] font-medium text-slate-600">Audience</span>
                   <PayrollSelect
@@ -179,13 +179,13 @@ export default function PayrollNotificationsPage() {
                   <input type="datetime-local" value={values.scheduled_at} max={maxTodayDateTime()} onChange={(event) => setValues({ ...values, scheduled_at: clampFutureDateTime(event.target.value) })} className="mt-1 h-9 w-full rounded-lg border border-slate-200 bg-white px-3 text-xs text-slate-700 focus:outline-none focus:ring-2 focus:ring-primary-500/40" />
                   {fieldErrors.scheduled_at ? <p className="mt-1 text-[11px] text-red-600">{fieldErrors.scheduled_at}</p> : null}
                 </label>
-                <label className="lg:col-span-2">
+                <label className="sm:col-span-2 xl:col-span-2">
                   <span className="text-[11px] font-medium text-slate-600">Message Body *</span>
-                  <textarea value={values.message} onChange={(event) => setValues({ ...values, message: event.target.value })} rows={3} className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-700 focus:outline-none focus:ring-2 focus:ring-primary-500/40" />
+                  <textarea value={values.message} onChange={(event) => setValues({ ...values, message: event.target.value })} rows={2} className="mt-1 min-h-[64px] w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-700 focus:outline-none focus:ring-2 focus:ring-primary-500/40" />
                   {fieldErrors.message ? <p className="mt-1 text-[11px] text-red-600">{fieldErrors.message}</p> : null}
                 </label>
               </div>
-              <div className="mt-4 flex justify-end">
+              <div className="mt-3 flex justify-end">
                 <button type="button" disabled={saving} onClick={() => void submit()} className="h-9 rounded-lg bg-slate-900 px-3 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50">Save Notification</button>
               </div>
             </section>

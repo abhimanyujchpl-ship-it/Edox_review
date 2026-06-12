@@ -1828,6 +1828,11 @@ function FieldError({ message }: { message?: string }) {
   return <p className="mt-1 text-[11px] text-red-600">{message}</p>;
 }
 
+function shouldUseCompactTextarea(fieldName: string): boolean {
+  const normalizedName = fieldName.toLowerCase();
+  return ["description", "reason", "remark", "message", "comment"].some((keyword) => normalizedName.includes(keyword));
+}
+
 function OperationInput({
   field,
   value,
@@ -1872,12 +1877,12 @@ function OperationInput({
   if (field.type === "textarea") {
     const textValue = String(value || "");
     return (
-      <label className={`block ${spanFull ? "lg:col-span-2" : ""}`}>
+      <label className={`block ${spanFull ? "sm:col-span-2 xl:col-span-4" : "sm:col-span-2 xl:col-span-2"}`}>
         <span className="text-[11px] font-medium text-slate-600">{field.label}{field.required ? " *" : ""}</span>
         <textarea
           value={textValue}
           disabled={fieldDisabled}
-          rows={field.rows || 3}
+          rows={field.rows || (spanFull ? 3 : 2)}
           maxLength={field.maxLength}
           placeholder={field.placeholder}
           onChange={(event) => onChange(event.target.value)}
@@ -1958,7 +1963,7 @@ function LeaveBalanceCard({
   leaveDays: string | boolean;
 }) {
   return (
-    <section className="lg:col-span-2 rounded-2xl border border-slate-200 bg-gradient-to-br from-white via-[#FDFCFF] to-sky-50 p-4 shadow-sm">
+    <section className="sm:col-span-2 xl:col-span-4 rounded-2xl border border-slate-200 bg-gradient-to-br from-white via-[#FDFCFF] to-sky-50 p-4 shadow-sm">
       <div className="grid gap-3 md:grid-cols-2">
         <div className="rounded-xl border border-sky-100 bg-white/80 p-4">
           <p className="text-[11px] font-black uppercase tracking-wide text-[#1B76A3]">{leaveType || "Selected Leave"} Balance</p>
@@ -1989,7 +1994,7 @@ function LeaveSummaryCards({
   ];
 
   return (
-    <section className="lg:col-span-2 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+    <section className="sm:col-span-2 xl:col-span-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
       {cards.map((card) => (
         <div key={card.label} className={`rounded-2xl border border-slate-200 bg-gradient-to-br ${card.bg} p-4 shadow-sm`}>
           <p className="text-[11px] font-black uppercase tracking-wide text-slate-500">{card.label}</p>
@@ -2019,7 +2024,7 @@ function ApprovalTimeline({ record }: { record: PayrollOperationRecord | null })
   if (!record) return null;
   const remarks = String(record.payload?.approver_remarks || "").trim();
   return (
-    <section className="lg:col-span-2 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+    <section className="sm:col-span-2 xl:col-span-4 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <p className="text-sm font-bold text-slate-900">Approval Timeline</p>
@@ -2045,7 +2050,7 @@ function LeaveHistorySection({
   holidayDates: Set<string>;
 }) {
   return (
-    <section className="lg:col-span-2 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+    <section className="sm:col-span-2 xl:col-span-4 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <p className="text-sm font-bold text-slate-900">My Leave History</p>
@@ -3767,9 +3772,9 @@ export default function PayrollOperationPage({ config }: { config: PayrollOperat
             </div>
           </div>
 
-          <div className="payroll-sticky-form-fields mt-4 grid gap-3 lg:grid-cols-2">
+          <div className="payroll-sticky-form-fields mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
             {leaveApplicationBlocked || selfServiceApprovalBlocked ? (
-              <section className="lg:col-span-2 rounded-2xl border border-amber-200 bg-amber-50 p-4">
+              <section className="sm:col-span-2 xl:col-span-4 rounded-2xl border border-amber-200 bg-amber-50 p-4">
                 <p className="text-sm font-semibold text-amber-900">{MISSING_EMPLOYEE_MAPPING_MESSAGE}</p>
                 <p className="mt-1 text-xs text-amber-700">You can view existing history, but new self-service requests need an Employee Master mapping first.</p>
               </section>
@@ -3792,7 +3797,7 @@ export default function PayrollOperationPage({ config }: { config: PayrollOperat
                   disabled={readOnlyForm || saving}
                   error={fieldErrors[field.name]}
                   loading={fieldLoadingByName[field.name]}
-                  spanFull={!(isLeaveApplication(config) && field.name === "reason")}
+                  spanFull={!shouldUseCompactTextarea(field.name)}
                   onChange={(nextValue) => updateField(field.name, nextValue)}
                 />
               );

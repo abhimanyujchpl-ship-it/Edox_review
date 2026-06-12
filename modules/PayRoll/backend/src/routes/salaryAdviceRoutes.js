@@ -413,6 +413,227 @@ function serializeProcessingRow(row) {
   return serialized;
 }
 
+function compOffRequestDays(row) {
+  const payload = row?.payload || {};
+  const explicitDays = normalizeDecimal(
+    payload.comp_off_days ??
+    payload.compOffDays ??
+    payload.days ??
+    payload.requested_days ??
+    payload.requestedDays,
+    0
+  );
+  if (explicitDays > 0) return explicitDays;
+  return parseBooleanFlag(payload.half_day || payload.is_half_day) ? 0.5 : 1;
+}
+
+function attendanceCompOffEarnedDays(row, employeePayload = {}, holidayDates = new Set()) {
+  const payload = row?.payload || {};
+  const dateText = parseDateOnly(row?.attendance_date || row?.operation_date || payload.attendance_date || payload.check_date || payload.date);
+  if (!dateText) return 0;
+  const explicitEarnedDays = normalizeDecimal(
+    payload.comp_off_earned_days ??
+    payload.compOffEarnedDays ??
+    payload.earned_comp_off_days ??
+    payload.earnedCompOffDays ??
+    payload.comp_off_days ??
+    payload.compOffDays,
+    0
+  );
+  if (explicitEarnedDays > 0) return explicitEarnedDays;
+
+  const statusValues = [
+    row?.final_attendance_status,
+    row?.attendance_status,
+    payload.final_attendance_status,
+    payload.attendance_status,
+    payload.final_status,
+    payload.status,
+    payload.day_status,
+    payload.day_type,
+    payload.attendance_type,
+    payload.test_scenario,
+    row?.status
+  ];
+  const hasHalfDayMarker = statusValues.some((value) => normalizeAttendanceStatus(value) === "half_day")
+    || parseBooleanFlag(payload.half_day || payload.is_half_day)
+    || normalizeDecimal(payload.half_day_count ?? payload.halfDayCount, 0) > 0
+    || (normalizeDecimal(payload.lop_days ?? payload.lopDays, 0) > 0 && normalizeDecimal(payload.lop_days ?? payload.lopDays, 0) < 1);
+  const rawStatus = statusValues.map((value) => normalizeAttendanceStatus(value)).find(Boolean);
+  const status = hasHalfDayMarker && ["present", "half_day", "checked_in", "checked_out"].includes(rawStatus || "")
+    ? "half_day"
+    : rawStatus;
+  if (!["present", "half_day"].includes(status)) return 0;
+  const workedHours = Math.max(
+    parseHours(row?.work_hours),
+    parseHours(payload.work_hours),
+    parseHours(payload.total_work_hours),
+    parseHours(payload.worked_hours)
+  );
+  const hasWorkedPunch = Boolean(
+    row?.check_in_time ||
+    row?.check_out_time ||
+    payload.check_in_time ||
+    payload.check_out_time ||
+    payload.in_time ||
+    payload.out_time
+  );
+  if (!workedHours && !hasWorkedPunch) return 0;
+  const weeklyRule = weeklyOffRuleText(payload) || weeklyOffRuleText(employeePayload);
+  if (!isWeeklyOffDateByRule(dateText, weeklyRule) && !holidayDates.has(dateText)) return 0;
+  return status === "half_day" ? 0.5 : 1;
+}
+
+function employeeSummaryKey(row) {
+  const payload = row?.payload || {};
+  const id = parsePositiveInteger(row?.employee_id || payload.employee_id);
+  if (id) return `id:${id}`;
+  const code = nullableString(row?.employee_code || payload.employee_code);
+  if (code) return `code:${normalizeToken(code)}`;
+  const name = nullableString(row?.employee_name || payload.employee_name);
+  if (name) return `name:${normalizeToken(name)}`;
+  return "";
+}
+
+async function loadCompOffSummaryMap(entityId, payrollMonth, rows = []) {
+  const monthRange = monthDateRange(payrollMonth);
+  const employeeIds = [...new Set(rows.map((row) => parsePositiveInteger(row?.employee_id)).filter(Boolean))];
+  if (!employeeIds.length) return new Map();
+  const employeeCodes = [...new Set(rows.map((row) => nullableString(row?.employee_code)).filter(Boolean).map((value) => normalizeToken(value)))];
+  const employeeNames = [...new Set(rows.map((row) => nullableString(row?.employee_name)).filter(Boolean).map((value) => normalizeToken(value)))];
+
+  const [attendanceResult, requestResult, employeeResult, holidayDates] = await Promise.all([
+    pool.query(
+      `
+        SELECT *
+        FROM payroll_attendance_records
+        WHERE entity_id = $1
+          AND employee_id = ANY($2::int[])
+          AND deleted_at IS NULL
+          AND (
+            attendance_date IS NULL
+            OR attendance_date <= $3::date
+          )
+      `,
+      [entityId, employeeIds, monthRange.end]
+    ),
+    pool.query(
+      `
+        SELECT *
+        FROM payroll_comp_off_requests
+        WHERE entity_id = $1
+          AND deleted_at IS NULL
+          AND lower(status) IN ('approved', 'completed')
+          AND (
+            employee_id = ANY($2::int[])
+            OR lower(COALESCE(employee_code, payload->>'employee_code', '')) = ANY($3::text[])
+            OR lower(regexp_replace(COALESCE(employee_name, payload->>'employee_name', ''), '[^a-z0-9]+', '_', 'g')) = ANY($4::text[])
+          )
+      `,
+      [entityId, employeeIds, employeeCodes, employeeNames]
+    ),
+    pool.query(
+      `
+        SELECT id, payload
+        FROM payroll_master_records
+        WHERE entity_id = $1
+          AND id = ANY($2::int[])
+          AND master_type = 'employee'
+          AND deleted_at IS NULL
+      `,
+      [entityId, employeeIds]
+    ),
+    loadHolidayDates(entityId, monthRange)
+  ]);
+
+  const employeePayloadById = new Map(employeeResult.rows.map((row) => [Number(row.id), row.payload || {}]));
+  const summaryByEmployee = new Map();
+  const keyToEmployeeId = new Map();
+  for (const row of rows) {
+    const employeeId = parsePositiveInteger(row?.employee_id);
+    if (!employeeId || summaryByEmployee.has(employeeId)) continue;
+    summaryByEmployee.set(employeeId, { earnedByDate: new Map(), claimedThroughMonth: 0, claimedThisMonth: 0 });
+    for (const key of [
+      `id:${employeeId}`,
+      nullableString(row?.employee_code) ? `code:${normalizeToken(row.employee_code)}` : "",
+      nullableString(row?.employee_name) ? `name:${normalizeToken(row.employee_name)}` : ""
+    ].filter(Boolean)) {
+      keyToEmployeeId.set(key, employeeId);
+    }
+  }
+
+  for (const row of attendanceResult.rows) {
+    const employeeId = parsePositiveInteger(row.employee_id);
+    const summary = summaryByEmployee.get(employeeId);
+    if (!summary) continue;
+    const dateText = parseDateOnly(row.attendance_date || row.operation_date || row.payload?.attendance_date || row.payload?.date);
+    if (!dateText || dateText > monthRange.end) continue;
+    const earnedDays = attendanceCompOffEarnedDays(row, employeePayloadById.get(employeeId) || {}, holidayDates);
+    if (earnedDays > 0) {
+      summary.earnedByDate.set(dateText, Math.max(summary.earnedByDate.get(dateText) || 0, earnedDays));
+    }
+  }
+
+  for (const row of requestResult.rows) {
+    const employeeId = keyToEmployeeId.get(employeeSummaryKey(row));
+    const summary = summaryByEmployee.get(employeeId);
+    if (!summary) continue;
+    const payload = row.payload || {};
+    const earnedDate = parseDateOnly(payload.worked_date || payload.comp_off_worked_date || row.operation_date);
+    const claimedDate = parseDateOnly(payload.requested_comp_off_date || payload.claimed_date || payload.comp_off_date);
+    const requestDays = compOffRequestDays(row);
+    if (earnedDate && earnedDate <= monthRange.end) {
+      summary.earnedByDate.set(earnedDate, Math.max(summary.earnedByDate.get(earnedDate) || 0, requestDays));
+    }
+    if (claimedDate && claimedDate <= monthRange.end) {
+      summary.claimedThroughMonth += requestDays;
+      if (claimedDate >= monthRange.start && claimedDate <= monthRange.end) {
+        summary.claimedThisMonth += requestDays;
+      }
+    }
+  }
+
+  const result = new Map();
+  for (const [employeeId, summary] of summaryByEmployee.entries()) {
+    const earnedTotal = [...summary.earnedByDate.values()].reduce((total, value) => total + normalizeDecimal(value, 0), 0);
+    const claimedThroughMonth = roundMoney(summary.claimedThroughMonth);
+    const claimedThisMonth = roundMoney(summary.claimedThisMonth);
+    const balance = roundMoney(Math.max(0, earnedTotal - claimedThroughMonth));
+    result.set(employeeId, {
+      comp_off_earned_total: roundMoney(earnedTotal),
+      comp_off_claimed: claimedThisMonth,
+      comp_off_claimed_total: claimedThroughMonth,
+      comp_off_balance: balance
+    });
+  }
+  return result;
+}
+
+async function enrichProcessingRowsWithCompOff(entityId, payrollMonth, rows = []) {
+  const summaryMap = await loadCompOffSummaryMap(entityId, payrollMonth, rows);
+  return rows.map((row) => {
+    const summary = summaryMap.get(parsePositiveInteger(row.employee_id)) || {
+      comp_off_earned_total: 0,
+      comp_off_claimed: 0,
+      comp_off_claimed_total: 0,
+      comp_off_balance: 0
+    };
+    return {
+      ...row,
+      ...summary,
+      comp_off: summary.comp_off_balance,
+      payload: {
+        ...(row.payload || {}),
+        attendance_summary: {
+          ...((row.payload || {}).attendance_summary || {}),
+          ...summary,
+          comp_off: summary.comp_off_balance
+        }
+      }
+    };
+  });
+}
+
 function normalizeImportHeader(value) {
   return String(value || "").trim().toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "");
 }
@@ -558,13 +779,19 @@ async function refreshProcessingRowAttendanceForDisplay(row, settings) {
       missedPunchTreatment: settings?.missed_punch_payroll_treatment || "treat_as_lop"
     }
   );
+  const savedAttendanceSummary = serialized.payload?.attendance_summary || {};
+  const halfDayCount = Math.max(
+    normalizeDecimal(summary.halfDayCount, 0),
+    normalizeDecimal(serialized.half_day_count, 0),
+    normalizeDecimal(savedAttendanceSummary.halfDayCount ?? savedAttendanceSummary.half_day_count, 0)
+  );
   return recalculateProcessingRow({
     ...serialized,
     fixed_monthly_salary: fixedMonthlySalary || serialized.fixed_monthly_salary,
     calendar_days: summary.calendarDays,
     working_days: summary.workingDays,
     present_days: summary.presentDays,
-    half_day_count: summary.halfDayCount,
+    half_day_count: halfDayCount,
     leave_days: summary.leaveDays,
     paid_leave_days: summary.paidLeaveDays,
     unpaid_leave_days: summary.unpaidLeaveDays,
@@ -587,7 +814,11 @@ async function refreshProcessingRowAttendanceForDisplay(row, settings) {
       ...(serialized.payload || {}),
       lop_basis: summary.lopBasis,
       per_day_salary: summary.perDaySalary,
-      attendance_summary: summary
+      attendance_summary: {
+        ...summary,
+        halfDayCount,
+        half_day_count: halfDayCount
+      }
     }
   });
 }
@@ -617,7 +848,8 @@ async function loadProcessingRows({ entityId, payrollMonth, department, employee
     params
   );
   const processingSettings = settings || await loadProcessingSettings(entityId);
-  return Promise.all(rows.map((row) => refreshProcessingRowAttendanceForDisplay(row, processingSettings)));
+  const refreshedRows = await Promise.all(rows.map((row) => refreshProcessingRowAttendanceForDisplay(row, processingSettings)));
+  return enrichProcessingRowsWithCompOff(entityId, payrollMonth, refreshedRows);
 }
 
 async function getProcessingRow(entityId, recordId) {
@@ -626,7 +858,9 @@ async function getProcessingRow(entityId, recordId) {
     [recordId, entityId]
   );
   if (!rows[0]) return null;
-  return refreshProcessingRowAttendanceForDisplay(rows[0], await loadProcessingSettings(entityId));
+  const refreshedRow = await refreshProcessingRowAttendanceForDisplay(rows[0], await loadProcessingSettings(entityId));
+  const [enrichedRow] = await enrichProcessingRowsWithCompOff(entityId, refreshedRow.payroll_month, [refreshedRow]);
+  return enrichedRow || refreshedRow;
 }
 
 async function auditProcessingChange(client, { entityId, payrollMonth, rowId, employeeId, action, previousValue = {}, newValue = {}, remarks = null, userId = null }) {

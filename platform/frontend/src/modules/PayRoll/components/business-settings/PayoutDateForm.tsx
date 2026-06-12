@@ -38,9 +38,9 @@ type PayoutDateFormProps = {
 };
 
 const inputClass =
-  "w-full h-10 px-3 rounded-lg border border-slate-200 bg-white text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-primary-500/40 disabled:bg-slate-50 disabled:text-slate-500";
+  "w-full h-9 px-3 rounded-lg border border-slate-200 bg-white text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-primary-500/40 disabled:bg-slate-50 disabled:text-slate-500";
 const textareaClass =
-  "w-full min-h-[90px] px-3 py-2 rounded-lg border border-slate-200 bg-white text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-primary-500/40 disabled:bg-slate-50 disabled:text-slate-500";
+  "w-full min-h-[64px] px-3 py-2 rounded-lg border border-slate-200 bg-white text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-primary-500/40 disabled:bg-slate-50 disabled:text-slate-500";
 
 function Field({
   label,
@@ -71,7 +71,7 @@ function CardSection({ title, children }: { title: string; children: ReactNode }
   return (
     <section className="rounded-2xl border border-slate-200 bg-white px-4 py-3">
       <h2 className="text-sm font-semibold text-slate-900">{title}</h2>
-      <div className="mt-4 grid grid-cols-1 md:grid-cols-2 gap-4">{children}</div>
+      <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">{children}</div>
     </section>
   );
 }
@@ -254,7 +254,7 @@ export default function PayoutDateForm({
             </Field>
           </>
         ) : (
-          <div className="md:col-span-2 rounded-xl border border-slate-200 bg-slate-50 p-3">
+          <div className="sm:col-span-2 xl:col-span-4 rounded-xl border border-slate-200 bg-slate-50 p-3">
             <p className="text-xs text-slate-600">Calendar Month: Salary period will be 1st to last day of the selected payroll month.</p>
           </div>
         )}
@@ -338,7 +338,7 @@ export default function PayoutDateForm({
           />
         </Field>
 
-        <div className="md:col-span-2 rounded-xl border border-slate-200 bg-slate-50 p-3">
+        <div className="sm:col-span-2 xl:col-span-4 rounded-xl border border-slate-200 bg-slate-50 p-3">
           <p className="text-xs text-slate-600">
             Holiday calendar adjustment will be connected when Holiday Settings are implemented.
           </p>
@@ -603,7 +603,7 @@ export default function PayoutDateForm({
 
       <section className="rounded-2xl border border-slate-200 bg-white px-4 py-3">
         <h2 className="text-sm font-semibold text-slate-900">Reminder Settings</h2>
-        <div className="mt-4 grid grid-cols-1 md:grid-cols-2 gap-4">
+        <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
           <Field label="Enable Payroll Reminders" htmlFor="enable_payroll_reminders">
             <label className="inline-flex h-10 w-full items-center rounded-lg border border-slate-200 px-3 gap-2">
               <input
@@ -628,9 +628,9 @@ export default function PayoutDateForm({
             />
           </Field>
 
-          <div className="md:col-span-2">
+          <div className="sm:col-span-2 xl:col-span-2">
             <p className="block text-xs font-medium text-slate-700 mb-2">Send Reminder To</p>
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-2 rounded-lg border border-slate-200 p-3">
+            <div className="grid grid-cols-1 gap-2 rounded-lg border border-slate-200 p-3 md:grid-cols-2">
               {REMINDER_RECIPIENT_OPTIONS.map((option) => (
                 <label key={option.value} className="inline-flex items-center gap-2 text-sm text-slate-700">
                   <input
@@ -660,7 +660,7 @@ export default function PayoutDateForm({
 
       <section className="rounded-2xl border border-slate-200 bg-white px-4 py-3 space-y-4">
         <h2 className="text-sm font-semibold text-slate-900">Setup Status</h2>
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
           <Field label="Setup Status" htmlFor="setup_status">
             <input id="setup_status" className={`${inputClass} bg-slate-50`} value={values.setup_status} readOnly />
           </Field>
