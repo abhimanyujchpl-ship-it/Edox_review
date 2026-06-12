@@ -1832,7 +1832,7 @@ function BorrowingsTable({ note, format }: { note: FinancialNote; format: NoteTa
                 <tbody>
                   <tr className="border-b border-slate-50">
                     {dt.columns.map((_, ci) => (
-                      <td key={ci} className="py-1.5 px-3 text-[10px] text-slate-400 text-center">â€”</td>
+                      <td key={ci} className="py-1.5 px-3 text-[10px] text-slate-400 text-center">{'\u2014'}</td>
                     ))}
                   </tr>
                 </tbody>
@@ -2109,7 +2109,7 @@ function ShareCapitalTable({ note, format }: { note: FinancialNote; format: Note
                 <tbody>
                   <tr className="border-b border-slate-50">
                     {ss.columns.map((_, ci) => (
-                      <td key={ci} className="py-1.5 px-3 text-[10px] text-slate-400 text-center">â€”</td>
+                      <td key={ci} className="py-1.5 px-3 text-[10px] text-slate-400 text-center">{'\u2014'}</td>
                     ))}
                   </tr>
                 </tbody>
@@ -2244,7 +2244,7 @@ function RelatedPartyTable({ note, format }: { note: FinancialNote; format: Note
               {sec.keys.map(k => (
                 <div key={k} className="flex gap-3 text-[10px]">
                   <span className="font-semibold text-slate-600 w-48 shrink-0">{k}</span>
-                  <span className="text-slate-500">{findDataRow(rows, k)?.label ?? 'â€”'}</span>
+                  <span className="text-slate-500">{findDataRow(rows, k)?.label ?? '\u2014'}</span>
                 </div>
               ))}
             </div>

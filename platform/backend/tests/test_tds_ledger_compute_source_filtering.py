@@ -10,7 +10,7 @@ for root in (str(BACKEND_ROOT), str(REPO_ROOT)):
     if root not in sys.path:
         sys.path.insert(0, root)
 
-from modules.compliance_tds.backend import tds_module
+from modules.Compliance_TDS.backend import tds_module
 
 
 def _row(record_key: str, payload: dict[str, object], status: str = "active") -> SimpleNamespace:
@@ -261,6 +261,7 @@ def test_collect_cached_compute_page_for_ledger_serializes_only_current_page(mon
         "_build_applicability_rule_payload_lookup",
         lambda *_args, **_kwargs: {},
     )
+    monkeypatch.setattr(tds_module, "_computed_rows_signature", lambda *_args, **_kwargs: ("ledger-page", 1))
 
     serialized_keys: list[str] = []
 
@@ -304,6 +305,61 @@ def test_collect_cached_compute_page_for_ledger_serializes_only_current_page(mon
     assert summary["total_transactions"] == 3
     assert meta["total"] == 3
     assert meta["summary_scope"] == "page_fast_path"
+
+
+def test_get_cached_computed_rows_for_ledger_uses_persisted_snapshot(monkeypatch) -> None:
+    signature = ("ledger-source", 1)
+    digest = tds_module._computed_rows_signature_digest(signature)
+    snapshot_record = _row(
+        "ledger_compute:snapshot",
+        {
+            "_snapshot_schema_version": tds_module.LEDGER_COMPUTE_SNAPSHOT_SCHEMA_VERSION,
+            "_source_signature_digest": digest,
+            "_snapshot_order": 0,
+            "row": {
+                "transaction": "LEDGER-COMPUTED-1",
+                "pan": "AAAPA1111A",
+                "computed_amount": 1000.0,
+                "tds_amount": 100.0,
+                "final_status": "computed",
+            },
+        },
+    )
+
+    monkeypatch.setattr(tds_module, "_computed_rows_signature", lambda *_args, **_kwargs: signature)
+    monkeypatch.setattr(
+        tds_module,
+        "_list_records",
+        lambda _db, _cid, record_type, order_desc=True: [snapshot_record]
+        if record_type == tds_module.LEDGER_COMPUTE_SNAPSHOT_RECORD_TYPE
+        else [],
+    )
+    monkeypatch.setattr(
+        tds_module,
+        "_build_computed_serialized_rows",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("raw ledger rows should not be rebuilt")),
+    )
+
+    tds_module.COMPUTED_ROWS_CACHE.clear()
+    try:
+        rows = tds_module._get_cached_computed_rows(
+            db=None,
+            company_id=1,
+            source_mode="ledger",
+            include_deleted=False,
+        )
+    finally:
+        tds_module.COMPUTED_ROWS_CACHE.clear()
+
+    assert rows == [
+        {
+            "transaction": "LEDGER-COMPUTED-1",
+            "pan": "AAAPA1111A",
+            "computed_amount": 1000.0,
+            "tds_amount": 100.0,
+            "final_status": "computed",
+        }
+    ]
 
 
 def test_coerce_export_cell_value_serializes_collections_and_bytes() -> None:

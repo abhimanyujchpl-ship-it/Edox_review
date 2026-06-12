@@ -71,7 +71,7 @@ export default function RatiosSection() {
   }
 
   const formatValue = (v: number | null, unit: string) => {
-    if (v == null) return 'â€”';
+    if (v == null) return '\u2014';
     if (unit === '%') return `${v.toFixed(1)}%`;
     if (unit === 'x') return `${v.toFixed(2)}x`;
     if (unit === 'days') return `${v.toFixed(0)} days`;

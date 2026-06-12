@@ -77,7 +77,7 @@ export default function ExpenseControlSection() {
             <BarChart data={data.monthly_trend}>
               <CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" />
               <XAxis dataKey="month" tick={{ fontSize: 10 }} />
-              <YAxis tick={{ fontSize: 10 }} tickFormatter={(v: number) => `â‚¹${(v / 100000).toFixed(0)}L`} />
+              <YAxis tick={{ fontSize: 10 }} tickFormatter={(v: number) => `\u20B9${(v / 100000).toFixed(0)}L`} />
               <Tooltip contentStyle={{ fontSize: 11 }} formatter={(v) => [formatCurrency(v as number)]} />
               <Legend wrapperStyle={{ fontSize: 10 }} />
               <Bar dataKey="direct" stackId="a" fill="#3b82f6" radius={[0, 0, 0, 0]} name="Direct" />

@@ -311,30 +311,86 @@ const formatRelativeTime = (iso: string | null | undefined): string => {
   return `${days} day${days === 1 ? "" : "s"} ago`;
 };
 
+function errorDetailText(detail: unknown): string {
+  if (typeof detail === "string" && detail.trim()) return detail.trim();
+  if (detail && typeof detail === "object") {
+    const message = (detail as { message?: unknown }).message;
+    if (typeof message === "string" && message.trim()) return message.trim();
+  }
+  if (Array.isArray(detail) && detail.length) return "Request validation failed.";
+  return "";
+}
+
 function toUiError(defaultCode: string, error: any): UiError {
   const status = error?.response?.status;
   const detail = error?.response?.data?.detail;
-  const detailText = typeof detail === "string" ? detail : typeof detail?.message === "string" ? detail.message : "Unknown backend error";
-  const code = status ? `${defaultCode}_${status}` : defaultCode;
+  const rawDetail = error?.response?.data?.raw_detail ?? detail;
+  const rawDetailText = errorDetailText(rawDetail);
+  const detailText = errorDetailText(detail) || rawDetailText || String(error?.message || "").trim();
+  const rawDetailJson = (() => {
+    try {
+      return JSON.stringify(rawDetail || {});
+    } catch {
+      return "";
+    }
+  })();
+  const validationCount = Array.isArray((rawDetail as { errors?: unknown[] } | undefined)?.errors)
+    ? (rawDetail as { errors: unknown[] }).errors.length
+    : 0;
+  const isTimeout = error?.code === "ECONNABORTED" || /timeout/i.test(String(error?.message || ""));
+  const isNetwork = !status && !isTimeout && (error?.code === "ERR_NETWORK" || Boolean(error?.request));
+  const isSectionTagging = /section tagging|MISSING_SECTION|INVALID_SECTION/i.test(`${detailText} ${rawDetailJson}`);
+  const code = status
+    ? `${defaultCode}_${status}`
+    : isTimeout
+      ? `${defaultCode}_TIMEOUT`
+      : isNetwork
+        ? `${defaultCode}_NETWORK`
+        : defaultCode;
+
+  let what = detailText || "Failed to fetch reconciliation data.";
+  let why =
+    status === 401
+      ? "Session may have expired."
+      : status === 404
+        ? "Requested reconciliation source was not found."
+        : "Request could not complete due to backend, network, or data availability issues.";
+  let fix =
+    status === 401
+      ? "Re-authenticate and retry refresh."
+      : "Retry refresh. If this persists, verify ingestion data and backend health.";
+
+  if (isSectionTagging) {
+    what = validationCount
+      ? `${detailText || "TDS section tagging is incomplete."} ${validationCount} transaction${validationCount === 1 ? "" : "s"} need attention.`
+      : detailText || "TDS section tagging is incomplete.";
+    why = "Reconciliation needs a valid TDS section for every transaction so it can compute applicable TDS and compare it with books and 26AS.";
+    fix = "Open Section Mapping, run auto-apply or assign valid sections for the pending rows, then refresh reconciliation.";
+  } else if (isTimeout) {
+    what = "Reconciliation request timed out before the backend returned data.";
+    why = "PAN-wise reconciliation can take longer on large accounted, computed, or 26AS datasets.";
+    fix = "Retry refresh. If it still takes too long, narrow the FY or quarter filters and check backend processing logs.";
+  } else if (isNetwork) {
+    what = detailText || "Unable to reach the TDS backend.";
+    why = "The browser did not receive an HTTP response from the backend service.";
+    fix = "Check that the backend is running, then retry refresh.";
+  }
+
   return {
     code,
-    what: detailText || error?.message || "Failed to fetch reconciliation data.",
-    why:
-      status === 401
-        ? "Session may have expired."
-        : status === 404
-          ? "Requested reconciliation source was not found."
-          : "Request could not complete due to backend, network, or data availability issues.",
-    fix:
-      status === 401
-        ? "Re-authenticate and retry refresh."
-        : "Retry refresh. If this persists, verify ingestion data and backend health.",
+    what,
+    why,
+    fix,
     raw: JSON.stringify(
       {
         message: error?.message,
         status,
+        code: error?.code,
         detail,
+        raw_detail: rawDetail,
         url: error?.config?.url,
+        params: error?.config?.params,
+        timeout: error?.config?.timeout,
       },
       null,
       2,

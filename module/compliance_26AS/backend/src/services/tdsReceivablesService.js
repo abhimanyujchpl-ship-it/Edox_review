@@ -1585,6 +1585,7 @@ function materializeReconBooksRows(
       const resolvedEntityId = normalizeText(row.entity_id || row.company_id || entityId || clientId);
       const booksSourceValue = receivableRowBooksSource(row);
       const branch = normalizeText(pickRowValue(row, ['branch', 'Branch']));
+      const edoxId = normalizeText(pickRowValue(row, ['edox_id', 'edoxId', 'EDOX ID', 'Edox ID']));
       const voucherType = normalizeText(pickRowValue(row, ['voucher_type', 'voucherType', 'Voucher Type']));
       const voucherNo = normalizeText(pickRowValue(row, ['voucher_no', 'voucherNo', 'Voucher Number']));
       const refType = normalizeText(pickRowValue(row, ['ref_type', 'refType', 'Reference Type']));
@@ -1657,6 +1658,8 @@ function materializeReconBooksRows(
         invoice_date: accountingDate || '',
         quarter: accountingDate || '-',
         branch,
+        edox_id: edoxId,
+        edoxId,
         voucher_type: voucherType,
         voucher_no: voucherNo,
         ref_type: refType,

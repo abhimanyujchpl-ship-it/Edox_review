@@ -121,6 +121,78 @@ def _ledger_row(record_key: str, payload: dict[str, object], status: str = "acti
     )
 
 
+def test_accounted_final_rows_ignore_stale_without_expense_tag_for_matched_row(monkeypatch) -> None:
+    voucher_key = "HQ | 2025-04-10 | Journal | JV-1 | M_EDOX#2"
+    snapshot = {
+        "deducted_rows": [
+            {
+                "voucher_key": voucher_key,
+                "source_voucher_key": "HQ | 2025-04-10 | Journal | JV-1",
+                "edox_id": "M_EDOX#2",
+                "transaction_section_edox_id": "M_EDOX#2",
+                "branch": "HQ",
+                "accounting_date": "2025-04-10",
+                "voucher_type": "Journal",
+                "voucher_no": "JV-1",
+                "ref_type": "2",
+                "ref_no": "2",
+                "party_name": "Vendor A",
+                "nature_of_transaction_ledger_name": "Professional Fees",
+                "taxable_value": 100000.0,
+                "gst_total": 0.0,
+                "invoice_value": 100000.0,
+                "tds_deducted": 1500.0,
+                "tds_ledger_name": "TDS Payable",
+                "tds_ledger_names": ["TDS Payable"],
+                "party_amount_calculated": 98500.0,
+                "party_amount_actual": 98500.0,
+                "party_amount_difference": 0.0,
+                "match_status": "Matched",
+                "financial_year": "2025-26",
+                "month_bucket": "2025-04",
+                "month_label": "Apr 2025",
+            }
+        ],
+        "paid_rows": [],
+        "balance_rows": [],
+        "branches": ["HQ"],
+        "tds_ledger_names": ["TDS Payable"],
+        "financial_years": ["2025-26"],
+    }
+    stale_tag = {
+        "record_key": "stale-tag",
+        "voucher_key": voucher_key,
+        "mapped_nature_of_expense": "Professional Fees",
+        "mapped_taxable_value": 100000.0,
+        "mapped_gst_total": 1500.0,
+        "mapped_invoice_value": 98500.0,
+        "expense_tag": "Professional Fees",
+    }
+    monkeypatch.setattr(tds_module, "_build_tds_accounted_snapshot", lambda *_args, **_kwargs: snapshot)
+    monkeypatch.setattr(
+        tds_module,
+        "_load_accounted_without_expense_tag_index",
+        lambda _db, _cid: ({}, {tds_module._normalize_key(voucher_key): stale_tag}),
+    )
+
+    result = tds_module._build_tds_accounted_response(
+        db=None,
+        company_id=1,
+        table="deducted",
+        deducted_subview="final",
+        fast_mode=True,
+        include_rows=False,
+    )
+
+    row = result["deducted_rows"][0]
+    assert row["gst_total"] == 0.0
+    assert row.get("mapped_gst_total") is None
+    assert row["invoice_value"] == 100000.0
+    assert row["party_amount_calculated"] == 98500.0
+    assert row["party_amount_actual"] == 98500.0
+    assert row["match_status"] == "Matched"
+
+
 def test_accounted_response_returns_only_requested_table_rows_and_compacts_opening_closing(monkeypatch) -> None:
     monkeypatch.setattr(tds_module, "_build_tds_accounted_snapshot", lambda _db, _cid, fast_mode=False: _snapshot_fixture())
     monkeypatch.setattr(tds_module, "_load_accounted_without_expense_tag_index", lambda _db, _cid: ({}, {}))
@@ -936,7 +1008,7 @@ def test_pan_computed_reconciliation_applies_fy_and_quarter_filters(monkeypatch)
     assert result["summary"]["computed_total_tds"] == 100.0
 
 
-def test_pan_accounted_vs_computed_reconciliation_uses_transaction_compute_rows(monkeypatch) -> None:
+def test_pan_accounted_vs_computed_reconciliation_uses_ledger_compute_rows(monkeypatch) -> None:
     observed: dict[str, object] = {}
 
     monkeypatch.setattr(
@@ -976,7 +1048,7 @@ def test_pan_accounted_vs_computed_reconciliation_uses_transaction_compute_rows(
                 "transaction_date": "2025-04-15",
                 "pan": "AAAPA1111A",
                 "deductee_name": "Vendor A",
-                "computed_amount": 900.0,
+                "computed_amount": 990.0,
                 "tds_amount": 90.0,
             },
             {
@@ -984,7 +1056,7 @@ def test_pan_accounted_vs_computed_reconciliation_uses_transaction_compute_rows(
                 "transaction_date": "2025-05-18",
                 "pan": "AAAPA1111A",
                 "deductee_name": "Vendor A",
-                "computed_amount": 180.0,
+                "computed_amount": 198.0,
                 "tds_amount": 18.0,
             },
         ]
@@ -998,10 +1070,10 @@ def test_pan_accounted_vs_computed_reconciliation_uses_transaction_compute_rows(
         quarter="Q1",
     )
 
-    assert observed["source_mode"] == "transaction"
+    assert observed["source_mode"] == "ledger"
     assert observed["include_deleted"] is False
     assert result["source"]["left"] == "tds_accounted_deducted"
-    assert result["source"]["right"] == "transaction_compute"
+    assert result["source"]["right"] == "ledger_compute"
     assert result["count"] == 1
     row = result["rows"][0]
     assert row["pan"] == "AAAPA1111A"
@@ -1340,7 +1412,11 @@ def test_receivable_snapshot_uses_ledger_transaction_section_sources(monkeypatch
     tds_module.ACCOUNTED_SNAPSHOT_CACHE.clear()
     monkeypatch.setattr(tds_module, "_accounted_snapshot_signature", lambda _db, _cid: ("sig-receivable-section",))
     monkeypatch.setattr(tds_module, "_build_tds_mapping_scope_lookup", lambda _db, _cid: {})
-    monkeypatch.setattr(tds_module, "_build_deductee_lookup", lambda _db, _cid: {"by_name": {}})
+    monkeypatch.setattr(
+        tds_module,
+        "_build_deductee_lookup",
+        lambda _db, _cid: {"by_name": {}},
+    )
     monkeypatch.setattr(tds_module, "_ledger_compute_voucher_status_by_key", lambda _db, _cid: {})
     empty_balance_reconciliation = {
         "balance_validation": {
@@ -1479,7 +1555,11 @@ def test_receivable_snapshot_blanks_taxable_and_gst_without_nature_ledger(monkey
     tds_module.ACCOUNTED_SNAPSHOT_CACHE.clear()
     monkeypatch.setattr(tds_module, "_accounted_snapshot_signature", lambda _db, _cid: ("sig-receivable-no-nature",))
     monkeypatch.setattr(tds_module, "_build_tds_mapping_scope_lookup", lambda _db, _cid: {})
-    monkeypatch.setattr(tds_module, "_build_deductee_lookup", lambda _db, _cid: {"by_name": {}})
+    monkeypatch.setattr(
+        tds_module,
+        "_build_deductee_lookup",
+        lambda _db, _cid: {"by_name": {}},
+    )
     monkeypatch.setattr(tds_module, "_ledger_compute_voucher_status_by_key", lambda _db, _cid: {})
     empty_balance_reconciliation = {
         "balance_validation": {
@@ -1556,6 +1636,146 @@ def test_receivable_snapshot_blanks_taxable_and_gst_without_nature_ledger(monkey
     assert row["tds_deducted"] == 50.0
 
 
+def test_accounted_snapshot_groups_same_voucher_by_first_level_edox_id(monkeypatch) -> None:
+    tds_module.ACCOUNTED_SNAPSHOT_CACHE.clear()
+    monkeypatch.setattr(tds_module, "_accounted_snapshot_signature", lambda _db, _cid: ("sig-edox-bucket",))
+    monkeypatch.setattr(tds_module, "_build_tds_mapping_scope_lookup", lambda _db, _cid: {})
+    monkeypatch.setattr(
+        tds_module,
+        "_build_coa_scope_lookup",
+        lambda _db, _cid: {
+            tds_module._ledger_scope_key("Vendor A", "HQ"): {"category": "Liabilities", "pan": "AAAAA1111A"},
+            tds_module._ledger_scope_key("Vendor B", "HQ"): {"category": "Liabilities", "pan": "BBBBB2222B"},
+            tds_module._ledger_scope_key("Professional Fees", "HQ"): {"category": "Expense"},
+            tds_module._ledger_scope_key("Work Contract", "HQ"): {"category": "Expense"},
+            tds_module._ledger_scope_key("TDS Payable", "HQ"): {"category": "Liabilities"},
+        },
+    )
+    monkeypatch.setattr(
+        tds_module,
+        "_build_deductee_lookup",
+        lambda _db, _cid: {"by_name": {"vendor a": [{"pan": "AAAAA1111A"}]}},
+    )
+    monkeypatch.setattr(
+        tds_module,
+        "_get_opening_closing_reconciliation_cached",
+        lambda _cid: {
+            "balance_validation": {
+                "rows": [],
+                "books_opening_balance": 0.0,
+                "books_closing_balance": 0.0,
+            }
+        },
+    )
+    monkeypatch.setattr(
+        tds_module,
+        "_build_opening_closing_reconciliation",
+        lambda _db, _cid: {
+            "balance_validation": {
+                "rows": [],
+                "books_opening_balance": 0.0,
+                "books_closing_balance": 0.0,
+            }
+        },
+    )
+
+    ledger_rows = [
+        _ledger_row(
+            "MERGE-A-M_EDOX#1.1",
+            {
+                "branch": "HQ",
+                "edox_id": "M_EDOX#1.1",
+                "accounting_date": "2025-04-10",
+                "voucher_type": "Journal",
+                "voucher_no": "JV-1",
+                "ledger_name": "Vendor A",
+                "books_ledger_name": "Vendor A",
+                "ledger_mapping_category": "creditors_expense",
+                "credit_amount": 50000.0,
+            },
+        ),
+        _ledger_row(
+            "MERGE-A-M_EDOX#1.2",
+            {
+                "branch": "HQ",
+                "edox_id": "M_EDOX#1.2",
+                "accounting_date": "2025-04-10",
+                "voucher_type": "Journal",
+                "voucher_no": "JV-1",
+                "ledger_name": "Work Contract",
+                "books_ledger_name": "Work Contract",
+                "ledger_mapping_category": "expenses",
+                "debit_amount": 50000.0,
+            },
+        ),
+        _ledger_row(
+            "MERGE-B-M_EDOX#2.1",
+            {
+                "branch": "HQ",
+                "edox_id": "M_EDOX#2.1",
+                "accounting_date": "2025-04-10",
+                "voucher_type": "Journal",
+                "voucher_no": "JV-1",
+                "ledger_name": "Vendor B",
+                "books_ledger_name": "Vendor A",
+                "party_ledger_name": "Vendor A",
+                "ledger_mapping_category": "creditors_expense",
+                "credit_amount": 98500.0,
+            },
+        ),
+        _ledger_row(
+            "MERGE-B-M_EDOX#2.2",
+            {
+                "branch": "HQ",
+                "edox_id": "M_EDOX#2.2",
+                "accounting_date": "2025-04-10",
+                "voucher_type": "Journal",
+                "voucher_no": "JV-1",
+                "ledger_name": "TDS Payable",
+                "books_ledger_name": "TDS Payable",
+                "ledger_mapping_category": "tds_payable",
+                "credit_amount": 1500.0,
+            },
+        ),
+        _ledger_row(
+            "MERGE-B-M_EDOX#2.3",
+            {
+                "branch": "HQ",
+                "edox_id": "M_EDOX#2.3",
+                "accounting_date": "2025-04-10",
+                "voucher_type": "Journal",
+                "voucher_no": "JV-1",
+                "ledger_name": "Work Contract",
+                "books_ledger_name": "Professional Fees",
+                "ledger_mapping_category": "expenses",
+                "debit_amount": 100000.0,
+            },
+        ),
+    ]
+    monkeypatch.setattr(
+        tds_module,
+        "_list_records",
+        lambda _db, _cid, record_type, order_desc=False: ledger_rows if record_type == "ledger_entry" else [],
+    )
+
+    snapshot = tds_module._build_tds_accounted_snapshot(db=None, company_id=1, fast_mode=True)
+
+    assert len(snapshot["deducted_rows"]) == 1
+    row = snapshot["deducted_rows"][0]
+    assert row["voucher_no"] == "JV-1"
+    assert row["edox_id"] == "M_EDOX#2"
+    assert row["transaction_section_edox_id"] == "M_EDOX#2"
+    assert row["party_name"] == "Vendor A"
+    assert row["party_pan"] == "AAAAA1111A"
+    assert row["nature_of_transaction_ledger_name"] == "Professional Fees"
+    assert row["tds_deducted"] == 1500.0
+    assert row["taxable_value"] == 100000.0
+    assert row["invoice_value"] == 100000.0
+    assert row["party_amount_calculated"] == 98500.0
+    assert row["party_amount_actual"] == 98500.0
+    assert row["match_status"] == "Matched"
+
+
 def test_accounted_snapshot_marks_debit_side_tds_deducted_rows_as_negative(monkeypatch) -> None:
     tds_module.ACCOUNTED_SNAPSHOT_CACHE.clear()
     monkeypatch.setattr(tds_module, "_accounted_snapshot_signature", lambda _db, _cid: ("sig",))
@@ -1596,6 +1816,7 @@ def test_accounted_snapshot_marks_debit_side_tds_deducted_rows_as_negative(monke
             "LEDGER-EXP-1",
             {
                 "branch": "HQ",
+                "edox_id": "EDOX#77.1",
                 "accounting_date": "2025-04-10",
                 "voucher_type": "Journal",
                 "voucher_no": "JV-REV-1",
@@ -1607,6 +1828,7 @@ def test_accounted_snapshot_marks_debit_side_tds_deducted_rows_as_negative(monke
             "LEDGER-PARTY-1",
             {
                 "branch": "HQ",
+                "edox_id": "EDOX#77.2",
                 "accounting_date": "2025-04-10",
                 "voucher_type": "Journal",
                 "voucher_no": "JV-REV-1",
@@ -1618,6 +1840,7 @@ def test_accounted_snapshot_marks_debit_side_tds_deducted_rows_as_negative(monke
             "LEDGER-TDS-1",
             {
                 "branch": "HQ",
+                "edox_id": "EDOX#77.3",
                 "accounting_date": "2025-04-10",
                 "voucher_type": "Journal",
                 "voucher_no": "JV-REV-1",
@@ -1637,6 +1860,8 @@ def test_accounted_snapshot_marks_debit_side_tds_deducted_rows_as_negative(monke
 
     assert len(snapshot["deducted_rows"]) == 1
     row = snapshot["deducted_rows"][0]
+    assert row["edox_id"] == "EDOX#77"
+    assert row["transaction_section_edox_id"] == "EDOX#77"
     assert row["voucher_no"] == "JV-REV-1"
     assert row["tds_deducted"] == -100.0
     assert row["taxable_value"] == -1000.0
@@ -1677,6 +1902,7 @@ def test_accounted_snapshot_marks_reverse_receipt_rows_negative_in_tds_paid(monk
             "LEDGER-TDS-RCV-1",
             {
                 "branch": "HQ",
+                "edox_id": "EDOX#78.1",
                 "accounting_date": "2025-04-15",
                 "voucher_type": "Receipt",
                 "voucher_no": "RV-1",
@@ -1688,6 +1914,7 @@ def test_accounted_snapshot_marks_reverse_receipt_rows_negative_in_tds_paid(monk
             "LEDGER-BANK-RCV-1",
             {
                 "branch": "HQ",
+                "edox_id": "EDOX#78.2",
                 "accounting_date": "2025-04-15",
                 "voucher_type": "Receipt",
                 "voucher_no": "RV-1",
@@ -1708,6 +1935,8 @@ def test_accounted_snapshot_marks_reverse_receipt_rows_negative_in_tds_paid(monk
     assert snapshot["deducted_rows"] == []
     assert len(snapshot["paid_rows"]) == 1
     paid_row = snapshot["paid_rows"][0]
+    assert paid_row["edox_id"] == "EDOX#78"
+    assert paid_row["transaction_section_edox_id"] == "EDOX#78"
     assert paid_row["voucher_no"] == "RV-1"
     assert paid_row["amount_paid"] == -250.0
     assert paid_row["tds_paid_amount"] == -250.0

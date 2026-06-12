@@ -24,15 +24,20 @@ export function set26asApiBase(base: string) {
 
 export function get26asApiBases() {
   const injected = (globalThis as any).__TAXLENS_26AS_API__;
+  const localHostname = typeof window !== 'undefined'
+    ? ['127.0.0.1', 'localhost'].includes(window.location.hostname)
+    : false;
   const primary = typeof injected === 'string' && injected.trim()
     ? trimTrailingSlash(injected.trim())
-    : DEFAULT_PROXY_26AS_API_BASE;
+    : localHostname
+      ? DEFAULT_DIRECT_26AS_API_BASE
+      : DEFAULT_PROXY_26AS_API_BASE;
 
   const candidates = [
     primary,
-    DEFAULT_PROXY_26AS_API_BASE,
     DEFAULT_DIRECT_26AS_API_BASE,
-    LOCALHOST_DIRECT_26AS_API_BASE
+    LOCALHOST_DIRECT_26AS_API_BASE,
+    DEFAULT_PROXY_26AS_API_BASE
   ];
 
   return Array.from(new Set(candidates.map((value) => trimTrailingSlash(value)).filter(Boolean)));

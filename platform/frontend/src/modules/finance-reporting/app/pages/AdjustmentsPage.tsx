@@ -519,7 +519,7 @@ function AdjustmentDetailModal({ adjId, onClose }: { adjId: number; onClose: () 
             <div className="grid grid-cols-2 gap-2 text-xs">
               <div><span className="text-slate-500">Date:</span> <span className="font-medium">{detail.entry_date}</span></div>
               <div><span className="text-slate-500">Version:</span> <span className="font-medium">v{detail.version}</span></div>
-              <div className="col-span-2"><span className="text-slate-500">Narration:</span> <span className="font-medium">{detail.narration || 'â€”'}</span></div>
+              <div className="col-span-2"><span className="text-slate-500">Narration:</span> <span className="font-medium">{detail.narration || '\u2014'}</span></div>
             </div>
             <table className="w-full text-xs">
               <thead>

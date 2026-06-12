@@ -32,6 +32,7 @@ type DeductedSubviewType = "with_expense_party" | "with_expense_without_party" |
 
 type DeductedColumnKey =
   | "branch"
+  | "edox_id"
   | "accounting_date"
   | "voucher_type"
   | "voucher_no"
@@ -60,6 +61,7 @@ type DeductedColumnKey =
 
 type PaidColumnKey =
   | "branch"
+  | "edox_id"
   | "accounting_date"
   | "voucher_type"
   | "voucher_no"
@@ -93,6 +95,7 @@ type ColumnDef<T> = {
 
 const DEDUCTED_COLUMNS: Array<ColumnDef<TdsAccountedDeductedRow> & { key: DeductedColumnKey }> = [
   { key: "branch", label: "Branch", render: (row) => row.branch || "-" },
+  { key: "edox_id", label: "EDOX ID", render: (row) => row.edox_id || row.transaction_section_edox_id || "-" },
   { key: "accounting_date", label: "Accounting Date", render: (row) => row.accounting_date || "-" },
   { key: "voucher_type", label: "Voucher Type", render: (row) => row.voucher_type || "-" },
   { key: "voucher_no", label: "Voucher Number", render: (row) => row.voucher_no || "-" },
@@ -120,6 +123,7 @@ const DEDUCTED_COLUMNS: Array<ColumnDef<TdsAccountedDeductedRow> & { key: Deduct
 
 const WITHOUT_EXPENSE_COLUMNS: Array<ColumnDef<TdsAccountedWithoutExpenseRow> & { key: DeductedColumnKey }> = [
   { key: "branch", label: "Branch", render: (row) => row.branch || "-" },
+  { key: "edox_id", label: "EDOX ID", render: (row) => row.edox_id || row.transaction_section_edox_id || "-" },
   { key: "accounting_date", label: "Accounting Date", render: (row) => row.accounting_date || "-" },
   { key: "voucher_type", label: "Vch Type", render: (row) => row.voucher_type || "-" },
   { key: "voucher_no", label: "Vch No", render: (row) => row.voucher_no || "-" },
@@ -145,6 +149,7 @@ const WITHOUT_EXPENSE_COLUMNS: Array<ColumnDef<TdsAccountedWithoutExpenseRow> & 
 
 const PAID_COLUMNS: Array<ColumnDef<TdsAccountedPaidRow> & { key: PaidColumnKey }> = [
   { key: "branch", label: "Branch", render: (row) => row.branch || "-" },
+  { key: "edox_id", label: "EDOX ID", render: (row) => row.edox_id || row.transaction_section_edox_id || "-" },
   { key: "accounting_date", label: "Accounting Date", render: (row) => row.accounting_date || "-" },
   { key: "voucher_type", label: "Voucher Type", render: (row) => row.voucher_type || "-" },
   { key: "voucher_no", label: "Voucher Number", render: (row) => row.voucher_no || "-" },
@@ -333,6 +338,23 @@ export default function TdsAccountedPage() {
   const scheduledViewLoadTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
+    setVisibleColumnsByView((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      (Object.keys(DEFAULT_VISIBLE_COLUMNS) as ViewType[]).forEach((viewKey) => {
+        const defaults = DEFAULT_VISIBLE_COLUMNS[viewKey];
+        const current = next[viewKey] || [];
+        const currentKeys = new Set(current);
+        if (defaults.every((key) => currentKeys.has(key))) return;
+        changed = true;
+        const defaultKeys = new Set(defaults);
+        next[viewKey] = [...defaults, ...current.filter((key) => !defaultKeys.has(key))];
+      });
+      return changed ? next : prev;
+    });
+  }, []);
+
+  useEffect(() => {
     isMountedRef.current = true;
     return () => {
       isMountedRef.current = false;
@@ -439,9 +461,9 @@ export default function TdsAccountedPage() {
         setLoading(false);
       });
     };
-    if (cachedEntry) {
+    if (cachedEntry && !options.force) {
       applyResponse(cachedEntry.response);
-      if (!options.force && hasUsableCache && cachedAgeMs <= ACCOUNTED_PAGE_CACHE_REVALIDATE_AFTER_MS) {
+      if (hasUsableCache && cachedAgeMs <= ACCOUNTED_PAGE_CACHE_REVALIDATE_AFTER_MS) {
         if (!shouldReuseInFlight && accountedRequestAbortRef.current === requestAbortController) {
           accountedRequestAbortRef.current = null;
         }

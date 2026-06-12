@@ -1420,6 +1420,11 @@ export function Profile() {
   const customerFilterPopupRef = useRef<HTMLDivElement | null>(null);
   const activeUploadConfigEntityRef = useRef('');
   const activeCustomerEntityRef = useRef('');
+  const entityScopeSignature = [
+    entity.id || '',
+    normalizeCustomerProfileText(entity.name || ''),
+    normalizeCustomerProfilePan(entity.pan || '')
+  ].join('|');
 
   function getProfileEntityScope(scopedEntityId: number | string | null = entity.id) {
     const context = getEntityContext();
@@ -1430,13 +1435,8 @@ export function Profile() {
     };
   }
 
-  function buildProfileEntityQuery(scopedEntityId: number | string | null = entity.id) {
-    const scope = getProfileEntityScope(scopedEntityId);
-    const params = new URLSearchParams();
-    if (scope.entity_id) params.set('entity_id', scope.entity_id);
-    if (scope.entity_name) params.set('entity_name', scope.entity_name);
-    if (scope.entity_pan) params.set('entity_pan', scope.entity_pan);
-    return params.toString();
+  function getProfileEntityScopeKey(scope: ReturnType<typeof getProfileEntityScope>) {
+    return [scope.entity_id, scope.entity_name, scope.entity_pan].join('|');
   }
 
   function showProfileStatus(label: string, detail: string, kind: ProfileActivity['kind'] = 'info') {
@@ -1721,8 +1721,10 @@ export function Profile() {
 
   async function loadUploadConfigRows(options?: { silent?: boolean; entityId?: number | string | null; reset?: boolean }) {
     const scopedEntityId = options?.entityId ?? entity.id;
-    const requestEntityId = scopedEntityId ? String(scopedEntityId) : '';
-    activeUploadConfigEntityRef.current = requestEntityId;
+    const requestScope = getProfileEntityScope(scopedEntityId);
+    const requestEntityId = requestScope.entity_id;
+    const requestScopeKey = getProfileEntityScopeKey(requestScope);
+    activeUploadConfigEntityRef.current = requestScopeKey;
     if (options?.reset) setUploadConfigRows([createUploadConfigRow()]);
     if (!requestEntityId) {
       setUploadConfigRows([createUploadConfigRow()]);
@@ -1731,24 +1733,28 @@ export function Profile() {
     setUploadConfigLoading(true);
     setProfileError('');
     try {
-      const response = await apiGet<{ rows: any[] }>(`/profile/upload-config?${buildProfileEntityQuery(requestEntityId)}`);
-      if (activeUploadConfigEntityRef.current !== requestEntityId || String(getEntityContext().id || '') !== requestEntityId) return;
+      const query = new URLSearchParams();
+      query.set('entity_id', requestScope.entity_id);
+      if (requestScope.entity_name) query.set('entity_name', requestScope.entity_name);
+      if (requestScope.entity_pan) query.set('entity_pan', requestScope.entity_pan);
+      const response = await apiGet<{ rows: any[] }>(`/profile/upload-config?${query.toString()}`);
+      if (activeUploadConfigEntityRef.current !== requestScopeKey || String(getEntityContext().id || '') !== requestEntityId) return;
       const rows = mapUploadConfigMasterRows(response?.rows || []);
       setUploadConfigRows(rows.length ? rows : [createUploadConfigRow()]);
       if (!options?.silent) showProfileStatus('Loaded', `Upload config rows loaded: ${rows.length}`, 'info');
     } catch (error: any) {
-      if (activeUploadConfigEntityRef.current === requestEntityId) {
+      if (activeUploadConfigEntityRef.current === requestScopeKey) {
         setUploadConfigRows([createUploadConfigRow()]);
         setProfileError(error?.response?.data?.detail || error?.message || toErrorMessage(error));
       }
     } finally {
-      if (activeUploadConfigEntityRef.current === requestEntityId) setUploadConfigLoading(false);
+      if (activeUploadConfigEntityRef.current === requestScopeKey) setUploadConfigLoading(false);
     }
   }
 
   useEffect(() => {
     void loadUploadConfigRows({ silent: true, entityId: entity.id, reset: true });
-  }, [entity.id]);
+  }, [entityScopeSignature]);
 
   function updatePrimaryUploadConfig(patch: Partial<UploadConfigEditableRow>) {
     setProfileError('');
@@ -1967,7 +1973,9 @@ export function Profile() {
     setUploadConfigSaving(true);
     try {
       const requestEntityId = String(entity.id);
-      activeUploadConfigEntityRef.current = requestEntityId;
+      const requestScope = getProfileEntityScope(requestEntityId);
+      const requestScopeKey = getProfileEntityScopeKey(requestScope);
+      activeUploadConfigEntityRef.current = requestScopeKey;
       const usedKeys = new Set<string>();
       const rows = queue.map((queueRow, idx) => {
         const row = applyUploadConfigDependencies(queueRow);
@@ -2013,10 +2021,10 @@ export function Profile() {
         };
       });
       const response = await apiPost<{ entity_id?: string; persisted?: boolean; database_rows?: number; rows: any[] }>('/profile/upload-config/commit', {
-        ...getProfileEntityScope(requestEntityId),
+        ...requestScope,
         rows
       });
-      if (activeUploadConfigEntityRef.current !== requestEntityId || String(getEntityContext().id || '') !== requestEntityId) return;
+      if (activeUploadConfigEntityRef.current !== requestScopeKey || String(getEntityContext().id || '') !== requestEntityId) return;
       const savedRows = mapUploadConfigMasterRows(response?.rows || []);
       setUploadConfigRows(savedRows.length ? savedRows : [createUploadConfigRow()]);
       await loadUploadConfigRows({ silent: true, entityId: requestEntityId });
@@ -2034,8 +2042,10 @@ export function Profile() {
 
   async function loadCustomerRows(options?: { silent?: boolean; entityId?: number | string | null; reset?: boolean }) {
     const scopedEntityId = options?.entityId ?? entity.id;
-    const requestEntityId = scopedEntityId ? String(scopedEntityId) : '';
-    activeCustomerEntityRef.current = requestEntityId;
+    const requestScope = getProfileEntityScope(scopedEntityId);
+    const requestEntityId = requestScope.entity_id;
+    const requestScopeKey = getProfileEntityScopeKey(requestScope);
+    activeCustomerEntityRef.current = requestScopeKey;
     if (options?.reset) {
       setProfileMessage('');
       setProfileError('');
@@ -2065,8 +2075,12 @@ export function Profile() {
     setCustomerLoading(true);
     setProfileError('');
     try {
-      const response = await apiGet<{ rows: any[] }>(`/profile/customers?${buildProfileEntityQuery(requestEntityId)}`);
-      if (activeCustomerEntityRef.current !== requestEntityId || String(getEntityContext().id || '') !== requestEntityId) return;
+      const query = new URLSearchParams();
+      query.set('entity_id', requestScope.entity_id);
+      if (requestScope.entity_name) query.set('entity_name', requestScope.entity_name);
+      if (requestScope.entity_pan) query.set('entity_pan', requestScope.entity_pan);
+      const response = await apiGet<{ rows: any[] }>(`/profile/customers?${query.toString()}`);
+      if (activeCustomerEntityRef.current !== requestScopeKey || String(getEntityContext().id || '') !== requestEntityId) return;
       const rows = (response.rows || []).map((row) => makeCustomerProfileRow(row, 'saved'));
       setCustomerRows(rows.map((row) => ({ ...row })));
       setCustomerSnapshotRows(rows.map((row) => ({ ...row })));
@@ -2074,15 +2088,15 @@ export function Profile() {
       setRowDrafts({});
       if (!options?.silent) showProfileStatus('Loaded', `Customer rows loaded: ${rows.length}`, 'info');
     } catch (error) {
-      if (activeCustomerEntityRef.current === requestEntityId) setProfileError(toErrorMessage(error));
+      if (activeCustomerEntityRef.current === requestScopeKey) setProfileError(toErrorMessage(error));
     } finally {
-      if (activeCustomerEntityRef.current === requestEntityId) setCustomerLoading(false);
+      if (activeCustomerEntityRef.current === requestScopeKey) setCustomerLoading(false);
     }
   }
 
   useEffect(() => {
     void loadCustomerRows({ silent: true, entityId: entity.id, reset: true });
-  }, [entity.id]);
+  }, [entityScopeSignature]);
 
   async function saveEntityProfile() {
     const name = normalizeCustomerProfileText(entityDraft.name);
@@ -2907,16 +2921,50 @@ export function Profile() {
 export function TaxHubDashboard() {
   const [data, setData] = useState<Dashboard | null>(null);
   const [error, setError] = useState('');
-  const entity = getEntityContext();
+  const [entity, setEntity] = useState(getEntityContext);
+  const entitySignature = useMemo(() => [entity.id || '', entity.name || '', entity.pan || ''].join('|'), [entity.id, entity.name, entity.pan]);
+
   useEffect(() => {
+    let cancelled = false;
     (async () => {
       try {
-        setData(await apiGet<Dashboard>('/dashboard'));
+        setError('');
+        setData(null);
+        const query = entity.id ? `?entity_id=${encodeURIComponent(String(entity.id))}` : '';
+        const next = await apiGet<Dashboard>(`/dashboard${query}`);
+        if (!cancelled) setData(next);
       } catch {
-        setError('Unable to load dashboard. Start compliance_26AS backend at :3210.');
+        if (!cancelled) setError('Unable to load dashboard. Start compliance_26AS backend at :3210.');
       }
     })();
-  }, []);
+    return () => { cancelled = true; };
+  }, [entity.id, entitySignature]);
+
+  useEffect(() => {
+    let lastSignature = entitySignature;
+    function syncEntityContext() {
+      const next = getEntityContext();
+      const nextSignature = [next.id || '', next.name || '', next.pan || ''].join('|');
+      if (nextSignature === lastSignature) return;
+      lastSignature = nextSignature;
+      setEntity(next);
+    }
+    function onStorage(event: StorageEvent) {
+      if (event.key && ![...ENTITY_ID_STORAGE_KEYS, ...ENTITY_NAME_STORAGE_KEYS, ...ENTITY_PAN_STORAGE_KEYS].includes(event.key)) return;
+      syncEntityContext();
+    }
+    window.addEventListener('storage', onStorage);
+    window.addEventListener(SELECTED_COMPANY_EVENT, syncEntityContext as EventListener);
+    window.addEventListener('taxlens-entity-changed', syncEntityContext as EventListener);
+    const interval = window.setInterval(syncEntityContext, 1000);
+    return () => {
+      window.removeEventListener('storage', onStorage);
+      window.removeEventListener(SELECTED_COMPANY_EVENT, syncEntityContext as EventListener);
+      window.removeEventListener('taxlens-entity-changed', syncEntityContext as EventListener);
+      window.clearInterval(interval);
+    };
+  }, [entitySignature]);
+
   if (error) return <Card title="Tax Hub"><p>{error}</p></Card>;
   if (!data) return <Card title="Tax Hub"><p>Loading...</p></Card>;
   const items = [

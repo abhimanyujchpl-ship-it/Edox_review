@@ -74,7 +74,7 @@ export default function AnnexuresPage({
       period_id: periodId,
       title: newTitle.trim(),
       note_id: newNoteId ? parseInt(newNoteId, 10) : undefined,
-      columns: [{ key: 'description', label: 'Description' }, { key: 'amount', label: 'Amount (â‚¹)' }],
+      columns: [{ key: 'description', label: 'Description' }, { key: 'amount', label: 'Amount (\u20B9)' }],
       rows: [],
       display_order: annexures.length * 10 + 10,
     });
@@ -180,7 +180,7 @@ export default function AnnexuresPage({
                   value={newNoteId} onChange={e => setNewNoteId(e.target.value)}
                   className="h-7 px-2 rounded-md border border-slate-200 text-[11px] bg-white w-48"
                 >
-                  <option value="">â€” None â€”</option>
+                  <option value="">\u2014 None \u2014</option>
                   {notes.map(n => <option key={n.id} value={n.id}>Note {n.note_number}: {n.title}</option>)}
                 </select>
               </div>
@@ -196,7 +196,7 @@ export default function AnnexuresPage({
           {/* Annexure list */}
           {loading ? (
             <div className="flex items-center justify-center py-16 gap-2 text-sm text-slate-400">
-              <RefreshCw className="w-4 h-4 animate-spin" /> Loading annexuresâ€¦
+              <RefreshCw className="w-4 h-4 animate-spin" /> Loading annexures{'\u2026'}
             </div>
           ) : annexures.length === 0 ? (
             <div className="text-center py-16">

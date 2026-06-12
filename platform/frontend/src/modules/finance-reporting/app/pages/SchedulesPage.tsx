@@ -82,7 +82,7 @@ export default function SchedulesPage() {
     full: 1, thousands: 1000, lakhs: 100000, millions: 1000000, crores: 10000000,
   };
   const formatVal = (val: any) => {
-    if (typeof val !== 'number') return val || 'â€”';
+    if (typeof val !== 'number') return val || '\u2014';
     return new Intl.NumberFormat('en-IN', { minimumFractionDigits: decimals, maximumFractionDigits: decimals })
       .format(val / formatDivisors[displayFormat]);
   };
@@ -161,7 +161,7 @@ export default function SchedulesPage() {
           <div className="relative">
             <div className="w-12 h-12 rounded-full border-4 border-teal-100 border-t-teal-500 animate-spin" />
           </div>
-          <p className="text-xs text-slate-400 animate-pulse">Generating schedulesâ€¦</p>
+          <p className="text-xs text-slate-400 animate-pulse">Generating schedules{'\u2026'}</p>
         </div>
       ) : !schedules || Object.keys(schedules).length === 0 ? (
         <div className="flex flex-col items-center justify-center py-20 bg-white rounded-2xl border border-dashed border-slate-200">
@@ -239,7 +239,7 @@ export default function SchedulesPage() {
                     <div className="flex items-baseline gap-1">
                       {card.total !== 0 && (
                         <>
-                          <span className="text-lg font-bold text-slate-800">â‚¹{formatCompact(Math.abs(card.total))}</span>
+                          <span className="text-lg font-bold text-slate-800">{'\u20B9'}{formatCompact(Math.abs(card.total))}</span>
                           <span className="text-[10px] text-slate-400">total</span>
                         </>
                       )}
@@ -274,7 +274,7 @@ export default function SchedulesPage() {
                       <div className="relative">
                         <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 w-3 h-3 text-slate-400" />
                         <input
-                          type="text" placeholder="Search rowsâ€¦" value={searchText}
+                          type="text" placeholder={'Search rows\u2026'} value={searchText}
                           onChange={e => setSearchText(e.target.value)}
                           className="pl-7 pr-7 py-1.5 text-xs border border-slate-200 rounded-lg bg-white/80 focus:outline-none focus:ring-2 focus:ring-teal-300 w-44 transition-all"
                         />
@@ -343,7 +343,7 @@ export default function SchedulesPage() {
                                 key={ci}
                                 className={`px-4 py-2 ${ci === 0 && !isNum ? 'text-left font-medium text-slate-700' : 'text-right tabular-nums'} ${isNeg ? 'text-red-500' : ci === 0 ? '' : 'text-slate-600'}`}
                               >
-                                {typeof val === 'number' ? formatVal(val) : val || 'â€”'}
+                                {typeof val === 'number' ? formatVal(val) : val || '\u2014'}
                               </td>
                             );
                           })}

@@ -1,60 +1,51 @@
-export type CredilinkStatus = 'Linked' | 'Review' | 'Pending';
+export type CredilinkStatus = 'Unlinked' | 'Connected' | 'Partial' | 'Review Required' | 'Ignored';
 
-export type CredilinkRow = {
+export type MappingType = 'One-to-One Mapping' | 'One-to-Many Mapping' | 'Many-to-One Mapping' | 'Many-to-Many Mapping';
+
+export type BooksTdsTransaction = {
   id: string;
-  source: string;
-  linkType: string;
+  date: string;
   partyName: string;
   tan: string;
-  pan: string;
-  confidence: number;
-  owner: string;
+  section: string;
+  grossAmount: number;
+  tdsAmount: number;
   status: CredilinkStatus;
+  voucherNo: string;
+  voucherType?: string;
+  refNo?: string;
+  refType?: string;
+  edoxId?: string;
+  branch?: string;
+  mappingId?: string | null;
 };
 
-export const CREDILINK_ROWS: CredilinkRow[] = [
-  {
-    id: 'credilink-001',
-    source: '26AS',
-    linkType: 'Deductor TAN',
-    partyName: 'Apex Services Private Limited',
-    tan: 'MUMA12345B',
-    pan: 'AAECA1234F',
-    confidence: 96,
-    owner: 'Profile',
-    status: 'Linked',
-  },
-  {
-    id: 'credilink-002',
-    source: 'Books',
-    linkType: 'Customer PAN',
-    partyName: 'Northstar Consulting LLP',
-    tan: 'DELN54321C',
-    pan: 'AANFN4321K',
-    confidence: 88,
-    owner: 'TDS Receivables',
-    status: 'Review',
-  },
-  {
-    id: 'credilink-003',
-    source: 'Profile',
-    linkType: 'Ledger Mapping',
-    partyName: 'Bluewave Industries Limited',
-    tan: 'BLRB98765D',
-    pan: 'AACCB8765L',
-    confidence: 91,
-    owner: 'Data Dock',
-    status: 'Linked',
-  },
-  {
-    id: 'credilink-004',
-    source: '26AS',
-    linkType: 'Name Match',
-    partyName: 'Meridian Finserv Limited',
-    tan: 'PUNE45678E',
-    pan: 'AADCM4567N',
-    confidence: 73,
-    owner: 'ReconHub',
-    status: 'Pending',
-  },
-];
+export type DataDock26asTransaction = {
+  id: string;
+  deductorName: string;
+  tan: string;
+  section: string;
+  transactionDate: string;
+  grossAmount: number;
+  tdsAmount: number;
+  assessmentYear: string;
+  financialYear?: string;
+  importBatch: string;
+  status: 'Available' | 'Linked' | 'Exception' | 'Ignored';
+  mappingId?: string | null;
+};
+
+export type SmartMatchSuggestion = {
+  id: string;
+  booksIds: string[];
+  dataDockIds: string[];
+  confidence: number;
+  mappingType: MappingType;
+  amountMatch: boolean;
+  taxableAmountMatch?: boolean;
+  tdsAmountMatch?: boolean;
+  sectionMatch: boolean;
+  tanMatch: boolean;
+  dateMatch: boolean;
+  variance: number;
+};

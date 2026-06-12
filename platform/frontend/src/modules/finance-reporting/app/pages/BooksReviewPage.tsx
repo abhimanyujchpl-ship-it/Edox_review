@@ -36,7 +36,7 @@ export default function BooksReviewPage() {
               </span>
             </div>
             <p className="text-sm text-white/70 leading-relaxed max-w-2xl">
-              Advanced intelligence, audit readiness, financial ratios, anomaly detection, and AI-powered commentary â€”
+              Advanced intelligence, audit readiness, financial ratios, anomaly detection, and AI-powered commentary {'\u2014'}
               all derived exclusively from your Tally data. No manual effort. No spreadsheets.
             </p>
             <div className="flex flex-wrap gap-1.5 mt-3">
@@ -98,7 +98,7 @@ export default function BooksReviewPage() {
               <div className="mt-3 space-y-1">
                 {preview.map((f, i) => (
                   <div key={i} className="flex items-center gap-1.5">
-                    <span className={`text-[9px] leading-none ${cat.iFg}`}>â—</span>
+                    <span className={`text-[9px] leading-none ${cat.iFg}`}>{'\u25CF'}</span>
                     <span className="text-[11px] text-slate-600 truncate">{f}</span>
                   </div>
                 ))}
@@ -111,7 +111,7 @@ export default function BooksReviewPage() {
               <div className="mt-3 pt-3 border-t border-slate-100 flex items-center justify-between">
                 <span className="text-[10px] text-slate-400">{cat.features.length} report types</span>
                 <span className={`text-[10px] font-semibold ${cat.iFg} opacity-0 group-hover:opacity-100 transition-opacity`}>
-                  Explore â†’
+                  Explore {'\u2192'}
                 </span>
               </div>
             </button>

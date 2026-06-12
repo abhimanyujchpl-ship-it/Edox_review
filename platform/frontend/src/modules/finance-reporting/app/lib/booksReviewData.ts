@@ -36,7 +36,7 @@ export const booksReviewCategories: BRCategory[] = [
     badgeCls: 'bg-red-50 text-red-700 border-red-200',
     tagline: 'Anomaly Detection',
     description:
-      'Automatically detect anomalies, suspicious patterns, and data integrity issues directly from your Tally data â€” find problems before your auditor does.',
+      'Automatically detect anomalies, suspicious patterns, and data integrity issues directly from your Tally data \u2014 find problems before your auditor does.',
     features: [
       'Negative cash / bank balances',
       'Negative stock positions',
@@ -64,7 +64,7 @@ export const booksReviewCategories: BRCategory[] = [
     badgeCls: 'bg-indigo-50 text-indigo-700 border-indigo-200',
     tagline: 'Audit Preparation',
     description:
-      'Month-end checklists, scrutiny reports, and year-end closing packs tailored for finance heads and auditors â€” driven entirely from Tally data.',
+      'Month-end checklists, scrutiny reports, and year-end closing packs tailored for finance heads and auditors \u2014 driven entirely from Tally data.',
     features: [
       'Month-end checklist driven from Tally data',
       'Ledgers requiring scrutiny',
@@ -93,7 +93,7 @@ export const booksReviewCategories: BRCategory[] = [
     badgeCls: 'bg-emerald-50 text-emerald-700 border-emerald-200',
     tagline: 'Financial Ratios',
     description:
-      'Compute 15+ key financial ratios purely from Tally ledger groupings â€” no manual data entry, no spreadsheets needed.',
+      'Compute 15+ key financial ratios purely from Tally ledger groupings \u2014 no manual data entry, no spreadsheets needed.',
     features: [
       'Gross Profit Ratio',
       'Net Profit Ratio',
@@ -121,7 +121,7 @@ export const booksReviewCategories: BRCategory[] = [
     badgeCls: 'bg-cyan-50 text-cyan-700 border-cyan-200',
     tagline: 'Cash & Liquidity',
     description:
-      'Track working capital health, cash conversion cycle, and liquidity signals â€” all derived from Tally ledger groupings.',
+      'Track working capital health, cash conversion cycle, and liquidity signals \u2014 all derived from Tally ledger groupings.',
     features: [
       'Net working capital trend',
       'Debtor days',
@@ -145,7 +145,7 @@ export const booksReviewCategories: BRCategory[] = [
     badgeCls: 'bg-violet-50 text-violet-700 border-violet-200',
     tagline: 'Period Comparison',
     description:
-      'Period-over-period comparisons and waterfall analysis â€” identify top movers, expense spikes, and balance sheet shifts.',
+      'Period-over-period comparisons and waterfall analysis \u2014 identify top movers, expense spikes, and balance sheet shifts.',
     features: [
       'Month-over-month revenue variance',
       'Year-over-year revenue & expense comparison',
@@ -169,7 +169,7 @@ export const booksReviewCategories: BRCategory[] = [
     badgeCls: 'bg-orange-50 text-orange-700 border-orange-200',
     tagline: 'Cost Intelligence',
     description:
-      'Deep-dive into expense categories, cost concentration, and control flags â€” identify where money is going and whether it should be.',
+      'Deep-dive into expense categories, cost concentration, and control flags \u2014 identify where money is going and whether it should be.',
     features: [
       'Expense category breakdown',
       'Top expense ledgers',
@@ -194,7 +194,7 @@ export const booksReviewCategories: BRCategory[] = [
     badgeCls: 'bg-slate-100 text-slate-700 border-slate-300',
     tagline: 'Ledger Drill-Down',
     description:
-      'Drill deep into any ledger â€” transaction history, balance trends, group mapping validation, and cross-ledger reconciliation.',
+      'Drill deep into any ledger \u2014 transaction history, balance trends, group mapping validation, and cross-ledger reconciliation.',
     features: [
       'Ledger drill-down engine',
       'Ledger activity summary',
@@ -219,7 +219,7 @@ export const booksReviewCategories: BRCategory[] = [
     badgeCls: 'bg-pink-50 text-pink-700 border-pink-200',
     tagline: 'Customer & Supplier',
     description:
-      'Customer concentration, vendor exposure, payment behaviour, and party-wise monthly trends â€” from ledger and voucher data.',
+      'Customer concentration, vendor exposure, payment behaviour, and party-wise monthly trends \u2014 from ledger and voucher data.',
     features: [
       'Top 10 customer exposure',
       'Top 10 supplier exposure',
@@ -245,7 +245,7 @@ export const booksReviewCategories: BRCategory[] = [
     badgeCls: 'bg-teal-50 text-teal-700 border-teal-200',
     tagline: 'Compliance Views',
     description:
-      'Internal GST and TDS intelligence from Tally ledgers â€” no portal data required. Identify anomalies before filing.',
+      'Internal GST and TDS intelligence from Tally ledgers \u2014 no portal data required. Identify anomalies before filing.',
     features: [
       'GST payable trend',
       'Input tax ledger movement',
@@ -271,7 +271,7 @@ export const booksReviewCategories: BRCategory[] = [
     badgeCls: 'bg-amber-50 text-amber-700 border-amber-200',
     tagline: 'AI-Powered Narrative',
     description:
-      'Auto-generate professional commentary and insights from your Tally data â€” makes reports presentation-ready for management and boards.',
+      'Auto-generate professional commentary and insights from your Tally data \u2014 makes reports presentation-ready for management and boards.',
     features: [
       'Top reasons for profit drop',
       'Major balance sheet movements',

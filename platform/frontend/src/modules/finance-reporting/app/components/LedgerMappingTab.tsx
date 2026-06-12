@@ -40,39 +40,39 @@ import {
 
 // â”€â”€ Schedule III reference labels â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 const NOTE_LABELS: Record<string, string> = {
-  "1": "Note 1 â€” Share Capital",
-  "2": "Note 2 â€” Reserves and Surplus",
-  "3": "Note 3 â€” Share Warrants Money",
-  "4": "Note 4 â€” Long-Term Borrowings",
-  "5": "Note 5 â€” Deferred Tax Liabilities",
-  "6": "Note 6 â€” Other Long-Term Liabilities",
-  "7": "Note 7 â€” Long-Term Provisions",
-  "8": "Note 8 â€” Short-Term Borrowings",
-  "9": "Note 9 â€” Trade Payables",
-  "10": "Note 10 â€” Other Current Liabilities",
-  "11": "Note 11 â€” Short-Term Provisions",
-  "12": "Note 12 â€” Property, Plant & Equipment",
-  "13": "Note 13 â€” Intangible Assets",
-  "14": "Note 14 â€” Non-Current Investments",
-  "15": "Note 15 â€” Deferred Tax Assets",
-  "16": "Note 16 â€” L-T Loans & Advances",
-  "17": "Note 17 â€” Other Non-Current Assets",
-  "18": "Note 18 â€” Current Investments",
-  "19": "Note 19 â€” Inventories",
-  "20": "Note 20 â€” Trade Receivables",
-  "21": "Note 21 â€” Cash & Cash Equivalents",
-  "22": "Note 22 â€” S-T Loans & Advances",
-  "23": "Note 23 â€” Other Current Assets",
-  "24": "Note 24 â€” Revenue from Operations",
-  "25": "Note 25 â€” Other Income",
-  "26": "Note 26 â€” Cost of Materials / COGS",
-  "27": "Note 27 â€” Purchases of Stock-in-Trade",
-  "28": "Note 28 â€” Changes in Inventories",
-  "29": "Note 29 â€” Employee Benefit Expense",
-  "30": "Note 30 â€” Finance Costs",
-  "31": "Note 31 â€” Depreciation & Amortisation",
-  "32": "Note 32 â€” Other Expenses",
-  "33": "Note 33 â€” Tax Expense",
+  "1": "Note 1 \u2014 Share Capital",
+  "2": "Note 2 \u2014 Reserves and Surplus",
+  "3": "Note 3 \u2014 Share Warrants Money",
+  "4": "Note 4 \u2014 Long-Term Borrowings",
+  "5": "Note 5 \u2014 Deferred Tax Liabilities",
+  "6": "Note 6 \u2014 Other Long-Term Liabilities",
+  "7": "Note 7 \u2014 Long-Term Provisions",
+  "8": "Note 8 \u2014 Short-Term Borrowings",
+  "9": "Note 9 \u2014 Trade Payables",
+  "10": "Note 10 \u2014 Other Current Liabilities",
+  "11": "Note 11 \u2014 Short-Term Provisions",
+  "12": "Note 12 \u2014 Property, Plant & Equipment",
+  "13": "Note 13 \u2014 Intangible Assets",
+  "14": "Note 14 \u2014 Non-Current Investments",
+  "15": "Note 15 \u2014 Deferred Tax Assets",
+  "16": "Note 16 \u2014 L-T Loans & Advances",
+  "17": "Note 17 \u2014 Other Non-Current Assets",
+  "18": "Note 18 \u2014 Current Investments",
+  "19": "Note 19 \u2014 Inventories",
+  "20": "Note 20 \u2014 Trade Receivables",
+  "21": "Note 21 \u2014 Cash & Cash Equivalents",
+  "22": "Note 22 \u2014 S-T Loans & Advances",
+  "23": "Note 23 \u2014 Other Current Assets",
+  "24": "Note 24 \u2014 Revenue from Operations",
+  "25": "Note 25 \u2014 Other Income",
+  "26": "Note 26 \u2014 Cost of Materials / COGS",
+  "27": "Note 27 \u2014 Purchases of Stock-in-Trade",
+  "28": "Note 28 \u2014 Changes in Inventories",
+  "29": "Note 29 \u2014 Employee Benefit Expense",
+  "30": "Note 30 \u2014 Finance Costs",
+  "31": "Note 31 \u2014 Depreciation & Amortisation",
+  "32": "Note 32 \u2014 Other Expenses",
+  "33": "Note 33 \u2014 Tax Expense",
 };
 
 const BS_REFS = Object.keys(NOTE_LABELS).filter(k => parseInt(k) <= 23);
@@ -888,9 +888,9 @@ export default function LedgerMappingTab({ periodId }: Props) {
             className="h-9 px-2 rounded-lg border border-slate-200 text-xs bg-white min-w-[130px]"
           >
             <option value="">All Status</option>
-            <option value="mapped">âœ“ Auto-Mapped</option>
-            <option value="custom">â˜… Custom Override</option>
-            <option value="unmapped">âœ— Unmapped</option>
+            <option value="mapped">{'\u2713'} Auto-Mapped</option>
+            <option value="custom">{'\u2605'} Custom Override</option>
+            <option value="unmapped">{'\u2717'} Unmapped</option>
           </select>
         </div>
         {/* Bulk actions */}
@@ -960,9 +960,9 @@ export default function LedgerMappingTab({ periodId }: Props) {
         <div className="bg-amber-50 border border-amber-200 rounded-xl px-5 py-4">
           <div className="flex items-center justify-between mb-3">
             <h4 className="text-sm font-bold text-amber-900">
-              Bulk Change â€” {selected.size} ledger(s) selected
+              Bulk Change {'\u2014'} {selected.size} ledger(s) selected
             </h4>
-            <button onClick={() => setShowBulk(false)} className="text-amber-400 hover:text-amber-600">âœ•</button>
+            <button onClick={() => setShowBulk(false)} className="text-amber-400 hover:text-amber-600">{'\u2715'}</button>
           </div>
           <div className="flex flex-wrap items-end gap-3">
             {standard === 'ind_as' ? (
@@ -1082,7 +1082,7 @@ export default function LedgerMappingTab({ periodId }: Props) {
       <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
         {loading ? (
           <div className="flex items-center justify-center py-16 gap-2 text-sm text-slate-400">
-            <RefreshCw className="w-4 h-4 animate-spin" /> Loading mappingâ€¦
+            <RefreshCw className="w-4 h-4 animate-spin" /> Loading mapping{'\u2026'}
           </div>
         ) : filtered.length === 0 ? (
           <div className="text-center py-16">
@@ -1199,7 +1199,7 @@ export default function LedgerMappingTab({ periodId }: Props) {
 
                       {/* Tally Group */}
                       <td className="px-3 py-2 text-slate-500">
-                        <div className="truncate max-w-[140px]">{row.group || 'â€”'}</div>
+                        <div className="truncate max-w-[140px]">{row.group || '\u2014'}</div>
                         {row.primary_group && row.primary_group !== row.group && (
                           <div className="text-[9px] text-slate-400 truncate">{row.primary_group}</div>
                         )}
@@ -1244,11 +1244,11 @@ export default function LedgerMappingTab({ periodId }: Props) {
                                   {row.note_ref}
                                 </span>
                                 <div className="text-[9px] text-slate-600 leading-tight max-w-[260px]">
-                                  {resolvedPrimary?.label || (noteLabels[row.note_ref]?.replace(`Note ${row.note_ref} â€” `, '')?.replace(`Note ${row.note_ref} - `, '') ?? '')}
+                                  {resolvedPrimary?.label || (noteLabels[row.note_ref]?.replace(`Note ${row.note_ref} \u2014 `, '')?.replace(`Note ${row.note_ref} - `, '') ?? '')}
                                 </div>
                               </div>
                             ) : (
-                              <span className="text-slate-300 italic text-[10px]">â€”</span>
+                              <span className="text-slate-300 italic text-[10px]">{'\u2014'}</span>
                             )}
                           </td>
 
@@ -1287,7 +1287,7 @@ export default function LedgerMappingTab({ periodId }: Props) {
                                 {resolvedSub.label}
                               </button>
                             ) : (
-                              <span className="text-slate-300 italic text-[10px]">â€”</span>
+                              <span className="text-slate-300 italic text-[10px]">{'\u2014'}</span>
                             )}
                           </td>
 
@@ -1318,7 +1318,7 @@ export default function LedgerMappingTab({ periodId }: Props) {
                                 {resolvedRow?.rowLabel || row.note_row_label || row.note_row_key}
                               </div>
                             ) : (
-                              <span className="text-slate-300 italic text-[10px]">â€”</span>
+                              <span className="text-slate-300 italic text-[10px]">{'\u2014'}</span>
                             )}
                           </td>
                         </>
@@ -1375,7 +1375,7 @@ export default function LedgerMappingTab({ periodId }: Props) {
                                   {row.note_ref}
                                 </span>
                                 <div className="text-[9px] text-slate-500 leading-tight max-w-[160px]">
-                                  {noteLabels[row.note_ref]?.replace(`Note ${row.note_ref} â€” `, '')?.replace(`Note ${row.note_ref} - `, '') ?? ''}
+                                  {noteLabels[row.note_ref]?.replace(`Note ${row.note_ref} \u2014 `, '')?.replace(`Note ${row.note_ref} - `, '') ?? ''}
                                 </div>
                                 {row.note_row_key && (
                                   <div className="text-[9px] text-indigo-600 leading-tight max-w-[180px]">
@@ -1384,7 +1384,7 @@ export default function LedgerMappingTab({ periodId }: Props) {
                                 )}
                               </div>
                             ) : (
-                              <span className="text-slate-300 italic text-[10px]">â€”</span>
+                              <span className="text-slate-300 italic text-[10px]">{'\u2014'}</span>
                             )
                           )}
                         </td>
@@ -1394,10 +1394,10 @@ export default function LedgerMappingTab({ periodId }: Props) {
                         {fmt(asAmount(row.opening))}
                       </td>
                       <td className="px-3 py-2 text-right tabular-nums text-green-700 font-medium">
-                        {includeMovements ? fmt(asAmount(row.dr)) : 'â€”'}
+                        {includeMovements ? fmt(asAmount(row.dr)) : '\u2014'}
                       </td>
                       <td className="px-3 py-2 text-right tabular-nums text-red-600 font-medium">
-                        {includeMovements ? fmt(asAmount(row.cr)) : 'â€”'}
+                        {includeMovements ? fmt(asAmount(row.cr)) : '\u2014'}
                       </td>
 
                       {/* Status */}

@@ -23,6 +23,7 @@ const TDS_INGESTION_API_TIMEOUTS_MS: Record<
   traces: 240_000,
 };
 const TDS_ACCOUNTED_API_TIMEOUT_MS = 180_000;
+const TDS_RECONCILIATION_API_TIMEOUT_MS = 300_000;
 const TDS_RECEIVABLES_API_PREFIX = "/compliance_26as/tds-receivables";
 export const TDS_INGESTION_MUTATION_EVENT = "tds-ingestion-mutated";
 
@@ -241,35 +242,35 @@ export const tdsApi = {
     assessment_year?: string;
     quarter?: string;
     return_type?: string;
-  }) => (await api.get("/compliance/tds/reconciliation/summary", { params })).data,
+  }) => (await api.get("/compliance/tds/reconciliation/summary", { params, timeout: TDS_RECONCILIATION_API_TIMEOUT_MS })).data,
   panAccountedVsTracesReconciliation: async (params?: {
     financial_year?: string;
     assessment_year?: string;
     quarter?: string;
     return_type?: string;
     pan?: string;
-  }) => (await api.get("/compliance/tds/reconciliation/pan-accounted-vs-traces", { params })).data,
+  }) => (await api.get("/compliance/tds/reconciliation/pan-accounted-vs-traces", { params, timeout: TDS_RECONCILIATION_API_TIMEOUT_MS })).data,
   panComputedVsTracesReconciliation: async (params?: {
     financial_year?: string;
     assessment_year?: string;
     quarter?: string;
     return_type?: string;
     pan?: string;
-  }) => (await api.get("/compliance/tds/reconciliation/pan-computed-vs-traces", { params })).data,
+  }) => (await api.get("/compliance/tds/reconciliation/pan-computed-vs-traces", { params, timeout: TDS_RECONCILIATION_API_TIMEOUT_MS })).data,
   panAccountedVsComputedReconciliation: async (params?: {
     financial_year?: string;
     assessment_year?: string;
     quarter?: string;
     return_type?: string;
     pan?: string;
-  }) => (await api.get("/compliance/tds/reconciliation/pan-accounted-vs-computed", { params })).data,
+  }) => (await api.get("/compliance/tds/reconciliation/pan-accounted-vs-computed", { params, timeout: TDS_RECONCILIATION_API_TIMEOUT_MS })).data,
   panBooksVsTracesReconciliation: async (params?: {
     financial_year?: string;
     assessment_year?: string;
     quarter?: string;
     return_type?: string;
     pan?: string;
-  }) => (await api.get("/compliance/tds/reconciliation/pan-books-vs-traces", { params })).data,
+  }) => (await api.get("/compliance/tds/reconciliation/pan-books-vs-traces", { params, timeout: TDS_RECONCILIATION_API_TIMEOUT_MS })).data,
   reconciliationWorkflowAction: async (payload: {
     transaction_key: string;
     action: "mark_reviewed" | "resolve_variance" | "approve" | "close" | "status_update" | "assign" | "comment";
