@@ -1,5 +1,6 @@
-import { BookOpen, ClipboardList, FileCheck2, IdCard, Landmark, Link2, PlugZap, ReceiptText, ShieldCheck, UserCog } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
+
+import { EDOX_NAVIGATION_MODULES } from "../../config/navigationRegistry";
 
 export type ModuleOption = {
   key: string;
@@ -9,75 +10,10 @@ export type ModuleOption = {
   description: string;
 };
 
-export const MODULE_OPTIONS: ModuleOption[] = [
-  {
-    key: "admin",
-    label: "Admin",
-    to: "/module/admin",
-    icon: UserCog,
-    description: "User, masters, and license administration"
-  },
-  {
-    key: "external-connectors",
-    label: "External Connectors",
-    to: "/module/external-connectors",
-    icon: PlugZap,
-    description: "Income tax, TRACES, and external portal automation connectors"
-  },
-  {
-    key: "connectors",
-    label: "Connectors",
-    to: "/module/connectors",
-    icon: Link2,
-    description: "Integration connectors and extractors"
-  },
-  {
-    key: "compliance",
-    label: "Compliance",
-    to: "/module/compliance",
-    icon: ShieldCheck,
-    description: "Compliance and GST workflows"
-  },
-  {
-    key: "gst-portal",
-    label: "GST Portal",
-    to: "/module/gst-portal/workspace/companies-branches",
-    icon: ReceiptText,
-    description: "Direct access to GST portal workflows"
-  },
-  {
-    key: "finance-reporting",
-    label: "Finance Reporting",
-    to: "/module/finance-reporting",
-    icon: Landmark,
-    description: "Financial statements and MIS"
-  },
-  {
-    key: "books-closure",
-    label: "Books Closure",
-    to: "/module/books-closure",
-    icon: FileCheck2,
-    description: "Period close controls"
-  },
-  {
-    key: "kyc",
-    label: "KYC",
-    to: "/module/kyc",
-    icon: IdCard,
-    description: "Entity registrations, parties, contacts, and team access"
-  },
-  {
-    key: "tracker",
-    label: "Tracker",
-    to: "/module/tracker",
-    icon: ClipboardList,
-    description: "Masters and tracking workflows"
-  },
-  {
-    key: "books",
-    label: "Books",
-    to: "/module/books",
-    icon: BookOpen,
-    description: "General books module"
-  }
-];
+export const MODULE_OPTIONS: ModuleOption[] = EDOX_NAVIGATION_MODULES.map((moduleItem) => ({
+  key: moduleItem.key,
+  label: moduleItem.label,
+  to: moduleItem.entryPath,
+  icon: moduleItem.icon,
+  description: moduleItem.description,
+}));

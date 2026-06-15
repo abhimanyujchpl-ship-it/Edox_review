@@ -10,7 +10,14 @@ export const MODULE_PERMISSION_MAP: Record<string, string> = {
   "books-closure": "books_closure.open",
   kyc: "kyc.open",
   tracker: "tracker.open",
+  team: "team.open",
   books: "books.open",
+  "debtors-followup": "debtors_followup.open",
+};
+
+const ENTITY_ALIAS_MAP: Record<string, string[]> = {
+  followup_execution: ["execution"],
+  execution: ["followup_execution"],
 };
 
 export function normalizePermission(value: string): string {
@@ -110,5 +117,6 @@ export function hasEntityAccess(user: AuthUser | null, moduleKey: string, entity
   const entitiesMap = user.effective_access?.entities || {};
   const rawEntities = entitiesMap[normalizedModule] || entitiesMap[moduleKey] || [];
   const entities = rawEntities.map(normalizeModuleKey);
-  return entities.includes(normalizedEntity);
+  const candidates = [normalizedEntity, ...(ENTITY_ALIAS_MAP[normalizedEntity] || []).map(normalizeModuleKey)];
+  return candidates.some((candidate) => entities.includes(candidate));
 }

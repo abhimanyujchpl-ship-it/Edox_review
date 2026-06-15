@@ -13,6 +13,7 @@ class SMTPSettings:
     password: str
     from_email: str
     from_name: str
+    require_auth: bool
     use_tls: bool
     use_ssl: bool
     timeout_seconds: float
@@ -30,6 +31,7 @@ def get_smtp_settings() -> SMTPSettings:
     )
     from_email = str(getattr(settings, "SMTP_FROM_EMAIL", "") or "").strip() or username
     from_name = str(getattr(settings, "SMTP_FROM_NAME", "EDOX") or "EDOX").strip() or "EDOX"
+    require_auth = bool(getattr(settings, "SMTP_REQUIRE_AUTH", True))
     host = str(getattr(settings, "SMTP_HOST", "") or "").strip()
     try:
         port = int(getattr(settings, "SMTP_PORT", 0) or 0)
@@ -49,6 +51,7 @@ def get_smtp_settings() -> SMTPSettings:
         password=password,
         from_email=from_email,
         from_name=from_name,
+        require_auth=require_auth,
         use_tls=use_tls,
         use_ssl=use_ssl,
         timeout_seconds=max(timeout_seconds, 1.0),
@@ -57,4 +60,10 @@ def get_smtp_settings() -> SMTPSettings:
 
 def is_smtp_configured() -> bool:
     smtp = get_smtp_settings()
-    return bool(smtp.host and smtp.port > 0 and smtp.username and smtp.password and smtp.from_email)
+    if not (smtp.host and smtp.port > 0 and smtp.from_email):
+        return False
+    if smtp.require_auth and not (smtp.username and smtp.password):
+        return False
+    if (smtp.username and not smtp.password) or (smtp.password and not smtp.username):
+        return False
+    return True

@@ -1,7 +1,12 @@
 from functools import lru_cache
+from pathlib import Path
 from typing import List, Optional
 
+from pydantic import field_validator
 from pydantic_settings import BaseSettings
+
+BASE_DIR = Path(__file__).resolve().parents[2]
+ENV_FILE = BASE_DIR / ".env"
 
 
 class Settings(BaseSettings):
@@ -48,6 +53,7 @@ class Settings(BaseSettings):
     SMTP_PASS: str = ""
     SMTP_FROM_EMAIL: str = ""
     SMTP_FROM_NAME: str = "EDOX"
+    SMTP_REQUIRE_AUTH: bool = True
     SMTP_USE_TLS: bool = True
     SMTP_USE_SSL: bool = False
     SMTP_TIMEOUT_SECONDS: float = 15.0
@@ -59,6 +65,54 @@ class Settings(BaseSettings):
     ZOHO_BOOKS_API_DOMAIN: str = "https://www.zohoapis.in"
     ZOHO_BOOKS_ACCOUNTS_DOMAIN: str = "https://accounts.zoho.in"
     ZOHO_BOOKS_ORGANIZATION_ID: str = ""
+    TEAM_UPLOAD_DIR: str = "uploads/team"
+    TEAM_MAX_ATTACHMENT_FILES: int = 5
+    TEAM_MAX_ATTACHMENT_SIZE_BYTES: int = 10 * 1024 * 1024
+    TEAM_AUTOMATION_ENABLED: bool = True
+    TEAM_AUTOMATION_INTERVAL_SECONDS: int = 900
+    TEAM_PUBLIC_SHARE_SECRET: str = ""
+
+    @field_validator("SMTP_PORT", mode="before")
+    @classmethod
+    def _normalize_smtp_port(cls, value):
+        if value is None:
+            return 587
+        if isinstance(value, str):
+            text = value.strip()
+            if not text:
+                return 587
+            return int(text)
+        return int(value)
+
+    @field_validator("SMTP_TIMEOUT_SECONDS", mode="before")
+    @classmethod
+    def _normalize_smtp_timeout(cls, value):
+        if value is None:
+            return 15.0
+        if isinstance(value, str):
+            text = value.strip()
+            if not text:
+                return 15.0
+            return float(text)
+        return float(value)
+
+    @field_validator("TEAM_MAX_ATTACHMENT_FILES", "TEAM_MAX_ATTACHMENT_SIZE_BYTES", "TEAM_AUTOMATION_INTERVAL_SECONDS", mode="before")
+    @classmethod
+    def _normalize_team_positive_int(cls, value, info):
+        defaults = {
+            "TEAM_MAX_ATTACHMENT_FILES": 5,
+            "TEAM_MAX_ATTACHMENT_SIZE_BYTES": 10 * 1024 * 1024,
+            "TEAM_AUTOMATION_INTERVAL_SECONDS": 900,
+        }
+        default = defaults.get(info.field_name, 1)
+        if value is None:
+            return default
+        if isinstance(value, str):
+            text = value.strip()
+            if not text:
+                return default
+            value = int(text)
+        return max(1, int(value))
 
     @property
     def allowed_origins_list(self) -> List[str]:

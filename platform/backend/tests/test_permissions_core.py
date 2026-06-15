@@ -110,6 +110,22 @@ class PermissionCoreTests(unittest.TestCase):
 
         self.assertEqual(access, {"modules": ["compliance"], "entities": {"compliance": ["gst"]}})
 
+    def test_license_allowed_access_does_not_expand_from_feature_fallback(self):
+        access = normalize_license_allowed_access(
+            {"modules": ["admin"], "entities": {"admin": ["users"]}},
+            ["admin", "connectors", "tracker"],
+        )
+        self.assertEqual(access["modules"], ["admin"])
+        self.assertEqual(access["entities"], {"admin": ["users"]})
+
+    def test_license_allowed_access_null_is_empty(self):
+        access = normalize_license_allowed_access(None, ["admin", "connectors"])
+        self.assertEqual(access, {"modules": [], "entities": {}})
+
+    def test_license_allowed_access_invalid_json_is_empty(self):
+        access = normalize_license_allowed_access('{"modules": ["admin"', ["admin", "connectors"])
+        self.assertEqual(access, {"modules": [], "entities": {}})
+
     def test_user_without_permission_is_denied(self):
         user = LocalAuthUser(
             id=1,
@@ -156,6 +172,20 @@ class PermissionCoreTests(unittest.TestCase):
         self.assertEqual(
             _required_permission_for_request("/api/gst-portal/returns/list", "GET"),
             "gst_portal.view",
+        )
+
+    def test_team_routes_map_to_team_module(self):
+        self.assertEqual(
+            _required_permission_for_request("/api/team/tasks", "GET"),
+            "team.view",
+        )
+        self.assertEqual(
+            _required_permission_for_request("/api/team/tasks", "POST"),
+            "team.create",
+        )
+        self.assertEqual(
+            _required_permission_for_request("/api/team/approvals/42/approve", "PATCH"),
+            "team.approve",
         )
 
     def test_tds_routes_map_to_compliance_module(self):

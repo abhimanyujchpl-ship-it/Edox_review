@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 import {
   BookOpen,
@@ -19,6 +19,8 @@ import {
 import api from "../lib/api";
 import { useAuth } from "../contexts/AuthContext";
 import { cn } from "../lib/utils";
+import NotificationBell from "./NotificationBell";
+import SearchableSelect from "./SearchableSelect";
 
 type Company = {
   id: number;
@@ -110,16 +112,11 @@ export default function Layout() {
     );
   }, [selectedCompanyId]);
 
-  const selectedCompany = useMemo(
-    () => companies.find((company) => company.id === selectedCompanyId) || null,
-    [companies, selectedCompanyId]
-  );
-
   return (
-    <div className="flex h-screen overflow-hidden bg-slate-100">
+    <div className="edox-shell flex h-screen overflow-hidden bg-slate-100">
       <aside
         className={cn(
-          "border-r border-slate-200 bg-white transition-all duration-200 flex flex-col",
+          "edox-primary-sidebar border-r border-slate-200 bg-white transition-all duration-200 flex flex-col",
           sidebarOpen ? "w-60" : "w-[74px]"
         )}
       >
@@ -147,7 +144,7 @@ export default function Layout() {
                   )}
                 >
                   <item.icon className="w-4 h-4 flex-shrink-0" />
-                  {sidebarOpen && <span>{item.label}</span>}
+                  {sidebarOpen && <span className="edox-nav-label">{item.label}</span>}
                 </div>
               )}
             </NavLink>
@@ -172,7 +169,7 @@ export default function Layout() {
       </aside>
 
       <div className="flex-1 min-w-0 flex flex-col">
-        <header className="h-14 border-b border-slate-200 bg-white px-3 flex items-center gap-2">
+        <header className="edox-topbar h-14 border-b border-slate-200 bg-white px-3 flex items-center gap-2">
           <button
             onClick={() => setSidebarOpen((open) => !open)}
             className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-700 transition-colors"
@@ -184,24 +181,22 @@ export default function Layout() {
             {NAV_ITEMS.find((item) => item.to === location.pathname)?.label || "Edox"}
           </div>
 
-          <div className="ml-auto flex items-center gap-2">
-            <select
-              value={selectedCompanyId ?? ""}
-              onChange={(event) => setSelectedCompanyId(event.target.value ? Number(event.target.value) : null)}
-              className="h-8 min-w-[260px] px-3 rounded-lg border border-slate-200 bg-slate-50 text-xs text-slate-700 focus:outline-none focus:ring-2 focus:ring-primary-500/40"
+          <div className="edox-topbar-controls ml-auto flex items-center gap-2">
+            <SearchableSelect
+              options={companies}
+              value={selectedCompanyId}
+              onChange={(nextValue) => setSelectedCompanyId(nextValue ? Number(nextValue) : null)}
+              getValue={(company) => company.id}
+              getLabel={(company) => company.display_name || company.tally_company_name || `Entity ${company.id}`}
+              getSubLabel={(company) => company.tally_company_name && company.tally_company_name !== company.display_name ? company.tally_company_name : ""}
+              getSearchText={(company) => [company.display_name, company.tally_company_name, company.id].filter(Boolean).join(" ")}
+              placeholder={loadingCompanies ? "Loading entities..." : "No entities"}
+              searchPlaceholder="Search entities..."
+              loading={loadingCompanies}
               disabled={loadingCompanies || companies.length === 0}
-              title={selectedCompany?.display_name || selectedCompany?.tally_company_name}
-            >
-              {companies.length === 0 ? (
-                <option value="">{loadingCompanies ? "Loading entities..." : "No entities"}</option>
-              ) : (
-                companies.map((company) => (
-                  <option key={company.id} value={company.id}>
-                    {company.display_name || company.tally_company_name}
-                  </option>
-                ))
-              )}
-            </select>
+              className="min-w-[260px] max-w-[320px]"
+              triggerClassName="h-8"
+            />
 
             <button
               onClick={() => loadCompanies()}
@@ -211,14 +206,16 @@ export default function Layout() {
               <RefreshCw className="w-3.5 h-3.5" />
             </button>
 
+            <NotificationBell />
+
             <div className="h-8 px-3 rounded-lg bg-slate-50 border border-slate-200 text-xs text-slate-600 flex items-center">
               {user?.full_name || user?.username || "User"}
             </div>
           </div>
         </header>
 
-        <main className="flex-1 overflow-auto p-4 scrollbar-light">
-          <div className="animate-fade-up">
+        <main className="edox-main flex-1 overflow-auto p-4 scrollbar-light">
+          <div className="edox-page-surface animate-fade-up">
             <Outlet />
           </div>
         </main>

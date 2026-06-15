@@ -24,7 +24,9 @@ MODULE_KEYS = [
     "books_closure",
     "kyc",
     "tracker",
+    "team",
     "books",
+    "debtors_followup",
 ]
 
 ACTION_KEYS = [
@@ -438,8 +440,10 @@ ROUTE_MODULE_RULES = [
     PermissionRouteRule(prefix="/api/gst-portal", module="gst_portal"),
     PermissionRouteRule(prefix="/api/kyc", module="kyc"),
     PermissionRouteRule(prefix="/api/tracker", module="tracker"),
+    PermissionRouteRule(prefix="/api/team", module="team"),
     PermissionRouteRule(prefix="/api/books-closure", module="books_closure"),
     PermissionRouteRule(prefix="/api/books", module="books"),
+    PermissionRouteRule(prefix="/api/debtors-followup", module="debtors_followup"),
     PermissionRouteRule(prefix="/api/financials", module="finance_reporting"),
     PermissionRouteRule(prefix="/api/books-review", module="finance_reporting"),
     PermissionRouteRule(prefix="/api/trial-balance", module="finance_reporting"),
@@ -625,7 +629,9 @@ def require_route_permission(
             "finance_reporting",
             "tracker",
             "kyc",
+            "team",
             "books",
+            "debtors_followup",
         ]
         for module in shared_company_read_modules:
             if has_permission(user, f"{module}.view") or has_permission(user, f"{module}.open"):

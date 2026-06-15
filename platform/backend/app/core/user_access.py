@@ -189,6 +189,10 @@ def normalize_license_allowed_access(raw_access: Any, allowed_features: Any) -> 
         return empty_access()
 
     normalized_access = normalize_strict_allowed_access(raw_access)
+    if _is_empty_access(normalized_access):
+        return empty_access()
+
+    requested_modules = set(normalized_access.get("modules") or [])
     normalized_entities = normalized_access.get("entities") if isinstance(normalized_access.get("entities"), dict) else {}
 
     entities: dict[str, list[str]] = {}
@@ -197,7 +201,13 @@ def normalize_license_allowed_access(raw_access: Any, allowed_features: Any) -> 
         if entity_keys:
             entities[module_key] = entity_keys
 
-    return {"modules": licensed_modules, "entities": entities}
+    modules = [
+        module_key
+        for module_key in licensed_modules
+        if module_key in requested_modules or module_key in entities
+    ]
+
+    return {"modules": modules, "entities": entities}
 
 
 def _intersect_access(user_access: dict[str, Any], license_access: dict[str, Any]) -> dict[str, Any]:

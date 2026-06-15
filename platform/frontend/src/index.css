@@ -21,8 +21,173 @@ body {
   -moz-osx-font-smoothing: grayscale;
 }
 
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  min-height: 100%;
+  width: 100%;
+}
+
+body {
+  color: #0f172a;
+  overflow-x: hidden;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+}
+
+button {
+  min-width: 0;
+}
+
+.cursor-pointer {
+  cursor: pointer;
+}
+
+button:not(:disabled),
+a[href],
+select:not(:disabled),
+summary,
+[role="button"]:not([aria-disabled="true"]),
+[role="tab"]:not([aria-disabled="true"]),
+[role="menuitem"]:not([aria-disabled="true"]),
+[tabindex]:not([tabindex="-1"]):not([aria-disabled="true"]),
+input[type="button"]:not(:disabled),
+input[type="submit"]:not(:disabled),
+input[type="reset"]:not(:disabled),
+input[type="checkbox"]:not(:disabled),
+input[type="radio"]:not(:disabled),
+input[type="file"]:not(:disabled),
+input[type="date"]:not(:disabled),
+input[type="datetime-local"]:not(:disabled),
+input[type="month"]:not(:disabled),
+input[type="time"]:not(:disabled),
+input[type="week"]:not(:disabled),
+label:has(input[type="checkbox"]:not(:disabled)),
+label:has(input[type="radio"]:not(:disabled)),
+label:has(input[type="file"]:not(:disabled)) {
+  cursor: pointer;
+}
+
+input:not([type]):not(:disabled),
+input[type="email"]:not(:disabled),
+input[type="number"]:not(:disabled),
+input[type="password"]:not(:disabled),
+input[type="search"]:not(:disabled),
+input[type="tel"]:not(:disabled),
+input[type="text"]:not(:disabled),
+input[type="url"]:not(:disabled),
+textarea:not(:disabled),
+.cursor-text {
+  cursor: text;
+}
+
+button:disabled,
+select:disabled,
+textarea:disabled,
+input:disabled,
+[aria-disabled="true"],
+.cursor-not-allowed {
+  cursor: not-allowed;
+}
+
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+[role="button"]:focus-visible {
+  outline: 2px solid rgba(20, 184, 166, 0.42);
+  outline-offset: 2px;
+}
+
+input,
+select,
+textarea {
+  max-width: 100%;
+  min-width: 0;
+}
+
+input::placeholder,
+textarea::placeholder {
+  color: #94a3b8;
+}
+
+label {
+  color: #475569;
+}
+
+.edox-shell {
+  color: #0f172a;
+  width: 100%;
+  max-width: 100vw;
+}
+
+.edox-shell,
+.edox-shell * {
+  min-width: 0;
+}
+
+.edox-topbar {
+  min-height: 3.5rem;
+  max-width: 100%;
+}
+
+.edox-topbar-controls {
+  min-width: 0;
+}
+
+.edox-topbar > :not(.edox-topbar-controls) {
+  min-width: 0;
+}
+
+.edox-topbar select {
+  max-width: min(24rem, 100%);
+  text-overflow: ellipsis;
+}
+
+.edox-main {
+  min-width: 0;
+  max-width: 100%;
+  scroll-padding: 1rem;
+}
+
+.edox-primary-sidebar,
+.edox-secondary-sidebar {
+  flex: 0 0 auto;
+}
+
+.edox-nav-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.edox-page-surface {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  overflow-x: clip;
+}
+
+.module-page-outlet {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+  container-type: inline-size;
+}
+
 .scrollbar-light::-webkit-scrollbar {
   width: 6px;
+  height: 6px;
 }
 
 .scrollbar-light::-webkit-scrollbar-track {
@@ -62,6 +227,434 @@ body {
   min-width: 0;
   margin-left: 0;
   margin-right: 0;
+}
+
+.module-page-outlet :where(*, *::before, *::after) {
+  min-width: 0;
+}
+
+.module-page-outlet :where([class*="max-w-"]) {
+  max-width: 100%;
+}
+
+.module-page-outlet :where(:not(table):not(thead):not(tbody):not(tr):not(th):not(td)[class*="min-w-"]) {
+  min-width: 0;
+}
+
+.module-page-outlet :where(.grid) {
+  min-width: 0;
+}
+
+.module-page-outlet :where(section, article, aside, div, form, header, footer, nav) {
+  max-width: 100%;
+}
+
+.module-page-outlet :where(img, video, canvas, svg) {
+  max-width: 100%;
+}
+
+.module-page-outlet :where(.recharts-responsive-container, .recharts-wrapper) {
+  max-width: 100%;
+}
+
+.module-page-outlet :where([class*="justify-between"], [class*="items-center"])[class*="flex"] {
+  gap: 0.75rem;
+}
+
+.module-page-outlet :where(header, footer, section, article, div)[class*="border-b"][class*="flex"],
+.module-page-outlet :where(header, footer, section, article, div)[class*="border-t"][class*="flex"] {
+  flex-wrap: wrap;
+}
+
+.module-page-outlet :where(nav, [role="tablist"], [class*="tabs"], [class*="Tabs"]) {
+  max-width: 100%;
+}
+
+.module-page-outlet :where([role="tablist"], [class*="overflow-x-auto"]) {
+  scrollbar-gutter: stable;
+}
+
+.module-page-outlet :where(section, article, aside, div)[class*="bg-white"][class*="border-slate-200"] {
+  border-color: #e2e8f0;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+}
+
+.module-page-outlet :where(.rounded-3xl) {
+  border-radius: 0.875rem;
+}
+
+.module-page-outlet :where(.rounded-2xl) {
+  border-radius: 0.75rem;
+}
+
+.module-page-outlet :where(h1) {
+  font-size: clamp(1.125rem, 1rem + 0.35vw, 1.375rem);
+  line-height: 1.25;
+  font-weight: 700;
+  color: #0f172a;
+}
+
+.module-page-outlet :where(h2) {
+  font-size: 0.95rem;
+  line-height: 1.35;
+  font-weight: 700;
+  color: #0f172a;
+}
+
+.module-page-outlet :where(h3) {
+  font-size: 0.875rem;
+  line-height: 1.35;
+  font-weight: 650;
+  color: #1e293b;
+}
+
+.module-page-outlet :where(table) {
+  width: 100%;
+  min-width: min(42rem, max-content);
+  border-collapse: separate;
+  border-spacing: 0;
+}
+
+.module-page-outlet :where(div:has(> table), section:has(> table), article:has(> table)) {
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-gutter: stable;
+  -webkit-overflow-scrolling: touch;
+}
+
+.module-page-outlet :where(thead) {
+  background: #f8fafc;
+}
+
+.module-page-outlet :where(th) {
+  color: #475569;
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  vertical-align: middle;
+}
+
+.module-page-outlet :where(td) {
+  color: #334155;
+  vertical-align: top;
+}
+
+.module-page-outlet :where(tbody tr) {
+  transition: background-color 160ms ease, box-shadow 160ms ease;
+}
+
+.module-page-outlet :where(tbody tr:hover) {
+  background-color: #f8fafc;
+}
+
+.module-page-outlet :where(td, th) {
+  max-width: 28rem;
+  overflow-wrap: anywhere;
+}
+
+.module-page-outlet :where(td[class*="text-right"], th[class*="text-right"], td[class*="tabular"], th[class*="tabular"]) {
+  white-space: nowrap;
+}
+
+.module-page-outlet :where(td[class*="text-right"], th[class*="text-right"]) {
+  font-variant-numeric: tabular-nums;
+}
+
+.module-page-outlet :where(input, select, textarea) {
+  border-color: #cbd5e1;
+  border-radius: 0.625rem;
+  background-color: #ffffff;
+  color: #1e293b;
+}
+
+.module-page-outlet :where(input, select, textarea, button) {
+  max-width: 100%;
+}
+
+.module-page-outlet :where(label) {
+  min-width: 0;
+}
+
+.module-page-outlet :where(form .grid, fieldset .grid) {
+  align-items: start;
+}
+
+.module-page-outlet :where([class*="gap-"]) {
+  min-width: 0;
+}
+
+.module-page-outlet :where(input:disabled, select:disabled, textarea:disabled) {
+  background-color: #f1f5f9;
+  color: #94a3b8;
+  cursor: not-allowed;
+}
+
+.module-page-outlet :where(button, a)[class*="bg-slate-900"] {
+  box-shadow: 0 8px 18px -14px rgba(15, 23, 42, 0.9);
+}
+
+.module-page-outlet :where([class*="bg-red-50"], [class*="bg-rose-50"], [class*="bg-amber-50"], [class*="bg-emerald-50"], [class*="bg-blue-50"], [class*="bg-slate-50"]) {
+  background-image: none;
+}
+
+.module-page-outlet :where([class*="rounded-full"][class*="border"]) {
+  align-items: center;
+  min-height: 1.35rem;
+  white-space: nowrap;
+  line-height: 1;
+  max-width: 100%;
+}
+
+.module-page-outlet :where(.fixed.inset-0) {
+  padding: 1rem;
+}
+
+.module-page-outlet :where(.fixed.inset-0[class*="bg-black"], .absolute.inset-0[class*="bg-slate-900"]) {
+  cursor: pointer;
+}
+
+.module-page-outlet :where(.fixed.inset-0 > div) {
+  width: min(100%, var(--edox-modal-max-width, 72rem));
+  max-width: calc(100vw - 2rem);
+  max-height: calc(100dvh - 2rem);
+  cursor: auto;
+}
+
+.module-page-outlet :where(.fixed[class*="right-0"], .fixed[class*="left-0"]) {
+  max-width: 100vw;
+}
+
+.module-page-outlet :where(.fixed[class*="right-0"] > div, .fixed[class*="left-0"] > div) {
+  max-width: min(100vw, 42rem);
+}
+
+.edox-topbar :where(.absolute[class*="right-0"], .absolute[class*="left-0"]) {
+  max-width: calc(100vw - 1rem);
+  overflow-wrap: anywhere;
+}
+
+.module-page-outlet :where([class*="shadow-2xl"]) {
+  box-shadow: 0 22px 48px -30px rgba(15, 23, 42, 0.55);
+}
+
+.module-page-outlet :where([class*="shadow-xl"]) {
+  box-shadow: 0 18px 40px -28px rgba(15, 23, 42, 0.5);
+}
+
+@media (max-width: 1024px) {
+  .edox-topbar {
+    height: auto;
+    min-height: 3.5rem;
+    flex-wrap: wrap;
+    align-content: center;
+    gap: 0.5rem;
+    padding-top: 0.5rem;
+    padding-bottom: 0.5rem;
+  }
+
+  .edox-topbar-controls {
+    width: 100%;
+    justify-content: flex-start;
+    flex-wrap: wrap;
+    margin-left: 0 !important;
+  }
+
+  .edox-topbar-controls select {
+    min-width: min(18rem, 100%) !important;
+    flex: 1 1 12rem;
+  }
+
+  .edox-topbar-controls > * {
+    flex-shrink: 0;
+  }
+
+  .edox-secondary-sidebar {
+    display: none;
+  }
+
+  .edox-main {
+    padding: 0.75rem;
+  }
+
+  .module-page-outlet :where(.grid[class*="grid-cols-3"], .grid[class*="grid-cols-4"], .grid[class*="grid-cols-5"], .grid[class*="grid-cols-6"]) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .module-page-outlet :where([class*="xl:grid-cols-"], [class*="lg:grid-cols-"]) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .module-page-outlet :where([class*="w-[min("], [class*="w-[calc("], [class*="max-w-"]) {
+    max-width: 100%;
+  }
+}
+
+@media (max-width: 1366px) and (min-width: 1025px) {
+  .module-page-outlet :where(.grid[class*="grid-cols-5"], .grid[class*="grid-cols-6"]) {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+
+  .module-page-outlet :where(.grid[class*="grid-cols-4"]) {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 720px) {
+  .edox-primary-sidebar {
+    width: 3.75rem !important;
+    max-width: 3.75rem;
+    overflow-x: hidden;
+    z-index: 30;
+  }
+
+  .edox-primary-sidebar nav {
+    padding-left: 0.375rem;
+    padding-right: 0.375rem;
+  }
+
+  .edox-topbar {
+    position: sticky;
+    top: 0;
+    z-index: 25;
+  }
+
+  .edox-topbar > :not(.edox-topbar-controls) {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .edox-topbar-controls {
+    gap: 0.375rem;
+  }
+
+  .edox-main {
+    padding: 0.625rem;
+  }
+
+  .module-page-outlet {
+    gap: 0.75rem;
+  }
+
+  .module-page-outlet :where(h1) {
+    font-size: 1.05rem;
+  }
+
+  .module-page-outlet :where(h2) {
+    font-size: 0.9rem;
+  }
+
+  .module-page-outlet :where(section, article, div)[class*="p-5"],
+  .module-page-outlet :where(section, article, div)[class*="p-6"] {
+    padding: 1rem;
+  }
+
+  .module-page-outlet :where(.grid) {
+    min-width: 0;
+  }
+
+  .module-page-outlet :where(.grid[class*="grid-cols-2"], .grid[class*="grid-cols-3"], .grid[class*="grid-cols-4"], .grid[class*="grid-cols-5"], .grid[class*="grid-cols-6"]) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .module-page-outlet :where([class*="sm:grid-cols-"], [class*="md:grid-cols-"], [class*="lg:grid-cols-"], [class*="xl:grid-cols-"]) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .module-page-outlet :where([class*="justify-between"], [class*="items-center"])[class*="flex"] {
+    flex-wrap: wrap;
+    align-items: flex-start;
+  }
+
+  .module-page-outlet :where([class*="space-x-"], [class*="gap-"])[class*="flex"] {
+    max-width: 100%;
+  }
+
+  .module-page-outlet :where(button, a) {
+    max-width: 100%;
+  }
+
+  .module-page-outlet :where(button[class*="px-"], a[class*="px-"]) {
+    min-height: 2.25rem;
+    white-space: normal;
+  }
+
+  .module-page-outlet :where(input, select, textarea) {
+    width: 100%;
+  }
+
+  .module-page-outlet :where(:not(table):not(th):not(td)[class*="min-w-["]) {
+    min-width: 100% !important;
+  }
+
+  .module-page-outlet :where(table) {
+    min-width: 42rem;
+  }
+
+  .module-page-outlet :where(th, td) {
+    max-width: 18rem;
+  }
+
+  .module-page-outlet :where([role="tablist"], nav[class*="flex"]) {
+    overflow-x: auto;
+    flex-wrap: nowrap;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .module-page-outlet :where([role="tab"], nav[class*="flex"] > *) {
+    flex: 0 0 auto;
+  }
+
+  .module-page-outlet :where(.fixed.inset-0) {
+    padding: 0.5rem;
+  }
+
+  .module-page-outlet :where(.fixed.inset-0 > div) {
+    width: calc(100vw - 1rem);
+    max-width: calc(100vw - 1rem);
+    max-height: calc(100dvh - 1rem);
+    border-radius: 0.75rem;
+  }
+
+  .module-page-outlet :where(.fixed[class*="right-0"] > div, .fixed[class*="left-0"] > div) {
+    width: calc(100vw - 1rem);
+    max-width: calc(100vw - 1rem);
+  }
+}
+
+@media (max-width: 420px) {
+  .edox-primary-sidebar {
+    width: 3.5rem !important;
+    max-width: 3.5rem;
+  }
+
+  .edox-topbar {
+    padding-left: 0.5rem;
+    padding-right: 0.5rem;
+  }
+
+  .edox-topbar-controls select {
+    min-width: 100% !important;
+  }
+
+  .module-page-outlet :where(section, article, div)[class*="p-4"],
+  .module-page-outlet :where(section, article, div)[class*="p-5"],
+  .module-page-outlet :where(section, article, div)[class*="p-6"] {
+    padding: 0.75rem;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    scroll-behavior: auto !important;
+    transition-duration: 0.01ms !important;
+  }
 }
 
 @keyframes indeterminate {

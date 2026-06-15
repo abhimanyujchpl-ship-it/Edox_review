@@ -3,7 +3,7 @@ from pathlib import Path
 
 from fastapi import APIRouter, Depends
 
-from app.api import admin, auth, automation_agent, companies, external_connectors, kyc, master_admin, me, reports, sync_api
+from app.api import admin, auth, automation_agent, companies, debtors_followup, external_connectors, kyc, master_admin, me, reports, sync_api, team
 from app.core.permissions import require_route_permission
 from app.modules.compliance.api import (
     form26as_proxy,
@@ -59,6 +59,9 @@ api_router.include_router(me.router, dependencies=protected)
 api_router.include_router(admin.router, dependencies=protected)
 api_router.include_router(master_admin.router, dependencies=protected)
 api_router.include_router(external_connectors.router, dependencies=protected)
+api_router.include_router(debtors_followup.router, dependencies=protected)
+api_router.include_router(team.router, dependencies=protected)
+api_router.include_router(team.public_router)
 api_router.include_router(external_connectors_module_router, dependencies=protected)
 api_router.include_router(sync_api.router, dependencies=protected)
 api_router.include_router(sync_api.legacy_router, dependencies=protected)

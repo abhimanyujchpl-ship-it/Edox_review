@@ -3,6 +3,7 @@ import { BrowserRouter, Navigate, Route, Routes, useLocation } from "react-route
 
 import { AuthProvider, useAuth } from "./contexts/AuthContext";
 import { MasterAdminAuthProvider, useMasterAdminAuth } from "./contexts/MasterAdminAuthContext";
+import { NotificationsProvider } from "./contexts/NotificationsContext";
 import { ToastProvider } from "./contexts/ToastContext";
 import ForgotPasswordPage from "./pages/ForgotPasswordPage";
 import LoginPage from "./pages/LoginPage";
@@ -13,6 +14,7 @@ import SignupPage from "./pages/SignupPage";
 import { MODULE_OPTIONS } from "./pages/module/moduleOptions";
 import { hasEntityAccess, hasPermission } from "./lib/permissions";
 import { TracesModuleProvider } from "./modules/external-connectors/components/traces/TracesModuleContext";
+import TeamAccessDenied from "./modules/team/components/TeamAccessDenied";
 
 function lazyNamed<TModule, TKey extends keyof TModule>(loader: () => Promise<TModule>, exportName: TKey) {
   return lazy(async () => ({ default: (await loader())[exportName] as ComponentType<any> }));
@@ -21,6 +23,7 @@ function lazyNamed<TModule, TKey extends keyof TModule>(loader: () => Promise<TM
 const AdminModuleLayout = lazy(() => import("./pages/module/AdminModuleLayout"));
 const ModuleComingSoonPage = lazy(() => import("./pages/module/ModuleComingSoonPage"));
 const ModuleHomePage = lazy(() => import("./pages/module/ModuleHomePage"));
+const NotificationsPage = lazy(() => import("./pages/NotificationsPage"));
 const PlaceholderModuleLayout = lazy(() => import("./pages/module/PlaceholderModuleLayout"));
 const TrackerModuleLayout = lazy(() => import("./pages/module/TrackerModuleLayout"));
 const TrackerRentPage = lazy(() => import("./modules/tracker/TrackerRentPage"));
@@ -101,6 +104,37 @@ const KycTeamPage = lazyNamed(() => import("./modules/kyc/pages/KycPages"), "Kyc
 const FinanceReportingModuleLayout = lazy(() => import("./modules/finance-reporting/layout/FinanceReportingModuleLayout"));
 const BooksClosureModuleLayout = lazy(() => import("./modules/books-closure/layout/BooksClosureModuleLayout"));
 const BooksClosurePage = lazy(() => import("./modules/books-closure/pages/BooksClosurePage"));
+const DebtorsFollowupModuleLayout = lazy(() => import("./modules/debtors-followup/layout/DebtorsFollowupModuleLayout"));
+const DebtorsDashboardPage = lazy(() => import("./modules/debtors-followup/pages/DebtorsDashboardPage"));
+const DebtorsCustomersPage = lazy(() => import("./modules/debtors-followup/pages/DebtorsCustomersPage"));
+const DebtorsSalesRepsPage = lazy(() => import("./modules/debtors-followup/pages/DebtorsSalesRepsPage"));
+const DebtorsUploadPage = lazy(() => import("./modules/debtors-followup/pages/DebtorsUploadPage"));
+const DebtorsFollowupQueuePage = lazy(() => import("./modules/debtors-followup/pages/DebtorsFollowupQueuePage"));
+const DebtorsFollowupExecutionPage = lazy(() => import("./modules/debtors-followup/pages/DebtorsFollowupExecutionPage"));
+const DebtorsAgingReportPage = lazy(() => import("./modules/debtors-followup/pages/DebtorsAgingReportPage"));
+const DebtorsCalendarPage = lazy(() => import("./modules/debtors-followup/pages/DebtorsCalendarPage"));
+const DebtorsExclusionRulesPage = lazy(() => import("./modules/debtors-followup/pages/DebtorsExclusionRulesPage"));
+const DebtorsManualFollowupsPage = lazy(() => import("./modules/debtors-followup/pages/DebtorsManualFollowupsPage"));
+const DebtorsSettingsPage = lazy(() => import("./modules/debtors-followup/pages/DebtorsSettingsPage"));
+const TeamModuleLayout = lazy(() => import("./modules/team/layout/TeamModuleLayout"));
+const TeamDashboardPage = lazyNamed(() => import("./modules/team/pages/TeamPages"), "TeamDashboardPage");
+const TeamProjectsPage = lazy(() => import("./modules/team/pages/TeamProjectsPage"));
+const TeamTasksPage = lazy(() => import("./modules/team/pages/TeamTasksPage"));
+const TeamAttachmentsPage = lazy(() => import("./modules/team/pages/TeamAttachmentsPage"));
+const TeamCalendarPage = lazy(() => import("./modules/team/pages/TeamCalendarPage"));
+const TeamApprovalsPage = lazy(() => import("./modules/team/pages/TeamApprovalsPage"));
+const TeamClientsPage = lazyNamed(() => import("./modules/team/pages/TeamPages"), "TeamClientsPage");
+const TeamChecklistPage = lazy(() => import("./modules/team/pages/TeamChecklistPage"));
+const TeamRecurringPage = lazy(() => import("./modules/team/pages/TeamRecurringPage"));
+const TeamChatPage = lazy(() => import("./modules/team/pages/TeamChatPage"));
+const TeamActivityPage = lazy(() => import("./modules/team/pages/TeamActivityPage"));
+const TeamNotificationsPage = lazy(() => import("./modules/team/pages/TeamNotificationsPage"));
+const TeamAdminAnalyticsPage = lazy(() => import("./modules/team/pages/TeamAdminAnalyticsPage"));
+const TeamSettingsPage = lazyNamed(() => import("./modules/team/pages/TeamPages"), "TeamSettingsPage");
+const TeamSavedViewsPage = lazy(() => import("./modules/team/pages/TeamSavedViewsPage"));
+const TeamShareLinksPage = lazy(() => import("./modules/team/pages/TeamShareLinksPage"));
+const TeamGlobalSearchPage = lazy(() => import("./modules/team/pages/TeamGlobalSearchPage"));
+const TeamPublicSharePage = lazy(() => import("./modules/team/pages/TeamPublicSharePage"));
 const AdjustmentsPage = lazy(() => import("./modules/finance-reporting/app/pages/AdjustmentsPage"));
 const AnalyticsDashboardPage = lazy(() => import("./modules/finance-reporting/app/pages/AnalyticsDashboardPage"));
 const AnnexuresPage = lazy(() => import("./modules/finance-reporting/app/pages/AnnexuresPage"));
@@ -205,6 +239,14 @@ function EntityRoute({ children, moduleKey, entityKey }: { children: ReactNode; 
   return <>{children}</>;
 }
 
+function TeamEntityRoute({ children, entityKey }: { children: ReactNode; entityKey: string }) {
+  const { user } = useAuth();
+  if (!hasEntityAccess(user, "team", entityKey)) {
+    return <TeamAccessDenied />;
+  }
+  return <>{children}</>;
+}
+
 function ComplianceIndexRedirect() {
   const { user } = useAuth();
   if (hasEntityAccess(user, "compliance", "tds")) {
@@ -217,6 +259,80 @@ function ComplianceIndexRedirect() {
     return <Navigate to="gst/dashboard" replace />;
   }
   return <AccessDeniedPage />;
+}
+
+function DebtorsIndexRedirect() {
+  const { user } = useAuth();
+  if (hasEntityAccess(user, "debtors_followup", "dashboard")) {
+    return <Navigate to="dashboard" replace />;
+  }
+  if (hasEntityAccess(user, "debtors_followup", "followup_queue")) {
+    return <Navigate to="followup-queue" replace />;
+  }
+  if (hasEntityAccess(user, "debtors_followup", "followup_execution") || hasEntityAccess(user, "debtors_followup", "execution")) {
+    return <Navigate to="execution" replace />;
+  }
+  if (hasEntityAccess(user, "debtors_followup", "debtors_master")) {
+    return <Navigate to="debtors" replace />;
+  }
+  if (hasEntityAccess(user, "debtors_followup", "sales_rep_mapping")) {
+    return <Navigate to="sales-reps" replace />;
+  }
+  if (hasEntityAccess(user, "debtors_followup", "data_upload")) {
+    return <Navigate to="upload" replace />;
+  }
+  if (hasEntityAccess(user, "debtors_followup", "aging_report")) {
+    return <Navigate to="aging-report" replace />;
+  }
+  if (hasEntityAccess(user, "debtors_followup", "calendar_view")) {
+    return <Navigate to="calendar" replace />;
+  }
+  if (hasEntityAccess(user, "debtors_followup", "exclusion_rules")) {
+    return <Navigate to="exclusions" replace />;
+  }
+  if (hasEntityAccess(user, "debtors_followup", "manual_followups")) {
+    return <Navigate to="manual-followups" replace />;
+  }
+  if (hasEntityAccess(user, "debtors_followup", "settings")) {
+    return <Navigate to="settings" replace />;
+  }
+  return <AccessDeniedPage />;
+}
+
+function TeamIndexRedirect() {
+  const { user } = useAuth();
+  const candidates: Array<[string, string]> = [
+    ["dashboard", "dashboard"],
+    ["saved_views", "dashboard/saved-views"],
+    ["global_search", "dashboard/search"],
+    ["projects", "projects"],
+    ["share_links", "share-links"],
+    ["tasks", "tasks"],
+    ["attachments", "tasks/attachments"],
+    ["task_calendar", "calendar"],
+    ["approvals", "approvals"],
+    ["clients", "clients"],
+    ["client_checklist", "checklist"],
+    ["recurring_tasks", "recurring"],
+    ["chat", "chat"],
+    ["activity_log", "activity"],
+    ["notifications", "notifications"],
+    ["admin_analytics", "admin"],
+    ["team_settings", "settings"],
+  ];
+
+  for (const [entityKey, path] of candidates) {
+    if (hasEntityAccess(user, "team", entityKey)) {
+      return <Navigate to={path} replace />;
+    }
+  }
+  return <TeamAccessDenied />;
+}
+
+function TeamLegacyRedirect() {
+  const location = useLocation();
+  const nextPath = location.pathname.replace(/^\/module\/team\b/, "/team") || "/team";
+  return <Navigate to={`${nextPath}${location.search}${location.hash}`} replace />;
 }
 
 function FinanceLegacyRedirect() {
@@ -300,6 +416,14 @@ function AppRoutes() {
         element={
           <ProtectedRoute>
             <ModuleHomePage />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/notifications"
+        element={
+          <ProtectedRoute>
+            <NotificationsPage />
           </ProtectedRoute>
         }
       />
@@ -530,6 +654,83 @@ function AppRoutes() {
       </Route>
 
       <Route
+        path="/team"
+        element={
+          <ProtectedRoute>
+            <PermissionRoute permission="team.open">
+              <TeamModuleLayout />
+            </PermissionRoute>
+          </ProtectedRoute>
+        }
+      >
+        <Route index element={<TeamIndexRedirect />} />
+        <Route path="dashboard" element={<TeamEntityRoute entityKey="dashboard"><TeamDashboardPage /></TeamEntityRoute>} />
+        <Route path="dashboard/saved-views" element={<TeamEntityRoute entityKey="saved_views"><TeamSavedViewsPage /></TeamEntityRoute>} />
+        <Route path="dashboard/search" element={<TeamEntityRoute entityKey="global_search"><TeamGlobalSearchPage /></TeamEntityRoute>} />
+        <Route path="projects" element={<TeamEntityRoute entityKey="projects"><TeamProjectsPage /></TeamEntityRoute>} />
+        <Route path="projects/:projectId" element={<TeamEntityRoute entityKey="projects"><TeamProjectsPage /></TeamEntityRoute>} />
+        <Route path="projects/share-links" element={<TeamEntityRoute entityKey="share_links"><Navigate to="/team/share-links" replace /></TeamEntityRoute>} />
+        <Route path="tasks" element={<TeamEntityRoute entityKey="tasks"><TeamTasksPage /></TeamEntityRoute>} />
+        <Route path="tasks/attachments" element={<TeamEntityRoute entityKey="attachments"><TeamAttachmentsPage /></TeamEntityRoute>} />
+        <Route path="tasks/:taskId" element={<TeamEntityRoute entityKey="tasks"><TeamTasksPage /></TeamEntityRoute>} />
+        <Route path="attachments" element={<TeamEntityRoute entityKey="attachments"><TeamAttachmentsPage /></TeamEntityRoute>} />
+        <Route path="calendar" element={<TeamEntityRoute entityKey="task_calendar"><TeamCalendarPage /></TeamEntityRoute>} />
+        <Route path="approvals" element={<TeamEntityRoute entityKey="approvals"><TeamApprovalsPage /></TeamEntityRoute>} />
+        <Route path="clients" element={<TeamEntityRoute entityKey="clients"><TeamClientsPage /></TeamEntityRoute>} />
+        <Route path="checklist" element={<TeamEntityRoute entityKey="client_checklist"><TeamChecklistPage /></TeamEntityRoute>} />
+        <Route path="recurring" element={<TeamEntityRoute entityKey="recurring_tasks"><TeamRecurringPage /></TeamEntityRoute>} />
+        <Route path="chat" element={<TeamEntityRoute entityKey="chat"><TeamChatPage /></TeamEntityRoute>} />
+        <Route path="activity" element={<TeamEntityRoute entityKey="activity_log"><TeamActivityPage /></TeamEntityRoute>} />
+        <Route path="notifications" element={<TeamEntityRoute entityKey="notifications"><TeamNotificationsPage /></TeamEntityRoute>} />
+        <Route path="admin" element={<TeamEntityRoute entityKey="admin_analytics"><TeamAdminAnalyticsPage /></TeamEntityRoute>} />
+        <Route path="analytics" element={<TeamEntityRoute entityKey="admin_analytics"><Navigate to="/team/admin" replace /></TeamEntityRoute>} />
+        <Route path="settings" element={<TeamEntityRoute entityKey="team_settings"><TeamSettingsPage /></TeamEntityRoute>} />
+        <Route path="share-links" element={<TeamEntityRoute entityKey="share_links"><TeamShareLinksPage /></TeamEntityRoute>} />
+      </Route>
+
+      <Route path="/team/share/:slug" element={<TeamPublicSharePage />} />
+
+      <Route
+        path="/module/team/*"
+        element={
+          <ProtectedRoute>
+            <PermissionRoute permission="team.open">
+              <TeamLegacyRedirect />
+            </PermissionRoute>
+          </ProtectedRoute>
+        }
+      />
+
+      <Route
+        path="/debtors-followup"
+        element={
+          <ProtectedRoute>
+            <PermissionRoute permission="debtors_followup.open">
+              <DebtorsFollowupModuleLayout />
+            </PermissionRoute>
+          </ProtectedRoute>
+        }
+      >
+        <Route index element={<DebtorsIndexRedirect />} />
+        <Route path="dashboard" element={<EntityRoute moduleKey="debtors_followup" entityKey="dashboard"><DebtorsDashboardPage /></EntityRoute>} />
+        <Route path="debtors" element={<EntityRoute moduleKey="debtors_followup" entityKey="debtors_master"><DebtorsCustomersPage /></EntityRoute>} />
+        <Route path="sales-reps" element={<EntityRoute moduleKey="debtors_followup" entityKey="sales_rep_mapping"><DebtorsSalesRepsPage /></EntityRoute>} />
+        <Route path="upload" element={<EntityRoute moduleKey="debtors_followup" entityKey="data_upload"><DebtorsUploadPage /></EntityRoute>} />
+        <Route path="followup-queue" element={<EntityRoute moduleKey="debtors_followup" entityKey="followup_queue"><DebtorsFollowupQueuePage /></EntityRoute>} />
+        <Route path="execution" element={<EntityRoute moduleKey="debtors_followup" entityKey="followup_execution"><DebtorsFollowupExecutionPage /></EntityRoute>} />
+        <Route path="execution/:customerId" element={<EntityRoute moduleKey="debtors_followup" entityKey="followup_execution"><DebtorsFollowupExecutionPage /></EntityRoute>} />
+        <Route path="followup/:customerId" element={<EntityRoute moduleKey="debtors_followup" entityKey="followup_execution"><DebtorsFollowupExecutionPage /></EntityRoute>} />
+        <Route path="aging-report" element={<EntityRoute moduleKey="debtors_followup" entityKey="aging_report"><DebtorsAgingReportPage /></EntityRoute>} />
+        <Route path="calendar" element={<EntityRoute moduleKey="debtors_followup" entityKey="calendar_view"><DebtorsCalendarPage /></EntityRoute>} />
+        <Route path="exclusions" element={<EntityRoute moduleKey="debtors_followup" entityKey="exclusion_rules"><DebtorsExclusionRulesPage /></EntityRoute>} />
+        <Route path="manual-followups" element={<EntityRoute moduleKey="debtors_followup" entityKey="manual_followups"><DebtorsManualFollowupsPage /></EntityRoute>} />
+        <Route path="settings" element={<EntityRoute moduleKey="debtors_followup" entityKey="settings"><DebtorsSettingsPage /></EntityRoute>} />
+      </Route>
+
+      <Route path="/modules/debtors-followup" element={<Navigate to="/debtors-followup" replace />} />
+      <Route path="/modules/debtors-followup/*" element={<Navigate to="/debtors-followup" replace />} />
+
+      <Route
         path="/module/finance-reporting"
         element={
           <ProtectedRoute>
@@ -736,9 +937,11 @@ export default function App() {
       <AuthProvider>
         <MasterAdminAuthProvider>
           <ToastProvider>
-            <Suspense fallback={<RouteLoading />}>
-              <AppRoutes />
-            </Suspense>
+            <NotificationsProvider>
+              <Suspense fallback={<RouteLoading />}>
+                <AppRoutes />
+              </Suspense>
+            </NotificationsProvider>
           </ToastProvider>
         </MasterAdminAuthProvider>
       </AuthProvider>

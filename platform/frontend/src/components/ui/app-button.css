@@ -11,6 +11,10 @@
     color 220ms ease-out;
 }
 
+.app-btn[class*="app-btn-anim-"] {
+  animation: none;
+}
+
 .app-btn:active {
   transform: translateY(1px) scale(0.985);
 }
@@ -117,7 +121,7 @@
 }
 
 .app-btn-anim-glow-pulse {
-  animation: appBtnGlowPulse 3.2s ease-in-out infinite;
+  animation: none;
 }
 
 .app-btn-anim-glow-pulse:hover {
@@ -188,7 +192,7 @@
 }
 
 .app-btn-anim-neon-ring {
-  animation: appBtnNeonBreath 2s ease-in-out infinite;
+  animation: none;
 }
 
 .app-btn-anim-neon-ring:hover {
@@ -271,7 +275,7 @@
 }
 
 .app-btn-anim-pulse-animation {
-  animation: appBtnPulseRing 1.8s ease-in-out infinite;
+  animation: none;
 }
 
 .app-btn-anim-pulse-animation:hover .app-btn-content {
@@ -461,7 +465,7 @@
 }
 
 .app-btn-anim-warning-pulse {
-  animation: appBtnWarnPulse 2.5s ease-in-out infinite;
+  animation: none;
 }
 
 .app-btn-anim-warning-pulse:hover {
