@@ -79,6 +79,62 @@ const compactTableSx = {
   },
 };
 
+const salesFormDefaults = {
+  invoiceNumber: '',
+  invoiceDate: '',
+  bookDate: '',
+  partyGstin: '',
+  partyName: '',
+  placeOfSupply: '',
+  invoiceType: 'Regular B2B',
+  noteType: 'Invoice',
+  reverseCharge: 'No',
+  applicableTaxRatePct: '',
+  ecommerceGstin: '',
+  otherAmount: 0,
+  salesLedgerName: '',
+  vchType: '',
+  voucherReference: '',
+  taxableValue: 0,
+  taxRate: 18,
+  igst: 0,
+  cgst: 0,
+  sgst: 0,
+  cess: 0,
+  invoiceValue: 0,
+};
+
+const dateInputValue = (value) => {
+  if (!value) return '';
+  return String(value).split('T')[0];
+};
+
+const salesFormValuesFromRecord = (record) => ({
+  ...salesFormDefaults,
+  invoiceNumber: record?.invoice_number || '',
+  invoiceDate: dateInputValue(record?.invoice_date),
+  bookDate: dateInputValue(record?.book_date || record?.invoice_date),
+  partyGstin: record?.customer_gstin || record?.party_gstin || '',
+  partyName: record?.customer_name || record?.party_name || '',
+  placeOfSupply: record?.place_of_supply || '',
+  invoiceType: record?.invoice_type || salesFormDefaults.invoiceType,
+  noteType: record?.note_type || salesFormDefaults.noteType,
+  reverseCharge: record?.reverse_charge || salesFormDefaults.reverseCharge,
+  applicableTaxRatePct: record?.applicable_tax_rate_pct ?? '',
+  ecommerceGstin: record?.ecommerce_gstin || '',
+  otherAmount: record?.other_amount ?? 0,
+  salesLedgerName: record?.sales_ledger_name || '',
+  vchType: record?.vch_type || record?.voucher_type || '',
+  voucherReference: record?.voucher_reference || '',
+  taxableValue: record?.taxable_value ?? 0,
+  taxRate: record?.rate ?? record?.tax_rate ?? salesFormDefaults.taxRate,
+  igst: record?.igst ?? 0,
+  cgst: record?.cgst ?? 0,
+  sgst: record?.sgst ?? 0,
+  cess: record?.cess ?? 0,
+  invoiceValue: record?.invoice_value ?? 0,
+});
+
 const BooksSales = () => {
   const {
     selectedClient,
@@ -280,31 +336,8 @@ const BooksSales = () => {
     return map;
   }, [data, selectedClient, selectedGstin]);
 
-  const { control, handleSubmit, reset, setValue } = useForm({
-    defaultValues: {
-      invoiceNumber: '',
-      invoiceDate: '',
-      bookDate: '',
-      partyGstin: '',
-      partyName: '',
-      placeOfSupply: '',
-      invoiceType: 'Regular B2B',
-      noteType: 'Invoice',
-      reverseCharge: 'No',
-      applicableTaxRatePct: '',
-      ecommerceGstin: '',
-      otherAmount: 0,
-      salesLedgerName: '',
-      vchType: '',
-      voucherReference: '',
-      taxableValue: 0,
-      taxRate: 18,
-      igst: 0,
-      cgst: 0,
-      sgst: 0,
-      cess: 0,
-      invoiceValue: 0,
-    },
+  const { control, handleSubmit, reset } = useForm({
+    defaultValues: salesFormDefaults,
   });
 
   const invoiceTypeOptions = [
@@ -643,32 +676,7 @@ const BooksSales = () => {
 
   const handleOpenDialog = (record = null) => {
     setSelectedRecord(record);
-    if (record) {
-      setValue('invoiceNumber', record.invoice_number);
-      setValue('invoiceDate', record.invoice_date?.split('T')[0] || '');
-      setValue('bookDate', record.book_date?.split('T')[0] || '');
-      setValue('partyGstin', record.customer_gstin || record.party_gstin || '');
-      setValue('partyName', record.customer_name || record.party_name || '');
-      setValue('placeOfSupply', record.place_of_supply || '');
-      setValue('invoiceType', record.invoice_type || 'Regular B2B');
-      setValue('noteType', record.note_type || 'Invoice');
-      setValue('reverseCharge', record.reverse_charge || 'No');
-      setValue('applicableTaxRatePct', record.applicable_tax_rate_pct ?? '');
-      setValue('ecommerceGstin', record.ecommerce_gstin || '');
-      setValue('otherAmount', record.other_amount || 0);
-      setValue('salesLedgerName', record.sales_ledger_name || '');
-      setValue('vchType', record.vch_type || '');
-      setValue('voucherReference', record.voucher_reference || '');
-      setValue('taxableValue', record.taxable_value || 0);
-      setValue('taxRate', record.tax_rate || 18);
-      setValue('igst', record.igst || 0);
-      setValue('cgst', record.cgst || 0);
-      setValue('sgst', record.sgst || 0);
-      setValue('cess', record.cess || 0);
-      setValue('invoiceValue', record.invoice_value || 0);
-    } else {
-      reset();
-    }
+    reset(record ? salesFormValuesFromRecord(record) : { ...salesFormDefaults });
     setDialogOpen(true);
   };
 

@@ -103,7 +103,9 @@ const BooksOverviewPage = lazyNamed(() => import("./modules/books/pages/BooksPag
 const BooksMastersPage = lazyNamed(() => import("./modules/books/pages/BooksPages"), "BooksMastersPage");
 const BooksSalesPage = lazyNamed(() => import("./modules/books/pages/BooksPages"), "BooksSalesPage");
 const BooksPurchasePage = lazyNamed(() => import("./modules/books/pages/BooksPages"), "BooksPurchasePage");
+const BooksExpensesPage = lazyNamed(() => import("./modules/books/pages/BooksPages"), "BooksExpensesPage");
 const BooksPaymentsPage = lazyNamed(() => import("./modules/books/pages/BooksPages"), "BooksPaymentsPage");
+const BooksReceiptsPage = lazyNamed(() => import("./modules/books/pages/BooksPages"), "BooksReceiptsPage");
 const BooksLedgerPage = lazyNamed(() => import("./modules/books/pages/BooksPages"), "BooksLedgerPage");
 const BooksProfitLossPage = lazyNamed(() => import("./modules/books/pages/BooksPages"), "BooksProfitLossPage");
 const BooksBalanceSheetPage = lazyNamed(() => import("./modules/books/pages/BooksPages"), "BooksBalanceSheetPage");
@@ -737,8 +739,10 @@ function AppRoutes() {
         <Route path="masters/:masterTab" element={<BooksMastersPage />} />
         <Route path="sales" element={<BooksSalesPage />} />
         <Route path="purchase" element={<BooksPurchasePage />} />
+        <Route path="expenses" element={<BooksExpensesPage />} />
         <Route path="payments" element={<BooksPaymentsPage />} />
-        <Route path="ledger" element={<BooksLedgerPage />} />
+        <Route path="receipts" element={<BooksReceiptsPage />} />
+        <Route path="ledger" element={<Navigate to="/books/receipts" replace />} />
         <Route path="profit-loss" element={<BooksProfitLossPage />} />
         <Route path="balance-sheet" element={<BooksBalanceSheetPage />} />
       </Route>

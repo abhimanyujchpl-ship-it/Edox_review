@@ -1,6 +1,9 @@
 import ModuleComingSoonPage from "../../../pages/module/ModuleComingSoonPage";
+import BooksExpensesPageContent from "./BooksExpensesPage";
 import BooksMastersPageContent from "./BooksMastersPage";
+import BooksPaymentsPageContent from "./BooksPaymentsPage";
 import BooksPurchasePageContent from "./BooksPurchasePage";
+import BooksReceiptsPageContent from "./BooksReceiptsPage";
 import BooksSalesPageContent from "./BooksSalesPage";
 
 export function BooksOverviewPage() {
@@ -19,12 +22,20 @@ export function BooksPurchasePage() {
   return <BooksPurchasePageContent />;
 }
 
+export function BooksExpensesPage() {
+  return <BooksExpensesPageContent />;
+}
+
 export function BooksPaymentsPage() {
-  return <ModuleComingSoonPage moduleLabel="Payments" />;
+  return <BooksPaymentsPageContent />;
+}
+
+export function BooksReceiptsPage() {
+  return <BooksReceiptsPageContent />;
 }
 
 export function BooksLedgerPage() {
-  return <ModuleComingSoonPage moduleLabel="Receipts" />;
+  return <BooksReceiptsPageContent />;
 }
 
 export function BooksProfitLossPage() {

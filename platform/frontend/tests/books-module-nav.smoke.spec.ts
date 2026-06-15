@@ -25,8 +25,9 @@ const BOOKS_ITEMS = [
   { label: "Overview", path: "/books/overview", heading: "Books" },
   { label: "Sales", path: "/books/sales", heading: "Sales" },
   { label: "Purchase", path: "/books/purchase", heading: "Purchase" },
+  { label: "Expenses", path: "/books/expenses", heading: "Expenses" },
   { label: "Payments", path: "/books/payments", heading: "Payments" },
-  { label: "Receipts", path: "/books/ledger", heading: "Receipts" },
+  { label: "Receipts", path: "/books/receipts", heading: "Receipts" },
   { label: "Profit & Loss", path: "/books/profit-loss", heading: "Profit & Loss" },
   { label: "Balance Sheet", path: "/books/balance-sheet", heading: "Balance Sheet" },
 ];
@@ -282,6 +283,23 @@ async function seedBooksSession(page: Page) {
         },
       ])
     );
+    localStorage.setItem(
+      "legacy_supplier_invoice_register",
+      JSON.stringify({
+        rows: [
+          {
+            vendorName: "Recovered Legacy Supplier",
+            invoiceNumber: "LEGACY-PUR-001",
+            invoiceDate: "2026-06-10",
+            taxable: "100",
+            igst: "18",
+            invoiceAmount: "118",
+            paymentStatus: "Submitted",
+            items: [{ description: "Legacy purchase item", quantity: "1", rate: "100", gstRate: "18" }],
+          },
+        ],
+      })
+    );
   }, TEST_USER);
 }
 
@@ -378,6 +396,114 @@ async function expectSalesPage(page: Page, verifyActions = false) {
   await reportDialog.getByRole("button", { name: "Close dialog", exact: true }).click();
 }
 
+async function expectExpensesPage(page: Page, verifyActions = false) {
+  for (const summary of [
+    "Total Expenses",
+    "Taxable Expense Value",
+    "Input GST Available",
+    "TDS Deducted",
+    "Total Payables",
+    "Paid Amount",
+    "Outstanding Amount",
+    "Overdue Payables",
+    "Number of Expense Vouchers",
+    "Number of Vendors",
+  ]) {
+    await expect(page.getByText(summary, { exact: true }).first()).toBeVisible();
+  }
+
+  for (const section of [
+    "Expense Register",
+    "Vendor Details",
+    "Payables / Outstanding",
+    "GST Input Summary",
+    "TDS Payable Report",
+    "Expense Reports",
+  ]) {
+    await expect(page.getByRole("heading", { name: section, exact: true }).first()).toBeVisible();
+  }
+
+  await expect(page.getByRole("button", { name: "Create Expense Voucher", exact: true })).toBeVisible();
+  await expect(page.getByPlaceholder("Search expense register")).toBeVisible();
+  await expect(page.getByText("No expense data available", { exact: true }).first()).toBeVisible();
+  await expect(page.getByRole("button", { name: /Expense Register/ })).toBeVisible();
+  await expect(page.getByRole("button", { name: /Vendor-wise Expense Report/ })).toBeVisible();
+  await expect(page.getByRole("button", { name: /GST Input Summary/ })).toBeVisible();
+  await expect(page.getByRole("button", { name: /TDS Payable Report/ })).toBeVisible();
+  await expect(page.getByRole("button", { name: /Outstanding Payable Report/ })).toBeVisible();
+  await expect(page.getByRole("button", { name: /Monthly Expense Report/ })).toBeVisible();
+  await expect(page.getByRole("button", { name: /Category-wise Expense Report/ })).toBeVisible();
+  await expect(page.getByLabel("Expense Register vendor filter").locator("option", { hasText: "RentCo Properties" })).toHaveCount(0);
+  await expect(page.getByLabel("Expense Register vendor filter").locator("option", { hasText: "ProServe Consultants" })).toHaveCount(0);
+  await expect(page.getByLabel("Expense Register category filter").locator("option", { hasText: "Professional Fees" })).toHaveCount(1);
+  await expect(page.getByLabel("Expense Register status filter").locator("option", { hasText: "Partly Paid" })).toHaveCount(1);
+  await expect(page.getByLabel("GST month filter").locator("option")).toHaveCount(13);
+  await expect(page.getByLabel("GST vendor filter").locator("option", { hasText: "RentCo Properties" })).toHaveCount(0);
+  await expect(page.getByLabel("GST vendor filter").locator("option", { hasText: "ProServe Consultants" })).toHaveCount(0);
+  await expect(page.getByLabel("GST category filter").locator("option", { hasText: "Professional Fees" })).toHaveCount(1);
+
+  if (!verifyActions) return;
+  await expect(page.getByLabel("Expense Register vendor filter").locator("option")).toHaveCount(1);
+
+  await page.getByRole("button", { name: "Create Expense Voucher", exact: true }).click();
+  const voucherDialog = page.getByRole("dialog", { name: "Create Expense Voucher", exact: true });
+  await expect(voucherDialog).toBeVisible();
+  await voucherDialog.getByLabel("Vendor Name").fill("Manual Expense Vendor");
+  await voucherDialog.getByLabel("Vendor GSTIN").fill("27MANUA1234F1Z5");
+  await voucherDialog.getByLabel("Vendor PAN").fill("MANUA1234F");
+  await voucherDialog.getByLabel("Vendor Address").fill("Manual expense vendor address");
+  await voucherDialog.getByLabel("Expense Category").selectOption("Professional Fees");
+  await expect(voucherDialog.getByLabel("Expense Ledger")).toHaveValue("Professional Fees Ledger");
+  await voucherDialog.getByLabel("Invoice Number").fill("EXP-INV-001");
+  await voucherDialog.getByLabel("Invoice Date").fill("2026-06-11");
+  await voucherDialog.getByLabel("Taxable Amount").fill("100000");
+  await voucherDialog.getByLabel("GST Rate").selectOption("18");
+  await expect(voucherDialog.getByLabel("CGST")).toHaveValue("Rs. 9,000.00");
+  await expect(voucherDialog.getByLabel("SGST")).toHaveValue("Rs. 9,000.00");
+  await expect(voucherDialog.getByLabel("IGST")).toHaveValue("Rs. 0.00");
+  await expect(voucherDialog.getByLabel("TDS Applicable")).toHaveValue("Yes");
+  await expect(voucherDialog.getByLabel("TDS Section")).toHaveValue("194J - Professional Fees");
+  await expect(voucherDialog.getByLabel("TDS Rate")).toHaveValue("10");
+  await expect(voucherDialog.getByLabel("TDS Amount")).toHaveValue("Rs. 10,000.00");
+  await expect(voucherDialog.getByLabel("Net Payable")).toHaveValue("Rs. 1,08,000.00");
+  await voucherDialog.getByLabel("Paid Amount").fill("90000");
+  await voucherDialog.getByLabel("Payment Mode").selectOption("Bank Transfer");
+  await voucherDialog.getByLabel("Payment Date").fill("2026-06-12");
+  await voucherDialog.getByLabel("Due Date").fill("2026-07-01");
+  await expect(voucherDialog.getByLabel("Balance Payable")).toHaveValue("Rs. 18,000.00");
+  await expect(voucherDialog.getByLabel("Payment Status")).toHaveValue("Partly Paid");
+  await voucherDialog.locator('input[type="file"]').setInputFiles({
+    name: "expense-invoice.pdf",
+    mimeType: "application/pdf",
+    buffer: Buffer.from("expense invoice"),
+  });
+  await expect(voucherDialog.getByText("expense-invoice.pdf", { exact: true })).toBeVisible();
+  await expect(voucherDialog.getByText("Input GST A/c Dr", { exact: true })).toBeVisible();
+  await expect(voucherDialog.getByText("To TDS Payable A/c", { exact: true })).toBeVisible();
+  await voucherDialog.getByRole("button", { name: "Save Voucher", exact: true }).click();
+
+  await expect(page.getByText("Expense voucher created.", { exact: true })).toBeVisible();
+  await expect(page.getByText("EDOX-EXP-0001", { exact: true }).first()).toBeVisible();
+  await expect(page.getByRole("cell", { name: "Manual Expense Vendor", exact: true }).first()).toBeVisible();
+  await expect(page.getByText("Rs. 1,18,000.00", { exact: true }).first()).toBeVisible();
+  await expect(page.getByText("Rs. 18,000.00", { exact: true }).first()).toBeVisible();
+  await expect(page.getByRole("cell", { name: "Partly Paid", exact: true }).first()).toBeVisible();
+
+  await page.getByRole("button", { name: "View expense voucher EDOX-EXP-0001", exact: true }).click();
+  const viewDialog = page.getByRole("dialog", { name: "View Expense Voucher", exact: true });
+  await expect(viewDialog).toBeVisible();
+  await expect(viewDialog.getByText("Accounting Entry Preview", { exact: true })).toBeVisible();
+  await expect(viewDialog.getByText("expense-invoice.pdf", { exact: true })).toBeVisible();
+  await viewDialog.getByRole("button", { name: "Close dialog", exact: true }).click();
+
+  await page.getByRole("button", { name: /TDS Payable Report/ }).click();
+  const reportDialog = page.getByRole("dialog", { name: "TDS Payable Report", exact: true });
+  await expect(reportDialog).toBeVisible();
+  await expect(reportDialog.getByRole("cell", { name: "Manual Expense Vendor", exact: true })).toBeVisible();
+  await expect(reportDialog.getByRole("cell", { name: "194J - Professional Fees", exact: true })).toBeVisible();
+  await reportDialog.getByRole("button", { name: "Close dialog", exact: true }).click();
+}
+
 test("Books submenu routes render and highlight responsively without console errors", async ({ page }) => {
   const consoleErrors: string[] = [];
   const requestFailures: string[] = [];
@@ -405,6 +531,9 @@ test("Books submenu routes render and highlight responsively without console err
       await expect(page.locator(`a[href="${item.path}"] > div`).first()).toContainClass("bg-slate-900");
       if (item.path === "/books/sales") {
         await expectSalesPage(page, viewport.label === "desktop");
+      }
+      if (item.path === "/books/expenses") {
+        await expectExpensesPage(page, viewport.label === "desktop");
       }
     }
 
@@ -450,6 +579,9 @@ test("Books submenu routes render and highlight responsively without console err
     await page.getByRole("button", { name: "Save Supplier", exact: true }).click();
     await expect(page.getByText(`Smoke Supplier ${viewport.label}`, { exact: true })).toBeVisible();
     await page.goto("/books/purchase");
+    await expect(page.getByText("LEGACY-PUR-001", { exact: true }).first()).toBeVisible();
+    await expect(page.getByText("Recovered Legacy Supplier", { exact: true }).first()).toBeVisible();
+    await expect(page.getByText(`Smoke Supplier ${viewport.label}`, { exact: true }).first()).toBeVisible();
     await page.getByRole("button", { name: "Add Purchase Invoice", exact: true }).first().click();
     const purchaseDialog = page.getByRole("dialog", { name: "Create Purchase Invoice", exact: true });
     await purchaseDialog.getByLabel("Supplier Name").fill(`Smoke Supplier ${viewport.label} - 29SUPPL${viewport.label.slice(0, 3).toUpperCase()}1Z5`);
@@ -457,6 +589,8 @@ test("Books submenu routes render and highlight responsively without console err
     await expect(purchaseDialog.getByLabel("Supplier GSTIN")).toHaveValue(`29SUPPL${viewport.label.slice(0, 3).toUpperCase()}1Z5`);
     await purchaseDialog.getByLabel("Supplier Invoice Date").fill("2020-01-01");
     await purchaseDialog.getByLabel("Payment Terms").selectOption("30 Days");
+    await expect(purchaseDialog.getByLabel("Payment Status").locator("option")).toHaveText(["Paid", "Draft", "Submitted"]);
+    await expect(purchaseDialog.getByLabel("Payment Status")).toHaveValue("Draft");
     await purchaseDialog.getByLabel("GST Tax Treatment").selectOption("Intra-state");
     await purchaseDialog.getByLabel("GST Rate", { exact: true }).selectOption("12");
     await purchaseDialog.getByLabel("rate 1", { exact: true }).fill("4");
@@ -468,10 +602,18 @@ test("Books submenu routes render and highlight responsively without console err
     await expect(purchaseDialog.getByLabel("Balance Payable")).toHaveValue("1.48");
     await expect(purchaseDialog.getByText("Rs. 0.24").first()).toBeVisible();
     await expect(purchaseDialog.getByLabel("Ageing Days")).not.toHaveValue("0 days");
+    await purchaseDialog.getByLabel("GST Tax Treatment").selectOption("Inter-state");
+    await expect(purchaseDialog.getByLabel("CGST Input")).toHaveValue("0.00");
+    await expect(purchaseDialog.getByLabel("SGST Input")).toHaveValue("0.00");
+    await expect(purchaseDialog.getByLabel("IGST Input")).toHaveValue("0.48");
     await purchaseDialog.getByLabel("ITC Eligibility Status").selectOption("Blocked");
     await expect(purchaseDialog.getByLabel("Eligible ITC")).toHaveValue("0.00");
     await expect(purchaseDialog.getByLabel("Blocked ITC")).toHaveValue("0.48");
-    await purchaseDialog.getByRole("button", { name: "Close dialog", exact: true }).click();
+    await purchaseDialog.getByRole("button", { name: "Submit", exact: true }).click();
+    await expect(page.getByText("Purchase entry created.", { exact: true })).toBeVisible();
+    await expect(page.getByText(`SUP-INV-${viewport.label.toUpperCase()}`, { exact: true }).first()).toBeVisible();
+    await page.reload();
+    await expect(page.getByText(`SUP-INV-${viewport.label.toUpperCase()}`, { exact: true }).first()).toBeVisible();
   }
 
   expect({ consoleErrors, requestFailures }).toEqual({ consoleErrors: [], requestFailures: [] });

@@ -316,22 +316,38 @@ type InvoiceFormState = {
 
 type BooksSalesInvoiceApiRow = {
   id: number | string;
+  companyId?: number | null;
   company_id?: number | null;
+  entityBookId?: number | null;
   entity_book_id?: number | null;
+  invoiceNumber?: string | null;
   invoice_number?: string | null;
+  invoiceDate?: string | null;
   invoice_date?: string | null;
+  customerName?: string | null;
   customer_name?: string | null;
+  customerGstin?: string | null;
   customer_gstin?: string | null;
+  customerAddress?: string | null;
   customer_address?: string | null;
+  customerContactNumber?: string | null;
+  customer_contact_number?: string | null;
+  customerEmail?: string | null;
+  customer_email?: string | null;
   description?: string | null;
+  taxableValue?: number | string | null;
   taxable_value?: number | string | null;
+  gstRate?: string | null;
   gst_rate?: string | null;
   cgst?: number | string | null;
   sgst?: number | string | null;
   igst?: number | string | null;
+  totalInvoiceValue?: number | string | null;
   total_invoice_value?: number | string | null;
+  paymentStatus?: string | null;
   payment_status?: string | null;
   remarks?: string | null;
+  [key: string]: unknown;
 };
 
 type BooksCreditNoteApiRow = {
@@ -521,6 +537,38 @@ function toNumber(value: string): number {
 function toApiNumber(value: unknown): number {
   const parsed = Number(String(value ?? "").replace(/[,%₹\s]/g, ""));
   return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function readRecordField(row: Record<string, unknown>, keys: string[]): unknown {
+  for (const key of keys) {
+    const value = key.includes(".")
+      ? key.split(".").reduce<unknown>((current, part) => {
+          if (!current || typeof current !== "object" || Array.isArray(current)) return undefined;
+          return (current as Record<string, unknown>)[part];
+        }, row)
+      : row[key];
+    if (value === undefined || value === null) continue;
+    if (typeof value === "string" && !value.trim()) continue;
+    return value;
+  }
+  return undefined;
+}
+
+function readStringField(row: Record<string, unknown>, keys: string[]): string {
+  return String(readRecordField(row, keys) ?? "").trim();
+}
+
+function readNumberField(row: Record<string, unknown>, keys: string[], fallback = 0): number {
+  const value = readRecordField(row, keys);
+  return value === undefined ? fallback : toApiNumber(value);
+}
+
+function readArrayField(row: Record<string, unknown>, keys: string[]): unknown[] {
+  for (const key of keys) {
+    const value = row[key];
+    if (Array.isArray(value)) return value;
+  }
+  return [];
 }
 
 function createClientId(prefix: string): string {
@@ -1180,25 +1228,85 @@ function apiPaymentStatus(value: SalesInvoice["paymentStatus"]): string {
   return "Unpaid";
 }
 
+function invoiceLineFromApiItem(value: unknown, index: number, rowGstRate: string): SalesInvoiceLine {
+  const row = value && typeof value === "object" ? (value as Record<string, unknown>) : {};
+  const quantity = readNumberField(row, ["quantity", "qty"], 1) || 1;
+  const rate = readNumberField(row, ["rate", "unitRate", "unit_rate"]);
+  const discount = readNumberField(row, ["discount", "discountAmount", "discount_amount"]);
+  const taxableValue = readNumberField(row, ["taxableValue", "taxable_value", "amount"], Math.max(0, quantity * rate - discount));
+  const cgst = readNumberField(row, ["cgst"]);
+  const sgst = readNumberField(row, ["sgst"]);
+  const igst = readNumberField(row, ["igst"]);
+  return {
+    id: String(readRecordField(row, ["id"]) || createClientId(`api-sales-line-${index}`)),
+    itemName: readStringField(row, ["itemName", "item_name", "name"]) || readStringField(row, ["description"]),
+    description: readStringField(row, ["description", "itemDescription", "item_description"]),
+    hsnSac: readStringField(row, ["hsnSac", "hsn_sac", "hsn", "sac"]),
+    quantity,
+    unit: readStringField(row, ["unit", "uom"]) || "Nos",
+    rate: rate || taxableValue,
+    discount,
+    gstRate: readStringField(row, ["gstRate", "gst_rate", "taxRate", "tax_rate", "rate"]) || rowGstRate,
+    taxableValue,
+    cgst,
+    sgst,
+    igst,
+    totalAmount: readNumberField(row, ["totalAmount", "total_amount", "lineTotal", "line_total"], taxableValue + cgst + sgst + igst),
+  };
+}
+
 function invoiceFromApi(row: BooksSalesInvoiceApiRow): SalesInvoice {
+  const record = row as Record<string, unknown>;
+  const taxableValue = readNumberField(record, ["taxableValue", "taxable_value", "taxableAmount", "taxable_amount", "subtotal", "sub_total"]);
+  const cgst = readNumberField(record, ["cgst", "outputCgst", "output_cgst"]);
+  const sgst = readNumberField(record, ["sgst", "outputSgst", "output_sgst"]);
+  const igst = readNumberField(record, ["igst", "outputIgst", "output_igst"]);
+  const totalInvoiceValue = readNumberField(
+    record,
+    ["totalInvoiceValue", "total_invoice_value", "invoiceValue", "invoice_value", "finalInvoiceValue", "final_invoice_value", "totalAmount", "total_amount", "amount"],
+    taxableValue + cgst + sgst + igst
+  );
+  const amountReceived = readNumberField(record, ["amountReceived", "amount_received", "paidAmount", "paid_amount"], 0);
+  const gstRate = readStringField(record, ["gstRate", "gst_rate", "taxRate", "tax_rate", "rate"]);
+  const invoiceItems = readArrayField(record, ["invoiceItems", "invoice_items", "items", "lineItems", "line_items"]).map((item, index) =>
+    invoiceLineFromApiItem(item, index, gstRate)
+  );
   return {
     id: String(row.id),
-    companyId: parseStoredPositiveInt(row.company_id == null ? null : String(row.company_id)),
-    entityBookId: parseStoredPositiveInt(row.entity_book_id == null ? null : String(row.entity_book_id)),
-    invoiceNumber: String(row.invoice_number || ""),
-    invoiceDate: String(row.invoice_date || ""),
-    customerName: String(row.customer_name || ""),
-    customerGstin: String(row.customer_gstin || ""),
-    customerAddress: String(row.customer_address || ""),
-    description: String(row.description || ""),
-    taxableValue: toApiNumber(row.taxable_value),
-    gstRate: String(row.gst_rate || ""),
-    cgst: toApiNumber(row.cgst),
-    sgst: toApiNumber(row.sgst),
-    igst: toApiNumber(row.igst),
-    totalInvoiceValue: toApiNumber(row.total_invoice_value),
-    paymentStatus: normalizePaymentStatus(row.payment_status),
-    remarks: String(row.remarks || ""),
+    companyId: parseStoredPositiveInt(String(readRecordField(record, ["companyId", "company_id"]) ?? "")),
+    entityBookId: parseStoredPositiveInt(String(readRecordField(record, ["entityBookId", "entity_book_id"]) ?? "")),
+    invoiceNumber: readStringField(record, ["invoiceNumber", "invoice_number", "invoice.number", "billNumber", "bill_number", "bill.number", "voucherNumber", "voucher_number", "voucher.number", "voucherReference", "voucher_reference", "referenceNumber", "reference_number"]),
+    invoiceDate: readStringField(record, ["invoiceDate", "invoice_date", "invoice.date", "voucherDate", "voucher_date", "voucher.date", "date"]),
+    customerName: readStringField(record, ["customerName", "customer_name", "customer.name", "customer.legal_name", "customer.legalName", "partyName", "party_name", "party.name", "buyerName", "buyer_name", "buyer.name", "receiverName", "receiver_name", "receiver.name"]),
+    customerGstin: readStringField(record, ["customerGstin", "customer_gstin", "customer.gstin", "partyGstin", "party_gstin", "party.gstin", "buyerGstin", "buyer_gstin", "buyer.gstin", "receiverGstin", "receiver_gstin", "receiver.gstin", "gstin"]).toUpperCase(),
+    customerContactNumber: readStringField(record, ["customerContactNumber", "customer_contact_number", "customer.contactNumber", "customer.contact_number", "customer.mobile", "customer.phone", "contactNumber", "contact_number", "mobile", "phone"]),
+    customerEmail: readStringField(record, ["customerEmail", "customer_email", "customer.email", "email"]),
+    customerAddress: readStringField(record, ["customerAddress", "customer_address", "customer.address", "billingAddress", "billing_address", "billing.address", "buyerAddress", "buyer_address", "buyer.address", "receiverAddress", "receiver_address", "receiver.address", "address"]),
+    description: readStringField(record, ["description", "itemDescription", "item_description", "particulars", "narration"]),
+    taxableValue,
+    gstRate,
+    cgst,
+    sgst,
+    igst,
+    totalInvoiceValue,
+    paymentStatus: normalizePaymentStatus(readRecordField(record, ["paymentStatus", "payment_status", "status"])),
+    remarks: readStringField(record, ["remarks", "notes", "narration"]),
+    orderNumber: readStringField(record, ["orderNumber", "order_number", "poNumber", "po_number"]),
+    dispatchFromName: readStringField(record, ["dispatchFromName", "dispatch_from_name"]),
+    dispatchFromAddress: readStringField(record, ["dispatchFromAddress", "dispatch_from_address"]),
+    dispatchFromGstin: readStringField(record, ["dispatchFromGstin", "dispatch_from_gstin"]),
+    dispatchFromState: readStringField(record, ["dispatchFromState", "dispatch_from_state"]),
+    dispatchFromStateCode: readStringField(record, ["dispatchFromStateCode", "dispatch_from_state_code"]),
+    dispatchFromContact: readStringField(record, ["dispatchFromContact", "dispatch_from_contact"]),
+    billingAddress: readStringField(record, ["billingAddress", "billing_address"]),
+    shippingAddress: readStringField(record, ["shippingAddress", "shipping_address"]),
+    salesPerson: readStringField(record, ["salesPerson", "sales_person", "salesPersonName", "sales_person_name"]),
+    salesDoneBy: readStringField(record, ["salesDoneBy", "sales_done_by"]),
+    amountReceived,
+    balanceReceivable: readNumberField(record, ["balanceReceivable", "balance_receivable", "outstandingAmount", "outstanding_amount"], Math.max(0, totalInvoiceValue - amountReceived)),
+    dueDate: readStringField(record, ["dueDate", "due_date"]),
+    creditPeriod: readNumberField(record, ["creditPeriod", "credit_period"], 0) || undefined,
+    invoiceItems: invoiceItems.length ? invoiceItems : undefined,
   };
 }
 
@@ -2609,7 +2717,7 @@ export default function BooksSalesPage() {
   }, []);
 
   useEffect(() => {
-    if (activeDialog !== "invoice" || !selectedCustomer) return;
+    if (activeDialog !== "invoice" || editingInvoiceId || !selectedCustomer) return;
 
     setInvoiceForm((current) => {
       const customer =
@@ -2619,7 +2727,7 @@ export default function BooksSalesPage() {
       const next = invoiceFormWithCustomer(current, customer);
       return hasSameCustomerAutofill(current, next) ? current : next;
     });
-  }, [activeDialog, customerMasters, selectedCustomer]);
+  }, [activeDialog, customerMasters, editingInvoiceId, selectedCustomer]);
 
   useEffect(() => {
     let isActive = true;
@@ -3066,18 +3174,33 @@ export default function BooksSalesPage() {
 
   function formFromInvoice(row: SalesInvoice): InvoiceFormState {
     const base = freshInvoiceForm();
+    const record = row as unknown as Record<string, unknown>;
+    const invoiceNumber = readStringField(record, ["invoiceNumber", "invoice_number"]) || row.invoiceNumber;
+    const invoiceDate = readStringField(record, ["invoiceDate", "invoice_date"]) || row.invoiceDate;
+    const customerName = readStringField(record, ["customerName", "customer_name", "partyName", "party_name"]) || row.customerName;
+    const customerGstin = readStringField(record, ["customerGstin", "customer_gstin", "partyGstin", "party_gstin", "gstin"]) || row.customerGstin;
+    const customerAddress = readStringField(record, ["customerAddress", "customer_address", "billingAddress", "billing_address", "address"]) || row.customerAddress;
+    const billingAddress = readStringField(record, ["billingAddress", "billing_address"]) || row.billingAddress || customerAddress;
+    const shippingAddress = readStringField(record, ["shippingAddress", "shipping_address"]) || row.shippingAddress || billingAddress || customerAddress;
+    const description = readStringField(record, ["description", "itemDescription", "item_description", "particulars"]) || row.description;
+    const gstRate = readStringField(record, ["gstRate", "gst_rate", "taxRate", "tax_rate"]) || row.gstRate;
+    const taxableValue = readNumberField(record, ["taxableValue", "taxable_value"], row.taxableValue);
+    const cgst = readNumberField(record, ["cgst"], row.cgst);
+    const sgst = readNumberField(record, ["sgst"], row.sgst);
+    const igst = readNumberField(record, ["igst"], row.igst);
+    const totalInvoiceValue = readNumberField(record, ["totalInvoiceValue", "total_invoice_value"], row.totalInvoiceValue);
     return {
       ...base,
-      invoiceNumber: row.invoiceNumber,
-      invoiceDate: row.invoiceDate,
+      invoiceNumber,
+      invoiceDate,
       invoiceSeriesId: "",
-      customerName: row.customerName,
-      customerGstin: row.customerGstin,
+      customerName,
+      customerGstin,
       customerContactNumber: row.customerContactNumber || "",
       customerEmail: row.customerEmail || "",
-      customerAddress: row.customerAddress,
-      billingAddress: row.billingAddress || row.customerAddress,
-      shippingAddress: row.shippingAddress || row.billingAddress || row.customerAddress,
+      customerAddress,
+      billingAddress,
+      shippingAddress,
       dispatchFromName: row.dispatchFromName || base.dispatchFromName,
       dispatchFromAddress: row.dispatchFromAddress || base.dispatchFromAddress,
       dispatchFromGstin: row.dispatchFromGstin || base.dispatchFromGstin,
@@ -3087,14 +3210,14 @@ export default function BooksSalesPage() {
       orderNumber: row.orderNumber || "",
       salesPersonName: row.salesPerson || "",
       salesDoneBy: row.salesDoneBy || base.salesDoneBy,
-      description: row.description,
-      taxableValue: String(row.taxableValue),
-      gstRate: row.gstRate,
-      cgst: String(row.cgst),
-      sgst: String(row.sgst),
-      igst: String(row.igst),
-      subtotal: String(row.taxableValue),
-      totalInvoiceValue: String(row.totalInvoiceValue),
+      description,
+      taxableValue: String(taxableValue),
+      gstRate,
+      cgst: String(cgst),
+      sgst: String(sgst),
+      igst: String(igst),
+      subtotal: String(taxableValue),
+      totalInvoiceValue: String(totalInvoiceValue),
       paymentStatus: row.paymentStatus,
       amountReceived: String(row.amountReceived || 0),
       balanceReceivable: String(row.balanceReceivable || 0),
@@ -3116,11 +3239,11 @@ export default function BooksSalesPage() {
         : [
             {
               ...newInvoiceItem(),
-              itemName: row.description || "Sales Item",
-              description: row.description,
+              itemName: description || "Sales Item",
+              description,
               quantity: "1",
-              rate: String(row.taxableValue),
-              gstRate: row.gstRate,
+              rate: String(taxableValue),
+              gstRate,
             },
           ],
       remarks: row.remarks,
@@ -3150,12 +3273,13 @@ export default function BooksSalesPage() {
   }
 
   function openEditInvoice(row?: SalesInvoice) {
-    const target = row || invoiceRows[0];
+    const target = row ? invoiceRows.find((item) => String(item.id) === String(row.id)) || row : selectedInvoice || invoiceRows[0];
     if (!target) {
       showNoInvoice("No sales invoice is available to edit yet.");
       return;
     }
     setEditingInvoiceId(target.id);
+    setSelectedInvoiceId(target.id);
     setInvoiceForm(formFromInvoice(target));
     setActiveDialog("invoice");
   }

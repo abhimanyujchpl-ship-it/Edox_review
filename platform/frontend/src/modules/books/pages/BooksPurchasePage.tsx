@@ -40,7 +40,7 @@ type PurchaseType =
 
 type ItcStatus = "Eligible" | "Blocked" | "Ineligible" | "Pending Review";
 type ReverseChargeOption = "Yes" | "No";
-type PaymentStatus = "Paid" | "Partly Paid" | "Unpaid" | "Overdue";
+type PaymentStatus = "Paid" | "Draft" | "Submitted" | "Partly Paid" | "Unpaid" | "Overdue";
 type GstTaxTreatment = "Intra-state" | "Inter-state";
 
 type PurchaseItem = {
@@ -293,7 +293,7 @@ const ledgersByPurchaseType: Record<PurchaseType, string> = {
 
 const itcStatuses: ItcStatus[] = ["Eligible", "Blocked", "Ineligible", "Pending Review"];
 const reverseChargeOptions: ReverseChargeOption[] = ["No", "Yes"];
-const paymentStatuses: PaymentStatus[] = ["Paid", "Partly Paid", "Unpaid", "Overdue"];
+const paymentStatuses: PaymentStatus[] = ["Paid", "Draft", "Submitted"];
 const gstTaxTreatmentOptions: GstTaxTreatment[] = ["Intra-state", "Inter-state"];
 const defaultGstRate = "18";
 const gstRateOptions = ["0", "3", "5", "12", "18", "28"];
@@ -311,7 +311,10 @@ const SELECTED_COMPANY_KEY = "selected_company_id";
 const SELECTED_BOOK_KEY = "selected_book_id";
 const SELECTED_COMPANY_EVENT = "selected-company-id-change";
 const SELECTED_BOOK_EVENT = "selected-book-id-change";
+const BOOKS_DISPATCH_ADDRESS_STORAGE_PREFIX = "books_dispatch_from_addresses";
 const BOOKS_SUPPLIER_STORAGE_PREFIX = "books_suppliers";
+const BOOKS_PURCHASE_INVOICE_STORAGE_PREFIX = "books_purchase_invoices";
+const BOOKS_PURCHASE_DEBIT_NOTE_STORAGE_PREFIX = "books_purchase_debit_notes";
 
 type BooksSupplierStorageRow = {
   id?: string;
@@ -347,6 +350,14 @@ type BooksSupplierStorageRow = {
   is_active?: boolean;
 };
 
+type BooksDispatchAddressStorageRow = {
+  gstin?: string;
+  stateCode?: string;
+  state_code?: string;
+  isActive?: boolean;
+  is_active?: boolean;
+};
+
 function parseStoredPositiveInt(raw: string | null): number | null {
   if (!raw) return null;
   const parsed = Number(raw);
@@ -355,6 +366,70 @@ function parseStoredPositiveInt(raw: string | null): number | null {
 
 function getSupplierStorageKey(companyId: number | null, entityBookId: number | null) {
   return `${BOOKS_SUPPLIER_STORAGE_PREFIX}:v1:${companyId || "workspace"}:${entityBookId || "all-books"}`;
+}
+
+function getDispatchStorageKey(companyId: number | null, entityBookId: number | null) {
+  return `${BOOKS_DISPATCH_ADDRESS_STORAGE_PREFIX}:v1:${companyId || "workspace"}:${entityBookId || "all-books"}`;
+}
+
+function getPurchaseInvoiceStorageKey(companyId: number | null, entityBookId: number | null) {
+  return `${BOOKS_PURCHASE_INVOICE_STORAGE_PREFIX}:v1:${companyId || "workspace"}:${entityBookId || "all-books"}`;
+}
+
+function getPurchaseDebitNoteStorageKey(companyId: number | null, entityBookId: number | null) {
+  return `${BOOKS_PURCHASE_DEBIT_NOTE_STORAGE_PREFIX}:v1:${companyId || "workspace"}:${entityBookId || "all-books"}`;
+}
+
+function getBooksStorageScope() {
+  const companyId = parseStoredPositiveInt(localStorage.getItem(SELECTED_COMPANY_KEY));
+  const entityBookId = parseStoredPositiveInt(localStorage.getItem(SELECTED_BOOK_KEY));
+  return { companyId, entityBookId };
+}
+
+function normalizeStateCode(value: string | number | undefined | null): string {
+  const digits = String(value ?? "").replace(/\D/g, "");
+  if (!digits) return "";
+  return digits.padStart(2, "0").slice(0, 2);
+}
+
+function stateCodeFromGstin(gstin: string | undefined | null): string {
+  const match = String(gstin || "").trim().match(/^\d{2}/);
+  return match ? match[0] : "";
+}
+
+function readOwnGstStateCode(): string {
+  const companyId = parseStoredPositiveInt(localStorage.getItem(SELECTED_COMPANY_KEY));
+  const entityBookId = parseStoredPositiveInt(localStorage.getItem(SELECTED_BOOK_KEY));
+  const keys = [
+    getDispatchStorageKey(companyId, entityBookId),
+    getDispatchStorageKey(companyId, null),
+    getDispatchStorageKey(null, null),
+  ];
+
+  for (const key of keys) {
+    try {
+      const parsed = JSON.parse(localStorage.getItem(key) || "[]");
+      if (!Array.isArray(parsed)) continue;
+      for (const item of parsed) {
+        if (!item || typeof item !== "object") continue;
+        const row = item as BooksDispatchAddressStorageRow;
+        if (row.isActive === false || row.is_active === false) continue;
+        const stateCode = normalizeStateCode(row.stateCode || row.state_code) || stateCodeFromGstin(row.gstin);
+        if (stateCode) return stateCode;
+      }
+    } catch {
+      // Ignore invalid local master data; users can still select GST treatment manually.
+    }
+  }
+
+  return "";
+}
+
+function inferGstTaxTreatment(supplierStateCode: string, supplierGstin: string, current: GstTaxTreatment): GstTaxTreatment {
+  const ownStateCode = readOwnGstStateCode();
+  const supplierCode = normalizeStateCode(supplierStateCode) || stateCodeFromGstin(supplierGstin);
+  if (!ownStateCode || !supplierCode) return current;
+  return ownStateCode === supplierCode ? "Intra-state" : "Inter-state";
 }
 
 function readSupplierMasters(): SupplierMaster[] {
@@ -407,6 +482,360 @@ function readSupplierMasters(): SupplierMaster[] {
   });
 }
 
+function normalizePurchaseTypeValue(value: unknown): PurchaseType {
+  const raw = String(value || "").trim();
+  return (purchaseTypes.includes(raw as PurchaseType) ? raw : "Goods Purchase") as PurchaseType;
+}
+
+function normalizeItcStatusValue(value: unknown): ItcStatus {
+  const raw = String(value || "").trim();
+  return (itcStatuses.includes(raw as ItcStatus) ? raw : "Eligible") as ItcStatus;
+}
+
+function normalizeReverseChargeValue(value: unknown): ReverseChargeOption {
+  return String(value || "").trim() === "Yes" ? "Yes" : "No";
+}
+
+function normalizeGstTaxTreatmentValue(value: unknown): GstTaxTreatment {
+  return String(value || "").trim() === "Inter-state" ? "Inter-state" : "Intra-state";
+}
+
+function normalizePurchaseItem(value: unknown, index: number): PurchaseItem {
+  const row = value && typeof value === "object" ? (value as Record<string, unknown>) : {};
+  return {
+    id: String(row.id || createClientId(`purchase-item-${index}`)),
+    description: String(row.description || ""),
+    hsnSac: String(row.hsnSac || row.hsn_sac || ""),
+    quantity: String(row.quantity ?? "1"),
+    unit: String(row.unit || "Nos"),
+    rate: String(row.rate ?? ""),
+    gstRate: hasNumericValue(row.gstRate as string | number | undefined | null) ? String(row.gstRate) : defaultGstRate,
+  };
+}
+
+function normalizePurchaseAttachment(value: unknown, index: number): PurchaseAttachment {
+  const row = value && typeof value === "object" ? (value as Record<string, unknown>) : {};
+  return {
+    id: String(row.id || createClientId(`purchase-attachment-${index}`)),
+    name: String(row.name || "Attachment"),
+    size: toNumber(row.size),
+    type: String(row.type || ""),
+  };
+}
+
+function readRecordField(row: Record<string, unknown>, keys: string[]): unknown {
+  for (const key of keys) {
+    const value = row[key];
+    if (value === undefined || value === null) continue;
+    if (typeof value === "string" && !value.trim()) continue;
+    return value;
+  }
+  return undefined;
+}
+
+function readStringField(row: Record<string, unknown>, keys: string[]): string {
+  return String(readRecordField(row, keys) ?? "").trim();
+}
+
+function readNumberField(row: Record<string, unknown>, keys: string[], fallback = 0): number {
+  const value = readRecordField(row, keys);
+  return value === undefined ? fallback : toNumber(value);
+}
+
+function readArrayField(row: Record<string, unknown>, keys: string[]): unknown[] {
+  for (const key of keys) {
+    const value = row[key];
+    if (Array.isArray(value)) return value;
+  }
+  return [];
+}
+
+function hasRecordField(row: Record<string, unknown>, keys: string[]): boolean {
+  return readRecordField(row, keys) !== undefined;
+}
+
+const purchaseInvoiceIdentityFields = [
+  "supplierInvoiceNumber",
+  "supplier_invoice_number",
+  "invoiceNumber",
+  "invoice_number",
+  "billNumber",
+  "bill_number",
+  "billNo",
+  "bill_no",
+  "voucherNumber",
+  "voucher_number",
+];
+
+const purchaseInvoiceSignalFields = [
+  ...purchaseInvoiceIdentityFields,
+  "supplierInvoiceDate",
+  "supplier_invoice_date",
+  "invoiceDate",
+  "invoice_date",
+  "billDate",
+  "bill_date",
+  "edoxEntryNumber",
+  "edox_entry_number",
+  "taxableValue",
+  "taxable_value",
+  "taxable",
+  "taxableAmount",
+  "taxable_amount",
+  "cgstInput",
+  "cgst_input",
+  "sgstInput",
+  "sgst_input",
+  "igstInput",
+  "igst_input",
+  "totalInvoiceValue",
+  "total_invoice_value",
+  "invoiceAmount",
+  "invoice_amount",
+  "grandTotal",
+  "grand_total",
+  "paymentMade",
+  "payment_made",
+  "paymentStatus",
+  "payment_status",
+];
+
+function looksLikeStoredPurchaseInvoice(value: unknown): boolean {
+  if (!value || typeof value !== "object") return false;
+  const row = value as Record<string, unknown>;
+  const hasInvoiceIdentity = hasRecordField(row, purchaseInvoiceIdentityFields);
+  const hasSupplier = hasRecordField(row, ["supplierName", "supplier_name", "vendorName", "vendor_name", "partyName", "party_name", "supplierGstin", "supplier_gstin", "gstin"]);
+  const hasLineItems = readArrayField(row, ["items", "lineItems", "line_items", "purchaseItems", "purchase_items"]).length > 0;
+  return hasInvoiceIdentity || (hasSupplier && (hasLineItems || hasRecordField(row, purchaseInvoiceSignalFields)));
+}
+
+function normalizePurchaseInvoiceRow(value: unknown, index: number): PurchaseInvoice | null {
+  if (!value || typeof value !== "object") return null;
+  const row = value as Record<string, unknown>;
+  const supplierInvoiceNumber = readStringField(row, purchaseInvoiceIdentityFields);
+  const supplierName = readStringField(row, ["supplierName", "supplier_name", "vendorName", "vendor_name", "partyName", "party_name"]);
+  if (!supplierInvoiceNumber && !supplierName) return null;
+  const purchaseType = normalizePurchaseTypeValue(readRecordField(row, ["purchaseType", "purchase_type"]));
+  const gstTaxTreatment = normalizeGstTaxTreatmentValue(readRecordField(row, ["gstTaxTreatment", "gst_tax_treatment"]));
+  const items = readArrayField(row, ["items", "lineItems", "line_items", "purchaseItems", "purchase_items"]).map(normalizePurchaseItem);
+  const lineTotals = items.map((item) => getItemTaxParts(item, isInterStateTreatment(gstTaxTreatment)));
+  const fallbackTaxableValue = lineTotals.reduce((sum, item) => sum + item.taxableValue, 0);
+  const fallbackCgstInput = lineTotals.reduce((sum, item) => sum + item.cgst, 0);
+  const fallbackSgstInput = lineTotals.reduce((sum, item) => sum + item.sgst, 0);
+  const fallbackIgstInput = lineTotals.reduce((sum, item) => sum + item.igst, 0);
+  const taxableValue = readNumberField(row, ["taxableValue", "taxable_value", "taxable", "taxableAmount", "taxable_amount", "subtotal", "sub_total"], fallbackTaxableValue);
+  const cgstInput = readNumberField(row, ["cgstInput", "cgst_input", "inputCgst", "input_cgst", "cgst"], fallbackCgstInput);
+  const sgstInput = readNumberField(row, ["sgstInput", "sgst_input", "inputSgst", "input_sgst", "sgst"], fallbackSgstInput);
+  const igstInput = readNumberField(row, ["igstInput", "igst_input", "inputIgst", "input_igst", "igst"], fallbackIgstInput);
+  const totalInvoiceValue = readNumberField(row, ["totalInvoiceValue", "total_invoice_value", "invoiceAmount", "invoice_amount", "grandTotal", "grand_total", "totalAmount", "total_amount", "amount"], taxableValue + cgstInput + sgstInput + igstInput);
+  const paymentMade = readNumberField(row, ["paymentMade", "payment_made", "paidAmount", "paid_amount", "paid"], 0);
+  return {
+    id: String(row.id || createClientId(`purchase-invoice-${index}`)),
+    supplierName,
+    supplierGstin: readStringField(row, ["supplierGstin", "supplier_gstin", "gstin"]).toUpperCase(),
+    supplierAddress: readStringField(row, ["supplierAddress", "supplier_address", "address"]),
+    supplierState: readStringField(row, ["supplierState", "supplier_state", "state"]),
+    supplierStateCode: readStringField(row, ["supplierStateCode", "supplier_state_code", "stateCode", "state_code"]),
+    contactNumber: readStringField(row, ["contactNumber", "contact_number", "mobile", "phone"]),
+    email: readStringField(row, ["email"]),
+    gstRegistrationType: readStringField(row, ["gstRegistrationType", "gst_registration_type", "registrationType", "registration_type"]),
+    supplierInvoiceNumber,
+    supplierInvoiceDate: readStringField(row, ["supplierInvoiceDate", "supplier_invoice_date", "invoiceDate", "invoice_date", "billDate", "bill_date", "date"]),
+    edoxEntryNumber: readStringField(row, ["edoxEntryNumber", "edox_entry_number", "entryNumber", "entry_number", "voucherNumber", "voucher_number"]),
+    gstTaxTreatment,
+    purchaseType,
+    itemDescription: readStringField(row, ["itemDescription", "item_description", "description"]),
+    hsnSac: readStringField(row, ["hsnSac", "hsn_sac", "hsn", "sac"]),
+    quantity: readNumberField(row, ["quantity", "qty"]),
+    unit: readStringField(row, ["unit", "uom"]) || "Nos",
+    rate: readNumberField(row, ["rate", "unitRate", "unit_rate"]),
+    taxableValue,
+    gstRate: String(readRecordField(row, ["gstRate", "gst_rate", "taxRate", "tax_rate"]) ?? defaultGstRate),
+    cgstInput,
+    sgstInput,
+    igstInput,
+    totalInvoiceValue,
+    paymentTerms: readStringField(row, ["paymentTerms", "payment_terms"]),
+    dueDate: readStringField(row, ["dueDate", "due_date"]),
+    remarks: readStringField(row, ["remarks", "notes"]),
+    itcStatus: normalizeItcStatusValue(readRecordField(row, ["itcStatus", "itc_status"])),
+    reverseCharge: normalizeReverseChargeValue(readRecordField(row, ["reverseCharge", "reverse_charge"])),
+    rcmTaxLiability: readNumberField(row, ["rcmTaxLiability", "rcm_tax_liability", "reverseChargeTax", "reverse_charge_tax"]),
+    paymentMade,
+    balancePayable: readNumberField(row, ["balancePayable", "balance_payable", "outstandingPayable", "outstanding_payable"], Math.max(0, totalInvoiceValue - paymentMade)),
+    paymentStatus: normalizePurchasePaymentStatus(readRecordField(row, ["paymentStatus", "payment_status"])),
+    placeOfSupply: readStringField(row, ["placeOfSupply", "place_of_supply"]),
+    ledger: readStringField(row, ["ledger"]) || ledgersByPurchaseType[purchaseType],
+    items,
+    attachments: readArrayField(row, ["attachments", "files"]).map(normalizePurchaseAttachment),
+  };
+}
+
+function normalizeDebitNoteRow(value: unknown, index: number): DebitNote | null {
+  if (!value || typeof value !== "object") return null;
+  const row = value as Record<string, unknown>;
+  const debitNoteNumber = readStringField(row, ["debitNoteNumber", "debit_note_number", "noteNumber", "note_number", "voucherNumber", "voucher_number"]);
+  if (!debitNoteNumber) return null;
+  return {
+    id: String(row.id || createClientId(`debit-note-${index}`)),
+    debitNoteNumber,
+    debitNoteDate: readStringField(row, ["debitNoteDate", "debit_note_date", "noteDate", "note_date", "date"]),
+    originalPurchaseInvoiceNumber: readStringField(row, ["originalPurchaseInvoiceNumber", "original_purchase_invoice_number", "supplierInvoiceNumber", "supplier_invoice_number", "invoiceNumber", "invoice_number"]),
+    supplierName: readStringField(row, ["supplierName", "supplier_name", "vendorName", "vendor_name", "partyName", "party_name"]),
+    reason: readStringField(row, ["reason"]),
+    taxableValueReduction: readNumberField(row, ["taxableValueReduction", "taxable_value_reduction", "taxableValue", "taxable_value", "taxable"]),
+    gstReduction: readNumberField(row, ["gstReduction", "gst_reduction", "gstAmount", "gst_amount"]),
+    totalDebitNoteValue: readNumberField(row, ["totalDebitNoteValue", "total_debit_note_value", "totalAmount", "total_amount", "amount"]),
+    remarks: readStringField(row, ["remarks", "notes"]),
+  };
+}
+
+function stripPurchaseInvoiceForStorage(invoice: PurchaseInvoice): PurchaseInvoice {
+  return {
+    ...invoice,
+    attachments: invoice.attachments.map((attachment) => ({
+      id: attachment.id,
+      name: attachment.name,
+      size: attachment.size,
+      type: attachment.type,
+    })),
+  };
+}
+
+function extractStorageRows(value: unknown): unknown[] {
+  if (Array.isArray(value)) return value;
+  if (!value || typeof value !== "object") return [];
+  const record = value as Record<string, unknown>;
+  const containerKeys = ["rows", "data", "records", "invoices", "purchaseInvoices", "purchase_invoices", "purchases", "debitNotes", "debit_notes", "list", "values"];
+  for (const key of containerKeys) {
+    const rows = record[key];
+    if (Array.isArray(rows)) return rows;
+  }
+  const objectRows = Object.values(record).filter((item) => item && typeof item === "object" && !Array.isArray(item));
+  return objectRows.length ? objectRows : [value];
+}
+
+function purchaseStorageCandidateKeys(prefix: string, currentKey: string, companyScopedKey: string, workspaceKey: string): string[] {
+  const keys = [currentKey, companyScopedKey, workspaceKey];
+  for (let index = 0; index < localStorage.length; index += 1) {
+    const key = localStorage.key(index);
+    if (key?.startsWith(`${prefix}:`) && !keys.includes(key)) {
+      keys.push(key);
+    }
+  }
+  return keys;
+}
+
+function localStorageCandidateKeys(existingKeys: string[], matches: (key: string) => boolean): string[] {
+  const seen = new Set(existingKeys);
+  const keys: string[] = [];
+  for (let index = 0; index < localStorage.length; index += 1) {
+    const key = localStorage.key(index);
+    if (!key || seen.has(key) || !matches(key)) continue;
+    seen.add(key);
+    keys.push(key);
+  }
+  return keys;
+}
+
+function storageKeyLooksLikePurchaseInvoice(key: string): boolean {
+  const lower = key.toLowerCase();
+  const compact = lower.replace(/[-_\s:]/g, "");
+  if (lower === SELECTED_COMPANY_KEY || lower === SELECTED_BOOK_KEY) return false;
+  if (lower.startsWith(BOOKS_SUPPLIER_STORAGE_PREFIX) || lower.startsWith(BOOKS_DISPATCH_ADDRESS_STORAGE_PREFIX)) return false;
+  if (compact.includes("debitnote")) return false;
+  return compact.includes("purchaseinvoice") || compact.includes("supplierinvoice") || compact.includes("purchases") || compact.includes("purchase");
+}
+
+function storageKeyLooksLikeDebitNote(key: string): boolean {
+  const lower = key.toLowerCase();
+  const compact = lower.replace(/[-_\s:]/g, "");
+  if (lower === SELECTED_COMPANY_KEY || lower === SELECTED_BOOK_KEY) return false;
+  return compact.includes("debitnote") || compact.includes("purchasedebitnote");
+}
+
+function dedupePurchaseInvoices(rows: PurchaseInvoice[]): PurchaseInvoice[] {
+  const seen = new Set<string>();
+  return rows.filter((row) => {
+    const key = `${row.supplierInvoiceNumber || row.id}|${row.supplierName}`.toLowerCase();
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+function dedupeDebitNotes(rows: DebitNote[]): DebitNote[] {
+  const seen = new Set<string>();
+  return rows.filter((row) => {
+    const key = `${row.debitNoteNumber || row.id}|${row.supplierName}`.toLowerCase();
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+function readStorageArray<T>(key: string, normalize: (value: unknown, index: number) => T | null, shouldInclude?: (value: unknown) => boolean): T[] {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return extractStorageRows(parsed)
+      .filter((row) => (shouldInclude ? shouldInclude(row) : true))
+      .map(normalize)
+      .filter((row): row is T => Boolean(row));
+  } catch {
+    return [];
+  }
+}
+
+function readStoredPurchaseInvoices(): PurchaseInvoice[] {
+  const { companyId, entityBookId } = getBooksStorageScope();
+  const keys = purchaseStorageCandidateKeys(
+    BOOKS_PURCHASE_INVOICE_STORAGE_PREFIX,
+    getPurchaseInvoiceStorageKey(companyId, entityBookId),
+    getPurchaseInvoiceStorageKey(companyId, null),
+    getPurchaseInvoiceStorageKey(null, null)
+  );
+  for (const key of keys) {
+    const rows = readStorageArray(key, normalizePurchaseInvoiceRow);
+    if (rows.length) return dedupePurchaseInvoices(rows);
+  }
+  for (const key of localStorageCandidateKeys(keys, storageKeyLooksLikePurchaseInvoice)) {
+    const rows = readStorageArray(key, normalizePurchaseInvoiceRow, looksLikeStoredPurchaseInvoice);
+    if (rows.length) return dedupePurchaseInvoices(rows);
+  }
+  return [];
+}
+
+function readStoredDebitNotes(): DebitNote[] {
+  const { companyId, entityBookId } = getBooksStorageScope();
+  const keys = purchaseStorageCandidateKeys(
+    BOOKS_PURCHASE_DEBIT_NOTE_STORAGE_PREFIX,
+    getPurchaseDebitNoteStorageKey(companyId, entityBookId),
+    getPurchaseDebitNoteStorageKey(companyId, null),
+    getPurchaseDebitNoteStorageKey(null, null)
+  );
+  for (const key of keys) {
+    const rows = readStorageArray(key, normalizeDebitNoteRow);
+    if (rows.length) return dedupeDebitNotes(rows);
+  }
+  for (const key of localStorageCandidateKeys(keys, storageKeyLooksLikeDebitNote)) {
+    const rows = readStorageArray(key, normalizeDebitNoteRow);
+    if (rows.length) return dedupeDebitNotes(rows);
+  }
+  return [];
+}
+
+function writeStoredPurchaseInvoices(rows: PurchaseInvoice[]): void {
+  const { companyId, entityBookId } = getBooksStorageScope();
+  localStorage.setItem(getPurchaseInvoiceStorageKey(companyId, entityBookId), JSON.stringify(rows.map(stripPurchaseInvoiceForStorage)));
+}
+
+function writeStoredDebitNotes(rows: DebitNote[]): void {
+  const { companyId, entityBookId } = getBooksStorageScope();
+  localStorage.setItem(getPurchaseDebitNoteStorageKey(companyId, entityBookId), JSON.stringify(rows));
+}
+
 function createClientId(prefix: string): string {
   if (typeof crypto !== "undefined" && "randomUUID" in crypto) {
     return `${prefix}-${crypto.randomUUID()}`;
@@ -428,11 +857,11 @@ function newPurchaseItem(values: Partial<PurchaseItem> = {}): PurchaseItem {
 }
 
 function initialPurchaseInvoices(): PurchaseInvoice[] {
-  return [];
+  return readStoredPurchaseInvoices();
 }
 
 function initialDebitNotes(): DebitNote[] {
-  return [];
+  return readStoredDebitNotes();
 }
 
 function createEmptyPurchaseForm(entryNumber = "EDOX-PUR-0001"): PurchaseFormState {
@@ -458,7 +887,7 @@ function createEmptyPurchaseForm(entryNumber = "EDOX-PUR-0001"): PurchaseFormSta
     reverseCharge: "No",
     rcmTaxLiability: "",
     paymentMade: "",
-    paymentStatus: "Unpaid",
+    paymentStatus: "Draft",
     remarks: "",
     items: [newPurchaseItem()],
     attachments: [],
@@ -490,12 +919,16 @@ const purchaseReports: PurchaseReportConfig[] = [
 ];
 
 function formatCurrency(value: number): string {
-  return `Rs. ${value.toLocaleString("en-IN", { maximumFractionDigits: 0 })}`;
+  const safeValue = Number.isFinite(value) ? value : 0;
+  return `Rs. ${safeValue.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 }
 
 function formatCurrencyWithPaise(value: number): string {
-  const safeValue = Number.isFinite(value) ? value : 0;
-  return `Rs. ${safeValue.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  return formatCurrency(value);
+}
+
+function formatInvoiceMoney(value: number): string {
+  return formatCurrency(value);
 }
 
 function formatDateForTable(value: string): string {
@@ -510,7 +943,7 @@ function hasNumericValue(value: string | number | undefined | null): boolean {
   return normalized !== "" && Number.isFinite(Number(normalized));
 }
 
-function toNumber(value: string | number | undefined | null): number {
+function toNumber(value: unknown): number {
   const parsed = Number(String(value ?? "").replace(/[,%\s]/g, ""));
   return Number.isFinite(parsed) ? parsed : 0;
 }
@@ -582,6 +1015,105 @@ function calculationFromInvoice(invoice: PurchaseInvoice): PurchaseCalculation {
   };
 }
 
+function stateFromGstin(gstin: string): string {
+  const code = gstin.trim().slice(0, 2);
+  const states: Record<string, string> = {
+    "01": "Jammu and Kashmir",
+    "02": "Himachal Pradesh",
+    "03": "Punjab",
+    "04": "Chandigarh",
+    "05": "Uttarakhand",
+    "06": "Haryana",
+    "07": "Delhi",
+    "08": "Rajasthan",
+    "09": "Uttar Pradesh",
+    "10": "Bihar",
+    "11": "Sikkim",
+    "12": "Arunachal Pradesh",
+    "13": "Nagaland",
+    "14": "Manipur",
+    "15": "Mizoram",
+    "16": "Tripura",
+    "17": "Meghalaya",
+    "18": "Assam",
+    "19": "West Bengal",
+    "20": "Jharkhand",
+    "21": "Odisha",
+    "22": "Chhattisgarh",
+    "23": "Madhya Pradesh",
+    "24": "Gujarat",
+    "26": "Dadra and Nagar Haveli and Daman and Diu",
+    "27": "Maharashtra",
+    "29": "Karnataka",
+    "30": "Goa",
+    "31": "Lakshadweep",
+    "32": "Kerala",
+    "33": "Tamil Nadu",
+    "34": "Puducherry",
+    "35": "Andaman and Nicobar Islands",
+    "36": "Telangana",
+    "37": "Andhra Pradesh",
+    "38": "Ladakh",
+  };
+  return states[code] || "";
+}
+
+const onesWords = ["", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine"];
+const teenWords = ["Ten", "Eleven", "Twelve", "Thirteen", "Fourteen", "Fifteen", "Sixteen", "Seventeen", "Eighteen", "Nineteen"];
+const tensWords = ["", "", "Twenty", "Thirty", "Forty", "Fifty", "Sixty", "Seventy", "Eighty", "Ninety"];
+
+function wordsUnderHundred(value: number): string {
+  if (value <= 0) return "";
+  if (value < 10) return onesWords[value];
+  if (value < 20) return teenWords[value - 10];
+  return [tensWords[Math.floor(value / 10)], onesWords[value % 10]].filter(Boolean).join(" ");
+}
+
+function wordsUnderThousand(value: number): string {
+  const hundred = Math.floor(value / 100);
+  const rest = value % 100;
+  return [hundred ? `${onesWords[hundred]} Hundred` : "", wordsUnderHundred(rest)].filter(Boolean).join(" ");
+}
+
+function numberToIndianWords(value: number): string {
+  const amount = Math.round(Math.max(0, value));
+  if (!amount) return "Zero";
+  const chunks: Array<[number, string]> = [
+    [10000000, "Crore"],
+    [100000, "Lakh"],
+    [1000, "Thousand"],
+    [1, ""],
+  ];
+  let remaining = amount;
+  const words: string[] = [];
+  for (const [unit, label] of chunks) {
+    const part = Math.floor(remaining / unit);
+    if (part) {
+      words.push(`${wordsUnderThousand(part)}${label ? ` ${label}` : ""}`);
+      remaining %= unit;
+    }
+  }
+  return words.join(" ");
+}
+
+function invoiceInitials(value: string): string {
+  const parts = value.trim().split(/\s+/).filter(Boolean);
+  if (!parts.length) return "PI";
+  return parts.slice(0, 2).map((part) => part[0]?.toUpperCase() || "").join("") || "PI";
+}
+
+function parseGstRate(value: string): number {
+  const match = String(value || "").match(/\d+(?:\.\d+)?/);
+  return match ? Number(match[0]) : 0;
+}
+
+function purchasePlaceOfSupply(invoice: PurchaseInvoice): string {
+  const code = invoice.supplierGstin.trim().slice(0, 2);
+  const state = invoice.placeOfSupply || invoice.supplierState || stateFromGstin(invoice.supplierGstin);
+  if (state && code) return `${state} (${code})`;
+  return state || code || "-";
+}
+
 function rowText(value: unknown): string {
   if (value === null || value === undefined) return "";
   if (Array.isArray(value)) return value.map(rowText).join(" ");
@@ -651,12 +1183,11 @@ function findSupplierByInput(suppliers: SupplierMaster[], value: string): Suppli
   });
 }
 
-function statusFromPayment(totalInvoiceValue: number, paymentMade: number, dueDate: string, selectedStatus: PaymentStatus): PaymentStatus {
-  if (selectedStatus === "Overdue") return "Overdue";
-  if (totalInvoiceValue > 0 && paymentMade >= totalInvoiceValue) return "Paid";
-  if (paymentMade > 0) return "Partly Paid";
-  if (overdueDays(dueDate, totalInvoiceValue - paymentMade) > 0) return "Overdue";
-  return selectedStatus || "Unpaid";
+function normalizePurchasePaymentStatus(status: unknown): PaymentStatus {
+  const normalized = String(status || "").trim();
+  if (normalized === "Paid" || normalized === "Draft" || normalized === "Submitted") return normalized;
+  if (normalized === "Unpaid") return "Draft";
+  return "Submitted";
 }
 
 function rateWiseSummary(invoice: PurchaseInvoice): string {
@@ -671,8 +1202,23 @@ function rateWiseSummary(invoice: PurchaseInvoice): string {
     .join(", ");
 }
 
-function deriveSupplierRows(invoices: PurchaseInvoice[]): SupplierDetailRow[] {
+function deriveSupplierRows(invoices: PurchaseInvoice[], suppliers: SupplierMaster[] = []): SupplierDetailRow[] {
   const grouped = new Map<string, SupplierDetailRow>();
+  for (const supplier of suppliers) {
+    grouped.set(supplier.supplierName, {
+      id: supplier.id,
+      supplierName: supplier.supplierName,
+      gstin: supplier.gstin,
+      address: supplier.address,
+      contactDetails: [supplier.contactNumber, supplier.email].filter(Boolean).join(" / "),
+      invoiceNumber: supplier.supplierInvoiceNumber,
+      invoiceDate: "",
+      paymentTerms: supplier.paymentTerms,
+      totalPurchaseValue: 0,
+      outstandingPayable: 0,
+    });
+  }
+
   for (const invoice of invoices) {
     const current = grouped.get(invoice.supplierName) || {
       id: invoice.supplierName,
@@ -686,10 +1232,14 @@ function deriveSupplierRows(invoices: PurchaseInvoice[]): SupplierDetailRow[] {
       totalPurchaseValue: 0,
       outstandingPayable: 0,
     };
-    if (invoice.supplierInvoiceDate >= current.invoiceDate) {
+    if (!current.invoiceDate || invoice.supplierInvoiceDate >= current.invoiceDate) {
       current.invoiceNumber = invoice.supplierInvoiceNumber;
       current.invoiceDate = invoice.supplierInvoiceDate;
     }
+    current.gstin = current.gstin || invoice.supplierGstin;
+    current.address = current.address || invoice.supplierAddress;
+    current.contactDetails = current.contactDetails || [invoice.contactNumber, invoice.email].filter(Boolean).join(" / ");
+    current.paymentTerms = current.paymentTerms || invoice.paymentTerms;
     current.totalPurchaseValue += invoice.totalInvoiceValue;
     current.outstandingPayable += invoice.balancePayable;
     grouped.set(invoice.supplierName, current);
@@ -917,8 +1467,8 @@ function StatusPill({ status }: { status: PaymentStatus | ItcStatus | ReverseCha
       className={cn(
         "inline-flex rounded-full px-2 py-0.5 text-[10px] font-semibold",
         status === "Paid" || status === "Eligible" || status === "No" ? "bg-emerald-50 text-emerald-700" : "",
-        status === "Partly Paid" || status === "Pending Review" ? "bg-blue-50 text-blue-700" : "",
-        status === "Unpaid" ? "bg-amber-50 text-amber-700" : "",
+        status === "Submitted" || status === "Partly Paid" || status === "Pending Review" ? "bg-blue-50 text-blue-700" : "",
+        status === "Draft" || status === "Unpaid" ? "bg-amber-50 text-amber-700" : "",
         status === "Overdue" || status === "Blocked" || status === "Ineligible" || status === "Yes" ? "bg-rose-50 text-rose-700" : ""
       )}
     >
@@ -997,12 +1547,14 @@ function GenericSelectField({
   onChange,
   options,
   required = false,
+  includePlaceholder = true,
 }: {
   label: string;
   value: string;
   onChange: (value: string) => void;
   options: { value: string; label: string }[];
   required?: boolean;
+  includePlaceholder?: boolean;
 }) {
   return (
     <label className="block">
@@ -1017,7 +1569,7 @@ function GenericSelectField({
         required={required}
         className="mt-1 h-9 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 text-xs text-slate-700 outline-none transition focus:border-slate-300 focus:bg-white focus:ring-2 focus:ring-slate-200"
       >
-        <option value="">Select</option>
+        {includePlaceholder ? <option value="">Select</option> : null}
         {options.map((option) => (
           <option key={option.value} value={option.value}>
             {option.label}
@@ -1069,6 +1621,223 @@ function DetailRow({ label, value }: { label: string; value: string }) {
     <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
       <p className="text-[10px] font-semibold uppercase text-slate-500">{label}</p>
       <p className="mt-1 text-sm font-semibold text-slate-900">{value || "-"}</p>
+    </div>
+  );
+}
+
+function PurchaseInvoiceInfoRow({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="grid grid-cols-[128px_10px_1fr] gap-1 border-b border-slate-300 px-2 py-1 last:border-b-0">
+      <span className="text-slate-700">{label}</span>
+      <span className="text-slate-700">:</span>
+      <span className="font-semibold text-slate-950">{value || "-"}</span>
+    </div>
+  );
+}
+
+function PurchaseInvoiceAddressBlock({
+  title,
+  name,
+  address,
+  gstin,
+  phone,
+  email,
+}: {
+  title: string;
+  name: string;
+  address: string;
+  gstin?: string;
+  phone?: string;
+  email?: string;
+}) {
+  return (
+    <div className="min-h-[145px] border-r border-slate-300 last:border-r-0">
+      <div className="border-b border-slate-300 bg-slate-100 px-2 py-1 font-bold text-slate-900">{title}</div>
+      <div className="space-y-0.5 px-2 py-2">
+        <p className="font-bold uppercase text-sky-700">{name || "-"}</p>
+        <p className="whitespace-pre-line leading-5 text-slate-900">{address || "-"}</p>
+        {gstin ? <p className="font-semibold">GSTIN {gstin}</p> : null}
+        <p>India</p>
+        {phone ? <p>Phone {phone}</p> : null}
+        {email ? <p>Email {email}</p> : null}
+      </div>
+    </div>
+  );
+}
+
+function PurchaseInvoicePreview({ invoice, debitNoteValue }: { invoice: PurchaseInvoice; debitNoteValue: number }) {
+  const calculation = calculationFromInvoice(invoice);
+  const gstRate = parseGstRate(invoice.gstRate);
+  const cgstRate = invoice.cgstInput ? gstRate / 2 : 0;
+  const sgstRate = invoice.sgstInput ? gstRate / 2 : 0;
+  const igstRate = invoice.igstInput ? gstRate : 0;
+  const interState = isInterStateTreatment(invoice.gstTaxTreatment);
+  const invoiceLines = invoice.items.length
+    ? invoice.items
+    : [
+        {
+          id: "line-1",
+          description: invoice.itemDescription || "Purchase Item",
+          hsnSac: invoice.hsnSac,
+          quantity: String(invoice.quantity || 1),
+          unit: invoice.unit || "Nos",
+          rate: String(invoice.rate || invoice.taxableValue),
+          gstRate: hasNumericValue(invoice.gstRate) ? invoice.gstRate : defaultGstRate,
+        },
+      ];
+  const totalQuantity = invoiceLines.reduce((sum, line) => sum + toNumber(line.quantity), 0);
+  const payableAfterDebitNotes = Math.max(0, invoice.balancePayable - debitNoteValue);
+
+  return (
+    <div className="overflow-auto rounded-lg bg-slate-100 p-3">
+      <div className="relative mx-auto min-w-[920px] max-w-[980px] border border-slate-400 bg-white font-serif text-[12px] leading-4 text-slate-950 shadow-sm">
+        <div className="absolute -left-8 top-3 rotate-[-45deg] bg-sky-500 px-8 py-1 text-xs font-bold uppercase text-white">
+          {invoice.paymentStatus}
+        </div>
+
+        <div className="grid grid-cols-[180px_1fr_260px] border-b border-slate-400">
+          <div className="flex min-h-[170px] items-center justify-center border-r border-slate-400 p-4">
+            <div className="text-center">
+              <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-xl border-2 border-slate-900 text-2xl font-black text-slate-900">
+                {invoiceInitials(invoice.supplierName)}
+              </div>
+              <p className="mt-3 text-lg font-black uppercase tracking-wide">{invoice.supplierName.split(/\s+/)[0] || "Supplier"}</p>
+            </div>
+          </div>
+          <div className="min-h-[170px] p-3">
+            <h2 className="text-xl font-black uppercase leading-5">{invoice.supplierName || "Supplier Name"}</h2>
+            <p className="mt-2 whitespace-pre-line leading-5">{invoice.supplierAddress || "-"}</p>
+            {invoice.supplierState ? <p className="mt-1">{invoice.supplierState}</p> : null}
+            {invoice.supplierGstin ? <p className="mt-1 font-semibold">GSTIN {invoice.supplierGstin}</p> : null}
+            {[invoice.contactNumber, invoice.email].filter(Boolean).length ? <p className="mt-1">{[invoice.contactNumber, invoice.email].filter(Boolean).join(" / ")}</p> : null}
+          </div>
+          <div className="flex items-center justify-center p-4 text-right">
+            <h1 className="text-4xl font-normal uppercase tracking-wide">Purchase Invoice</h1>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 border-b border-slate-400">
+          <div className="border-r border-slate-400">
+            <PurchaseInvoiceInfoRow label="Invoice No" value={invoice.supplierInvoiceNumber} />
+            <PurchaseInvoiceInfoRow label="Invoice Date" value={formatDateForTable(invoice.supplierInvoiceDate)} />
+            <PurchaseInvoiceInfoRow label="EDOX Entry No" value={invoice.edoxEntryNumber} />
+            <PurchaseInvoiceInfoRow label="Terms" value={invoice.paymentTerms || "Due on Receipt"} />
+            <PurchaseInvoiceInfoRow label="Due Date" value={formatDateForTable(invoice.dueDate)} />
+            <PurchaseInvoiceInfoRow label="Payment Status" value={invoice.paymentStatus} />
+          </div>
+          <div>
+            <PurchaseInvoiceInfoRow label="Place Of Supply" value={purchasePlaceOfSupply(invoice)} />
+            <PurchaseInvoiceInfoRow label="Purchase Type" value={invoice.purchaseType} />
+            <PurchaseInvoiceInfoRow label="GST Treatment" value={invoice.gstTaxTreatment} />
+            <PurchaseInvoiceInfoRow label="Reverse Charge" value={invoice.reverseCharge} />
+            <PurchaseInvoiceInfoRow label="ITC Status" value={invoice.itcStatus} />
+            <PurchaseInvoiceInfoRow label="Default Ledger" value={invoice.ledger} />
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 border-b border-slate-400">
+          <PurchaseInvoiceAddressBlock
+            title="Supplier"
+            name={invoice.supplierName}
+            address={invoice.supplierAddress}
+            gstin={invoice.supplierGstin}
+            phone={invoice.contactNumber}
+            email={invoice.email}
+          />
+          <PurchaseInvoiceAddressBlock
+            title="Recorded In"
+            name="EDOX Books"
+            address={[invoice.placeOfSupply || invoice.supplierState, invoice.supplierStateCode ? `State Code ${invoice.supplierStateCode}` : ""].filter(Boolean).join("\n")}
+          />
+        </div>
+
+        <table className="w-full border-collapse text-[12px]">
+          <thead>
+            <tr className="bg-slate-100">
+              <th className="border-b border-r border-slate-400 px-2 py-2 text-center">Sl.No</th>
+              <th className="border-b border-r border-slate-400 px-2 py-2 text-left">Item & Description</th>
+              <th className="border-b border-r border-slate-400 px-2 py-2 text-center">HSN/SAC</th>
+              <th className="border-b border-r border-slate-400 px-2 py-2 text-right">Qty</th>
+              <th className="border-b border-r border-slate-400 px-2 py-2 text-right">Rate</th>
+              <th className="border-b border-slate-400 px-2 py-2 text-right">Amount</th>
+            </tr>
+          </thead>
+          <tbody>
+            {invoiceLines.map((line, index) => {
+              const tax = getItemTaxParts(line, interState);
+              return (
+                <tr key={line.id || `${line.description}-${index}`} className="min-h-[70px]">
+                  <td className="border-r border-slate-400 px-2 py-3 text-center align-top">{index + 1}</td>
+                  <td className="border-r border-slate-400 px-2 py-3 align-top">
+                    <p className="font-semibold uppercase">{line.description || "Purchase Item"}</p>
+                    {line.gstRate ? <p className="mt-2 text-[11px] text-slate-600">GST Rate: {effectiveGstRate(line)}%</p> : null}
+                  </td>
+                  <td className="border-r border-slate-400 px-2 py-3 text-center align-top">{line.hsnSac || "-"}</td>
+                  <td className="border-r border-slate-400 px-2 py-3 text-right align-top">
+                    {toNumber(line.quantity).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                    <br />
+                    {line.unit || "Nos"}
+                  </td>
+                  <td className="border-r border-slate-400 px-2 py-3 text-right align-top">{formatInvoiceMoney(toNumber(line.rate))}</td>
+                  <td className="px-2 py-3 text-right align-top">{formatInvoiceMoney(tax.taxableValue)}</td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+
+        <div className="grid grid-cols-[1fr_380px] border-t border-slate-400">
+          <div className="min-h-[260px] border-r border-slate-400 p-3">
+            <p>Items in Total {totalQuantity.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</p>
+            <p className="mt-4 font-semibold">Total In Words</p>
+            <p className="mt-1 font-bold italic">Indian Rupee {numberToIndianWords(invoice.totalInvoiceValue)} Only</p>
+            <p className="mt-8">Notes</p>
+            <p>{invoice.remarks || "Supplier invoice recorded in purchase register."}</p>
+            <div className="mt-6 space-y-1 font-bold">
+              <p>PAYMENT TERMS : {invoice.paymentTerms || "-"}</p>
+              <p>LEDGER : {invoice.ledger || "-"}</p>
+              <p>REVERSE CHARGE : {invoice.reverseCharge}</p>
+            </div>
+          </div>
+          <div>
+            <div className="space-y-1 p-3">
+              <div className="flex justify-between"><span>Sub Total</span><span>{formatInvoiceMoney(invoice.taxableValue)}</span></div>
+              <div className="flex justify-between"><span>Total Taxable Amount</span><span>{formatInvoiceMoney(calculation.taxableValue)}</span></div>
+              {invoice.cgstInput ? <div className="flex justify-between"><span>CGST Input{cgstRate ? ` (${cgstRate}%)` : ""}</span><span>{formatInvoiceMoney(invoice.cgstInput)}</span></div> : null}
+              {invoice.sgstInput ? <div className="flex justify-between"><span>SGST Input{sgstRate ? ` (${sgstRate}%)` : ""}</span><span>{formatInvoiceMoney(invoice.sgstInput)}</span></div> : null}
+              {invoice.igstInput ? <div className="flex justify-between"><span>IGST Input{igstRate ? ` (${igstRate}%)` : ""}</span><span>{formatInvoiceMoney(invoice.igstInput)}</span></div> : null}
+              <div className="flex justify-between border-t border-slate-300 pt-2 font-bold"><span>Total</span><span>{formatInvoiceMoney(invoice.totalInvoiceValue)}</span></div>
+              <div className="flex justify-between text-slate-700"><span>Eligible ITC</span><span>{formatInvoiceMoney(calculation.eligibleItc)}</span></div>
+              <div className="flex justify-between text-slate-700"><span>Blocked ITC</span><span>{formatInvoiceMoney(calculation.blockedItc)}</span></div>
+              {calculation.reverseChargeTax ? <div className="flex justify-between text-slate-700"><span>Reverse Charge Tax</span><span>{formatInvoiceMoney(calculation.reverseChargeTax)}</span></div> : null}
+              <div className="flex justify-between text-slate-700"><span>Payment Made</span><span>{formatInvoiceMoney(invoice.paymentMade)}</span></div>
+              {debitNoteValue ? <div className="flex justify-between text-slate-700"><span>Debit Notes</span><span>{formatInvoiceMoney(debitNoteValue)}</span></div> : null}
+              <div className="flex justify-between text-base font-black"><span>Balance Payable</span><span>{formatInvoiceMoney(payableAfterDebitNotes)}</span></div>
+            </div>
+            <div className="mt-8 flex h-32 items-end justify-center border-t border-slate-400 p-3 text-center">
+              <p>Verified By</p>
+            </div>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-[150px_1fr] gap-5 border-t border-slate-400 p-4">
+          <div
+            className="h-28 w-28 border border-slate-400"
+            style={{
+              backgroundImage:
+                "linear-gradient(45deg, #0f172a 25%, transparent 25%), linear-gradient(-45deg, #0f172a 25%, transparent 25%), linear-gradient(45deg, transparent 75%, #0f172a 75%), linear-gradient(-45deg, transparent 75%, #0f172a 75%)",
+              backgroundPosition: "0 0, 0 4px, 4px -4px, -4px 0px",
+              backgroundSize: "8px 8px",
+            }}
+          />
+          <div className="space-y-2 pt-1">
+            <p><span className="inline-block w-28">EDOX Entry :</span><span className="font-bold">{invoice.edoxEntryNumber || "-"}</span></p>
+            <p><span className="inline-block w-28">Supplier GSTIN :</span><span className="font-bold">{invoice.supplierGstin || "-"}</span></p>
+            <p><span className="inline-block w-28">ITC Status :</span><span className="font-bold">{invoice.itcStatus}</span></p>
+            <p className="pt-2 text-slate-500">Purchase details are shown from the Books purchase register.</p>
+          </div>
+        </div>
+      </div>
     </div>
   );
 }
@@ -1854,7 +2623,7 @@ export default function BooksPurchasePage() {
 
   const supplierSelectOptions = useMemo(() => supplierOptionLabels(supplierMasters), [supplierMasters]);
   const purchaseCalculation = useMemo(() => calculatePurchase(purchaseForm), [purchaseForm]);
-  const supplierRows = useMemo(() => deriveSupplierRows(invoiceRows), [invoiceRows]);
+  const supplierRows = useMemo(() => deriveSupplierRows(invoiceRows, supplierMasters), [invoiceRows, supplierMasters]);
   const gstRows = useMemo(() => deriveGstRows(invoiceRows), [invoiceRows]);
   const payableRows = useMemo(() => derivePayables(invoiceRows), [invoiceRows]);
   const classificationRows = useMemo(() => deriveClassificationRows(invoiceRows), [invoiceRows]);
@@ -1888,6 +2657,39 @@ export default function BooksPurchasePage() {
   }, [debitNoteRows, gstRows, invoiceRows]);
 
   useEffect(() => {
+    try {
+      writeStoredPurchaseInvoices(invoiceRows);
+    } catch {
+      // Storage can fail in private browsing or quota-limited sessions; the page remains usable in memory.
+    }
+  }, [invoiceRows]);
+
+  useEffect(() => {
+    try {
+      writeStoredDebitNotes(debitNoteRows);
+    } catch {
+      // Storage can fail in private browsing or quota-limited sessions; the page remains usable in memory.
+    }
+  }, [debitNoteRows]);
+
+  useEffect(() => {
+    const reloadPurchaseRows = () => {
+      setInvoiceRows(readStoredPurchaseInvoices());
+      setDebitNoteRows(readStoredDebitNotes());
+      setSelectedInvoiceId(null);
+      setSelectedDebitNoteId(null);
+    };
+    window.addEventListener(SELECTED_COMPANY_EVENT, reloadPurchaseRows);
+    window.addEventListener(SELECTED_BOOK_EVENT, reloadPurchaseRows);
+    window.addEventListener("storage", reloadPurchaseRows);
+    return () => {
+      window.removeEventListener(SELECTED_COMPANY_EVENT, reloadPurchaseRows);
+      window.removeEventListener(SELECTED_BOOK_EVENT, reloadPurchaseRows);
+      window.removeEventListener("storage", reloadPurchaseRows);
+    };
+  }, []);
+
+  useEffect(() => {
     const reloadSuppliers = () => setSupplierMasters(readSupplierMasters());
     window.addEventListener(SELECTED_COMPANY_EVENT, reloadSuppliers);
     window.addEventListener(SELECTED_BOOK_EVENT, reloadSuppliers);
@@ -1903,9 +2705,8 @@ export default function BooksPurchasePage() {
 
   const registerFilters: FilterOption<PurchaseInvoice>[] = [
     { key: "paid", label: "Paid", matches: (row) => row.paymentStatus === "Paid" },
-    { key: "partly-paid", label: "Partly Paid", matches: (row) => row.paymentStatus === "Partly Paid" },
-    { key: "unpaid", label: "Unpaid", matches: (row) => row.paymentStatus === "Unpaid" },
-    { key: "overdue", label: "Overdue", matches: (row) => row.paymentStatus === "Overdue" },
+    { key: "draft", label: "Draft", matches: (row) => normalizePurchasePaymentStatus(row.paymentStatus) === "Draft" },
+    { key: "submitted", label: "Submitted", matches: (row) => normalizePurchasePaymentStatus(row.paymentStatus) === "Submitted" },
     { key: "eligible-itc", label: "Eligible ITC", matches: (row) => row.itcStatus === "Eligible" },
     { key: "blocked-itc", label: "Blocked ITC", matches: (row) => row.itcStatus === "Blocked" || row.itcStatus === "Ineligible" },
     { key: "reverse-charge", label: "Reverse Charge", matches: (row) => row.reverseCharge === "Yes" },
@@ -1913,9 +2714,8 @@ export default function BooksPurchasePage() {
 
   const payableFilters: FilterOption<PayableRow>[] = [
     { key: "paid", label: "Paid", matches: (row) => row.paymentStatus === "Paid" },
-    { key: "partly-paid", label: "Partly Paid", matches: (row) => row.paymentStatus === "Partly Paid" },
-    { key: "unpaid", label: "Unpaid", matches: (row) => row.paymentStatus === "Unpaid" },
-    { key: "overdue", label: "Overdue", matches: (row) => row.paymentStatus === "Overdue" },
+    { key: "draft", label: "Draft", matches: (row) => normalizePurchasePaymentStatus(row.paymentStatus) === "Draft" },
+    { key: "submitted", label: "Submitted", matches: (row) => normalizePurchasePaymentStatus(row.paymentStatus) === "Submitted" },
     { key: "ageing-30", label: "Ageing > 30 Days", matches: (row) => row.ageingDays > 30 },
     { key: "due-this-month", label: "Due This Month", matches: (row) => monthKey(row.dueDate) === monthKey(new Date().toISOString().slice(0, 10)) },
     ...supplierRows.map((supplier) => ({
@@ -1945,19 +2745,19 @@ export default function BooksPurchasePage() {
       className: "text-right",
       render: (row) => (
         <div className="flex justify-end gap-1">
-          <button type="button" onClick={() => openViewInvoice(row)} className="rounded-md p-1.5 text-slate-500 transition hover:bg-slate-100 hover:text-slate-900 cursor-pointer" title="View">
+          <button type="button" onClick={() => openViewInvoice(row)} className="rounded-md p-1.5 text-slate-500 transition hover:bg-slate-100 hover:text-slate-900 cursor-pointer" title="View" aria-label={`View invoice ${row.supplierInvoiceNumber}`}>
             <Eye className="h-3.5 w-3.5" />
           </button>
-          <button type="button" onClick={() => openEditInvoice(row)} className="rounded-md p-1.5 text-slate-500 transition hover:bg-slate-100 hover:text-slate-900 cursor-pointer" title="Edit">
+          <button type="button" onClick={() => openEditInvoice(row)} className="rounded-md p-1.5 text-slate-500 transition hover:bg-slate-100 hover:text-slate-900 cursor-pointer" title="Edit" aria-label={`Edit invoice ${row.supplierInvoiceNumber}`}>
             <Edit3 className="h-3.5 w-3.5" />
           </button>
-          <button type="button" onClick={() => deleteInvoice(row.id)} className="rounded-md p-1.5 text-slate-500 transition hover:bg-rose-50 hover:text-rose-700 cursor-pointer" title="Delete">
+          <button type="button" onClick={() => deleteInvoice(row.id)} className="rounded-md p-1.5 text-slate-500 transition hover:bg-rose-50 hover:text-rose-700 cursor-pointer" title="Delete" aria-label={`Delete invoice ${row.supplierInvoiceNumber}`}>
             <Trash2 className="h-3.5 w-3.5" />
           </button>
-          <button type="button" onClick={() => exportInvoiceRow(row)} className="rounded-md p-1.5 text-slate-500 transition hover:bg-slate-100 hover:text-slate-900 cursor-pointer" title="Download">
+          <button type="button" onClick={() => exportInvoiceRow(row)} className="rounded-md p-1.5 text-slate-500 transition hover:bg-slate-100 hover:text-slate-900 cursor-pointer" title="Download" aria-label={`Download invoice ${row.supplierInvoiceNumber}`}>
             <Download className="h-3.5 w-3.5" />
           </button>
-          <button type="button" onClick={() => exportInvoiceRow(row)} className="rounded-md p-1.5 text-slate-500 transition hover:bg-slate-100 hover:text-slate-900 cursor-pointer" title="Export">
+          <button type="button" onClick={() => exportInvoiceRow(row)} className="rounded-md p-1.5 text-slate-500 transition hover:bg-slate-100 hover:text-slate-900 cursor-pointer" title="Export" aria-label={`Export invoice ${row.supplierInvoiceNumber}`}>
             <FileDown className="h-3.5 w-3.5" />
           </button>
         </div>
@@ -2055,10 +2855,38 @@ export default function BooksPurchasePage() {
       contactNumber: supplier.contactNumber,
       email: supplier.email,
       gstRegistrationType: supplier.gstRegistrationType,
+      gstTaxTreatment: inferGstTaxTreatment(supplier.stateCode, supplier.gstin, current.gstTaxTreatment),
       paymentTerms: supplier.paymentTerms,
       ledger: current.ledger || supplier.defaultLedger,
       placeOfSupply: current.placeOfSupply || supplier.state,
       dueDate: current.supplierInvoiceDate ? addDays(current.supplierInvoiceDate, parseDaysFromTerms(supplier.paymentTerms)) : current.dueDate,
+    }));
+  }
+
+  function applySupplierGstin(value: string) {
+    const supplierGstin = value.trim().toUpperCase();
+    setPurchaseForm((current) => {
+      const nextGstinStateCode = stateCodeFromGstin(supplierGstin);
+      const currentGstinStateCode = stateCodeFromGstin(current.supplierGstin);
+      const supplierStateCode =
+        !current.supplierStateCode || current.supplierStateCode === currentGstinStateCode
+          ? nextGstinStateCode || current.supplierStateCode
+          : current.supplierStateCode;
+      return {
+        ...current,
+        supplierGstin,
+        supplierStateCode,
+        gstTaxTreatment: inferGstTaxTreatment(supplierStateCode, supplierGstin, current.gstTaxTreatment),
+      };
+    });
+  }
+
+  function applySupplierStateCode(value: string) {
+    const supplierStateCode = normalizeStateCode(value) || value.trim();
+    setPurchaseForm((current) => ({
+      ...current,
+      supplierStateCode,
+      gstTaxTreatment: inferGstTaxTreatment(supplierStateCode, current.supplierGstin, current.gstTaxTreatment),
     }));
   }
 
@@ -2141,7 +2969,7 @@ export default function BooksPurchasePage() {
   function invoiceFromForm(existingId?: string): PurchaseInvoice {
     const calculation = calculatePurchase(purchaseForm);
     const firstItem = purchaseForm.items[0] || newPurchaseItem();
-    const paymentStatus = statusFromPayment(calculation.totalInvoiceValue, calculation.paymentMade, purchaseForm.dueDate, purchaseForm.paymentStatus);
+    const paymentStatus = normalizePurchasePaymentStatus(purchaseForm.paymentStatus);
     return {
       id: existingId || createClientId("purchase-invoice"),
       supplierName: purchaseForm.supplierName.trim(),
@@ -2207,7 +3035,7 @@ export default function BooksPurchasePage() {
       reverseCharge: invoice.reverseCharge,
       rcmTaxLiability: invoice.rcmTaxLiability ? String(invoice.rcmTaxLiability) : "",
       paymentMade: invoice.paymentMade ? String(invoice.paymentMade) : "",
-      paymentStatus: invoice.paymentStatus,
+      paymentStatus: normalizePurchasePaymentStatus(invoice.paymentStatus),
       remarks: invoice.remarks,
       items: invoice.items.length
         ? invoice.items.map((item) => ({ ...item, id: createClientId("purchase-item"), gstRate: effectiveGstRate(item) }))
@@ -2487,13 +3315,6 @@ export default function BooksPurchasePage() {
           title="Create Purchase Invoice"
           subtitle="Record supplier bills for goods, services, expenses, raw materials, consumables, or fixed assets."
           icon={ReceiptText}
-          actions={
-            <>
-              <ActionButton icon={Plus} label="Add Purchase Invoice" variant="primary" onClick={openInvoiceDialog} />
-              <ActionButton icon={Save} label="Save Draft" onClick={openInvoiceDialog} />
-              <ActionButton icon={FileSpreadsheet} label="Preview Entry" onClick={() => openViewInvoice()} />
-            </>
-          }
         />
         <div className="grid gap-3 p-4 md:grid-cols-3">
           <DetailRow label="Next EDOX Entry Number" value={nextEdoxEntryNumber(invoiceRows)} />
@@ -2696,9 +3517,9 @@ export default function BooksPurchasePage() {
               <div className="grid gap-3 md:grid-cols-2">
                 <SearchableSelectField label="Supplier Name" value={purchaseForm.supplierName} onChange={applySupplierSelection} options={supplierSelectOptions} required />
                 <p className="self-end text-[11px] text-slate-500">{supplierMasters.length} supplier master rows available</p>
-                <FormField label="Supplier GSTIN" value={purchaseForm.supplierGstin} onChange={(value) => updatePurchaseForm("supplierGstin", value)} />
+                <FormField label="Supplier GSTIN" value={purchaseForm.supplierGstin} onChange={applySupplierGstin} />
                 <FormField label="Supplier State" value={purchaseForm.supplierState} onChange={(value) => updatePurchaseForm("supplierState", value)} />
-                <FormField label="State Code" value={purchaseForm.supplierStateCode} onChange={(value) => updatePurchaseForm("supplierStateCode", value)} />
+                <FormField label="State Code" value={purchaseForm.supplierStateCode} onChange={applySupplierStateCode} />
                 <FormField label="GST Registration Type" value={purchaseForm.gstRegistrationType} onChange={(value) => updatePurchaseForm("gstRegistrationType", value)} />
                 <FormField label="Contact Number" value={purchaseForm.contactNumber} onChange={(value) => updatePurchaseForm("contactNumber", value)} />
                 <FormField label="Email" type="email" value={purchaseForm.email} onChange={(value) => updatePurchaseForm("email", value)} />
@@ -2719,7 +3540,7 @@ export default function BooksPurchasePage() {
                 <GenericSelectField label="Payment Terms" value={purchaseForm.paymentTerms} onChange={applyPaymentTerms} options={paymentTermSelectOptions(purchaseForm.paymentTerms).map((value) => ({ value, label: value }))} />
                 <FormField label="Due Date" type="date" value={purchaseForm.dueDate} onChange={(value) => updatePurchaseForm("dueDate", value)} />
                 <FormField label="Place of Supply" value={purchaseForm.placeOfSupply} onChange={(value) => updatePurchaseForm("placeOfSupply", value)} />
-                <GenericSelectField label="Payment Status" value={purchaseForm.paymentStatus} onChange={(value) => updatePurchaseForm("paymentStatus", value)} options={paymentStatuses.map((value) => ({ value, label: value }))} required />
+                <GenericSelectField label="Payment Status" value={purchaseForm.paymentStatus} onChange={(value) => updatePurchaseForm("paymentStatus", value)} options={paymentStatuses.map((value) => ({ value, label: value }))} required includePlaceholder={false} />
               </div>
             </FormSection>
 
@@ -2789,26 +3610,10 @@ export default function BooksPurchasePage() {
       ) : null}
 
       {activeDialog === "view-invoice" && selectedInvoice ? (
-        <ActionDialog title="View Purchase Invoice" subtitle={`Invoice ${selectedInvoice.supplierInvoiceNumber}`} onClose={() => setActiveDialog(null)}>
+        <ActionDialog title="View Invoice" subtitle={`Invoice ${selectedInvoice.supplierInvoiceNumber}`} onClose={() => setActiveDialog(null)}>
           <div className="space-y-4">
-            <div className="grid gap-3 md:grid-cols-3">
-              <DetailRow label="Supplier Name" value={selectedInvoice.supplierName} />
-              <DetailRow label="Supplier GSTIN" value={selectedInvoice.supplierGstin} />
-              <DetailRow label="Supplier Invoice Number" value={selectedInvoice.supplierInvoiceNumber} />
-              <DetailRow label="Invoice Date" value={formatDateForTable(selectedInvoice.supplierInvoiceDate)} />
-              <DetailRow label="EDOX Entry Number" value={selectedInvoice.edoxEntryNumber} />
-              <DetailRow label="Purchase Type" value={selectedInvoice.purchaseType} />
-              <DetailRow label="Taxable Value" value={formatCurrency(selectedInvoice.taxableValue)} />
-              <DetailRow label="Input GST" value={formatCurrency(selectedInvoice.cgstInput + selectedInvoice.sgstInput + selectedInvoice.igstInput)} />
-              <DetailRow label="Total Invoice Value" value={formatCurrency(selectedInvoice.totalInvoiceValue)} />
-              <DetailRow label="Payment Made" value={formatCurrency(selectedInvoice.paymentMade)} />
-              <DetailRow label="Balance Payable" value={formatCurrency(selectedInvoice.balancePayable)} />
-              <DetailRow label="ITC Status" value={selectedInvoice.itcStatus} />
-            </div>
-            <PurchaseAccountingPreview
-              supplierName={selectedInvoice.supplierName}
-              ledger={selectedInvoice.ledger}
-              calculation={calculationFromInvoice(selectedInvoice)}
+            <PurchaseInvoicePreview
+              invoice={selectedInvoice}
               debitNoteValue={debitNoteRows.filter((row) => row.originalPurchaseInvoiceNumber === selectedInvoice.supplierInvoiceNumber).reduce((sum, row) => sum + row.totalDebitNoteValue, 0)}
             />
             <div className="flex flex-wrap justify-end gap-2 border-t border-slate-100 pt-3">
