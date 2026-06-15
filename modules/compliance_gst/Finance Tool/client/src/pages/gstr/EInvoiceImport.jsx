@@ -86,6 +86,7 @@ const EInvoiceImport = () => {
   const fileInputRef = useRef(null);
   const rangeParams = getReturnPeriodRangeParams(selectedReturnPeriodRange);
   const hasRange = !!rangeParams;
+  const einvoiceApplicable = selectedGstin?.e_invoice_applicable !== false;
 
   const [data, setData] = useState([]);
   const [loading, setLoading] = useState(false);
@@ -98,6 +99,13 @@ const EInvoiceImport = () => {
     totalCgst: 0,
     totalSgst: 0,
     totalCess: 0,
+    generated: 0,
+    cancelled: 0,
+    pending: 0,
+    failed: 0,
+    notGenerated: 0,
+    duplicateIrns: 0,
+    duplicateInvoices: 0,
   });
   const [viewDialogOpen, setViewDialogOpen] = useState(false);
   const [selectedRecord, setSelectedRecord] = useState(null);
@@ -107,13 +115,18 @@ const EInvoiceImport = () => {
 
   // Pagination state
   const [page, setPage] = useState(0);
-  const [rowsPerPage, setRowsPerPage] = useState(100);
+  const [rowsPerPage, setRowsPerPage] = useState(10);
 
   useEffect(() => {
+    if (!einvoiceApplicable) {
+      setData([]);
+      calculateSummary([]);
+      return;
+    }
     if (selectedClient?.id && selectedFinancialYear?.id && (selectedReturnPeriod || hasRange)) {
       fetchData();
     }
-  }, [selectedClient, selectedFinancialYear, selectedReturnPeriod, selectedReturnPeriodRange?.from, selectedReturnPeriodRange?.to]);
+  }, [selectedClient, selectedGstin?.id, einvoiceApplicable, selectedFinancialYear, selectedReturnPeriod, selectedReturnPeriodRange?.from, selectedReturnPeriodRange?.to]);
 
   // Reset pagination when tab or data changes
   useEffect(() => {
@@ -129,6 +142,9 @@ const EInvoiceImport = () => {
       } else {
         params.returnPeriod = selectedReturnPeriod;
       }
+      if (selectedGstin?.id) {
+        params.gstin_id = selectedGstin.id;
+      }
       const response = await einvoiceAPI.getByClient(selectedClient.id, params);
       const records = response.data?.data?.records || response.data?.records || [];
       setData(records);
@@ -141,7 +157,60 @@ const EInvoiceImport = () => {
     }
   };
 
+  const normalizeKey = (value) => String(value || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+
+  const getIrnStatus = (record) => {
+    const status = String(record.einvoice_status || record.irn_status || record.gstr1_autopop_status || '').trim().toUpperCase();
+    if (status.includes('CANCEL')) return 'cancelled';
+    if (status.includes('FAIL') || status.includes('ERROR') || status.includes('REJECT')) return 'failed';
+    if (status.includes('PENDING') || status.includes('PROCESS')) return 'pending';
+    if (String(record.irn || '').trim()) return 'generated';
+    return 'notGenerated';
+  };
+
+  const getEinvoiceStatusLabel = (record) => {
+    const importedStatus = String(record?.einvoice_status || '').trim();
+    if (importedStatus) return importedStatus;
+    const status = getIrnStatus(record);
+    if (status === 'cancelled') return 'Cancelled';
+    if (status === 'failed') return 'Failed';
+    if (status === 'pending') return 'Pending';
+    if (status === 'generated') return 'Generated';
+    return 'Not Generated';
+  };
+
+  const getEinvoiceStatusColor = (record) => {
+    const status = getIrnStatus(record);
+    if (status === 'cancelled' || status === 'failed') return 'error';
+    if (status === 'pending') return 'warning';
+    if (status === 'generated') return 'success';
+    return 'default';
+  };
+
+  const renderEinvoiceStatusChip = (record) => (
+    <Chip
+      label={getEinvoiceStatusLabel(record)}
+      size="small"
+      color={getEinvoiceStatusColor(record)}
+    />
+  );
+
+  const duplicateGroupCount = (records, keyFn) => {
+    const counts = new Map();
+    records.forEach((record) => {
+      const key = keyFn(record);
+      if (!key) return;
+      counts.set(key, (counts.get(key) || 0) + 1);
+    });
+    return Array.from(counts.values()).filter((count) => count > 1).length;
+  };
+
   const calculateSummary = (records) => {
+    const statusCounts = records.reduce((acc, record) => {
+      const status = getIrnStatus(record);
+      acc[status] = (acc[status] || 0) + 1;
+      return acc;
+    }, {});
     const summary = records.reduce(
       (acc, record) => ({
         totalInvoices: acc.totalInvoices + 1,
@@ -153,7 +222,24 @@ const EInvoiceImport = () => {
       }),
       { totalInvoices: 0, totalTaxableValue: 0, totalIgst: 0, totalCgst: 0, totalSgst: 0, totalCess: 0 }
     );
-    setSummary(summary);
+    setSummary({
+      ...summary,
+      generated: statusCounts.generated || 0,
+      cancelled: statusCounts.cancelled || 0,
+      pending: statusCounts.pending || 0,
+      failed: statusCounts.failed || 0,
+      notGenerated: statusCounts.notGenerated || 0,
+      duplicateIrns: duplicateGroupCount(records, (record) => normalizeKey(record.irn)),
+      duplicateInvoices: duplicateGroupCount(records, (record) => {
+        const invoiceKey = normalizeKey(record.invoice_number || record.note_number);
+        if (!invoiceKey) return '';
+        return [
+          normalizeKey(record.document_type || record.invoice_type),
+          normalizeKey(record.receiver_gstin),
+          invoiceKey,
+        ].join('_');
+      }),
+    });
   };
 
   const handleFileUpload = async (event) => {
@@ -166,6 +252,10 @@ const EInvoiceImport = () => {
     }
     if (!selectedFinancialYear?.id) {
       toast.error('Please select a financial year first');
+      return;
+    }
+    if (!einvoiceApplicable) {
+      toast.error('E-Invoice is not applicable for the selected GSTIN');
       return;
     }
 
@@ -210,7 +300,7 @@ const EInvoiceImport = () => {
   const handleDeleteAll = async () => {
     if (!window.confirm('Are you sure you want to delete all E-Invoice data for this period?')) return;
     try {
-      await einvoiceAPI.deleteByPeriod(selectedClient.id, selectedFinancialYear.id, selectedReturnPeriod);
+      await einvoiceAPI.deleteByPeriod(selectedClient.id, selectedFinancialYear.id, selectedReturnPeriod, selectedGstin?.id);
       toast.success('All records deleted');
       fetchData();
     } catch (error) {
@@ -317,121 +407,108 @@ const EInvoiceImport = () => {
     return true;
   });
 
+  const fullEInvoiceColumns = useMemo(() => ([
+    { id: 'id', label: 'ID' },
+    { id: 'gstin_id', label: 'GSTIN Scope ID' },
+    { id: 'financial_year_id', label: 'FY ID' },
+    { id: 'document_type', label: 'Document Type' },
+    { id: 'receiver_gstin', label: 'Receiver GSTIN' },
+    { id: 'receiver_name', label: 'Receiver Name' },
+    { id: 'invoice_number', label: 'Invoice No' },
+    { id: 'invoice_date', label: 'Invoice Date', format: 'date' },
+    { id: 'return_period', label: 'Return Period', render: (row) => row.return_period ? <Chip label={formatReturnPeriodMMMYY(row.return_period)} size="small" variant="outlined" sx={{ fontSize: '0.65rem' }} /> : '-', exportValue: (row) => row.return_period || '' },
+    { id: 'invoice_value', label: 'Invoice Value', format: 'currency', align: 'right' },
+    { id: 'place_of_supply', label: 'Place of Supply' },
+    { id: 'reverse_charge', label: 'Reverse Charge' },
+    { id: 'applicable_tax_rate_pct', label: 'Applicable Tax Rate %', align: 'right' },
+    { id: 'invoice_type', label: 'Invoice Type' },
+    { id: 'ecommerce_gstin', label: 'E-Commerce GSTIN' },
+    { id: 'rate', label: 'Rate', align: 'right' },
+    { id: 'taxable_value', label: 'Taxable Value', format: 'currency', align: 'right' },
+    { id: 'igst', label: 'IGST', format: 'currency', align: 'right' },
+    { id: 'cgst', label: 'CGST', format: 'currency', align: 'right' },
+    { id: 'sgst', label: 'SGST', format: 'currency', align: 'right' },
+    { id: 'cess', label: 'Cess', format: 'currency', align: 'right' },
+    {
+      id: 'note_number',
+      label: 'Note No',
+      render: (row) => row.note_number || '-',
+      exportValue: (row) => row.note_number || '',
+    },
+    { id: 'note_date', label: 'Note Date', format: 'date' },
+    { id: 'note_type', label: 'Note Type' },
+    { id: 'note_supply_type', label: 'Note Supply Type' },
+    { id: 'ur_type', label: 'UR Type' },
+    { id: 'export_type', label: 'Export Type' },
+    { id: 'port_code', label: 'Port Code' },
+    { id: 'shipping_bill_number', label: 'Shipping Bill No' },
+    { id: 'shipping_bill_date', label: 'Shipping Bill Date', format: 'date' },
+    {
+      id: 'irn',
+      label: 'IRN',
+      render: (row) => row.irn ? (
+        <Tooltip title={row.irn}>
+          <Chip label="IRN" size="small" color="info" />
+        </Tooltip>
+      ) : '-',
+      exportValue: (row) => row.irn || '',
+    },
+    { id: 'irn_date', label: 'IRN Date', format: 'date' },
+    {
+      id: 'einvoice_status',
+      label: 'E-Invoice Status',
+      render: (row) => renderEinvoiceStatusChip(row),
+      exportValue: (row) => getEinvoiceStatusLabel(row),
+    },
+    { id: 'gstr1_autopop_date', label: 'GSTR-1 Auto-pop Date', format: 'date' },
+    { id: 'gstr1_autopop_status', label: 'GSTR-1 Auto-pop Status' },
+    { id: 'gstr1_autopop_error', label: 'GSTR-1 Auto-pop Error' },
+    { id: 'created_at', label: 'Imported At', format: 'date' },
+    {
+      id: 'raw_data',
+      label: 'Raw Source Data',
+      render: (row) => {
+        const rawText = row.raw_data ? JSON.stringify(row.raw_data) : '';
+        if (!rawText) return '-';
+        return (
+          <Tooltip title={rawText}>
+            <Typography variant="caption" sx={{ display: 'inline-block', maxWidth: 220, overflow: 'hidden', textOverflow: 'ellipsis', verticalAlign: 'bottom' }}>
+              {rawText}
+            </Typography>
+          </Tooltip>
+        );
+      },
+      exportValue: (row) => row.raw_data ? JSON.stringify(row.raw_data) : '',
+    },
+    { id: 'actions', label: 'Actions', hideable: false, export: false },
+  ]), []);
+
   const tabTableConfigs = useMemo(() => ([
     {
       key: 'b2b',
       label: 'B2B/SEZ/DE',
       rows: b2bData,
-      columns: [
-        { id: 'receiver_gstin', label: 'GSTIN' },
-        { id: 'receiver_name', label: 'Receiver Name' },
-        { id: 'invoice_number', label: 'Invoice No' },
-        { id: 'invoice_date', label: 'Invoice Date', format: 'date' },
-        { id: 'return_period', label: 'Return Period', render: (row) => row.return_period ? <Chip label={formatReturnPeriodMMMYY(row.return_period)} size="small" variant="outlined" sx={{ fontSize: '0.65rem' }} /> : '-', exportValue: (row) => row.return_period || '' },
-        { id: 'invoice_value', label: 'Invoice Value', format: 'currency', align: 'right' },
-        { id: 'place_of_supply', label: 'Place of Supply' },
-        { id: 'invoice_type', label: 'Invoice Type' },
-        { id: 'taxable_value', label: 'Taxable Value', format: 'currency', align: 'right' },
-        { id: 'igst', label: 'IGST', format: 'currency', align: 'right' },
-        { id: 'cgst', label: 'CGST', format: 'currency', align: 'right' },
-        { id: 'sgst', label: 'SGST', format: 'currency', align: 'right' },
-        { id: 'cess', label: 'Cess', format: 'currency', align: 'right' },
-        {
-          id: 'irn',
-          label: 'IRN',
-          render: (row) => row.irn ? (
-            <Tooltip title={row.irn}>
-              <Chip label='IRN' size='small' color='info' />
-            </Tooltip>
-          ) : '-',
-          exportValue: (row) => row.irn || '',
-        },
-        {
-          id: 'einvoice_status',
-          label: 'Status',
-          render: (row) => row.einvoice_status ? <Chip label={row.einvoice_status} size='small' /> : '-',
-          exportValue: (row) => row.einvoice_status || '',
-        },
-        { id: 'actions', label: 'Actions', hideable: false, export: false },
-      ],
+      columns: fullEInvoiceColumns,
     },
     {
       key: 'cdnr',
       label: 'CDNR',
       rows: cdnrData,
-      columns: [
-        { id: 'receiver_gstin', label: 'GSTIN' },
-        {
-          id: 'note_number',
-          label: 'Note No',
-          render: (row) => row.note_number || row.invoice_number || '-',
-          exportValue: (row) => row.note_number || row.invoice_number || '',
-        },
-        {
-          id: 'note_date',
-          label: 'Note Date',
-          render: (row) => formatDate(row.note_date || row.invoice_date),
-          exportValue: (row) => formatDate(row.note_date || row.invoice_date),
-        },
-        { id: 'return_period', label: 'Return Period', render: (row) => row.return_period ? <Chip label={formatReturnPeriodMMMYY(row.return_period)} size="small" variant="outlined" sx={{ fontSize: '0.65rem' }} /> : '-', exportValue: (row) => row.return_period || '' },
-        { id: 'note_type', label: 'Note Type' },
-        { id: 'note_supply_type', label: 'Note Supply Type' },
-        { id: 'invoice_value', label: 'Note Value', format: 'currency', align: 'right' },
-        { id: 'taxable_value', label: 'Taxable Value', format: 'currency', align: 'right' },
-        { id: 'igst', label: 'IGST', format: 'currency', align: 'right' },
-        { id: 'cgst', label: 'CGST', format: 'currency', align: 'right' },
-        { id: 'sgst', label: 'SGST', format: 'currency', align: 'right' },
-        { id: 'actions', label: 'Actions', hideable: false, export: false },
-      ],
+      columns: fullEInvoiceColumns,
     },
     {
       key: 'cdnur',
       label: 'CDNUR',
       rows: cdnurData,
-      columns: [
-        { id: 'ur_type', label: 'UR Type' },
-        {
-          id: 'note_number',
-          label: 'Note No',
-          render: (row) => row.note_number || row.invoice_number || '-',
-          exportValue: (row) => row.note_number || row.invoice_number || '',
-        },
-        {
-          id: 'note_date',
-          label: 'Note Date',
-          render: (row) => formatDate(row.note_date || row.invoice_date),
-          exportValue: (row) => formatDate(row.note_date || row.invoice_date),
-        },
-        { id: 'return_period', label: 'Return Period', render: (row) => row.return_period ? <Chip label={formatReturnPeriodMMMYY(row.return_period)} size="small" variant="outlined" sx={{ fontSize: '0.65rem' }} /> : '-', exportValue: (row) => row.return_period || '' },
-        { id: 'note_type', label: 'Note Type' },
-        { id: 'place_of_supply', label: 'Place of Supply' },
-        { id: 'invoice_value', label: 'Note Value', format: 'currency', align: 'right' },
-        { id: 'taxable_value', label: 'Taxable Value', format: 'currency', align: 'right' },
-        { id: 'igst', label: 'IGST', format: 'currency', align: 'right' },
-        { id: 'cess', label: 'Cess', format: 'currency', align: 'right' },
-        { id: 'actions', label: 'Actions', hideable: false, export: false },
-      ],
+      columns: fullEInvoiceColumns,
     },
     {
       key: 'exp',
       label: 'EXP',
       rows: expData,
-      columns: [
-        { id: 'export_type', label: 'Export Type' },
-        { id: 'invoice_number', label: 'Invoice No' },
-        { id: 'invoice_date', label: 'Invoice Date', format: 'date' },
-        { id: 'return_period', label: 'Return Period', render: (row) => row.return_period ? <Chip label={formatReturnPeriodMMMYY(row.return_period)} size="small" variant="outlined" sx={{ fontSize: '0.65rem' }} /> : '-', exportValue: (row) => row.return_period || '' },
-        { id: 'invoice_value', label: 'Invoice Value', format: 'currency', align: 'right' },
-        { id: 'port_code', label: 'Port Code' },
-        { id: 'shipping_bill_number', label: 'Shipping Bill No' },
-        { id: 'shipping_bill_date', label: 'Shipping Bill Date', format: 'date' },
-        { id: 'taxable_value', label: 'Taxable Value', format: 'currency', align: 'right' },
-        { id: 'igst', label: 'IGST', format: 'currency', align: 'right' },
-        { id: 'cess', label: 'Cess', format: 'currency', align: 'right' },
-        { id: 'actions', label: 'Actions', hideable: false, export: false },
-      ],
+      columns: fullEInvoiceColumns,
     },
-  ]), [b2bData, cdnrData, cdnurData, expData]);
+  ]), [b2bData, cdnrData, cdnurData, expData, fullEInvoiceColumns]);
 
   const [visibleColumnsMap, setVisibleColumnsMap] = useState({});
 
@@ -440,8 +517,9 @@ const EInvoiceImport = () => {
     setVisibleColumnsMap((prev) => {
       const next = { ...prev };
       tabTableConfigs.forEach((cfg) => {
+        const columnIds = cfg.columns.map((col) => col.id);
         if (!next[cfg.key]) {
-          next[cfg.key] = cfg.columns.map((col) => col.id);
+          next[cfg.key] = columnIds;
         }
       });
       return next;
@@ -492,6 +570,20 @@ const EInvoiceImport = () => {
           <ClientSelector />
         </Box>
         <Alert severity='info' sx={{ borderRadius: 3, background: 'linear-gradient(135deg, #3b82f610 0%, #6366f110 100%)', border: '1px solid #6366f130' }}>Please select a client to get started.</Alert>
+      </Box>
+    );
+  }
+
+  if (!einvoiceApplicable) {
+    return (
+      <Box sx={{ p: 2 }} className='fade-in'>
+        <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 2, flexWrap: 'wrap', gap: 1 }}>
+          <Typography variant='h5' component='h1' fontWeight='bold' className='gradient-text'>E-Invoice Import</Typography>
+          <ClientSelector />
+        </Box>
+        <Alert severity='warning' sx={{ borderRadius: 3 }}>
+          E-Invoice is not applicable for the selected GSTIN. Enable it in GSTIN Master to use E-Invoice import and reconciliation.
+        </Alert>
       </Box>
     );
   }
@@ -588,6 +680,12 @@ const EInvoiceImport = () => {
       </Paper>
 
       {/* Summary Cards */}
+      {data.length > 0 && (summary.duplicateIrns > 0 || summary.duplicateInvoices > 0) && (
+        <Alert severity="warning" sx={{ mb: 2, borderRadius: 3 }}>
+          Duplicate warning: {summary.duplicateIrns} duplicate IRN group(s), {summary.duplicateInvoices} duplicate invoice/GSTIN group(s) found in the selected data.
+        </Alert>
+      )}
+
       {data.length > 0 && (
         <Box sx={{ mb: 2 }}>
           <Box 
@@ -654,6 +752,38 @@ const EInvoiceImport = () => {
                   <CardContent>
                     <Typography color='text.secondary' variant='body2'>Cess</Typography>
                     <Typography variant='h6' fontWeight='bold'>{formatCurrency(summary.totalCess)}</Typography>
+                  </CardContent>
+                </Card>
+              </Grid>
+              <Grid item xs={12} sm={6} md={2}>
+                <Card>
+                  <CardContent>
+                    <Typography color='text.secondary' variant='body2'>Generated</Typography>
+                    <Typography variant='h5' fontWeight='bold' color='success.main'>{summary.generated}</Typography>
+                  </CardContent>
+                </Card>
+              </Grid>
+              <Grid item xs={12} sm={6} md={2}>
+                <Card sx={{ bgcolor: summary.cancelled ? 'error.light' : 'background.paper' }}>
+                  <CardContent>
+                    <Typography color={summary.cancelled ? 'error.dark' : 'text.secondary'} variant='body2'>Cancelled</Typography>
+                    <Typography variant='h5' fontWeight='bold' color={summary.cancelled ? 'error.dark' : 'inherit'}>{summary.cancelled}</Typography>
+                  </CardContent>
+                </Card>
+              </Grid>
+              <Grid item xs={12} sm={6} md={2}>
+                <Card sx={{ bgcolor: summary.duplicateIrns ? 'warning.light' : 'background.paper' }}>
+                  <CardContent>
+                    <Typography color={summary.duplicateIrns ? 'warning.dark' : 'text.secondary'} variant='body2'>Duplicate IRNs</Typography>
+                    <Typography variant='h5' fontWeight='bold' color={summary.duplicateIrns ? 'warning.dark' : 'inherit'}>{summary.duplicateIrns}</Typography>
+                  </CardContent>
+                </Card>
+              </Grid>
+              <Grid item xs={12} sm={6} md={2}>
+                <Card sx={{ bgcolor: summary.duplicateInvoices ? 'warning.light' : 'background.paper' }}>
+                  <CardContent>
+                    <Typography color={summary.duplicateInvoices ? 'warning.dark' : 'text.secondary'} variant='body2'>Duplicate Invoices</Typography>
+                    <Typography variant='h5' fontWeight='bold' color={summary.duplicateInvoices ? 'warning.dark' : 'inherit'}>{summary.duplicateInvoices}</Typography>
                   </CardContent>
                 </Card>
               </Grid>
@@ -737,7 +867,7 @@ const EInvoiceImport = () => {
               setRowsPerPage(parseInt(e.target.value, 10));
               setPage(0);
             }}
-            rowsPerPageOptions={[50, 100, 250, 500]}
+            rowsPerPageOptions={[10, 25, 50, 100]}
             sx={{ borderTop: '1px solid #e0e0e0', bgcolor: 'grey.50' }}
           />
         </>

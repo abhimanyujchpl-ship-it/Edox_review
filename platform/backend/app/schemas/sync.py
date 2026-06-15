@@ -44,6 +44,7 @@ class SyncTrigger(BaseModel):
     strategy: str = "offline_only"
     load_mode: str = "full"
     offline_source_id: Optional[int] = None
+    zoho_master_resources: Optional[List[str]] = None
 
 
 class OfflineSourceOut(BaseModel):
@@ -90,6 +91,15 @@ class AgentMastersBatchIn(BaseModel):
     master_type: str
     xml_text: str
     lookup_xml: Optional[str] = None
+
+
+class AgentTallyDatesIn(BaseModel):
+    date_from: str
+    date_to: str
+    current_date: Optional[str] = None
+    period_start: Optional[str] = None
+    period_end: Optional[str] = None
+    raw_xml: Optional[str] = None
 
 
 class CollectorBootstrapOut(BaseModel):

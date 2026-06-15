@@ -214,6 +214,8 @@ def _agent_out(agent: BrowserAutomationAgent) -> dict[str, Any]:
         "version": agent.version,
         "machine": _json_loads(agent.machine_json, {}),
         "capabilities": _json_loads(agent.capabilities_json, {}),
+        "workspace_id": agent.workspace_id,
+        "paired_by_user_id": agent.paired_by_user_id,
         "last_seen_at": agent.last_seen_at,
         "created_at": agent.created_at,
         "updated_at": agent.updated_at,
@@ -470,6 +472,8 @@ def complete_browser_automation_agent_pairing(
     agent.version = pairing.version
     agent.machine_json = pairing.machine_json
     agent.capabilities_json = pairing.capabilities_json
+    agent.workspace_id = getattr(current_user, "workspace_id", None)
+    agent.paired_by_user_id = current_user.id
     agent.last_seen_at = _now()
 
     pairing.status = "completed"
@@ -600,7 +604,7 @@ def browser_automation_agent_heartbeat(payload: HeartbeatRequest, request: Reque
 @router.post("/jobs/next")
 def next_browser_automation_job(payload: NextJobRequest, request: Request, db: Session = Depends(get_db)):
     agent_id = _request_agent_id(request, payload.agent_id)
-    _verify_agent(db, request, fallback_agent_id=agent_id)
+    agent = _verify_agent(db, request, fallback_agent_id=agent_id)
     modules = {str(item).strip() for item in payload.modules if str(item).strip()}
     if not modules:
         modules = SUPPORTED_MODULES
@@ -610,14 +614,17 @@ def next_browser_automation_job(payload: NextJobRequest, request: Request, db: S
     if visible_capacity <= 0 and headless_capacity <= 0:
         return {"job": None}
 
-    candidates = (
+    query = (
         db.query(BrowserAutomationJob)
         .filter(BrowserAutomationJob.status == "queued")
         .filter(BrowserAutomationJob.module.in_(sorted(modules)))
-        .order_by(BrowserAutomationJob.id.asc())
-        .limit(20)
-        .all()
     )
+    if not _is_shared_agent_token(_request_agent_token(request)):
+        if not agent or not agent.workspace_id or not agent.paired_by_user_id:
+            return {"job": None, "detail": "Browser agent is not paired to a workspace user."}
+        query = query.filter(BrowserAutomationJob.workspace_id == agent.workspace_id)
+        query = query.filter(BrowserAutomationJob.created_by_user_id == agent.paired_by_user_id)
+    candidates = query.order_by(BrowserAutomationJob.id.asc()).limit(20).all()
     selected: BrowserAutomationJob | None = None
     for job in candidates:
         visible = _job_visible(job)
@@ -706,7 +713,7 @@ def create_browser_automation_job(
         requires_user=payload.requires_user,
         headless=payload.headless,
         payload_json=_json_dumps(payload.payload),
-        workspace_id=payload.workspace_id or current_user.workspace_id,
+        workspace_id=current_user.workspace_id or payload.workspace_id,
         entity_id=payload.entity_id,
         created_by_user_id=current_user.id,
         status_message="Queued for local browser automation agent.",
@@ -725,13 +732,10 @@ def list_browser_automation_jobs(
     current_user: LocalAuthUser = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    _ = current_user
-    jobs = (
-        db.query(BrowserAutomationJob)
-        .order_by(BrowserAutomationJob.id.desc())
-        .limit(max(1, min(int(limit or 20), 100)))
-        .all()
-    )
+    query = db.query(BrowserAutomationJob)
+    if current_user.workspace_id:
+        query = query.filter(BrowserAutomationJob.workspace_id == current_user.workspace_id)
+    jobs = query.order_by(BrowserAutomationJob.id.desc()).limit(max(1, min(int(limit or 20), 100))).all()
     return {"items": [_job_out(job) for job in jobs]}
 
 
@@ -741,8 +745,10 @@ def get_browser_automation_job(
     current_user: LocalAuthUser = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    _ = current_user
-    job = db.query(BrowserAutomationJob).filter(BrowserAutomationJob.id == job_id).first()
+    query = db.query(BrowserAutomationJob).filter(BrowserAutomationJob.id == job_id)
+    if current_user.workspace_id:
+        query = query.filter(BrowserAutomationJob.workspace_id == current_user.workspace_id)
+    job = query.first()
     if not job:
         raise HTTPException(status_code=404, detail="Browser automation job not found")
     events = (
@@ -773,6 +779,8 @@ def list_browser_automation_agents(
     current_user: LocalAuthUser = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    _ = current_user
-    agents = db.query(BrowserAutomationAgent).order_by(BrowserAutomationAgent.last_seen_at.desc().nullslast()).all()
+    query = db.query(BrowserAutomationAgent)
+    if current_user.workspace_id:
+        query = query.filter(BrowserAutomationAgent.workspace_id == current_user.workspace_id)
+    agents = query.order_by(BrowserAutomationAgent.last_seen_at.desc().nullslast()).all()
     return {"items": [_agent_out(agent) for agent in agents]}

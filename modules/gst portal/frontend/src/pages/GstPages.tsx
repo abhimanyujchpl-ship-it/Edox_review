@@ -1,4 +1,4 @@
-import { Fragment, ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useNavigate } from "react-router-dom";
 
@@ -257,15 +257,24 @@ function getSelectedCompanyIdFromStorage(): number | null {
   return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
 }
 
+function parsePositiveStorageValue(value: unknown): number | null {
+  if (value === null || value === undefined || value === "") return null;
+  const parsed = Number(value);
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
+}
+
+function entityGstinScopedKey(companyId: number) {
+  return `${SELECTED_ENTITY_GSTIN_KEY}:${companyId}`;
+}
+
 function getSelectedEntityGstinIdFromStorage(companyId: number | null): number | null {
   if (typeof window === "undefined" || !companyId) return null;
+  const scopedGstinId = parsePositiveStorageValue(window.localStorage.getItem(entityGstinScopedKey(companyId)));
+  if (scopedGstinId) return scopedGstinId;
   const selectedCompanyRaw = window.localStorage.getItem(SELECTED_ENTITY_GSTIN_COMPANY_KEY);
   const selectedCompanyId = selectedCompanyRaw ? Number(selectedCompanyRaw) : 0;
   if (!Number.isInteger(selectedCompanyId) || selectedCompanyId !== companyId) return null;
-  const raw = window.localStorage.getItem(SELECTED_ENTITY_GSTIN_KEY);
-  if (!raw) return null;
-  const parsed = Number(raw);
-  return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
+  return parsePositiveStorageValue(window.localStorage.getItem(SELECTED_ENTITY_GSTIN_KEY));
 }
 
 function getSelectedGstScopeKeyFromStorage(): string {
@@ -406,8 +415,22 @@ function extractData(payload: unknown): unknown {
 function toNumber(value: unknown): number | null {
   if (typeof value === "number" && Number.isFinite(value)) return value;
   if (typeof value === "string" && value.trim()) {
-    const parsed = Number(value);
-    return Number.isFinite(parsed) ? parsed : null;
+    let text = value.trim();
+    let negative = false;
+    if (/^\(.*\)$/.test(text)) {
+      negative = true;
+      text = text.slice(1, -1);
+    }
+    if (/-\s*$/.test(text)) {
+      negative = true;
+      text = text.replace(/-\s*$/, "");
+    }
+    if (/\b(CR|CREDIT)\b/i.test(text)) negative = true;
+    text = text.replace(/\b(CR|CREDIT|DR|DEBIT)\b/gi, "");
+    text = text.replace(/[,₹$€£\s]/g, "");
+    if (!text || text === "." || text === "+") return null;
+    const parsed = Number(text);
+    if (Number.isFinite(parsed)) return negative ? -Math.abs(parsed) : parsed;
   }
   return null;
 }
@@ -728,6 +751,76 @@ function pickAmountValue(...values: unknown[]): number | null {
   return toNumber(picked);
 }
 
+const CREDIT_NOTE_AMOUNT_COLUMNS = new Set([
+  "taxable_value",
+  "taxable_amount",
+  "taxable",
+  "assessable_value",
+  "total_taxable_value",
+  "invoice_value",
+  "total_value",
+  "document_value",
+  "gross_value",
+  "gross_total",
+  "igst",
+  "igst_amount",
+  "cgst",
+  "cgst_amount",
+  "sgst",
+  "sgst_amount",
+  "cess",
+  "cess_amount",
+  "total_tax",
+  "tax_difference",
+  "taxable_value_difference",
+  "books_taxable_value",
+  "gstr1_taxable_value",
+  "einvoice_taxable_value",
+]);
+
+function truthyCell(value: unknown): boolean {
+  if (typeof value === "boolean") return value;
+  if (typeof value === "number") return value !== 0;
+  if (typeof value === "string") return ["1", "TRUE", "YES", "Y"].includes(value.trim().toUpperCase());
+  return false;
+}
+
+function noteSignal(row: TableRow | JsonRecord): string {
+  return [
+    row.note_type,
+    row.document_type,
+    row.invoice_type,
+    row.vch_type,
+    row.voucher_reference,
+    row.invoice_number,
+  ].map((value) => toText(value ?? null, "").toLowerCase()).join(" ");
+}
+
+function isGstDebitNoteRow(row: TableRow | JsonRecord): boolean {
+  return truthyCell(row.is_debit_note) || /\b(debit|dr[ ._-]?note|dn|dbn)\b/.test(noteSignal(row));
+}
+
+function isGstCreditNoteRow(row: TableRow | JsonRecord): boolean {
+  if (truthyCell(row.is_credit_note)) return true;
+  if (isGstDebitNoteRow(row)) return false;
+  return /\b(credit|cr[ ._-]?note|cn|crn)\b/.test(noteSignal(row))
+    || (toNumber(row.taxable_value) ?? 0) < 0
+    || (toNumber(row.invoice_value) ?? 0) < 0;
+}
+
+function gstCreditNoteRowClassName(row: TableRow): string {
+  return isGstCreditNoteRow(row) ? "bg-rose-50/70" : "";
+}
+
+function gstCreditNoteCellClassName(row: TableRow, column: string, value: Primitive): string {
+  if (typeof value === "number" && value < 0) return "text-rose-700 font-semibold";
+  const normalizedColumn = column.toLowerCase();
+  if (isGstCreditNoteRow(row) && CREDIT_NOTE_AMOUNT_COLUMNS.has(normalizedColumn)) {
+    return "text-rose-700 font-semibold";
+  }
+  return "";
+}
+
 function toDifferenceListText(value: unknown): string | null {
   let fields: string[] = [];
   if (Array.isArray(value)) {
@@ -820,19 +913,21 @@ type InvoiceSideSnapshot = {
 function toInvoiceSideSnapshot(recordLike: unknown): InvoiceSideSnapshot {
   const record = isRecord(recordLike) ? recordLike : {};
   const taxable = pickAmountValue(
+    record.signed_taxable_value,
     record.taxable_value,
     record.taxable_amount,
     record.taxable,
     record.assessable_value,
     record.total_taxable_value
   );
-  const igst = pickAmountValue(record.igst, record.igst_amount);
-  const cgst = pickAmountValue(record.cgst, record.cgst_amount);
-  const sgst = pickAmountValue(record.sgst, record.sgst_amount);
-  const cess = pickAmountValue(record.cess, record.cess_amount);
+  const igst = pickAmountValue(record.signed_igst, record.igst, record.igst_amount);
+  const cgst = pickAmountValue(record.signed_cgst, record.cgst, record.cgst_amount);
+  const sgst = pickAmountValue(record.signed_sgst, record.sgst, record.sgst_amount);
+  const cess = pickAmountValue(record.signed_cess, record.cess, record.cess_amount);
   const taxParts = [igst, cgst, sgst, cess].filter((value): value is number => value !== null);
   const totalTax = taxParts.length > 0 ? taxParts.reduce((sum, value) => sum + value, 0) : null;
   const explicitTotal = pickAmountValue(
+    record.signed_invoice_value,
     record.invoice_value,
     record.total_value,
     record.document_value,
@@ -2373,14 +2468,26 @@ function B2cTransactionsDialog({
               <h4 className="text-xs font-semibold text-slate-800">GSTR-1 Transactions</h4>
               <p className="text-xs text-slate-500">{formatMetricNumber(gstrRows.length)} row(s)</p>
             </div>
-            <DataTable rows={gstrRows} emptyMessage="No GSTR-1 transactions found for this place of supply." maxColumns={16} />
+            <DataTable
+              rows={gstrRows}
+              emptyMessage="No GSTR-1 transactions found for this place of supply."
+              maxColumns={16}
+              rowClassName={gstCreditNoteRowClassName}
+              cellClassName={gstCreditNoteCellClassName}
+            />
           </div>
           <div className="space-y-2">
             <div>
               <h4 className="text-xs font-semibold text-slate-800">Books Sales Transactions</h4>
               <p className="text-xs text-slate-500">{formatMetricNumber(booksRows.length)} row(s)</p>
             </div>
-            <DataTable rows={booksRows} emptyMessage="No Books Sales transactions found for this place of supply." maxColumns={16} />
+            <DataTable
+              rows={booksRows}
+              emptyMessage="No Books Sales transactions found for this place of supply."
+              maxColumns={16}
+              rowClassName={gstCreditNoteRowClassName}
+              cellClassName={gstCreditNoteCellClassName}
+            />
           </div>
         </div>
       </div>
@@ -2763,6 +2870,8 @@ function DatasetPage({
         <DataTable
           rows={rows}
           emptyMessage={list.state.loading ? "Loading records..." : "No records found for selected filters."}
+          rowClassName={gstCreditNoteRowClassName}
+          cellClassName={gstCreditNoteCellClassName}
         />
       </Section>
     </div>
@@ -4878,6 +4987,72 @@ function downloadRowsAsCsv(filename: string, rows: TableRow[]) {
   downloadBlob(csv, filename, "text/csv;charset=utf-8;");
 }
 
+function toExportRows(rows: TableRow[], columns: string[]): Record<string, Primitive>[] {
+  return rows.map((row) =>
+    Object.fromEntries(columns.map((column) => [booksColumnLabel(column), row[column] ?? null]))
+  );
+}
+
+function downloadRowsAsCsvWithColumns(filename: string, rows: TableRow[], columns: string[]) {
+  if (!rows.length || !columns.length) return;
+  const header = columns.map((column) => toCsvCell(booksColumnLabel(column))).join(",");
+  const body = rows
+    .map((row) => columns.map((column) => toCsvCell(row[column] ?? null)).join(","))
+    .join("\n");
+  downloadBlob(`${header}\n${body}`, filename, "text/csv;charset=utf-8;");
+}
+
+async function downloadRowsAsXlsxWithColumns(filename: string, rows: TableRow[], columns: string[], sheetName = "Rows") {
+  if (!rows.length || !columns.length) return;
+  const XLSX = await import("xlsx");
+  const worksheet = XLSX.utils.json_to_sheet(toExportRows(rows, columns));
+  const workbook = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(workbook, worksheet, sheetName.slice(0, 31) || "Rows");
+  const bytes = XLSX.write(workbook, { bookType: "xlsx", type: "array" });
+  downloadBlob(bytes, filename, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+}
+
+function tableColumns(rows: TableRow[]): string[] {
+  return Array.from(
+    rows.reduce((set, row) => {
+      Object.keys(row).forEach((key) => set.add(key));
+      return set;
+    }, new Set<string>())
+  );
+}
+
+function safeWorksheetName(name: string, fallback = "Rows"): string {
+  const cleaned = name.replace(/[\[\]:*?/\\]/g, " ").replace(/\s+/g, " ").trim();
+  return (cleaned || fallback).slice(0, 31);
+}
+
+function safeFilenamePart(value: unknown, fallback: string): string {
+  const cleaned = toText(value, fallback)
+    .trim()
+    .replace(/[^A-Za-z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "");
+  return cleaned || fallback;
+}
+
+async function downloadWorkbookWithSections(
+  filename: string,
+  sections: Array<{ sheetName: string; rows: TableRow[] }>
+) {
+  const XLSX = await import("xlsx");
+  const workbook = XLSX.utils.book_new();
+  sections.forEach((section) => {
+    const rows = section.rows || [];
+    const columns = tableColumns(rows);
+    const exportRows = rows.length && columns.length
+      ? toExportRows(rows, columns)
+      : [{ Message: "No records" }];
+    const worksheet = XLSX.utils.json_to_sheet(exportRows);
+    XLSX.utils.book_append_sheet(workbook, worksheet, safeWorksheetName(section.sheetName));
+  });
+  const bytes = XLSX.write(workbook, { bookType: "xlsx", type: "array" });
+  downloadBlob(bytes, filename, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+}
+
 type DatasetView = {
   key: string;
   label: string;
@@ -5693,7 +5868,12 @@ export function GstGstr1Page() {
             activeKey={activeTab}
             onChange={setActiveTab}
           />
-          <DataTable rows={currentRows} emptyMessage={loading ? "Loading records..." : "No records found."} />
+          <DataTable
+            rows={currentRows}
+            emptyMessage={loading ? "Loading records..." : "No records found."}
+            rowClassName={gstCreditNoteRowClassName}
+            cellClassName={gstCreditNoteCellClassName}
+          />
         </div>
       </Section>
     </div>
@@ -8705,7 +8885,13 @@ export function GstEinvoicePage() {
             activeKey={activeTab}
             onChange={setActiveTab}
           />
-          <DataTable rows={currentRows} emptyMessage={loading ? "Loading records..." : "No records found."} disablePagination />
+          <DataTable
+            rows={currentRows}
+            emptyMessage={loading ? "Loading records..." : "No records found."}
+            disablePagination
+            rowClassName={gstCreditNoteRowClassName}
+            cellClassName={gstCreditNoteCellClassName}
+          />
           <TablePagination
             page={page}
             pageSize={pageSize}
@@ -9036,6 +9222,7 @@ function BooksImportWizardModal({
     body.append("module", module);
     body.append("importMode", "strict");
     body.append("periodType", periodType);
+    if (context.entityGstinId) body.append("gstinId", String(context.entityGstinId));
     if (periodType === "month" && returnPeriod) body.append("returnPeriod", returnPeriod);
     if (periodType === "range" && startDate) body.append("startDate", startDate);
     if (periodType === "range" && endDate) body.append("endDate", endDate);
@@ -9109,6 +9296,7 @@ function BooksImportWizardModal({
           endDate: effectiveEndDate,
           dateFrom: connectorDateRange.startDate,
           dateTo: connectorDateRange.endDate,
+          gstinId: context.entityGstinId ?? undefined,
           ...(selectedBookId ? { entityBookId: selectedBookId } : {}),
           transferTolerance: Number(transferTolerance) || 0,
         },
@@ -11455,7 +11643,20 @@ function fileGstr1SummaryMetrics(preview: FileGstr1Preview | null): Metric[] {
   ];
 }
 
-type FileGstr1ViewSectionKey = "b2b" | "b2cl" | "b2cs" | "cdnr" | "cdnur" | "exp" | "sez" | "at" | "nil" | "hsn" | "docs";
+type FileGstr1ViewSectionKey =
+  | "b2b"
+  | "b2cl"
+  | "b2cs"
+  | "cdnr"
+  | "cdnur"
+  | "exp"
+  | "at"
+  | "txpd"
+  | "nil"
+  | "hsn"
+  | "docs"
+  | "eco"
+  | "u9_5";
 
 type FileGstr1ViewSection = {
   key: FileGstr1ViewSectionKey;
@@ -11470,6 +11671,31 @@ type FileGstr1ViewSection = {
   type?: "hsn" | "docs";
 };
 
+type FileGstr1ManualDocumentRow = {
+  id: string;
+  docNum: number;
+  from: string;
+  to: string;
+  total: number;
+  cancelled: number;
+};
+
+type FileGstr1ManualHsnRow = {
+  id: string;
+  supplyType: "B2B" | "B2C";
+  hsnCode: string;
+  description: string;
+  productName: string;
+  uqc: string;
+  quantity: number;
+  rate: number;
+  taxableValue: number;
+  igst: number;
+  cgst: number;
+  sgst: number;
+  cess: number;
+};
+
 type FileGstr1ViewTotals = {
   taxable: number;
   tax: number;
@@ -11477,18 +11703,77 @@ type FileGstr1ViewTotals = {
 };
 
 const FILE_GSTR1_VIEW_SECTIONS: Array<{ key: FileGstr1ViewSectionKey; code: string; title: string; type?: "hsn" | "docs" }> = [
-  { key: "b2b", code: "B2B", title: "4A, 4B, 4C, 6B, 6C" },
-  { key: "b2cl", code: "B2CL", title: "Large B2C invoices" },
-  { key: "b2cs", code: "B2CS", title: "Small B2C supplies" },
-  { key: "cdnr", code: "CDNR", title: "Registered credit/debit notes" },
-  { key: "cdnur", code: "CDNUR", title: "Unregistered credit/debit notes" },
-  { key: "exp", code: "EXP", title: "Exports" },
-  { key: "sez", code: "SEZ / DE", title: "SEZ and deemed exports" },
-  { key: "at", code: "AT / TXPD", title: "Advances and adjustments" },
-  { key: "nil", code: "NIL", title: "Nil, exempt, non-GST" },
-  { key: "hsn", code: "HSN", title: "HSN summary", type: "hsn" },
-  { key: "docs", code: "DOCS", title: "Document summary", type: "docs" },
+  { key: "b2b", code: "4A, 4B, 6B, 6C - B2B, SEZ, DE Invoices", title: "B2B, SEZ, and deemed export invoices" },
+  { key: "b2cl", code: "5 - B2C (Large) Invoices", title: "Large B2C invoices" },
+  { key: "exp", code: "6A - Exports Invoices", title: "Export invoices" },
+  { key: "b2cs", code: "7 - B2C (Others)", title: "Other B2C supplies" },
+  { key: "nil", code: "8A, 8B, 8C, 8D - Nil Rated Supplies", title: "Nil rated, exempt, and non-GST supplies" },
+  { key: "cdnr", code: "9B - Credit / Debit Notes (Registered)", title: "Registered credit and debit notes" },
+  { key: "cdnur", code: "9B - Credit / Debit Notes (Unregistered)", title: "Unregistered credit and debit notes" },
+  { key: "at", code: "11A(1), 11A(2) - Tax Liability (Advances Received)", title: "Advance tax liability" },
+  { key: "txpd", code: "11B(1), 11B(2) - Adjustment of Advances", title: "Adjustment of advances" },
+  { key: "hsn", code: "12 - HSN-wise summary of outward supplies", title: "HSN summary", type: "hsn" },
+  { key: "docs", code: "13 - Documents Issued", title: "Document summary", type: "docs" },
+  { key: "eco", code: "14 - Supplies made through ECO", title: "Supplies made through e-commerce operators" },
+  { key: "u9_5", code: "15 - Supplies U/s 9(5)", title: "Supplies under section 9(5)" },
 ];
+
+const FILE_GSTR1_DOCUMENT_TYPES = [
+  { docNum: 1, label: "Invoices for outward supply" },
+  { docNum: 2, label: "Invoices for inward supply from unregistered person" },
+  { docNum: 3, label: "Revised Invoice" },
+  { docNum: 4, label: "Debit Note" },
+  { docNum: 5, label: "Credit Note" },
+  { docNum: 6, label: "Receipt voucher" },
+  { docNum: 7, label: "Payment Voucher" },
+  { docNum: 8, label: "Refund voucher" },
+  { docNum: 9, label: "Delivery Challan for job work" },
+  { docNum: 10, label: "Delivery Challan for supply on approval" },
+  { docNum: 11, label: "Delivery Challan in case of liquid gas" },
+  { docNum: 12, label: "Delivery Challan in cases other than by way of supply (excluding at S no. 9 to 11)" },
+];
+
+const FILE_GSTR1_HSN_UQC_OPTIONS = ["NA", "NOS", "PCS", "KGS", "LTR", "MTR", "BOX", "BAG"];
+const FILE_GSTR1_HSN_RATE_OPTIONS = [0, 0.1, 0.25, 1, 1.5, 3, 5, 6, 7.5, 12, 18, 28];
+
+function fileGstr1ManualRowId(prefix: string): string {
+  return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function fileGstr1DocumentLabel(docNum: number): string {
+  return FILE_GSTR1_DOCUMENT_TYPES.find((item) => item.docNum === docNum)?.label || `Document ${docNum}`;
+}
+
+function fileGstr1ManualDocumentTableRows(rows: FileGstr1ManualDocumentRow[]): TableRow[] {
+  return rows.map((row) => ({
+    doc_num: row.docNum,
+    doc_type: fileGstr1DocumentLabel(row.docNum),
+    from: row.from,
+    to: row.to,
+    total: row.total,
+    cancelled: row.cancelled,
+    net_issued: Math.max(0, row.total - row.cancelled),
+  }));
+}
+
+function fileGstr1ManualHsnTableRows(rows: FileGstr1ManualHsnRow[]): TableRow[] {
+  return rows.map((row) => ({
+    id: row.id,
+    supply_type: row.supplyType,
+    hsn_code: row.hsnCode,
+    description: row.description,
+    product_name: row.productName,
+    uqc: row.uqc,
+    quantity: row.quantity,
+    rate: row.rate,
+    taxable_value: row.taxableValue,
+    igst: row.igst,
+    cgst: row.cgst,
+    sgst: row.sgst,
+    cess: row.cess,
+    transaction_count: 1,
+  }));
+}
 
 function fileGstr1Number(row: TableRow, key: string): number {
   return toNumber(row[key] ?? null) ?? 0;
@@ -11518,15 +11803,25 @@ function isFileGstr1Note(row: TableRow): boolean {
 
 function classifyFileGstr1Row(row: TableRow): FileGstr1ViewSectionKey {
   const type = fileGstr1Normalized(row.invoice_type ?? null);
+  const raw = fileGstr1Normalized([
+    row.invoice_type,
+    row.note_type,
+    row.supply_type,
+    row.transaction_type,
+    row.section,
+    row.gstr1_section,
+  ].map((value) => toText(value ?? null, "")).join(" "));
   const hasGstin = Boolean(fileGstr1Gstin(row));
   if (isFileGstr1Note(row)) return hasGstin ? "cdnr" : "cdnur";
-  if (type.includes("SEZ") || type.includes("DEEMED")) return "sez";
+  if (raw.includes("9 5") || raw.includes("9(5)") || raw.includes("SECTION 9")) return "u9_5";
+  if (raw.includes("ECO") || raw.includes("ECOM") || raw.includes("E COMMERCE")) return "eco";
   if (type.includes("EXPORT")) return "exp";
   if (type.includes("B2CL")) return "b2cl";
   if (type.includes("B2CS")) return "b2cs";
   if (type.includes("NIL") || type.includes("EXEMPT") || type.includes("NON GST")) return "nil";
-  if (type.includes("ADVANCE") || type === "AT" || type === "ATADJ" || type.includes("TXPD")) return "at";
-  if (hasGstin || type.includes("B2B") || type.includes("REVERSE CHARGE")) return "b2b";
+  if (type.includes("TXPD") || type.includes("ADJUST") || type.includes("ATADJ")) return "txpd";
+  if (type.includes("ADVANCE") || type === "AT") return "at";
+  if (hasGstin || type.includes("B2B") || type.includes("REVERSE CHARGE") || type.includes("SEZ") || type.includes("DEEMED")) return "b2b";
   return "b2cs";
 }
 
@@ -11544,7 +11839,8 @@ function summarizeFileGstr1Rows(rows: TableRow[]): FileGstr1ViewTotals {
 function buildFileGstr1HsnRows(rows: TableRow[]): TableRow[] {
   const map = new Map<string, { row: TableRow; count: number }>();
   rows.forEach((source) => {
-    const hsn = toText(source.hsn_code ?? source.hsn ?? null, "NA") || "NA";
+    const hsn = toText(source.hsn_code ?? source.hsn ?? null, "").trim();
+    if (!hsn) return;
     const supply = fileGstr1Gstin(source) ? "B2B" : "B2C";
     const rate = fileGstr1Number(source, "rate");
     const key = `${supply}|${hsn}|${rate}`;
@@ -11554,6 +11850,7 @@ function buildFileGstr1HsnRows(rows: TableRow[]): TableRow[] {
         supply_type: supply,
         hsn_code: hsn,
         description: toText(source.description ?? null, ""),
+        uqc: toText(source.uqc ?? source.unit ?? null, "NA") || "NA",
         rate,
         quantity: 0,
         taxable_value: 0,
@@ -11604,8 +11901,14 @@ function fileGstr1SectionCountFromPreview(preview: FileGstr1Preview | null, key:
     key === "b2cs" ? sections.b2cs_rows :
     key === "cdnr" ? sections.cdnr_notes :
     key === "cdnur" ? sections.cdnur_notes :
+    key === "exp" ? sections.exp_invoices :
+    key === "at" ? sections.at_rows :
+    key === "txpd" ? sections.txpd_rows :
+    key === "nil" ? sections.nil_rows :
     key === "hsn" ? (toNumber(sections.hsn_b2b_rows) ?? 0) + (toNumber(sections.hsn_b2c_rows) ?? 0) :
     key === "docs" ? sections.doc_issue_rows :
+    key === "eco" ? sections.eco_rows :
+    key === "u9_5" ? sections.u9_5_rows :
     null;
   return toInteger(value ?? null) ?? fallback;
 }
@@ -11623,7 +11926,7 @@ function buildFileGstr1ViewSections(preview: FileGstr1Preview | null): FileGstr1
 
   return FILE_GSTR1_VIEW_SECTIONS.map((section) => {
     const rowsForSection = sectionRows.get(section.key) || [];
-    const summary = summarizeFileGstr1Rows(section.type ? [] : rowsForSection);
+    const summary = section.type === "docs" ? { taxable: 0, tax: 0, invoiceValue: 0 } : summarizeFileGstr1Rows(rowsForSection);
     const fallbackCount =
       section.type === "docs"
         ? rowsForSection.reduce((sum, row) => sum + (toInteger(row.total ?? null) ?? 0), 0)
@@ -11648,6 +11951,276 @@ type FileGstr1ViewGroup = {
   taxable: number;
   tax: number;
 };
+
+type FileGstr1ViewSortState = {
+  key: string;
+  direction: "asc" | "desc";
+};
+
+const FILE_GSTR1_TRANSACTION_COLUMNS = [
+  "invoice_number",
+  "book_date",
+  "customer_name",
+  "customer_gstin",
+  "place_of_supply",
+  "invoice_type",
+  "note_type",
+  "taxable_value",
+  "igst",
+  "cgst",
+  "sgst",
+  "cess",
+  "invoice_value",
+];
+
+const FILE_GSTR1_HSN_COLUMNS = [
+  "supply_type",
+  "hsn_code",
+  "description",
+  "rate",
+  "quantity",
+  "taxable_value",
+  "igst",
+  "cgst",
+  "sgst",
+  "cess",
+  "transaction_count",
+];
+
+const FILE_GSTR1_DOC_COLUMNS = ["doc_type", "from", "to", "total", "cancelled"];
+
+const FILE_GSTR1_NUMERIC_SORT_COLUMNS = new Set([
+  "rate",
+  "quantity",
+  "taxable_value",
+  "igst",
+  "cgst",
+  "sgst",
+  "cess",
+  "invoice_value",
+  "transaction_count",
+  "total",
+  "cancelled",
+  "other_amount",
+  "applicable_tax_rate_pct",
+  "nil_rated_value",
+  "exempted_value",
+  "non_gst_value",
+  "advance_amount",
+  "gross_advance_received",
+  "adjusted_amount",
+]);
+
+const FILE_GSTR1_SECTION_COLUMNS: Record<FileGstr1ViewSectionKey, string[]> = {
+  b2b: [
+    "invoice_number",
+    "book_date",
+    "customer_gstin",
+    "customer_name",
+    "place_of_supply",
+    "invoice_type",
+    "reverse_charge",
+    "taxable_value",
+    "igst",
+    "cgst",
+    "sgst",
+    "cess",
+    "invoice_value",
+  ],
+  b2cl: [
+    "invoice_number",
+    "book_date",
+    "customer_name",
+    "place_of_supply",
+    "invoice_type",
+    "taxable_value",
+    "igst",
+    "cgst",
+    "sgst",
+    "cess",
+    "invoice_value",
+  ],
+  b2cs: [
+    "place_of_supply",
+    "supply_type",
+    "invoice_type",
+    "rate",
+    "taxable_value",
+    "igst",
+    "cgst",
+    "sgst",
+    "cess",
+    "invoice_value",
+  ],
+  cdnr: [
+    "invoice_number",
+    "book_date",
+    "customer_gstin",
+    "customer_name",
+    "note_type",
+    "place_of_supply",
+    "taxable_value",
+    "igst",
+    "cgst",
+    "sgst",
+    "cess",
+    "invoice_value",
+  ],
+  cdnur: [
+    "invoice_number",
+    "book_date",
+    "customer_name",
+    "note_type",
+    "place_of_supply",
+    "taxable_value",
+    "igst",
+    "cgst",
+    "sgst",
+    "cess",
+    "invoice_value",
+  ],
+  exp: [
+    "invoice_number",
+    "book_date",
+    "invoice_type",
+    "shipping_bill_no",
+    "shipping_bill_date",
+    "port_code",
+    "taxable_value",
+    "igst",
+    "cess",
+    "invoice_value",
+  ],
+  at: [
+    "place_of_supply",
+    "rate",
+    "advance_amount",
+    "gross_advance_received",
+    "taxable_value",
+    "igst",
+    "cgst",
+    "sgst",
+    "cess",
+  ],
+  txpd: [
+    "place_of_supply",
+    "rate",
+    "adjusted_amount",
+    "taxable_value",
+    "igst",
+    "cgst",
+    "sgst",
+    "cess",
+  ],
+  nil: [
+    "invoice_number",
+    "book_date",
+    "customer_gstin",
+    "customer_name",
+    "place_of_supply",
+    "supply_type",
+    "invoice_type",
+    "nil_rated_value",
+    "exempted_value",
+    "non_gst_value",
+    "taxable_value",
+  ],
+  hsn: FILE_GSTR1_HSN_COLUMNS,
+  docs: FILE_GSTR1_DOC_COLUMNS,
+  eco: [
+    "invoice_number",
+    "book_date",
+    "ecommerce_gstin",
+    "customer_gstin",
+    "customer_name",
+    "place_of_supply",
+    "taxable_value",
+    "igst",
+    "cgst",
+    "sgst",
+    "cess",
+    "invoice_value",
+  ],
+  u9_5: [
+    "invoice_number",
+    "book_date",
+    "ecommerce_gstin",
+    "customer_name",
+    "place_of_supply",
+    "taxable_value",
+    "igst",
+    "cgst",
+    "sgst",
+    "cess",
+    "invoice_value",
+  ],
+};
+
+const FILE_GSTR1_CORE_COLUMNS_BY_SECTION: Partial<Record<FileGstr1ViewSectionKey, string[]>> = {
+  b2b: ["invoice_number", "book_date", "customer_gstin", "customer_name"],
+  b2cl: ["invoice_number", "book_date", "customer_name", "place_of_supply"],
+  b2cs: ["place_of_supply", "taxable_value"],
+  cdnr: ["invoice_number", "book_date", "customer_gstin", "note_type"],
+  cdnur: ["invoice_number", "book_date", "note_type"],
+  exp: ["invoice_number", "book_date", "invoice_type"],
+  at: ["place_of_supply", "taxable_value"],
+  txpd: ["place_of_supply", "taxable_value"],
+  nil: ["place_of_supply", "taxable_value"],
+  hsn: ["supply_type", "hsn_code", "description"],
+  docs: ["doc_type", "total"],
+  eco: ["invoice_number", "book_date", "ecommerce_gstin"],
+  u9_5: ["invoice_number", "book_date", "ecommerce_gstin"],
+};
+
+function fileGstr1SafeFilenamePart(value: string): string {
+  return value.replace(/[^a-z0-9]+/gi, "_").replace(/^_+|_+$/g, "").slice(0, 80) || "gstr1";
+}
+
+function fileGstr1SectionMetricText(section: FileGstr1ViewSection): string {
+  if (section.type === "docs") return `Loaded ${formatMetricNumber(section.loadedCount)} docs`;
+  const pieces: string[] = [];
+  if (section.taxable) pieces.push(`Taxable ${formatMetricNumber(section.taxable)}`);
+  if (section.tax) pieces.push(`Tax ${formatMetricNumber(section.tax)}`);
+  if (section.invoiceValue) pieces.push(`Value ${formatMetricNumber(section.invoiceValue)}`);
+  return pieces.length ? pieces.join(" | ") : `Loaded ${formatMetricNumber(section.loadedCount)}`;
+}
+
+function fileGstr1HasRenderableColumn(rows: TableRow[], column: string): boolean {
+  return rows.some((row) => hasRenderableValue(row[column] ?? null));
+}
+
+function fileGstr1ColumnsForSection(section: FileGstr1ViewSection): string[] {
+  const configured = FILE_GSTR1_SECTION_COLUMNS[section.key] || FILE_GSTR1_TRANSACTION_COLUMNS;
+  if (section.rows.length === 0) return configured;
+  const coreColumns = new Set(FILE_GSTR1_CORE_COLUMNS_BY_SECTION[section.key] || []);
+  const visible = configured.filter((column) => coreColumns.has(column) || fileGstr1HasRenderableColumn(section.rows, column));
+  return visible.length ? visible : configured;
+}
+
+function fileGstr1DefaultSortForSection(section: { key?: FileGstr1ViewSectionKey; type?: "hsn" | "docs" }): FileGstr1ViewSortState {
+  if (section.type === "hsn") return { key: "hsn_code", direction: "asc" };
+  if (section.type === "docs") return { key: "doc_type", direction: "asc" };
+  if (section.key === "b2cs" || section.key === "at" || section.key === "txpd") return { key: "place_of_supply", direction: "asc" };
+  return { key: "book_date", direction: "asc" };
+}
+
+function fileGstr1MatchesSearch(row: TableRow, columns: string[], search: string): boolean {
+  const query = search.trim().toLowerCase();
+  if (!query) return true;
+  return columns.some((column) => formatCell(row[column] ?? null).toLowerCase().includes(query));
+}
+
+function compareFileGstr1Rows(a: TableRow, b: TableRow, sort: FileGstr1ViewSortState): number {
+  const direction = sort.direction === "asc" ? 1 : -1;
+  if (FILE_GSTR1_NUMERIC_SORT_COLUMNS.has(sort.key)) {
+    const left = toNumber(a[sort.key] ?? null) ?? 0;
+    const right = toNumber(b[sort.key] ?? null) ?? 0;
+    return (left - right) * direction;
+  }
+  const left = formatCell(a[sort.key] ?? null).toLowerCase();
+  const right = formatCell(b[sort.key] ?? null).toLowerCase();
+  return left.localeCompare(right, undefined, { numeric: true, sensitivity: "base" }) * direction;
+}
 
 function buildFileGstr1ViewGroups(rows: TableRow[]): FileGstr1ViewGroup[] {
   const groups = new Map<string, FileGstr1ViewGroup>();
@@ -11674,180 +12247,951 @@ function buildFileGstr1ViewGroups(rows: TableRow[]): FileGstr1ViewGroup[] {
 function FileGstr1ViewDialog({
   preview,
   selectedGstin,
+  manualDocumentRows,
+  manualHsnRows,
+  onManualDocumentRowsChange,
+  onManualHsnRowsChange,
+  sourcePage,
+  sourcePageSize,
+  sourceTotalRows,
+  sourceLoading,
+  onSourcePageChange,
+  onSourcePageSizeChange,
   onClose,
 }: {
   preview: FileGstr1Preview | null;
   selectedGstin: string;
+  manualDocumentRows: FileGstr1ManualDocumentRow[];
+  manualHsnRows: FileGstr1ManualHsnRow[];
+  onManualDocumentRowsChange: (rows: FileGstr1ManualDocumentRow[]) => void;
+  onManualHsnRowsChange: (rows: FileGstr1ManualHsnRow[]) => void;
+  sourcePage: number;
+  sourcePageSize: number;
+  sourceTotalRows: number;
+  sourceLoading: boolean;
+  onSourcePageChange: (page: number) => void;
+  onSourcePageSizeChange: (pageSize: number) => void;
   onClose: () => void;
 }) {
-  const sections = useMemo(() => buildFileGstr1ViewSections(preview), [preview]);
+  const autoSections = useMemo(() => buildFileGstr1ViewSections(preview), [preview]);
+  const previewSectionCounts = isRecord(preview?.jsonPreview?.sections) ? preview?.jsonPreview?.sections : null;
+  const previewAutoHsnCount =
+    (toNumber(previewSectionCounts?.["hsn_b2b_rows"] ?? null) ?? 0) +
+    (toNumber(previewSectionCounts?.["hsn_b2c_rows"] ?? null) ?? 0);
+  const hasAutoHsnRows = previewAutoHsnCount > 0 || Boolean(autoSections.find((section) => section.key === "hsn")?.rows.length);
+  const sections = useMemo(() => autoSections.map((section) => {
+    if (section.key === "docs") {
+      const manualRows = fileGstr1ManualDocumentTableRows(manualDocumentRows);
+      const netIssued = manualRows.reduce((sum, row) => sum + (toNumber(row.net_issued ?? null) ?? 0), 0);
+      return {
+        ...section,
+        rows: manualRows,
+        count: netIssued,
+        loadedCount: netIssued,
+        taxable: 0,
+        tax: 0,
+        invoiceValue: 0,
+      };
+    }
+    if (section.key === "hsn" && !hasAutoHsnRows && manualHsnRows.length > 0) {
+      const manualRows = fileGstr1ManualHsnTableRows(manualHsnRows);
+      const summary = summarizeFileGstr1Rows(manualRows);
+      return {
+        ...section,
+        rows: manualRows,
+        count: manualRows.length,
+        loadedCount: manualRows.length,
+        taxable: summary.taxable,
+        tax: summary.tax,
+        invoiceValue: summary.invoiceValue,
+      };
+    }
+    return section;
+  }), [autoSections, hasAutoHsnRows, manualDocumentRows, manualHsnRows]);
+  const initialSection = sections.find((section) => section.count > 0) || sections[0];
   const [selectedSectionKey, setSelectedSectionKey] = useState<FileGstr1ViewSectionKey>(() => (
-    sections.find((section) => section.count > 0)?.key || "b2b"
+    initialSection?.key || "b2b"
   ));
-  const [expandedGroup, setExpandedGroup] = useState("");
+  const [detailSectionKey, setDetailSectionKey] = useState<FileGstr1ViewSectionKey | null>(null);
+  const [tableSearch, setTableSearch] = useState("");
+  const [tableSort, setTableSort] = useState<FileGstr1ViewSortState>(() => (
+    fileGstr1DefaultSortForSection(initialSection || FILE_GSTR1_VIEW_SECTIONS[0])
+  ));
+  const [tablePage, setTablePage] = useState(1);
+  const [tablePageSize, setTablePageSize] = useState(25);
+  const [exportingFormat, setExportingFormat] = useState<GstExportFormat | "">("");
+  const [exportError, setExportError] = useState("");
+  const [entryError, setEntryError] = useState("");
+  const [editingDocNum, setEditingDocNum] = useState<number | null>(null);
+  const [editingDocId, setEditingDocId] = useState("");
+  const [docDraft, setDocDraft] = useState({ from: "", to: "", total: "", cancelled: "0" });
+  const [activeHsnSupply, setActiveHsnSupply] = useState<"B2B" | "B2C">("B2B");
+  const [hsnDraft, setHsnDraft] = useState({
+    hsnCode: "",
+    description: "",
+    productName: "",
+    uqc: "NA",
+    quantity: "",
+    rate: "",
+    taxableValue: "",
+    igst: "",
+    cgst: "",
+    sgst: "",
+    cess: "",
+  });
 
   useEffect(() => {
     const firstPopulated = sections.find((section) => section.count > 0)?.key || "b2b";
     setSelectedSectionKey((current) => sections.some((section) => section.key === current) ? current : firstPopulated);
+    setDetailSectionKey((current) => current && sections.some((section) => section.key === current) ? current : null);
   }, [sections]);
 
   const selectedSection = sections.find((section) => section.key === selectedSectionKey) || sections[0];
-  const groups = useMemo(() => buildFileGstr1ViewGroups(selectedSection?.rows || []), [selectedSection]);
-  const totalTax =
-    (toNumber(preview?.summary?.total_igst) ?? 0) +
-    (toNumber(preview?.summary?.total_cgst) ?? 0) +
-    (toNumber(preview?.summary?.total_sgst) ?? 0) +
-    (toNumber(preview?.summary?.total_cess) ?? 0);
+  const detailColumns = useMemo(() => fileGstr1ColumnsForSection(selectedSection), [selectedSection]);
+  const filteredRows = useMemo(() => (
+    selectedSection.rows.filter((row) => fileGstr1MatchesSearch(row, detailColumns, tableSearch))
+  ), [detailColumns, selectedSection.rows, tableSearch]);
+  const sortedRows = useMemo(() => (
+    [...filteredRows].sort((a, b) => compareFileGstr1Rows(a, b, tableSort))
+  ), [filteredRows, tableSort]);
+  const filteredTotals = useMemo(() => summarizeFileGstr1Rows(filteredRows), [filteredRows]);
+  const tableTotalPages = Math.max(1, Math.ceil(sortedRows.length / tablePageSize));
+  const sourceLoadedRows = preview?.records.length || 0;
+  const sourceTotalPages = Math.max(1, Math.ceil(Math.max(0, sourceTotalRows) / Math.max(1, sourcePageSize)));
+  const safeSourcePage = Math.min(Math.max(1, sourcePage), sourceTotalPages);
+  const sourceFirstRow = sourceTotalRows === 0 ? 0 : (safeSourcePage - 1) * sourcePageSize + 1;
+  const sourceLastRow = Math.min(sourceTotalRows, safeSourcePage * sourcePageSize);
+  const sourceIsPartial = sourceTotalRows > sourceLoadedRows;
+  const pagedRows = useMemo(() => {
+    const start = (tablePage - 1) * tablePageSize;
+    return sortedRows.slice(start, start + tablePageSize);
+  }, [sortedRows, tablePage, tablePageSize]);
 
-  const transactionColumns = [
-    "invoice_number",
-    "book_date",
-    "customer_name",
-    "customer_gstin",
-    "place_of_supply",
-    "invoice_type",
-    "note_type",
-    "taxable_value",
-    "igst",
-    "cgst",
-    "sgst",
-    "cess",
-    "invoice_value",
-  ];
+  useEffect(() => {
+    if (typeof window === "undefined") return undefined;
+    const handleKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", handleKey);
+    return () => window.removeEventListener("keydown", handleKey);
+  }, [onClose]);
 
-  const modal = (
-    <div
-      className="fixed inset-0 z-[90] flex items-start justify-center overflow-y-auto bg-slate-900/50 px-4 py-6"
-      role="dialog"
-      aria-modal="true"
-    >
-      <div className="w-full max-w-7xl overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl">
-        <div className="flex items-start justify-between gap-3 border-b border-slate-100 px-5 py-4">
-          <div className="min-w-0">
-            <h3 className="text-base font-semibold text-slate-900">GSTR 1 View</h3>
-            <p className="mt-0.5 text-xs text-slate-500">
-              {preview?.label || "Selected period"} | {selectedGstin || "GSTIN not selected"}
-            </p>
+  useEffect(() => {
+    setTablePage((current) => Math.min(Math.max(1, current), tableTotalPages));
+  }, [tableTotalPages]);
+
+  useEffect(() => {
+    if (detailColumns.length > 0 && !detailColumns.includes(tableSort.key)) {
+      setTableSort(fileGstr1DefaultSortForSection(selectedSection));
+    }
+  }, [detailColumns, selectedSection, tableSort.key]);
+
+  const openSection = (section: FileGstr1ViewSection) => {
+    setSelectedSectionKey(section.key);
+    setDetailSectionKey(section.key);
+    setTableSearch("");
+    setTableSort(fileGstr1DefaultSortForSection(section));
+    setTablePage(1);
+    setExportError("");
+    setEntryError("");
+  };
+
+  const backToBlocks = () => {
+    setDetailSectionKey(null);
+    setTableSearch("");
+    setTablePage(1);
+    setExportError("");
+    setEntryError("");
+    setEditingDocNum(null);
+    setEditingDocId("");
+  };
+
+  const changeSourcePage = (nextPage: number) => {
+    onSourcePageChange(Math.min(sourceTotalPages, Math.max(1, nextPage)));
+  };
+
+  const changeSourcePageSize = (nextPageSize: number) => {
+    onSourcePageSizeChange(nextPageSize);
+  };
+
+  const exportDetailRows = async (format: GstExportFormat) => {
+    if (!sortedRows.length || !detailColumns.length) return;
+    const stem = [
+      "gstr1",
+      fileGstr1SafeFilenamePart(preview?.returnPeriod || preview?.label || "period"),
+      fileGstr1SafeFilenamePart(selectedSection.key),
+    ].join("_");
+    setExportError("");
+    setExportingFormat(format);
+    try {
+      if (format === "csv") {
+        downloadRowsAsCsvWithColumns(`${stem}.csv`, sortedRows, detailColumns);
+      } else {
+        await downloadRowsAsXlsxWithColumns(`${stem}.xlsx`, sortedRows, detailColumns, selectedSection.key.toUpperCase());
+      }
+    } catch (error: unknown) {
+      setExportError(toErrorMessage(error, "Failed to export this GSTR-1 section."));
+    } finally {
+      setExportingFormat("");
+    }
+  };
+
+  const resetDocumentDraft = () => {
+    setEditingDocNum(null);
+    setEditingDocId("");
+    setDocDraft({ from: "", to: "", total: "", cancelled: "0" });
+  };
+
+  const startAddDocument = (docNum: number) => {
+    setEntryError("");
+    setEditingDocNum(docNum);
+    setEditingDocId("");
+    setDocDraft({ from: "", to: "", total: "", cancelled: "0" });
+  };
+
+  const startEditDocument = (row: FileGstr1ManualDocumentRow) => {
+    setEntryError("");
+    setEditingDocNum(row.docNum);
+    setEditingDocId(row.id);
+    setDocDraft({
+      from: row.from,
+      to: row.to,
+      total: String(row.total),
+      cancelled: String(row.cancelled),
+    });
+  };
+
+  const saveDocumentDraft = () => {
+    if (!editingDocNum) return;
+    const total = toInteger(docDraft.total) ?? 0;
+    const cancelled = toInteger(docDraft.cancelled) ?? 0;
+    if (!docDraft.from.trim() || !docDraft.to.trim()) {
+      setEntryError("Enter both document serial number From and To.");
+      return;
+    }
+    if (total <= 0) {
+      setEntryError("Enter total number greater than zero.");
+      return;
+    }
+    if (cancelled > total) {
+      setEntryError("Cancelled number cannot be greater than total number.");
+      return;
+    }
+    const nextRow: FileGstr1ManualDocumentRow = {
+      id: editingDocId || fileGstr1ManualRowId("doc"),
+      docNum: editingDocNum,
+      from: docDraft.from.trim(),
+      to: docDraft.to.trim(),
+      total,
+      cancelled,
+    };
+    const nextRows = editingDocId
+      ? manualDocumentRows.map((row) => (row.id === editingDocId ? nextRow : row))
+      : [...manualDocumentRows, nextRow];
+    onManualDocumentRowsChange(nextRows.sort((a, b) => a.docNum - b.docNum || a.from.localeCompare(b.from, undefined, { numeric: true })));
+    resetDocumentDraft();
+    setEntryError("");
+  };
+
+  const deleteDocumentRow = (rowId: string) => {
+    onManualDocumentRowsChange(manualDocumentRows.filter((row) => row.id !== rowId));
+    if (editingDocId === rowId) resetDocumentDraft();
+  };
+
+  const resetHsnDraft = () => {
+    setHsnDraft({
+      hsnCode: "",
+      description: "",
+      productName: "",
+      uqc: "NA",
+      quantity: "",
+      rate: "",
+      taxableValue: "",
+      igst: "",
+      cgst: "",
+      sgst: "",
+      cess: "",
+    });
+  };
+
+  const saveHsnDraft = () => {
+    const hsnCode = hsnDraft.hsnCode.trim();
+    const quantity = toNumber(hsnDraft.quantity) ?? 0;
+    const taxableValue = toNumber(hsnDraft.taxableValue) ?? 0;
+    const rate = toNumber(hsnDraft.rate) ?? 0;
+    if (!hsnCode) {
+      setEntryError("Enter HSN/SAC before adding the HSN summary row.");
+      return;
+    }
+    if (!hsnDraft.uqc) {
+      setEntryError("Select UQC before adding the HSN summary row.");
+      return;
+    }
+    if (taxableValue <= 0) {
+      setEntryError("Enter total taxable value greater than zero.");
+      return;
+    }
+    const row: FileGstr1ManualHsnRow = {
+      id: fileGstr1ManualRowId("hsn"),
+      supplyType: activeHsnSupply,
+      hsnCode,
+      description: hsnDraft.description.trim(),
+      productName: hsnDraft.productName.trim(),
+      uqc: hsnDraft.uqc,
+      quantity,
+      rate,
+      taxableValue,
+      igst: toNumber(hsnDraft.igst) ?? 0,
+      cgst: toNumber(hsnDraft.cgst) ?? 0,
+      sgst: toNumber(hsnDraft.sgst) ?? 0,
+      cess: toNumber(hsnDraft.cess) ?? 0,
+    };
+    onManualHsnRowsChange([...manualHsnRows, row]);
+    resetHsnDraft();
+    setEntryError("");
+  };
+
+  const toggleSort = (column: string) => {
+    setTableSort((current) => (
+      current.key === column
+        ? { key: column, direction: current.direction === "asc" ? "desc" : "asc" }
+        : { key: column, direction: "asc" }
+    ));
+    setTablePage(1);
+  };
+
+  const renderSortMark = (column: string) => {
+    if (tableSort.key !== column) return <span className="text-[10px] text-slate-300">SORT</span>;
+    return <span className="text-[10px] text-primary-600">{tableSort.direction === "asc" ? "ASC" : "DESC"}</span>;
+  };
+
+  const renderSourcePager = () => (
+    <div className="flex flex-wrap items-center justify-end gap-2 text-xs text-slate-600">
+      <span className="whitespace-nowrap">
+        Source rows {formatMetricNumber(sourceFirstRow)}-{formatMetricNumber(sourceLastRow)} of {formatMetricNumber(sourceTotalRows)}
+      </span>
+      <select
+        value={sourcePageSize}
+        onChange={(event) => changeSourcePageSize(Number(event.target.value) || 50)}
+        disabled={sourceLoading}
+        className="h-8 rounded-lg border border-slate-200 bg-white px-2 text-xs disabled:opacity-50"
+      >
+        {[50, 100, 250, 500].map((size) => (
+          <option key={size} value={size}>{size} / source page</option>
+        ))}
+      </select>
+      <button
+        type="button"
+        onClick={() => changeSourcePage(safeSourcePage - 1)}
+        disabled={sourceLoading || safeSourcePage <= 1}
+        className="h-8 rounded-lg border border-slate-200 bg-white px-3 text-xs text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+      >
+        Previous Source
+      </button>
+      <span className="whitespace-nowrap">
+        Page {formatMetricNumber(safeSourcePage)} of {formatMetricNumber(sourceTotalPages)}
+      </span>
+      <button
+        type="button"
+        onClick={() => changeSourcePage(safeSourcePage + 1)}
+        disabled={sourceLoading || safeSourcePage >= sourceTotalPages}
+        className="h-8 rounded-lg border border-slate-200 bg-white px-3 text-xs text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+      >
+        Next Source
+      </button>
+    </div>
+  );
+
+  const renderDetailTable = () => {
+    const firstRow = sortedRows.length === 0 ? 0 : (tablePage - 1) * tablePageSize + 1;
+    const lastRow = Math.min(sortedRows.length, tablePage * tablePageSize);
+    return (
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-slate-200">
+        <div className="min-h-0 flex-1 overflow-auto">
+          <table className="min-w-full text-xs whitespace-nowrap">
+            <thead className="sticky top-0 z-10 bg-slate-50 text-slate-600 shadow-sm">
+              <tr>
+                {detailColumns.map((column) => (
+                  <th key={column} className="px-2 py-2 text-left font-semibold">
+                    <button
+                      type="button"
+                      onClick={() => toggleSort(column)}
+                      className="inline-flex items-center gap-1 text-left font-semibold hover:text-primary-700"
+                    >
+                      <span>{booksColumnLabel(column)}</span>
+                      {renderSortMark(column)}
+                    </button>
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {sortedRows.length === 0 ? (
+                <tr>
+                  <td colSpan={detailColumns.length} className="px-3 py-8 text-center text-sm text-slate-500">
+                    No records found for this section.
+                  </td>
+                </tr>
+              ) : (
+                pagedRows.map((row, index) => (
+                  <tr key={`${selectedSection.key}-${toText(row.id ?? null, String(index))}`} className="border-t border-slate-100 hover:bg-slate-50">
+                    {detailColumns.map((column) => (
+                      <td key={`${index}-${column}`} className="px-2 py-2 text-slate-700">
+                        {formatCell(row[column] ?? null)}
+                      </td>
+                    ))}
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600">
+          <div>
+            Showing {formatMetricNumber(firstRow)}-{formatMetricNumber(lastRow)} of {formatMetricNumber(sortedRows.length)}
           </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              value={tablePageSize}
+              onChange={(event) => {
+                setTablePageSize(Number(event.target.value) || 25);
+                setTablePage(1);
+              }}
+              className="h-8 rounded border border-slate-200 bg-white px-2 text-xs"
+            >
+              {[10, 25, 50, 100].map((size) => (
+                <option key={size} value={size}>{size} / page</option>
+              ))}
+            </select>
+            <button
+              type="button"
+              onClick={() => setTablePage((current) => Math.max(1, current - 1))}
+              disabled={tablePage <= 1}
+              className="h-8 px-3 rounded border border-slate-200 bg-white text-xs text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+            >
+              Previous
+            </button>
+            <span>Page {formatMetricNumber(tablePage)} of {formatMetricNumber(tableTotalPages)}</span>
+            <button
+              type="button"
+              onClick={() => setTablePage((current) => Math.min(tableTotalPages, current + 1))}
+              disabled={tablePage >= tableTotalPages}
+              className="h-8 px-3 rounded border border-slate-200 bg-white text-xs text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+            >
+              Next
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  };
+
+  const renderDocumentSummaryView = () => (
+    <div className="flex h-full min-h-0 flex-col">
+      <div className="mb-3 flex shrink-0 flex-wrap items-center justify-between gap-3">
+        <div className="flex min-w-0 items-center gap-3">
           <button
             type="button"
-            onClick={onClose}
-            className="h-8 px-3 rounded-lg border border-slate-200 text-xs text-slate-700 hover:bg-slate-50"
+            onClick={backToBlocks}
+            className="h-8 px-3 rounded-lg border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-50"
           >
-            Close
+            Back
           </button>
+          <div>
+            <h4 className="text-sm font-semibold text-slate-900">13 - Documents Issued</h4>
+            <p className="text-xs text-slate-500">Manual document count entry</p>
+          </div>
         </div>
-        <div className="max-h-[82vh] overflow-auto p-4 space-y-4">
-          <div className="grid gap-3 md:grid-cols-4">
-            <ContextTag label="Period Rows" value={formatMetricNumber(preview?.total || 0)} />
-            <ContextTag label="Loaded Rows" value={formatMetricNumber(preview?.records.length || 0)} />
-            <ContextTag label="Taxable" value={formatMetricNumber(toNumber(preview?.summary?.total_taxable) ?? 0)} />
-            <ContextTag label="Total Tax" value={formatMetricNumber(totalTax)} />
-          </div>
-
-          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-            {sections.map((section) => {
-              const selected = section.key === selectedSectionKey;
-              return (
-                <button
-                  key={section.key}
-                  type="button"
-                  onClick={() => {
-                    setSelectedSectionKey(section.key);
-                    setExpandedGroup("");
-                  }}
-                  className={`min-h-[120px] rounded-xl border p-3 text-left transition ${
-                    selected
-                      ? "border-primary-300 bg-primary-50 text-primary-900"
-                      : "border-slate-200 bg-white text-slate-800 hover:border-primary-200 hover:bg-slate-50"
-                  }`}
-                >
-                  <div className="text-sm font-semibold">{section.code}</div>
-                  <div className="mt-0.5 text-xs text-slate-500">{section.title}</div>
-                  <div className="mt-3 text-2xl font-semibold">{formatMetricNumber(section.count)}</div>
-                  <div className="mt-1 text-[11px] text-slate-500">
-                    Loaded {formatMetricNumber(section.loadedCount)} | Tax {formatMetricNumber(section.tax)}
-                  </div>
-                </button>
-              );
-            })}
-          </div>
-
-          <div className="overflow-hidden rounded-xl border border-slate-200">
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 bg-slate-50 px-4 py-3">
-              <div>
-                <h4 className="text-sm font-semibold text-slate-900">{selectedSection.code}</h4>
-                <p className="text-xs text-slate-500">{selectedSection.title}</p>
-              </div>
-              <div className="text-xs text-slate-600">
-                {formatMetricNumber(selectedSection.loadedCount)} loaded row(s)
-              </div>
-            </div>
-            <div className="p-3">
-              {selectedSection.type === "hsn" || selectedSection.type === "docs" ? (
-                <DataTable rows={selectedSection.rows} emptyMessage={`No ${selectedSection.code} rows found in loaded preview.`} maxColumns={16} />
-              ) : groups.length === 0 ? (
-                <p className="px-2 py-6 text-center text-sm text-slate-500">No records found in loaded preview.</p>
-              ) : (
-                <div className="overflow-auto">
-                  <table className="min-w-full text-xs whitespace-nowrap">
-                    <thead className="bg-slate-50 text-slate-600">
+        <span className="text-xs text-slate-600">
+          Net issued {formatMetricNumber(manualDocumentRows.reduce((sum, row) => sum + Math.max(0, row.total - row.cancelled), 0))}
+        </span>
+      </div>
+      <div className="min-h-0 flex-1 overflow-auto border border-slate-200 bg-white">
+        <div className="sticky top-0 z-10 flex h-12 items-center justify-between px-4 text-white" style={{ backgroundColor: "#1fbfb8" }}>
+          <h4 className="text-lg font-semibold">13 - Documents issued during the tax period</h4>
+          <button type="button" title="Refresh document summary" className="h-8 w-8 bg-[#2f5591] text-sm font-bold text-white">R</button>
+        </div>
+        <div className="space-y-5 p-5">
+          <p className="text-sm text-slate-700">
+            Note: Kindly click on save button after any modification( add, edit, delete ) to save the changes
+          </p>
+          <MessageBanner message={entryError} type="error" />
+          {FILE_GSTR1_DOCUMENT_TYPES.map((docType, typeIndex) => {
+            const rows = manualDocumentRows.filter((row) => row.docNum === docType.docNum);
+            const editingThisType = editingDocNum === docType.docNum;
+            return (
+              <div key={docType.docNum} className="border-b border-slate-200 pb-4 last:border-b-0">
+                <h5 className="mb-3 text-lg font-medium text-[#001b5d]">
+                  {typeIndex + 1}. {docType.label}
+                </h5>
+                <div className="overflow-auto border border-slate-200">
+                  <table className="min-w-full border-collapse text-sm">
+                    <thead className="bg-slate-100 text-slate-900">
                       <tr>
-                        <th className="px-2 py-2 text-left font-semibold">GSTIN / Group</th>
-                        <th className="px-2 py-2 text-left font-semibold">Name / POS</th>
-                        <th className="px-2 py-2 text-right font-semibold">Transactions</th>
-                        <th className="px-2 py-2 text-right font-semibold">Taxable</th>
-                        <th className="px-2 py-2 text-right font-semibold">Tax</th>
+                        <th rowSpan={2} className="border border-slate-200 px-3 py-2 text-center">No.</th>
+                        <th colSpan={2} className="border border-slate-200 px-3 py-2 text-center">Sr. No.<span className="text-red-600">•</span></th>
+                        <th rowSpan={2} className="border border-slate-200 px-3 py-2 text-center">Total number<span className="text-red-600">•</span></th>
+                        <th rowSpan={2} className="border border-slate-200 px-3 py-2 text-center">Cancelled<span className="text-red-600">•</span></th>
+                        <th rowSpan={2} className="border border-slate-200 px-3 py-2 text-center">Net issued<span className="text-red-600">•</span></th>
+                        <th rowSpan={2} className="border border-slate-200 px-3 py-2 text-center">Action</th>
+                      </tr>
+                      <tr>
+                        <th className="border border-slate-200 px-3 py-2 text-center">From</th>
+                        <th className="border border-slate-200 px-3 py-2 text-center">To</th>
                       </tr>
                     </thead>
                     <tbody>
-                      {groups.map((group) => (
-                        <Fragment key={group.key}>
-                          <tr
-                            className="cursor-pointer border-t border-slate-100 hover:bg-slate-50"
-                            onClick={() => setExpandedGroup(expandedGroup === group.key ? "" : group.key)}
-                          >
-                            <td className="px-2 py-2 font-mono text-slate-700">{group.gstin}</td>
-                            <td className="px-2 py-2 text-slate-700">{group.label}</td>
-                            <td className="px-2 py-2 text-right text-slate-700">{formatMetricNumber(group.rows.length)}</td>
-                            <td className="px-2 py-2 text-right text-slate-700">{formatMetricNumber(group.taxable)}</td>
-                            <td className="px-2 py-2 text-right text-slate-700">{formatMetricNumber(group.tax)}</td>
-                          </tr>
-                          {expandedGroup === group.key ? (
-                            <tr className="border-t border-slate-100 bg-slate-50">
-                              <td colSpan={5} className="p-3">
-                                <div className="overflow-auto rounded-lg border border-slate-200 bg-white">
-                                  <table className="min-w-full text-xs whitespace-nowrap">
-                                    <thead className="bg-slate-50 text-slate-600">
-                                      <tr>
-                                        {transactionColumns.map((column) => (
-                                          <th key={column} className="px-2 py-2 text-left font-semibold">{booksColumnLabel(column)}</th>
-                                        ))}
-                                      </tr>
-                                    </thead>
-                                    <tbody>
-                                      {group.rows.map((row, index) => (
-                                        <tr key={`${group.key}-${toText(row.id ?? null, String(index))}`} className="border-t border-slate-100">
-                                          {transactionColumns.map((column) => (
-                                            <td key={`${index}-${column}`} className="px-2 py-2 text-slate-700">
-                                              {formatCell(row[column] ?? null)}
-                                            </td>
-                                          ))}
-                                        </tr>
-                                      ))}
-                                    </tbody>
-                                  </table>
-                                </div>
-                              </td>
-                            </tr>
-                          ) : null}
-                        </Fragment>
+                      {rows.length === 0 && !editingThisType ? (
+                        <tr>
+                          <td colSpan={7} className="p-2">
+                            <div className="border border-sky-100 bg-sky-100 px-4 py-3 text-sm text-sky-700">
+                              There are no documents to be displayed.
+                            </div>
+                          </td>
+                        </tr>
+                      ) : null}
+                      {rows.map((row, index) => (
+                        <tr key={row.id}>
+                          <td className="border border-slate-200 px-3 py-2 text-center">{index + 1}</td>
+                          <td className="border border-slate-200 px-3 py-2">{row.from}</td>
+                          <td className="border border-slate-200 px-3 py-2">{row.to}</td>
+                          <td className="border border-slate-200 px-3 py-2 text-right">{formatMetricNumber(row.total)}</td>
+                          <td className="border border-slate-200 px-3 py-2 text-right">{formatMetricNumber(row.cancelled)}</td>
+                          <td className="border border-slate-200 px-3 py-2 text-right">{formatMetricNumber(Math.max(0, row.total - row.cancelled))}</td>
+                          <td className="border border-slate-200 px-3 py-2">
+                            <div className="flex justify-center gap-2">
+                              <button type="button" onClick={() => startEditDocument(row)} className="h-7 px-2 rounded border border-slate-200 text-xs text-slate-700 hover:bg-slate-50">
+                                Edit
+                              </button>
+                              <button type="button" onClick={() => deleteDocumentRow(row.id)} className="h-7 px-2 rounded border border-red-200 text-xs text-red-700 hover:bg-red-50">
+                                Delete
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
                       ))}
+                      {editingThisType ? (
+                        <tr>
+                          <td className="border border-slate-200 px-3 py-2 text-center">{editingDocId ? "Edit" : rows.length + 1}</td>
+                          <td className="border border-slate-200 px-2 py-2">
+                            <input value={docDraft.from} onChange={(event) => setDocDraft((current) => ({ ...current, from: event.target.value }))} className="h-8 w-full border border-slate-300 px-2 text-sm" />
+                          </td>
+                          <td className="border border-slate-200 px-2 py-2">
+                            <input value={docDraft.to} onChange={(event) => setDocDraft((current) => ({ ...current, to: event.target.value }))} className="h-8 w-full border border-slate-300 px-2 text-sm" />
+                          </td>
+                          <td className="border border-slate-200 px-2 py-2">
+                            <input type="number" min={0} value={docDraft.total} onChange={(event) => setDocDraft((current) => ({ ...current, total: event.target.value }))} className="h-8 w-full border border-slate-300 px-2 text-right text-sm" />
+                          </td>
+                          <td className="border border-slate-200 px-2 py-2">
+                            <input type="number" min={0} value={docDraft.cancelled} onChange={(event) => setDocDraft((current) => ({ ...current, cancelled: event.target.value }))} className="h-8 w-full border border-slate-300 px-2 text-right text-sm" />
+                          </td>
+                          <td className="border border-slate-200 px-3 py-2 text-right">
+                            {formatMetricNumber(Math.max(0, (toInteger(docDraft.total) ?? 0) - (toInteger(docDraft.cancelled) ?? 0)))}
+                          </td>
+                          <td className="border border-slate-200 px-2 py-2">
+                            <div className="flex justify-center gap-2">
+                              <button type="button" onClick={saveDocumentDraft} className="h-8 px-3 bg-[#2f5591] text-xs font-medium text-white">
+                                Save
+                              </button>
+                              <button type="button" onClick={resetDocumentDraft} className="h-8 px-3 border border-slate-200 text-xs text-slate-700">
+                                Cancel
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      ) : null}
                     </tbody>
                   </table>
                 </div>
+                <div className="mt-4 flex justify-end">
+                  <button
+                    type="button"
+                    onClick={() => startAddDocument(docType.docNum)}
+                    className="h-9 min-w-[170px] bg-[#2f5591] px-4 text-sm font-medium text-white hover:bg-[#244474]"
+                  >
+                    ADD DOCUMENT
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    </div>
+  );
+
+  const renderHsnRowsTable = (rows: TableRow[], manualMode: boolean) => (
+    <div className="overflow-auto border border-slate-200">
+      <table className="min-w-full text-sm">
+        <thead className="bg-slate-100 text-slate-900">
+          <tr>
+            <th className="border border-slate-200 px-2 py-2 text-left">HSN<span className="text-red-600">•</span></th>
+            <th className="border border-slate-200 px-2 py-2 text-left">Description</th>
+            <th className="border border-slate-200 px-2 py-2 text-left">UQC<span className="text-red-600">•</span></th>
+            <th className="border border-slate-200 px-2 py-2 text-right">Total Quantity<span className="text-red-600">•</span></th>
+            <th className="border border-slate-200 px-2 py-2 text-right">Rate (%)<span className="text-red-600">•</span></th>
+            <th className="border border-slate-200 px-2 py-2 text-right">Taxable Value</th>
+            <th className="border border-slate-200 px-2 py-2 text-right">IGST</th>
+            <th className="border border-slate-200 px-2 py-2 text-right">CGST</th>
+            <th className="border border-slate-200 px-2 py-2 text-right">SGST</th>
+            <th className="border border-slate-200 px-2 py-2 text-right">Cess</th>
+            {manualMode ? <th className="border border-slate-200 px-2 py-2 text-center">Action</th> : null}
+          </tr>
+        </thead>
+        <tbody>
+          {rows.length === 0 ? (
+            <tr>
+              <td colSpan={manualMode ? 11 : 10} className="p-2">
+                <div className="border border-sky-100 bg-sky-100 px-4 py-3 text-sm text-sky-700">
+                  There are no saved records to be displayed.
+                </div>
+              </td>
+            </tr>
+          ) : rows.map((row, index) => (
+            <tr key={`${row.hsn_code}-${row.supply_type}-${index}`}>
+              <td className="border border-slate-200 px-2 py-2">{formatCell(row.hsn_code ?? null)}</td>
+              <td className="border border-slate-200 px-2 py-2">{formatCell(row.description ?? null)}</td>
+              <td className="border border-slate-200 px-2 py-2">{formatCell(row.uqc ?? null)}</td>
+              <td className="border border-slate-200 px-2 py-2 text-right">{formatCell(row.quantity ?? null)}</td>
+              <td className="border border-slate-200 px-2 py-2 text-right">{formatCell(row.rate ?? null)}</td>
+              <td className="border border-slate-200 px-2 py-2 text-right">{formatCell(row.taxable_value ?? null)}</td>
+              <td className="border border-slate-200 px-2 py-2 text-right">{formatCell(row.igst ?? null)}</td>
+              <td className="border border-slate-200 px-2 py-2 text-right">{formatCell(row.cgst ?? null)}</td>
+              <td className="border border-slate-200 px-2 py-2 text-right">{formatCell(row.sgst ?? null)}</td>
+              <td className="border border-slate-200 px-2 py-2 text-right">{formatCell(row.cess ?? null)}</td>
+              {manualMode ? (
+                <td className="border border-slate-200 px-2 py-2 text-center">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const targetId = toText(row.id ?? null, "");
+                      onManualHsnRowsChange(manualHsnRows.filter((manualRow) => manualRow.id !== targetId));
+                    }}
+                    className="h-7 px-2 rounded border border-red-200 text-xs text-red-700 hover:bg-red-50"
+                  >
+                    Delete
+                  </button>
+                </td>
+              ) : null}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+
+  const renderHsnSummaryView = () => {
+    const manualMode = !hasAutoHsnRows;
+    const visibleRows = manualMode
+      ? fileGstr1ManualHsnTableRows(manualHsnRows.filter((row) => row.supplyType === activeHsnSupply))
+      : selectedSection.rows.filter((row) => toText(row.supply_type ?? null, "").toUpperCase() === activeHsnSupply);
+    return (
+      <div className="flex h-full min-h-0 flex-col">
+        <div className="mb-3 flex shrink-0 flex-wrap items-center justify-between gap-3">
+          <div className="flex min-w-0 items-center gap-3">
+            <button
+              type="button"
+              onClick={backToBlocks}
+              className="h-8 px-3 rounded-lg border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-50"
+            >
+              Back
+            </button>
+            <div>
+              <h4 className="text-sm font-semibold text-slate-900">12 - HSN-wise summary of outward supplies</h4>
+              <p className="text-xs text-slate-500">{manualMode ? "Manual HSN entry" : "Auto-filled from Books Sales HSN/SAC data"}</p>
+            </div>
+          </div>
+          <span className="text-xs text-slate-600">{formatMetricNumber(visibleRows.length)} row(s)</span>
+        </div>
+        <div className="min-h-0 flex-1 overflow-auto border border-slate-200 bg-white">
+          <div className="sticky top-0 z-10 flex min-h-14 flex-wrap items-center justify-between gap-3 px-4 text-white" style={{ backgroundColor: "#1fbfb8" }}>
+            <h4 className="text-lg font-semibold">12 - HSN - wise summary of outward supplies</h4>
+            <div className="flex items-center gap-2">
+              <button type="button" className="h-8 bg-[#2f5591] px-3 text-xs font-medium text-white">HELP ?</button>
+              <button type="button" title="Refresh HSN summary" className="h-8 w-8 bg-[#2f5591] text-sm font-bold text-white">R</button>
+            </div>
+          </div>
+          <div className="flex border-b border-[#2f5591] bg-[#1fbfb8] px-1">
+            {(["B2B", "B2C"] as const).map((supplyType) => (
+              <button
+                key={supplyType}
+                type="button"
+                onClick={() => setActiveHsnSupply(supplyType)}
+                className={`px-5 py-3 text-sm text-slate-900 ${activeHsnSupply === supplyType ? "border-b-4 border-[#2f5591] font-semibold" : ""}`}
+              >
+                {supplyType} Supplies
+              </button>
+            ))}
+          </div>
+          <div className="space-y-5 p-5">
+            <div className="flex justify-end text-sm">
+              <span><span className="text-red-600">•</span> Indicates Mandatory Fields</span>
+            </div>
+            <div className="text-sm text-slate-700">
+              <p>Note:</p>
+              {manualMode ? (
+                <>
+                  <p>1. No saved HSN/SAC summary was found for this period. Enter the HSN summary manually.</p>
+                  <p>2. Description can be entered manually under "Description" field.</p>
+                  <p>3. Kindly click on save button after any modification( add, edit) to save the changes</p>
+                </>
+              ) : (
+                <>
+                  <p>1. HSN summary is auto-filled from Books Sales HSN/SAC data.</p>
+                  <p>2. If corrections are needed, update the source transaction HSN/SAC details and refresh the preview.</p>
+                  <p>3. Kindly click on save button after any modification( add, edit) to save the changes</p>
+                </>
               )}
             </div>
+            <MessageBanner message={entryError} type="error" />
+            {renderHsnRowsTable(visibleRows, manualMode)}
+            {manualMode ? (
+              <>
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <h5 className="text-lg font-medium text-[#001b5d]">Add/Edit Details</h5>
+                  <div className="flex flex-wrap gap-2">
+                    <button type="button" disabled title="HSN code list download is not connected in this popup" className="h-9 bg-[#2f5591] px-4 text-sm font-medium text-white opacity-60">DOWNLOAD HSN CODES LIST</button>
+                    <button type="button" disabled title="E-invoice HSN download is not connected in this popup" className="h-9 bg-[#2f5591] px-4 text-sm font-medium text-white opacity-60">DOWNLOAD HSN SUMMARY FROM E-INVOICES</button>
+                  </div>
+                </div>
+                <div className="grid gap-4 border-t border-slate-200 pt-4 md:grid-cols-3">
+                  <Field label="HSN •">
+                    <input value={hsnDraft.hsnCode} onChange={(event) => setHsnDraft((current) => ({ ...current, hsnCode: event.target.value }))} placeholder="Enter Product Name as in Master/HSN Code" className="h-9 w-full border border-slate-300 px-3 text-sm" />
+                  </Field>
+                  <Field label="Description">
+                    <input value={hsnDraft.description} onChange={(event) => setHsnDraft((current) => ({ ...current, description: event.target.value }))} className="h-9 w-full border border-slate-300 px-3 text-sm" />
+                  </Field>
+                  <Field label="Product Name as in My Master">
+                    <input value={hsnDraft.productName} onChange={(event) => setHsnDraft((current) => ({ ...current, productName: event.target.value }))} className="h-9 w-full border border-slate-300 px-3 text-sm" />
+                  </Field>
+                  <Field label="UQC •">
+                    <select value={hsnDraft.uqc} onChange={(event) => setHsnDraft((current) => ({ ...current, uqc: event.target.value }))} className="h-9 w-full border border-slate-300 px-3 text-sm">
+                      {FILE_GSTR1_HSN_UQC_OPTIONS.map((option) => <option key={option} value={option}>{option}</option>)}
+                    </select>
+                  </Field>
+                  <Field label="Total Quantity •">
+                    <input type="number" value={hsnDraft.quantity} onChange={(event) => setHsnDraft((current) => ({ ...current, quantity: event.target.value }))} className="h-9 w-full border border-slate-300 px-3 text-sm" />
+                  </Field>
+                  <Field label="Total taxable value (₹) •">
+                    <input type="number" value={hsnDraft.taxableValue} onChange={(event) => setHsnDraft((current) => ({ ...current, taxableValue: event.target.value }))} className="h-9 w-full border border-slate-300 px-3 text-sm" />
+                  </Field>
+                  <Field label="Rate (%) •">
+                    <select value={hsnDraft.rate} onChange={(event) => setHsnDraft((current) => ({ ...current, rate: event.target.value }))} className="h-9 w-full border border-slate-300 px-3 text-sm">
+                      <option value="">Select</option>
+                      {FILE_GSTR1_HSN_RATE_OPTIONS.map((rate) => <option key={rate} value={rate}>{rate}</option>)}
+                    </select>
+                  </Field>
+                  <Field label="Integrated tax (₹) •">
+                    <input type="number" value={hsnDraft.igst} onChange={(event) => setHsnDraft((current) => ({ ...current, igst: event.target.value }))} className="h-9 w-full border border-slate-300 px-3 text-sm" />
+                  </Field>
+                  <Field label="Central tax (₹) •">
+                    <input type="number" value={hsnDraft.cgst} onChange={(event) => setHsnDraft((current) => ({ ...current, cgst: event.target.value }))} className="h-9 w-full border border-slate-300 px-3 text-sm" />
+                  </Field>
+                  <Field label="State/UT tax (₹) •">
+                    <input type="number" value={hsnDraft.sgst} onChange={(event) => setHsnDraft((current) => ({ ...current, sgst: event.target.value }))} className="h-9 w-full border border-slate-300 px-3 text-sm" />
+                  </Field>
+                  <Field label="Cess (₹)">
+                    <input type="number" value={hsnDraft.cess} onChange={(event) => setHsnDraft((current) => ({ ...current, cess: event.target.value }))} className="h-9 w-full border border-slate-300 px-3 text-sm" />
+                  </Field>
+                </div>
+                <div className="flex flex-wrap justify-end gap-2">
+                  <button type="button" onClick={backToBlocks} className="h-9 min-w-[92px] border border-[#2f5591] text-sm text-[#001b5d]">BACK</button>
+                  <button type="button" onClick={resetHsnDraft} className="h-9 min-w-[92px] border border-slate-200 text-sm text-slate-500">RESET</button>
+                  <button type="button" onClick={saveHsnDraft} className="h-9 min-w-[92px] bg-[#2f5591] text-sm font-medium text-white">ADD</button>
+                  <button type="button" disabled title="E-invoice import is not connected in this popup" className="h-9 bg-[#2f5591] px-4 text-sm font-medium text-white opacity-60">IMPORT HSN DATA FROM E-INVOICES</button>
+                </div>
+              </>
+            ) : null}
+          </div>
+        </div>
+      </div>
+    );
+  };
+
+  const renderDetailView = () => {
+    if (selectedSection.key === "docs") return renderDocumentSummaryView();
+    if (selectedSection.key === "hsn") return renderHsnSummaryView();
+    const isSummarySection = selectedSection.type === "hsn" || selectedSection.type === "docs";
+    return (
+      <div className="flex h-full min-h-0 flex-col gap-3">
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-3">
+          <div className="flex min-w-0 items-center gap-3">
+            <button
+              type="button"
+              onClick={backToBlocks}
+              className="h-8 px-3 rounded-lg border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-50"
+            >
+              Back
+            </button>
+            <div className="min-w-0">
+              <h4 className="text-sm font-semibold text-slate-900">{selectedSection.code}</h4>
+              <p className="text-xs text-slate-500">{selectedSection.title}</p>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <span className="text-xs text-slate-600">
+              Showing {formatMetricNumber(sortedRows.length)} of {formatMetricNumber(selectedSection.rows.length)} loaded row(s)
+            </span>
+            <button
+              type="button"
+              onClick={() => void exportDetailRows("csv")}
+              disabled={!sortedRows.length || Boolean(exportingFormat)}
+              className="h-8 rounded-lg border border-sky-200 bg-white px-3 text-xs font-medium text-sky-700 hover:bg-sky-50 disabled:opacity-50"
+            >
+              {exportingFormat === "csv" ? "Exporting..." : "Export CSV"}
+            </button>
+            <button
+              type="button"
+              onClick={() => void exportDetailRows("xlsx")}
+              disabled={!sortedRows.length || Boolean(exportingFormat)}
+              className="h-8 rounded-lg border border-emerald-200 bg-white px-3 text-xs font-medium text-emerald-700 hover:bg-emerald-50 disabled:opacity-50"
+            >
+              {exportingFormat === "xlsx" ? "Exporting..." : "Export Excel"}
+            </button>
+          </div>
+        </div>
+
+        <div className="grid shrink-0 gap-3 md:grid-cols-5">
+          <ContextTag label={isSummarySection ? "Summary Rows" : "Transactions"} value={formatMetricNumber(selectedSection.loadedCount)} />
+          <ContextTag label="Filtered Rows" value={formatMetricNumber(sortedRows.length)} />
+          <ContextTag label="Taxable" value={formatMetricNumber(filteredTotals.taxable)} />
+          <ContextTag label="Tax" value={formatMetricNumber(filteredTotals.tax)} />
+          <ContextTag label="Invoice Value" value={formatMetricNumber(filteredTotals.invoiceValue)} />
+        </div>
+
+        {sourceIsPartial ? (
+          <div className="shrink-0 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+            This popup is showing source page {formatMetricNumber(safeSourcePage)} of {formatMetricNumber(sourceTotalPages)}.
+            Use the source pager in the header to load more records.
+          </div>
+        ) : null}
+        <MessageBanner message={exportError} type="error" />
+
+        <div className="flex shrink-0 flex-wrap items-end justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50 p-3">
+          <Field label="Search">
+            <input
+              type="text"
+              value={tableSearch}
+              onChange={(event) => {
+                setTableSearch(event.target.value);
+                setTablePage(1);
+              }}
+              placeholder="Search transactions"
+              className="h-9 min-w-[260px] rounded-lg border border-slate-200 px-3 text-sm"
+            />
+          </Field>
+          <button
+            type="button"
+            onClick={() => {
+              setTableSearch("");
+              setTablePage(1);
+            }}
+            disabled={!tableSearch}
+            className="h-9 px-3 rounded-lg border border-slate-200 bg-white text-xs text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+          >
+            Clear Search
+          </button>
+        </div>
+
+        {renderDetailTable()}
+      </div>
+    );
+  };
+
+  const modal = (
+    <div
+      className="fixed inset-0 z-[90] flex items-center justify-center overflow-hidden bg-slate-900/50 p-4"
+      role="dialog"
+      aria-modal="true"
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget) onClose();
+      }}
+    >
+      <div
+        className="flex overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl"
+        style={{ width: "calc(100vw - 32px)", height: "calc(100vh - 32px)" }}
+      >
+        <div className="flex min-h-0 w-full flex-col">
+          <div className="flex shrink-0 flex-wrap items-start justify-between gap-3 border-b border-slate-100 px-5 py-4">
+            <div className="min-w-0">
+              <h3 className="text-base font-semibold text-slate-900">GSTR 1 View</h3>
+              <p className="mt-0.5 text-xs text-slate-500">
+                {preview?.label || "Selected period"} | {selectedGstin || "GSTIN not selected"}
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center justify-end gap-3">
+              {renderSourcePager()}
+              <button
+                type="button"
+                onClick={onClose}
+                className="h-8 px-3 rounded-lg border border-slate-200 text-xs text-slate-700 hover:bg-slate-50"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+          <div className="min-h-0 flex-1 overflow-hidden p-4">
+            {detailSectionKey ? (
+              renderDetailView()
+            ) : (
+              <div className="h-full overflow-auto border border-slate-300" style={{ backgroundColor: "#e5e8eb" }}>
+                <div
+                  className="sticky top-0 z-10 flex h-11 items-center justify-between px-3 text-white"
+                  style={{ backgroundColor: "#2f5591" }}
+                >
+                  <h4 className="text-lg font-semibold tracking-wide">ADD RECORD DETAILS</h4>
+                  <span className="text-2xl font-bold leading-none">^</span>
+                </div>
+                <div
+                  className="grid"
+                  style={{
+                    gap: "18px 28px",
+                    gridTemplateColumns: "repeat(auto-fill, minmax(240px, 263px))",
+                    padding: "28px 28px 24px",
+                  }}
+                >
+                  {sections.map((section) => {
+                    const selected = section.key === selectedSectionKey;
+                    return (
+                      <button
+                        key={section.key}
+                        type="button"
+                        onClick={() => openSection(section)}
+                        title={`${section.code} | Count ${formatMetricNumber(section.count)} | Loaded ${formatMetricNumber(section.loadedCount)} | ${fileGstr1SectionMetricText(section)}`}
+                        aria-label={`${section.code}. ${formatMetricNumber(section.count)} records.`}
+                        className="overflow-hidden rounded-md border border-slate-500 text-left transition hover:-translate-y-0.5"
+                        style={{
+                          height: 146,
+                          backgroundColor: "#f8f9fc",
+                          boxShadow: selected
+                            ? "0 0 0 2px #2f5591, 0 4px 10px rgba(15, 23, 42, 0.35)"
+                            : "0 4px 10px rgba(15, 23, 42, 0.35)",
+                        }}
+                      >
+                        <div
+                          className="flex items-center justify-center px-2 py-2 text-center"
+                          style={{ backgroundColor: "#2f5591", height: 68 }}
+                        >
+                          <div className="text-[17px] font-bold leading-snug text-white">{section.code}</div>
+                        </div>
+                        <div
+                          className="flex flex-col items-center justify-center gap-1 px-3"
+                          style={{ backgroundColor: "#f8f9fc", height: 78 }}
+                        >
+                          <div className="flex items-center justify-center gap-2">
+                            <span className="text-[30px] font-normal leading-none" style={{ color: "#72bf44" }}>{"\u2713"}</span>
+                            <span className="text-xl font-bold leading-none" style={{ color: "#008000" }}>{formatMetricNumber(section.count)}</span>
+                          </div>
+                          <div className="max-w-full truncate text-center text-[11px] font-semibold text-slate-600">
+                            {fileGstr1SectionMetricText(section)}
+                          </div>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
           </div>
         </div>
       </div>
@@ -11882,6 +13226,8 @@ export function GstFileGstr1Page() {
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(50);
   const [gstr1ViewOpen, setGstr1ViewOpen] = useState(false);
+  const [manualDocumentRows, setManualDocumentRows] = useState<FileGstr1ManualDocumentRow[]>([]);
+  const [manualHsnRows, setManualHsnRows] = useState<FileGstr1ManualHsnRow[]>([]);
   const [message, setMessage] = useState("");
   const [errorMessage, setErrorMessage] = useState("");
 
@@ -11991,6 +13337,8 @@ export function GstFileGstr1Page() {
     setPage(1);
     setGenerated(null);
     setRun(null);
+    setManualDocumentRows([]);
+    setManualHsnRows([]);
   }, [selectedPeriod, filters.financialYearId, context?.entityGstinId]);
 
   useEffect(() => {
@@ -12045,11 +13393,38 @@ export function GstFileGstr1Page() {
     setErrorMessage("");
     setMessage("");
     try {
+      const previewSections = isRecord(preview?.jsonPreview?.sections) ? preview?.jsonPreview?.sections : null;
+      const autoHsnCount =
+        (toNumber(previewSections?.["hsn_b2b_rows"] ?? null) ?? 0) +
+        (toNumber(previewSections?.["hsn_b2c_rows"] ?? null) ?? 0);
       const response = await api.post(`/compliance/gst/books/sales/client/${context.clientId}/file-gstr1/generate`, {
         financialYearId: filters.financialYearId,
         returnPeriod: selectedPeriod,
         selectedGstin: context.selectedGstin || context.entityGstin || undefined,
         selectedIds: useSelectedRows ? Array.from(selectedRowIds) : [],
+        documentSummary: manualDocumentRows.map((row) => ({
+          docNum: row.docNum,
+          from: row.from,
+          to: row.to,
+          total: row.total,
+          cancelled: row.cancelled,
+        })),
+        ...(autoHsnCount === 0 && manualHsnRows.length > 0 ? {
+          hsnSummary: manualHsnRows.map((row) => ({
+            supplyType: row.supplyType,
+            hsnCode: row.hsnCode,
+            description: row.description,
+            productName: row.productName,
+            uqc: row.uqc,
+            quantity: row.quantity,
+            rate: row.rate,
+            taxableValue: row.taxableValue,
+            igst: row.igst,
+            cgst: row.cgst,
+            sgst: row.sgst,
+            cess: row.cess,
+          })),
+        } : {}),
       });
       const data = extractData(response.data);
       if (!isRecord(data) || !isRecord(data.payload)) {
@@ -12438,6 +13813,19 @@ export function GstFileGstr1Page() {
         <FileGstr1ViewDialog
           preview={preview}
           selectedGstin={context?.selectedGstin || context?.entityGstin || ""}
+          manualDocumentRows={manualDocumentRows}
+          manualHsnRows={manualHsnRows}
+          onManualDocumentRowsChange={setManualDocumentRows}
+          onManualHsnRowsChange={setManualHsnRows}
+          sourcePage={page}
+          sourcePageSize={pageSize}
+          sourceTotalRows={preview?.pagination?.totalRecords || preview?.total || preview?.records.length || 0}
+          sourceLoading={previewLoading}
+          onSourcePageChange={setPage}
+          onSourcePageSizeChange={(nextPageSize) => {
+            setPageSize(nextPageSize);
+            setPage(1);
+          }}
           onClose={() => setGstr1ViewOpen(false)}
         />
       ) : null}
@@ -13194,6 +14582,8 @@ function ReconciliationTaggingModal({
                 rows={taggedMatchedRows}
                 emptyMessage={loading ? "Loading tagged matching rows..." : "No tagged matching rows found."}
                 maxColumns={30}
+                rowClassName={gstCreditNoteRowClassName}
+                cellClassName={gstCreditNoteCellClassName}
               />
             </Section>
           ) : null}
@@ -13207,6 +14597,8 @@ function ReconciliationTaggingModal({
                 rows={taggedMismatchedRows}
                 emptyMessage={loading ? "Loading tagged mismatch rows..." : "No tagged mismatch rows found."}
                 maxColumns={30}
+                rowClassName={gstCreditNoteRowClassName}
+                cellClassName={gstCreditNoteCellClassName}
               />
             </Section>
           ) : null}
@@ -13688,7 +15080,10 @@ export function GstReconciliationPage({ fixedMode }: { fixedMode?: GstReconcilia
   const list = useListState();
   const [mode, setMode] = useState<GstReconciliationMode>(fixedMode || "sales");
   const [taggingOpen, setTaggingOpen] = useState(false);
+  const [exportingWorkbook, setExportingWorkbook] = useState(false);
+  const [exportError, setExportError] = useState("");
   const [summary, setSummary] = useState<unknown>(null);
+  const [allSections, setAllSections] = useState<Array<{ key: string; rows: TableRow[] }>>([]);
   const [sections, setSections] = useState<Array<{ key: string; rows: TableRow[] }>>([]);
   const [selectedSection, setSelectedSection] = useState("");
   const [b2cDetailRow, setB2cDetailRow] = useState<TableRow | null>(null);
@@ -13702,6 +15097,7 @@ export function GstReconciliationPage({ fixedMode }: { fixedMode?: GstReconcilia
   const load = useCallback(async (withAutoTag = false) => {
     if (!context?.clientId || !filters.financialYearId) return;
     list.start();
+    setExportError("");
     try {
       if (withAutoTag && mode !== "gstr3b") {
         const autoTagEndpoint =
@@ -13820,6 +15216,7 @@ export function GstReconciliationPage({ fixedMode }: { fixedMode?: GstReconcilia
 
       const nonEmpty = builtSections.filter((section) => section.rows.length > 0);
       const visibleSections = builtSections.filter((section) => section.key === "matched" || section.rows.length > 0);
+      setAllSections(builtSections);
       setSections(visibleSections.length ? visibleSections : builtSections.slice(0, 1));
       setSelectedSection((current) => {
         if (visibleSections.some((item) => item.key === current)) return current;
@@ -13829,6 +15226,7 @@ export function GstReconciliationPage({ fixedMode }: { fixedMode?: GstReconcilia
       list.done();
     } catch (error: unknown) {
       setSummary(null);
+      setAllSections([]);
       setSections([]);
       setSelectedSection("");
       list.fail(toErrorMessage(error, "Failed to load reconciliation data."));
@@ -13856,6 +15254,59 @@ export function GstReconciliationPage({ fixedMode }: { fixedMode?: GstReconcilia
   const selectedRows = useMemo(() => {
     return sections.find((section) => section.key === selectedSection)?.rows || [];
   }, [sections, selectedSection]);
+
+  const handleExportWorkbook = useCallback(async () => {
+    const baseSections = allSections.length ? allSections : sections;
+    const orderedKeys = mode === "einvoice"
+      ? ["matched", "mismatched", "missingInEinvoice", "missingInBooks"]
+      : baseSections.map((section) => section.key);
+    const sheetNames: Record<string, string> = mode === "einvoice"
+      ? {
+          matched: "Matched",
+          mismatched: "Mismatched",
+          missingInEinvoice: "Missing in E-Invoice",
+          missingInBooks: "Missing in Books",
+        }
+      : {};
+    const exportSections = orderedKeys.map((key) => {
+      const section = baseSections.find((item) => item.key === key);
+      return {
+        sheetName: sheetNames[key] || humanize(key),
+        rows: section?.rows || [],
+      };
+    });
+
+    if (!exportSections.length) {
+      setExportError("No reconciliation data is available to export.");
+      return;
+    }
+
+    setExportError("");
+    setExportingWorkbook(true);
+    try {
+      const client = safeFilenamePart(context?.clientName, "client");
+      const fy = safeFilenamePart(filters.financialYearId, "fy");
+      const period = filters.filterMode === "range"
+        ? `${safeFilenamePart(filters.startDate, "from")}_${safeFilenamePart(filters.endDate, "to")}`
+        : safeFilenamePart(filters.returnPeriod, "period");
+      const modeName = mode === "einvoice" ? "einvoice_vs_sales" : `${mode}_reconciliation`;
+      await downloadWorkbookWithSections(`${modeName}_${client}_${fy}_${period}.xlsx`, exportSections);
+    } catch (error: unknown) {
+      setExportError(toErrorMessage(error, "Failed to export reconciliation workbook."));
+    } finally {
+      setExportingWorkbook(false);
+    }
+  }, [
+    allSections,
+    context?.clientName,
+    filters.endDate,
+    filters.financialYearId,
+    filters.filterMode,
+    filters.returnPeriod,
+    filters.startDate,
+    mode,
+    sections,
+  ]);
 
   const metrics = useMemo(() => inferMetrics(summary), [summary]);
   const activeModeCount = useMemo(() => sections.reduce((count, section) => count + section.rows.length, 0), [sections]);
@@ -13903,6 +15354,7 @@ export function GstReconciliationPage({ fixedMode }: { fixedMode?: GstReconcilia
       </Header>
 
       {list.state.error ? <ErrorMessage message={list.state.error} /> : null}
+      {exportError ? <ErrorMessage message={exportError} /> : null}
 
       <Section title="Summary" subtitle="Computed reconciliation status">
         <MetricGrid metrics={metrics} />
@@ -13913,12 +15365,23 @@ export function GstReconciliationPage({ fixedMode }: { fixedMode?: GstReconcilia
         subtitle="Matched/mismatched and exception buckets"
         actions={
           mode !== "gstr3b" ? (
-            <button
-              onClick={() => setTaggingOpen(true)}
-              className="h-8 px-3 rounded-lg border border-primary-200 text-primary-700 text-xs font-medium hover:bg-primary-50"
-            >
-              Open Tagging Window
-            </button>
+            <div className="flex flex-wrap justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => void handleExportWorkbook()}
+                disabled={exportingWorkbook || list.state.loading || !(allSections.length || sections.length)}
+                className="h-8 px-3 rounded-lg border border-emerald-200 text-emerald-700 text-xs font-medium hover:bg-emerald-50 disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                {exportingWorkbook ? "Exporting..." : "Export Excel"}
+              </button>
+              <button
+                type="button"
+                onClick={() => setTaggingOpen(true)}
+                className="h-8 px-3 rounded-lg border border-primary-200 text-primary-700 text-xs font-medium hover:bg-primary-50"
+              >
+                Open Tagging Window
+              </button>
+            </div>
           ) : undefined
         }
       >
@@ -13942,6 +15405,8 @@ export function GstReconciliationPage({ fixedMode }: { fixedMode?: GstReconcilia
             rows={selectedRows}
             emptyMessage={list.state.loading ? "Loading..." : "No reconciliation rows found for selected filters."}
             maxColumns={30}
+            rowClassName={gstCreditNoteRowClassName}
+            cellClassName={gstCreditNoteCellClassName}
           />
         </div>
       </Section>
@@ -15480,6 +16945,8 @@ export function GstTaggingPage() {
             rows={currentTaggedMatched}
             emptyMessage={loading ? "Loading tagged matched rows..." : "No tagged matched rows found."}
             maxColumns={30}
+            rowClassName={gstCreditNoteRowClassName}
+            cellClassName={gstCreditNoteCellClassName}
           />
         </Section>
       ) : null}
@@ -15490,6 +16957,8 @@ export function GstTaggingPage() {
             rows={currentTaggedMismatch}
             emptyMessage={loading ? "Loading tagged mismatched rows..." : "No tagged mismatched rows found."}
             maxColumns={30}
+            rowClassName={gstCreditNoteRowClassName}
+            cellClassName={gstCreditNoteCellClassName}
           />
         </Section>
       ) : null}

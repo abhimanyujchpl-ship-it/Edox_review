@@ -16,6 +16,10 @@ const {
   getRecentImsPortalLogs,
 } = require('../utils/gstPortalImsPlaywright');
 const { buildFinancialYearReturnPeriods } = require('../utils/financialYearPeriod');
+const {
+  appendGstinIdScope,
+  resolveGstinScope,
+} = require('../utils/gstinScope');
 
 const router = express.Router();
 router.use(authMiddleware);
@@ -1158,8 +1162,15 @@ function appendRecordFilters(filters, params) {
   return clauses.length ? ` AND ${clauses.join(' AND ')}` : '';
 }
 
-function buildImsBaseCte(filters, params) {
+function buildImsBaseCte(filters, params, gstinScope = null) {
   const recordFilterSql = appendRecordFilters(filters, params);
+  let gstinScopeSql = '';
+  if (gstinScope?.gstinId) {
+    params.push(gstinScope.gstinId);
+    gstinScopeSql = ` AND g.gstin_id = $${params.length}`;
+  } else if (gstinScope?.requested) {
+    gstinScopeSql = ` AND 1 = 0`;
+  }
   return `
     WITH raw AS (
       SELECT
@@ -1223,13 +1234,25 @@ function buildImsBaseCte(filters, params) {
         ON ia.gstr2b_id = g.id
        AND ia.client_id = g.client_id
        AND ia.financial_year_id = g.financial_year_id
+      LEFT JOIN client_gstins cg
+        ON cg.id = g.gstin_id
       LEFT JOIN gstr3b_data g3
         ON g3.client_id = g.client_id
        AND g3.financial_year_id = g.financial_year_id
        AND g3.return_period = g.return_period
+       AND (
+         g.gstin_id IS NULL
+         OR g3.gstin_id = g.gstin_id
+         OR (
+           g3.gstin_id IS NULL
+           AND cg.gstin IS NOT NULL
+           AND UPPER(COALESCE(g3.gstin, '')) = UPPER(cg.gstin)
+         )
+       )
       WHERE g.client_id = $1
         AND g.financial_year_id = $2
         ${recordFilterSql}
+        ${gstinScopeSql}
     ),
     base AS (
       SELECT
@@ -1274,10 +1297,11 @@ async function resolveFilteredRecordIds({
   financialYearId,
   filters,
   statusFilter = 'ALL',
+  gstinScope = null,
   db = pool,
 }) {
   const params = [clientId, financialYearId];
-  const baseCte = buildImsBaseCte(filters, params);
+  const baseCte = buildImsBaseCte(filters, params, gstinScope);
   let statusWhere = '';
   if (statusFilter !== 'ALL') {
     params.push(statusFilter);
@@ -1325,10 +1349,11 @@ async function resolvePortalPushTargets({
   applyAllFiltered,
   filters,
   statusFilter,
+  gstinScope = null,
   db = pool,
 }) {
   const params = [clientId, financialYearId];
-  const baseCte = buildImsBaseCte(filters, params);
+  const baseCte = buildImsBaseCte(filters, params, gstinScope);
   const whereClauses = [
     `manual_action_status IN ('ACCEPTED', 'REJECTED', 'PENDING')`,
   ];
@@ -2153,8 +2178,9 @@ router.get('/summary/:clientId', async (req, res) => {
     }
 
     const statusFilter = normalizeStatusFilter(req.query.status);
+    const gstinScope = await resolveGstinScope(pool, clientId, req, { fallbackToPrimary: false });
     const params = [clientId, financialYearId];
-    const baseCte = buildImsBaseCte(filters, params);
+    const baseCte = buildImsBaseCte(filters, params, gstinScope);
 
     let statusWhere = '';
     if (statusFilter !== 'ALL') {
@@ -2223,8 +2249,9 @@ router.get('/records/:clientId', async (req, res) => {
     const limit = Math.min(500, Math.max(1, Number.parseInt(String(req.query.limit || '25'), 10) || 25));
     const offset = (page - 1) * limit;
 
+    const gstinScope = await resolveGstinScope(pool, clientId, req, { fallbackToPrimary: false });
     const params = [clientId, financialYearId];
-    const baseCte = buildImsBaseCte(filters, params);
+    const baseCte = buildImsBaseCte(filters, params, gstinScope);
 
     let statusWhere = '';
     if (statusFilter !== 'ALL') {
@@ -2333,8 +2360,9 @@ router.get('/export/:clientId', async (req, res) => {
     }
 
     const statusFilter = normalizeStatusFilter(req.query.status);
+    const gstinScope = await resolveGstinScope(pool, clientId, req, { fallbackToPrimary: false });
     const params = [clientId, financialYearId];
-    const baseCte = buildImsBaseCte(filters, params);
+    const baseCte = buildImsBaseCte(filters, params, gstinScope);
 
     let whereClauses = [];
     if (statusFilter !== 'ALL') {
@@ -2445,6 +2473,10 @@ router.post('/records/:clientId/actions', async (req, res) => {
 
     let validIds = [];
     let resolvedByFilterCount = 0;
+    const gstinScope = await resolveGstinScope(pool, clientId, req, {
+      requestedGstinId: req.body.gstinId || req.body.gstin_id,
+      fallbackToPrimary: false,
+    });
 
     if (applyAllFiltered) {
       const parsedFilters = parseBaseFiltersInput(filtersInput);
@@ -2457,18 +2489,19 @@ router.post('/records/:clientId/actions', async (req, res) => {
         financialYearId,
         filters: parsedFilters,
         statusFilter,
+        gstinScope,
       });
       validIds = Array.from(new Set(filteredIds.map((item) => toPositiveInt(item)).filter(Boolean)));
       resolvedByFilterCount = validIds.length;
     } else {
-      const validRecords = await pool.query(
-        `SELECT id
+      let validRecordsQuery = `SELECT id
          FROM gstr2b_data
          WHERE client_id = $1
            AND financial_year_id = $2
-           AND id = ANY($3::int[])`,
-        [clientId, financialYearId, directRecordIds]
-      );
+           AND id = ANY($3::int[])`;
+      const validRecordParams = [clientId, financialYearId, directRecordIds];
+      validRecordsQuery = appendGstinIdScope(validRecordsQuery, validRecordParams, gstinScope);
+      const validRecords = await pool.query(validRecordsQuery, validRecordParams);
       validIds = validRecords.rows.map((row) => row.id);
     }
     if (validIds.length === 0) {
@@ -2654,6 +2687,10 @@ const handlePushPortalInteractive = async (req, res) => {
     const statusFilter = normalizeStatusFilter(filtersInput.status);
     const notes = typeof req.body?.notes === 'string' ? req.body.notes.trim().slice(0, 1000) : '';
     const actorId = toPositiveInt(req.user?.id);
+    const gstinScope = await resolveGstinScope(pool, clientId, req, {
+      gstin: selectedGstin,
+      fallbackToPrimary: false,
+    });
 
     const resolved = await resolvePortalPushTargets({
       clientId,
@@ -2662,6 +2699,7 @@ const handlePushPortalInteractive = async (req, res) => {
       applyAllFiltered,
       filters,
       statusFilter,
+      gstinScope,
     });
 
     if (resolved.targets.length === 0) {
@@ -2772,9 +2810,20 @@ router.get('/approvals/:clientId', async (req, res) => {
 
     const params = [clientId, financialYearId];
     const whereClauses = ['ar.client_id = $1', 'ar.financial_year_id = $2'];
+    const gstinScope = await resolveGstinScope(pool, clientId, req, { fallbackToPrimary: false });
     if (status !== 'ALL') {
       params.push(status);
       whereClauses.push(`ar.approval_status = $${params.length}`);
+    }
+    if (gstinScope?.gstinId) {
+      params.push(gstinScope.gstinId);
+      whereClauses.push(`EXISTS (
+        SELECT 1 FROM gstr2b_data gs
+        WHERE gs.id = ANY(ar.record_ids)
+          AND gs.gstin_id = $${params.length}
+      )`);
+    } else if (gstinScope?.requested) {
+      whereClauses.push('1 = 0');
     }
     const whereSql = whereClauses.join(' AND ');
 
@@ -2941,6 +2990,29 @@ router.post('/approvals/:clientId/:approvalId/decision', async (req, res) => {
     if (!approvedActionStatus) {
       await client.query('ROLLBACK');
       return res.status(400).json({ success: false, message: 'Request has invalid action status.' });
+    }
+    const gstinScope = await resolveGstinScope(client, clientId, req, {
+      requestedGstinId: req.body.gstinId || req.body.gstin_id,
+      fallbackToPrimary: false,
+    });
+    if (gstinScope?.requested && !gstinScope.gstinId) {
+      await client.query('ROLLBACK');
+      return res.status(400).json({ success: false, message: 'Selected GSTIN does not belong to selected client.' });
+    }
+    if (gstinScope?.gstinId && requestRecordIds.length > 0) {
+      const scopedRecords = await client.query(
+        `SELECT id
+         FROM gstr2b_data
+         WHERE client_id = $1
+           AND financial_year_id = $2
+           AND gstin_id = $3
+           AND id = ANY($4::int[])`,
+        [clientId, requestRow.financial_year_id, gstinScope.gstinId, requestRecordIds]
+      );
+      if (scopedRecords.rows.length !== requestRecordIds.length) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({ success: false, message: 'Approval request contains records outside selected GSTIN.' });
+      }
     }
 
     const applied = await applyImsAction({

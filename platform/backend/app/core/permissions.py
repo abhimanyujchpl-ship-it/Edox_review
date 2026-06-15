@@ -591,7 +591,7 @@ def _is_route_permission_exempt(path: str) -> bool:
         action = path.rsplit("/", 1)[-1]
         if action in {"status", "complete", "fail"}:
             return True
-    return path.startswith("/api/sync/agent/")
+    return path.startswith("/api/sync/agent/") or path.startswith("/sync/agent/")
 
 
 def _required_entity_for_request(path: str, module: str) -> str | None:

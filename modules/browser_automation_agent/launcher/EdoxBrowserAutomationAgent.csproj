@@ -17,4 +17,11 @@
   <ItemGroup>
     <EmbeddedResource Include="payload.zip" LogicalName="payload.zip" />
   </ItemGroup>
+
+  <ItemGroup Condition="'$(BrowserAgentDefaultApiBaseUrl)' != ''">
+    <AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute">
+      <_Parameter1>BrowserAgentDefaultApiBaseUrl</_Parameter1>
+      <_Parameter2>$(BrowserAgentDefaultApiBaseUrl)</_Parameter2>
+    </AssemblyAttribute>
+  </ItemGroup>
 </Project>

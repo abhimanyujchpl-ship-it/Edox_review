@@ -160,7 +160,7 @@ def _cache_set_response(key: str, response: Response) -> None:
         )
 
 
-def _resolve_scope(db: Session, request: Request, user: LocalAuthUser) -> ScopeSnapshot:
+def _resolve_scope(db: Session, request: Request, user: LocalAuthUser, *, use_cache: bool = True) -> ScopeSnapshot:
     company_id = (
         _parse_positive_int(request.query_params.get("company_id"))
         or _parse_positive_int(request.headers.get("x-company-id"))
@@ -179,7 +179,7 @@ def _resolve_scope(db: Session, request: Request, user: LocalAuthUser) -> ScopeS
 
     license_id = request.headers.get("x-license-id", "").strip()
     cache_key = f"{user.id}:{license_id}:{company_id}:{entity_gstin_id or 0}"
-    cached = _cache_get_scope(cache_key)
+    cached = _cache_get_scope(cache_key) if use_cache else None
     if cached:
         return cached
 
@@ -277,7 +277,8 @@ def _resolve_scope(db: Session, request: Request, user: LocalAuthUser) -> ScopeS
         gstn_username=gstn_username,
         gstn_password=gstn_password,
     )
-    _cache_set_scope(cache_key, snapshot)
+    if use_cache:
+        _cache_set_scope(cache_key, snapshot)
     return snapshot
 
 
@@ -960,7 +961,7 @@ async def gst_books_import_from_connector(
     db: Session = Depends(get_db),
     user: LocalAuthUser = Depends(get_current_user),
 ) -> Response:
-    scope = _resolve_scope(db, request, user)
+    scope = _resolve_scope(db, request, user, use_cache=False)
     module = str(payload.get("module") or "").strip().lower()
     client_id = _parse_positive_int(str(payload.get("clientId") or payload.get("client_id") or ""))
     financial_year_id = _parse_positive_int(str(payload.get("financialYearId") or payload.get("financial_year_id") or ""))
@@ -1013,6 +1014,7 @@ async def gst_books_import_from_connector(
         "returnPeriod": return_period or None,
         "startDate": start_date or None,
         "endDate": end_date or None,
+        "gstinId": payload.get("gstinId") or payload.get("gstin_id") or None,
         "gstinNumber": scope.entity_gstin or scope.company_gstin,
         "sourceType": "tally_connector",
         "sourceLabel": f"Tally Connector {module.title()} {date_from} to {date_to}",

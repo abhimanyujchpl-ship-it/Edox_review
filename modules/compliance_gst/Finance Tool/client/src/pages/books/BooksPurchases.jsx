@@ -513,6 +513,7 @@ const BooksPurchases = () => {
         client_id: selectedClient.id,
         financial_year_id: selectedFinancialYear.id,
         return_period: selectedReturnPeriod,
+        gstin_id: selectedGstin?.id || null,
         invoice_number: formData.invoiceNumber,
         invoice_date: formData.invoiceDate || null,
         supplier_name: formData.supplierName,

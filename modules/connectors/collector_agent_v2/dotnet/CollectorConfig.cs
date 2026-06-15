@@ -1,4 +1,5 @@
 using System.Drawing;
+using System.Net.Http;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -132,6 +133,45 @@ internal static class CollectorConfigStore
         }
         return value.Value is > 0 and <= 65535 ? value.Value : null;
     }
+
+    public static bool IsLoopbackBackendBaseUrl(string? value)
+    {
+        var normalized = NormalizeBackendBaseUrl(value);
+        return !string.IsNullOrWhiteSpace(normalized)
+            && Uri.TryCreate(normalized, UriKind.Absolute, out var uri)
+            && uri.IsLoopback;
+    }
+
+    public static bool CanReachBackendBootstrap(string? value, out string detail)
+    {
+        detail = string.Empty;
+        var normalized = NormalizeBackendBaseUrl(value);
+        if (string.IsNullOrWhiteSpace(normalized))
+        {
+            detail = "invalid backend URL";
+            return false;
+        }
+
+        try
+        {
+            using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(5) };
+            using var response = client.GetAsync($"{normalized.TrimEnd('/')}/sync/collector/bootstrap")
+                .GetAwaiter()
+                .GetResult();
+            if (response.IsSuccessStatusCode)
+            {
+                return true;
+            }
+
+            detail = $"{(int)response.StatusCode} {response.ReasonPhrase}".Trim();
+            return false;
+        }
+        catch (Exception ex)
+        {
+            detail = ex.InnerException?.Message ?? ex.Message;
+            return false;
+        }
+    }
 }
 
 internal static class CollectorSetupDialog
@@ -147,7 +187,7 @@ internal static class CollectorSetupDialog
                 Text = firstRun ? "Tally Collector V2 - First Run Setup" : "Tally Collector V2 - Settings",
                 StartPosition = FormStartPosition.CenterScreen,
                 Width = 620,
-                Height = 330,
+                Height = 365,
                 FormBorderStyle = FormBorderStyle.FixedDialog,
                 MaximizeBox = false,
                 MinimizeBox = false,
@@ -204,7 +244,7 @@ internal static class CollectorSetupDialog
                 Left = 18,
                 Top = 184,
                 Width = 552,
-                Height = 44,
+                Height = 78,
                 ForeColor = Color.FromArgb(185, 28, 28),
                 Text = string.Empty,
             };
@@ -214,7 +254,7 @@ internal static class CollectorSetupDialog
                 Text = "Save",
                 Left = 392,
                 Width = 82,
-                Top = 238,
+                Top = 282,
                 DialogResult = DialogResult.None,
             };
             var cancel = new Button
@@ -222,7 +262,7 @@ internal static class CollectorSetupDialog
                 Text = firstRun ? "Skip" : "Cancel",
                 Left = 488,
                 Width = 82,
-                Top = 238,
+                Top = 282,
                 DialogResult = DialogResult.Cancel,
             };
 
@@ -239,6 +279,16 @@ internal static class CollectorSetupDialog
                     || CollectorConfigStore.NormalizeTallyPort(tallyPort) is null)
                 {
                     errorLabel.Text = "Enter a valid Tally port between 1 and 65535.";
+                    return;
+                }
+
+                if (!CollectorConfigStore.CanReachBackendBootstrap(normalizedBackend, out var probeDetail))
+                {
+                    var loopbackHint = CollectorConfigStore.IsLoopbackBackendBaseUrl(normalizedBackend)
+                        ? " On a user system, 127.0.0.1/localhost points to that user system. Use the backend system IP, for example http://BACKEND-IP:8016/api."
+                        : string.Empty;
+                    var detail = string.IsNullOrWhiteSpace(probeDetail) ? string.Empty : $" ({probeDetail})";
+                    errorLabel.Text = $"Cannot reach backend at {normalizedBackend}.{loopbackHint}{detail}";
                     return;
                 }
 

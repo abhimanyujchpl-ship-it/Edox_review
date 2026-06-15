@@ -13,6 +13,8 @@ class BrowserAutomationAgent(Base):
     version = Column(String(40), nullable=True)
     machine_json = Column(Text, nullable=True)
     capabilities_json = Column(Text, nullable=True)
+    workspace_id = Column(Integer, ForeignKey("workspace_licenses.id", ondelete="SET NULL"), nullable=True, index=True)
+    paired_by_user_id = Column(Integer, ForeignKey("global_users.id", ondelete="SET NULL"), nullable=True, index=True)
     last_seen_at = Column(DateTime(timezone=True), nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())

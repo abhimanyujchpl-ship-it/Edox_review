@@ -382,7 +382,7 @@ const BooksSales = () => {
     if (selectedClient?.id && selectedFinancialYear?.id && (selectedReturnPeriod || hasRange)) {
       fetchData();
     }
-  }, [selectedClient, selectedFinancialYear, selectedReturnPeriod, selectedReturnPeriodRange?.from, selectedReturnPeriodRange?.to]);
+  }, [selectedClient, selectedGstin?.id, selectedFinancialYear, selectedReturnPeriod, selectedReturnPeriodRange?.from, selectedReturnPeriodRange?.to]);
 
   // Reset pagination when data changes
   useEffect(() => {
@@ -397,6 +397,9 @@ const BooksSales = () => {
         Object.assign(params, rangeParams);
       } else {
         params.returnPeriod = selectedReturnPeriod;
+      }
+      if (selectedGstin?.id) {
+        params.gstin_id = selectedGstin.id;
       }
       const response = await booksAPI.getSalesByClient(selectedClient.id, params);
       const records = response.data?.data?.records || response.data?.records || [];
@@ -685,6 +688,7 @@ const BooksSales = () => {
         client_id: selectedClient.id,
         financial_year_id: selectedFinancialYear.id,
         return_period: selectedReturnPeriod,
+        gstin_id: selectedGstin?.id || null,
         invoice_number: formData.invoiceNumber,
         invoice_date: formData.invoiceDate || null,
         book_date: formData.bookDate || null,

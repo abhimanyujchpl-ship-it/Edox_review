@@ -184,7 +184,8 @@ const isMatched = (item, type) => {
     const igstDiff = Math.abs((parseFloat(item[`${prefix}_igst`]) || 0) - (parseFloat(item.books_igst) || 0));
     const cgstDiff = Math.abs((parseFloat(item[`${prefix}_cgst`]) || 0) - (parseFloat(item.books_cgst) || 0));
     const sgstDiff = Math.abs((parseFloat(item[`${prefix}_sgst`]) || 0) - (parseFloat(item.books_sgst) || 0));
-    return (taxDiff + igstDiff + cgstDiff + sgstDiff) <= 1;
+    const cessDiff = Math.abs((parseFloat(item[`${prefix}_cess`]) || 0) - (parseFloat(item.books_cess) || 0));
+    return (taxDiff + igstDiff + cgstDiff + sgstDiff + cessDiff) <= 1;
   }
   return true;
 };
@@ -460,6 +461,7 @@ const TaggingModal = ({
   open,
   onClose,
   clientId,
+  gstinId,
   financialYearId,
   type = 'sales',
   returnPeriod,
@@ -620,11 +622,11 @@ const TaggingModal = ({
 
   const selectedTotals = useMemo(() => {
     const gstTaxable = sumFields(selectedGstItems, ['taxable_value']);
-    const gstTax = sumFields(selectedGstItems, ['igst', 'cgst', 'sgst']);
+    const gstTax = sumFields(selectedGstItems, ['igst', 'cgst', 'sgst', 'cess']);
     const gstTotal = sumFields(selectedGstItems, ['invoice_value']) || gstTaxable + gstTax;
 
     const booksTaxable = sumFields(selectedBooksItems, ['taxable_value']);
-    const booksTax = sumFields(selectedBooksItems, ['igst', 'cgst', 'sgst']);
+    const booksTax = sumFields(selectedBooksItems, ['igst', 'cgst', 'sgst', 'cess']);
     const booksTotal = sumFields(selectedBooksItems, ['invoice_value']) || booksTaxable + booksTax;
 
     return {
@@ -652,6 +654,9 @@ const TaggingModal = ({
       } else if (returnPeriod) {
         params.returnPeriod = returnPeriod;
       }
+      if (gstinId) {
+        params.gstin_id = gstinId;
+      }
       
       // Use reconciliation API for consistent counts with the page
       const reconRes = isEinvoice
@@ -670,6 +675,7 @@ const TaggingModal = ({
         const books = item[booksKey];
         return {
           id: gst.id,
+          tag_id: item.tag_id,
           [`${prefix}_id`]: gst.id,
           [`books_${isSales ? 'sales' : 'purchases'}_id`]: books.id,
           [`${prefix}_invoice`]: gst.invoice_number,
@@ -680,6 +686,7 @@ const TaggingModal = ({
           [`${prefix}_igst`]: gst.igst,
           [`${prefix}_cgst`]: gst.cgst,
           [`${prefix}_sgst`]: gst.sgst,
+          [`${prefix}_cess`]: gst.cess,
           books_invoice: books.invoice_number,
           books_date: books.invoice_date,
           books_gstin: isSales ? books.customer_gstin : books.supplier_gstin,
@@ -688,6 +695,7 @@ const TaggingModal = ({
           books_igst: books.igst,
           books_cgst: books.cgst,
           books_sgst: books.sgst,
+          books_cess: books.cess,
           match_type: item.tag_type || (isMatched ? 'exact' : 'value_mismatch'),
           match_score: isMatched ? 100 : 80,
           is_confirmed: !!item.tag_type,
@@ -768,7 +776,7 @@ const TaggingModal = ({
     } finally {
       setLoading(false);
     }
-  }, [clientId, financialYearId, isSales, isEinvoice, returnPeriod, returnPeriodRange, gstKey, prefix, missingInGstKey, totalGstKey]);
+  }, [clientId, gstinId, financialYearId, isSales, isEinvoice, returnPeriod, returnPeriodRange, gstKey, prefix, missingInGstKey, totalGstKey]);
 
   useEffect(() => {
     if (open && clientId && financialYearId) {
@@ -787,6 +795,9 @@ const TaggingModal = ({
         Object.assign(data, rangeParams);
       } else if (returnPeriod) {
         data.returnPeriod = returnPeriod;
+      }
+      if (gstinId) {
+        data.gstin_id = gstinId;
       }
       const autoTagApi = isEinvoice
         ? taggingAPI.autoTagEinvoiceToBooks
@@ -837,8 +848,8 @@ const TaggingModal = ({
       { id: 'gst_party', label: `${gstLabel} Party`, exportValue: (row) => row[`${prefix}_party`] || row.receiver_name || row.supplier_name || '' },
       { id: 'gst_taxable', label: `${gstLabel} Taxable`, exportValue: (row) => parseFloat(row[`${prefix}_taxable`]) || 0 },
       { id: 'books_taxable', label: `${booksLabel} Taxable`, exportValue: (row) => parseFloat(row.books_taxable) || 0 },
-      { id: 'gst_tax', label: `${gstLabel} Tax`, exportValue: (row) => (parseFloat(row[`${prefix}_igst`]) || 0) + (parseFloat(row[`${prefix}_cgst`]) || 0) + (parseFloat(row[`${prefix}_sgst`]) || 0) },
-      { id: 'books_tax', label: `${booksLabel} Tax`, exportValue: (row) => (parseFloat(row.books_igst) || 0) + (parseFloat(row.books_cgst) || 0) + (parseFloat(row.books_sgst) || 0) },
+      { id: 'gst_tax', label: `${gstLabel} Tax`, exportValue: (row) => (parseFloat(row[`${prefix}_igst`]) || 0) + (parseFloat(row[`${prefix}_cgst`]) || 0) + (parseFloat(row[`${prefix}_sgst`]) || 0) + (parseFloat(row[`${prefix}_cess`]) || 0) },
+      { id: 'books_tax', label: `${booksLabel} Tax`, exportValue: (row) => (parseFloat(row.books_igst) || 0) + (parseFloat(row.books_cgst) || 0) + (parseFloat(row.books_sgst) || 0) + (parseFloat(row.books_cess) || 0) },
       { id: 'taxable_diff', label: 'Taxable Diff', exportValue: (row) => (parseFloat(row[`${prefix}_taxable`]) || 0) - (parseFloat(row.books_taxable) || 0) },
       { id: 'match_score', label: 'Match %', exportValue: (row) => row.match_score ?? '' },
       { id: 'confirmed', label: 'Confirmed', exportValue: (row) => row.is_confirmed ? 'Yes' : 'No' },
@@ -855,7 +866,7 @@ const TaggingModal = ({
       { id: 'igst', label: 'IGST', exportValue: (row) => parseFloat(row.igst) || 0 },
       { id: 'cgst', label: 'CGST', exportValue: (row) => parseFloat(row.cgst) || 0 },
       { id: 'sgst', label: 'SGST', exportValue: (row) => parseFloat(row.sgst) || 0 },
-      { id: 'total_tax', label: 'Total Tax', exportValue: (row) => (parseFloat(row.igst) || 0) + (parseFloat(row.cgst) || 0) + (parseFloat(row.sgst) || 0) },
+      { id: 'total_tax', label: 'Total Tax', exportValue: (row) => (parseFloat(row.igst) || 0) + (parseFloat(row.cgst) || 0) + (parseFloat(row.sgst) || 0) + (parseFloat(row.cess) || 0) },
     ];
 
     const sections = [
@@ -899,6 +910,10 @@ const TaggingModal = ({
         ? taggingAPI.untagEinvoiceBooks
         : (isSales ? taggingAPI.untagGstr1Books : taggingAPI.untagGstr2bPurchases);
       const tagId = tag.tag_id || tag.id;
+      if (!tag.tag_id) {
+        toast.error('This row is an automatic reconciliation match, not a saved tag.');
+        return;
+      }
       await api(tagId);
       toast.success('Untagged successfully');
       await fetchData();
@@ -916,6 +931,10 @@ const TaggingModal = ({
       toast.error('Please select at least one transaction from each side');
       return;
     }
+    if (isEinvoice && (selectedGstIds.length !== 1 || selectedBooksIds.length !== 1)) {
+      toast.error('E-Invoice tagging supports one E-Invoice against one Books transaction only');
+      return;
+    }
 
     setProcessing(true);
     try {
@@ -927,6 +946,7 @@ const TaggingModal = ({
           const data = {
             clientId,
             financialYearId,
+            gstinId,
             ...(isEinvoice
               ? { einvoiceId: gstId, booksSalesId: booksId }
               : (isSales
@@ -994,9 +1014,11 @@ const TaggingModal = ({
     const gstIgst = parseFloat(item[`${prefix}_igst`]) || 0;
     const gstCgst = parseFloat(item[`${prefix}_cgst`]) || 0;
     const gstSgst = parseFloat(item[`${prefix}_sgst`]) || 0;
+    const gstCess = parseFloat(item[`${prefix}_cess`]) || 0;
     const booksIgst = parseFloat(item.books_igst) || 0;
     const booksCgst = parseFloat(item.books_cgst) || 0;
     const booksSgst = parseFloat(item.books_sgst) || 0;
+    const booksCess = parseFloat(item.books_cess) || 0;
     
     const matched = isMatched(item, type);
     const status = item.reconciliation_status || (item.match_type === 'manual' ? 'manual' : (matched ? 'matched' : 'mismatched'));
@@ -1063,14 +1085,14 @@ const TaggingModal = ({
         </TableCell>
         <TableCell align="right"><Typography fontSize="0.7rem" fontWeight={500}>{formatCurrency(gstTaxable)}</Typography></TableCell>
         <TableCell align="right"><Typography fontSize="0.7rem" fontWeight={500}>{formatCurrency(booksTaxable)}</Typography></TableCell>
-        <TableCell align="right"><Typography fontSize="0.65rem">{formatTax(gstIgst + gstCgst + gstSgst)}</Typography></TableCell>
-        <TableCell align="right"><Typography fontSize="0.65rem">{formatTax(booksIgst + booksCgst + booksSgst)}</Typography></TableCell>
+        <TableCell align="right"><Typography fontSize="0.65rem">{formatTax(gstIgst + gstCgst + gstSgst + gstCess)}</Typography></TableCell>
+        <TableCell align="right"><Typography fontSize="0.65rem">{formatTax(booksIgst + booksCgst + booksSgst + booksCess)}</Typography></TableCell>
         {showDiff && (
           <TableCell align="center"><DiffChip gstValue={gstTaxable} booksValue={booksTaxable} /></TableCell>
         )}
         <TableCell>
           <Box sx={{ display: 'flex', gap: 0.5 }}>
-            {!item.is_confirmed && item.match_type !== 'exact' && (
+            {item.tag_id && !item.is_confirmed && item.match_type !== 'exact' && (
               <Tooltip title="Confirm">
                 <IconButton size="small" onClick={() => handleConfirmTag(item)}
                   sx={{ bgcolor: '#10b98115', color: '#10b981', '&:hover': { bgcolor: '#10b98125' } }}>
@@ -1078,12 +1100,14 @@ const TaggingModal = ({
                 </IconButton>
               </Tooltip>
             )}
-            <Tooltip title="Untag">
-              <IconButton size="small" onClick={() => handleUntag(item)}
-                sx={{ bgcolor: '#ef444415', color: '#ef4444', '&:hover': { bgcolor: '#ef444425' } }}>
-                <UnlinkIcon fontSize="small" />
-              </IconButton>
-            </Tooltip>
+            {item.tag_id && (
+              <Tooltip title="Untag">
+                <IconButton size="small" onClick={() => handleUntag(item)}
+                  sx={{ bgcolor: '#ef444415', color: '#ef4444', '&:hover': { bgcolor: '#ef444425' } }}>
+                  <UnlinkIcon fontSize="small" />
+                </IconButton>
+              </Tooltip>
+            )}
           </Box>
         </TableCell>
       </TableRow>
@@ -1098,6 +1122,7 @@ const TaggingModal = ({
     const igst = parseFloat(item.igst) || 0;
     const cgst = parseFloat(item.cgst) || 0;
     const sgst = parseFloat(item.sgst) || 0;
+    const cess = parseFloat(item.cess) || 0;
 
     return (
       <TableRow key={item.id} hover sx={{ '& td': { py: 0.5, whiteSpace: 'nowrap' } }}>
@@ -1112,7 +1137,7 @@ const TaggingModal = ({
         <TableCell align="right"><Typography fontSize="0.65rem">{formatTax(igst)}</Typography></TableCell>
         <TableCell align="right"><Typography fontSize="0.65rem">{formatTax(cgst)}</Typography></TableCell>
         <TableCell align="right"><Typography fontSize="0.65rem">{formatTax(sgst)}</Typography></TableCell>
-        <TableCell align="right"><Typography fontSize="0.65rem" fontWeight={500}>{formatTax(igst + cgst + sgst)}</Typography></TableCell>
+        <TableCell align="right"><Typography fontSize="0.65rem" fontWeight={500}>{formatTax(igst + cgst + sgst + cess)}</Typography></TableCell>
         {type === 'sales' && (
           <TableCell>
             <StatusBadge status={item.reconciliation_status || 'review_required'} />
@@ -1671,7 +1696,7 @@ const TaggingModal = ({
                                   const gstin = item.receiver_gstin || item.supplier_gstin || '-';
                                   const party = item.receiver_name || item.supplier_name || '-';
                                   const taxable = parseFloat(item.taxable_value) || 0;
-                                  const tax = (parseFloat(item.igst) || 0) + (parseFloat(item.cgst) || 0) + (parseFloat(item.sgst) || 0);
+                                  const tax = (parseFloat(item.igst) || 0) + (parseFloat(item.cgst) || 0) + (parseFloat(item.sgst) || 0) + (parseFloat(item.cess) || 0);
                                   const isSelected = selectedGstIds.includes(item.id);
                                   
                                   return (
@@ -1735,7 +1760,7 @@ const TaggingModal = ({
                                   const gstin = item.customer_gstin || item.supplier_gstin || '-';
                                   const party = item.customer_name || item.supplier_name || '-';
                                   const taxable = parseFloat(item.taxable_value) || 0;
-                                  const tax = (parseFloat(item.igst) || 0) + (parseFloat(item.cgst) || 0) + (parseFloat(item.sgst) || 0);
+                                  const tax = (parseFloat(item.igst) || 0) + (parseFloat(item.cgst) || 0) + (parseFloat(item.sgst) || 0) + (parseFloat(item.cess) || 0);
                                   const isSelected = selectedBooksIds.includes(item.id);
                                   
                                   return (
@@ -2034,15 +2059,18 @@ const AllTransactionsTabContent = memo(({ data, filter, setFilter, search, setSe
                   const gstIgst = parseFloat(row[`${prefix}_igst`]) || 0;
                   const gstCgst = parseFloat(row[`${prefix}_cgst`]) || 0;
                   const gstSgst = parseFloat(row[`${prefix}_sgst`]) || 0;
+                  const gstCess = parseFloat(row[`${prefix}_cess`]) || 0;
                   const booksTaxable = parseFloat(row.books_taxable) || 0;
                   const booksIgst = parseFloat(row.books_igst) || 0;
                   const booksCgst = parseFloat(row.books_cgst) || 0;
                   const booksSgst = parseFloat(row.books_sgst) || 0;
+                  const booksCess = parseFloat(row.books_cess) || 0;
                   const diffTaxable = gstTaxable - booksTaxable;
                   const diffIgst = gstIgst - booksIgst;
                   const diffCgst = gstCgst - booksCgst;
                   const diffSgst = gstSgst - booksSgst;
-                  const diffTotal = diffTaxable + diffIgst + diffCgst + diffSgst;
+                  const diffCess = gstCess - booksCess;
+                  const diffTotal = diffTaxable + diffIgst + diffCgst + diffSgst + diffCess;
                   
                   return (
                     <TableRow key={idx} hover>

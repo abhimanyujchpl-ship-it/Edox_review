@@ -269,13 +269,19 @@ def _latest_successful_sync(
     company_id: int,
     entity_book_id: Optional[int],
 ) -> Optional[SyncRun]:
-    query = db.query(SyncRun).filter(
+    base_query = db.query(SyncRun).filter(
         SyncRun.company_id == company_id,
         SyncRun.status == "success",
     )
     if entity_book_id:
-        query = query.filter(SyncRun.entity_book_id == entity_book_id)
-    return query.order_by(SyncRun.finished_at.desc().nullslast(), SyncRun.id.desc()).first()
+        scoped_sync = (
+            base_query.filter(SyncRun.entity_book_id == entity_book_id)
+            .order_by(SyncRun.finished_at.desc().nullslast(), SyncRun.id.desc())
+            .first()
+        )
+        if scoped_sync:
+            return scoped_sync
+    return base_query.order_by(SyncRun.finished_at.desc().nullslast(), SyncRun.id.desc()).first()
 
 
 def _missing_tax_ledger_mappings(
@@ -283,19 +289,14 @@ def _missing_tax_ledger_mappings(
     ctx: dict[str, Any],
     vouchers: list[VoucherHeader],
 ) -> list[str]:
-    raw_map = company.ledger_tax_tag_map or {}
-    mapped_keys = {
-        _normalize_ledger_key(key)
-        for key, value in raw_map.items()
-        if isinstance(key, str) and _text(value)
-    } if isinstance(raw_map, dict) else set()
     missing: set[str] = set()
+    company_id = int(company.id)
     for voucher in vouchers:
         for tax_line in ctx["tax_lines_by_voucher"].get(int(voucher.id), []):
             ledger_name = _text(tax_line.ledger_name)
             if not ledger_name:
                 continue
-            if _normalize_ledger_key(ledger_name) not in mapped_keys:
+            if not _normalize_tax_report_tag(_effective_tag_for_ledger(ctx, company_id, ledger_name)):
                 missing.add(ledger_name)
     return sorted(missing)
 
@@ -415,13 +416,13 @@ def _transfer_ledger_classification(
             "group": group_key,
             "reason": f"Ledger group '{group_key}' is not a GST transfer ledger.",
         }
-    if mapped_tag in GST_TRANSFER_TAGS:
+    if mapped_tag in GST_TRANSFER_TAGS or (not mapped_tag and effective_tag in GST_TRANSFER_TAGS):
         return {
             "status": "gst",
             "mapped_tag": mapped_tag,
             "effective_tag": effective_tag,
             "group": group_key,
-            "reason": "Mapped as GST ledger.",
+            "reason": "Mapped as GST ledger." if mapped_tag else "Effectively mapped as GST ledger.",
         }
     if mapped_tag:
         return {

@@ -1,3 +1,7 @@
+param(
+    [string]$DefaultApiBaseUrl = ""
+)
+
 $ErrorActionPreference = "Stop"
 
 $agentRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -7,6 +11,13 @@ $payloadStage = Join-Path $launcherDir "payload_stage"
 $distDir = Join-Path $agentRoot "dist"
 $resolvedAgentRoot = [System.IO.Path]::GetFullPath($agentRoot)
 $resolvedDistDir = [System.IO.Path]::GetFullPath($distDir)
+$resolvedDefaultApiBaseUrl = $DefaultApiBaseUrl.Trim()
+if ([string]::IsNullOrWhiteSpace($resolvedDefaultApiBaseUrl)) {
+    $resolvedDefaultApiBaseUrl = "$env:BROWSER_AGENT_DEFAULT_API_BASE_URL".Trim()
+}
+if ([string]::IsNullOrWhiteSpace($resolvedDefaultApiBaseUrl)) {
+    $resolvedDefaultApiBaseUrl = "$env:BROWSER_AGENT_PUBLIC_API_BASE_URL".Trim()
+}
 
 Push-Location $agentRoot
 try {
@@ -72,14 +83,26 @@ try {
     New-Item -ItemType Directory -Force -Path $distDir | Out-Null
     Get-ChildItem -LiteralPath $distDir -Force | Remove-Item -Recurse -Force
 
-    dotnet publish `
-        (Join-Path $launcherDir "EdoxBrowserAutomationAgent.csproj") `
-        -c Release `
-        -r win-x64 `
-        --self-contained true `
-        -p:PublishSingleFile=true `
-        -p:EnableCompressionInSingleFile=true `
-        -o $distDir
+    $publishArgs = @(
+        "publish",
+        (Join-Path $launcherDir "EdoxBrowserAutomationAgent.csproj"),
+        "-c",
+        "Release",
+        "-r",
+        "win-x64",
+        "--self-contained",
+        "true",
+        "-p:PublishSingleFile=true",
+        "-p:EnableCompressionInSingleFile=true",
+        "-o",
+        $distDir
+    )
+    if (-not [string]::IsNullOrWhiteSpace($resolvedDefaultApiBaseUrl)) {
+        Write-Host "Embedding default browser agent API base URL: $resolvedDefaultApiBaseUrl"
+        $publishArgs += "-p:BrowserAgentDefaultApiBaseUrl=$resolvedDefaultApiBaseUrl"
+    }
+
+    dotnet @publishArgs
     if ($LASTEXITCODE -ne 0) {
         throw "dotnet publish failed with exit code $LASTEXITCODE"
     }

@@ -212,7 +212,7 @@ const GSTR2BImport = () => {
     if (selectedClient?.id && selectedFinancialYear?.id && (selectedReturnPeriod || hasRange)) {
       fetchData();
     }
-  }, [selectedClient, selectedFinancialYear, selectedReturnPeriod, selectedReturnPeriodRange?.from, selectedReturnPeriodRange?.to]);
+  }, [selectedClient, selectedFinancialYear, selectedGstin?.id, selectedReturnPeriod, selectedReturnPeriodRange?.from, selectedReturnPeriodRange?.to]);
 
   useEffect(() => {
     setActiveDocFilter('ALL');
@@ -231,6 +231,9 @@ const GSTR2BImport = () => {
         Object.assign(params, rangeParams);
       } else {
         params.returnPeriod = selectedReturnPeriod;
+      }
+      if (selectedGstin?.id) {
+        params.gstin_id = selectedGstin.id;
       }
       const [dataResponse, summaryResponse] = await Promise.all([
         gstr2bAPI.getByClient(selectedClient.id, params),
@@ -393,10 +396,11 @@ const GSTR2BImport = () => {
           selectedClient.id,
           selectedFinancialYear.id,
           rangeParams.start_date,
-          rangeParams.end_date
+          rangeParams.end_date,
+          selectedGstin?.id
         );
       } else {
-        await gstr2bAPI.deleteByPeriod(selectedClient.id, selectedFinancialYear.id, selectedReturnPeriod);
+        await gstr2bAPI.deleteByPeriod(selectedClient.id, selectedFinancialYear.id, selectedReturnPeriod, selectedGstin?.id);
       }
       toast.success('All records deleted');
       fetchData();

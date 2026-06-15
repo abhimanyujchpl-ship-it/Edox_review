@@ -94,6 +94,7 @@ const downloadBlob = (blob, filename) => {
 const IMSPage = () => {
   const {
     selectedClient,
+    selectedGstin,
     selectedFinancialYear,
     selectedReturnPeriod,
     selectedReturnPeriodRange,
@@ -132,9 +133,13 @@ const IMSPage = () => {
     } else if (selectedReturnPeriod) {
       params.returnPeriod = selectedReturnPeriod;
     }
+    if (selectedGstin?.id) {
+      params.gstin_id = selectedGstin.id;
+    }
     return params;
   }, [
     selectedFinancialYear?.id,
+    selectedGstin?.id,
     status,
     rangeParams?.start_date,
     rangeParams?.end_date,
@@ -174,6 +179,7 @@ const IMSPage = () => {
     try {
       const res = await imsAPI.getApprovals(selectedClient.id, {
         financialYearId: selectedFinancialYear.id,
+        gstin_id: selectedGstin?.id || undefined,
         status: approvalStatus,
         page: 1,
         limit: 50,
@@ -185,7 +191,7 @@ const IMSPage = () => {
     } finally {
       setApprovalsLoading(false);
     }
-  }, [selectedClient?.id, selectedFinancialYear?.id, approvalStatus]);
+  }, [selectedClient?.id, selectedGstin?.id, selectedFinancialYear?.id, approvalStatus]);
 
   const loadEvidence = useCallback(async () => {
     if (!selectedClient?.id || !selectedFinancialYear?.id) return;
@@ -230,6 +236,7 @@ const IMSPage = () => {
     try {
       const res = await imsAPI.updateActions(selectedClient.id, {
         financialYearId: selectedFinancialYear.id,
+        gstin_id: selectedGstin?.id || undefined,
         actionStatus,
         recordIds: selectedIds,
         notes,
@@ -260,6 +267,7 @@ const IMSPage = () => {
     try {
       const res = await imsAPI.decideApproval(selectedClient.id, approvalId, {
         decision,
+        gstin_id: selectedGstin?.id || undefined,
         reviewerNotes,
       });
       toast.success(res.data?.message || 'IMS approval updated');
@@ -279,6 +287,7 @@ const IMSPage = () => {
     try {
       const res = await imsAPI.pushPortalInteractive(selectedClient.id, {
         financialYearId: selectedFinancialYear.id,
+        gstin_id: selectedGstin?.id || undefined,
         recordIds: selectedIds,
         applyAllFiltered: false,
         filters: {

@@ -9,28 +9,18 @@ const { enforceClientAccess } = require('../middleware/clientAccess');
 const { createFingerprint, safeUnlink, withDbTransaction } = require('../utils/importUtils');
 const { createUploadRecord, finalizeUpload, recordValidationErrors } = require('../utils/uploadTracking');
 const { loadFinancialYearById, isReturnPeriodInFinancialYear } = require('../utils/financialYearPeriod');
+const {
+  appendGstinIdScope,
+  hasRequestedGstinScope,
+  resolveGstinId,
+  resolveGstinScope,
+} = require('../utils/gstinScope');
 
 const router = express.Router();
 router.use(authMiddleware);
 router.use(enforceClientAccess());
 
 // Column guarantees are now handled by centralized schema migrations during server startup.
-
-const resolveGstinId = async (clientId, gstin, requestedGstinId) => {
-  if (gstin) {
-    const lookup = await pool.query(
-      `SELECT id FROM client_gstins WHERE client_id = $1 AND gstin = $2`,
-      [clientId, gstin.toUpperCase()]
-    );
-    if (lookup.rows.length > 0) return lookup.rows[0].id;
-  }
-  if (requestedGstinId) return Number(requestedGstinId) || null;
-  const primary = await pool.query(
-    `SELECT id FROM client_gstins WHERE client_id = $1 ORDER BY is_primary DESC, created_at LIMIT 1`,
-    [clientId]
-  );
-  return primary.rows[0]?.id || null;
-};
 
 const buildGstr2bFingerprint = (record) =>
   createFingerprint([
@@ -566,6 +556,7 @@ router.get('/client/:clientId', async (req, res) => {
     const limit = requestedLimit > 0 ? Math.min(1000, requestedLimit) : 0;
     const offset = limit > 0 ? (page - 1) * limit : 0;
     const periodDateExpr = `COALESCE(invoice_date, to_date(return_period, 'MMYYYY'))`;
+    const gstinScope = await resolveGstinScope(pool, clientId, req, { fallbackToPrimary: false });
 
     let query = `SELECT * FROM gstr2b_data WHERE client_id = $1`;
     const params = [clientId];
@@ -597,6 +588,8 @@ router.get('/client/:clientId', async (req, res) => {
       params.push(is_rejected === 'true');
       query += ` AND is_rejected = $${params.length}`;
     }
+
+    query = appendGstinIdScope(query, params, gstinScope);
 
     query += ` ORDER BY document_type, ${periodDateExpr} DESC NULLS LAST`;
     if (limit > 0) {
@@ -637,6 +630,8 @@ router.get('/client/:clientId', async (req, res) => {
     summaryParams.push(financialYearId);
     summaryQuery += ` AND financial_year_id = $${summaryParams.length}`;
 
+    summaryQuery = appendGstinIdScope(summaryQuery, summaryParams, gstinScope);
+
     summaryQuery += ` GROUP BY document_type, is_rejected ORDER BY document_type`;
 
     let countQuery = `SELECT COUNT(*)::int AS total FROM gstr2b_data WHERE client_id = $1`;
@@ -663,6 +658,8 @@ router.get('/client/:clientId', async (req, res) => {
       countParams.push(is_rejected === 'true');
       countQuery += ` AND is_rejected = $${countParams.length}`;
     }
+
+    countQuery = appendGstinIdScope(countQuery, countParams, gstinScope);
 
     // Run data/summary/count queries in parallel
     const [data, summary, countResult] = await Promise.all([
@@ -735,7 +732,7 @@ router.post('/import', upload.single('file'), async (req, res) => {
     let source = 'excel';
     let records = [];
     let generatedDate = null;
-    let resolvedGstinId = await resolveGstinId(clientId, null, requestedGstinId);
+    let resolvedGstinId = await resolveGstinId(pool, clientId, null, requestedGstinId, req);
 
     // Check if JSON file
     if (fileExt === '.json') {
@@ -747,7 +744,7 @@ router.post('/import', upload.single('file'), async (req, res) => {
       detectedReturnPeriod = parsed.returnPeriod || returnPeriod;
       records = parsed.records;
       generatedDate = parsed.generatedDate || null;
-      resolvedGstinId = await resolveGstinId(clientId, parsed.gstin, requestedGstinId);
+      resolvedGstinId = await resolveGstinId(pool, clientId, parsed.gstin, requestedGstinId, req);
       
       if (!detectedReturnPeriod) {
         if (uploadRecord?.id) {
@@ -819,6 +816,23 @@ router.post('/import', upload.single('file'), async (req, res) => {
       const parsed = parseExcelGSTR2B(filePath);
       records = parsed.records;
       generatedDate = parsed.generatedDate || null;
+    }
+
+    if (hasRequestedGstinScope(req, requestedGstinId) && !resolvedGstinId) {
+      if (uploadRecord?.id) {
+        await finalizeUpload(uploadRecord.id, {
+          status: 'error',
+          processed: 0,
+          success: 0,
+          failed: 1,
+          errorMessage: 'Selected GSTIN does not belong to selected client.',
+          returnPeriod: detectedReturnPeriod || null,
+        });
+      }
+      return res.status(400).json({
+        success: false,
+        message: 'Selected GSTIN does not belong to selected client.',
+      });
     }
 
     // Insert records transactionally with dedupe fingerprint guard.
@@ -924,6 +938,7 @@ router.delete('/client/:clientId/period/:returnPeriod', async (req, res) => {
   try {
     const { clientId, returnPeriod } = req.params;
     const { financialYearId } = req.query;
+    const gstinScope = await resolveGstinScope(pool, clientId, req, { fallbackToPrimary: false });
 
     let query = 'DELETE FROM gstr2b_data WHERE client_id = $1 AND return_period = $2';
     const params = [clientId, returnPeriod];
@@ -932,6 +947,8 @@ router.delete('/client/:clientId/period/:returnPeriod', async (req, res) => {
       params.push(financialYearId);
       query += ` AND financial_year_id = $${params.length}`;
     }
+
+    query = appendGstinIdScope(query, params, gstinScope);
 
     const result = await pool.query(query, params);
     res.json({ success: true, message: `Deleted ${result.rowCount} GSTR-2B records.` });
@@ -946,6 +963,7 @@ router.delete('/client/:clientId/range', async (req, res) => {
   try {
     const { clientId } = req.params;
     const { financialYearId, start_date, end_date } = req.query;
+    const gstinScope = await resolveGstinScope(pool, clientId, req, { fallbackToPrimary: false });
 
     if (!financialYearId || !start_date || !end_date) {
       return res.status(400).json({
@@ -954,14 +972,15 @@ router.delete('/client/:clientId/range', async (req, res) => {
       });
     }
 
-    const result = await pool.query(
-      `DELETE FROM gstr2b_data
+    let query = `DELETE FROM gstr2b_data
        WHERE client_id = $1
          AND financial_year_id = $2
          AND COALESCE(invoice_date, to_date(return_period, 'MMYYYY')) >= $3::date
-         AND COALESCE(invoice_date, to_date(return_period, 'MMYYYY')) <= $4::date`,
-      [clientId, financialYearId, start_date, end_date]
-    );
+         AND COALESCE(invoice_date, to_date(return_period, 'MMYYYY')) <= $4::date`;
+    const params = [clientId, financialYearId, start_date, end_date];
+    query = appendGstinIdScope(query, params, gstinScope);
+
+    const result = await pool.query(query, params);
 
     res.json({ success: true, message: `Deleted ${result.rowCount} GSTR-2B records.` });
   } catch (error) {
@@ -976,6 +995,7 @@ router.get('/client/:clientId/document-summary', async (req, res) => {
     const { clientId } = req.params;
     const { returnPeriod, financialYearId, start_date, end_date } = req.query;
     const periodDateExpr = `COALESCE(invoice_date, to_date(return_period, 'MMYYYY'))`;
+    const gstinScope = await resolveGstinScope(pool, clientId, req, { fallbackToPrimary: false });
 
     let query = `
       SELECT 
@@ -1012,6 +1032,8 @@ router.get('/client/:clientId/document-summary', async (req, res) => {
       query += ` AND financial_year_id = $${params.length}`;
     }
 
+    query = appendGstinIdScope(query, params, gstinScope);
+
     query += ` GROUP BY document_type, is_rejected ORDER BY document_type, is_rejected`;
 
     const data = await pool.query(query, params);
@@ -1032,6 +1054,7 @@ router.get('/client/:clientId/supplier-summary', async (req, res) => {
     const { clientId } = req.params;
     const { returnPeriod, financialYearId, start_date, end_date } = req.query;
     const periodDateExpr = `COALESCE(invoice_date, to_date(return_period, 'MMYYYY'))`;
+    const gstinScope = await resolveGstinScope(pool, clientId, req, { fallbackToPrimary: false });
 
     let query = `
       SELECT 
@@ -1067,6 +1090,8 @@ router.get('/client/:clientId/supplier-summary', async (req, res) => {
       query += ` AND financial_year_id = $${params.length}`;
     }
 
+    query = appendGstinIdScope(query, params, gstinScope);
+
     query += ` GROUP BY supplier_gstin, supplier_name ORDER BY total_taxable DESC`;
 
     const data = await pool.query(query, params);
@@ -1086,5 +1111,6 @@ module.exports._internals = {
   parseGSTR2BJson,
   parseExcelGSTR2B,
   buildGstr2bFingerprint,
-  resolveGstinId,
+  resolveGstinId: (clientId, gstin, requestedGstinId, req = null, options = {}) =>
+    resolveGstinId(pool, clientId, gstin, requestedGstinId, req, options),
 };

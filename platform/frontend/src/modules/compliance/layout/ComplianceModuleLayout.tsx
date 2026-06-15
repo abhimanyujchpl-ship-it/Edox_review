@@ -1,3 +1,4 @@
+import { useEffect, useMemo, useState } from "react";
 import {
   Building2,
   BookCheck,
@@ -5,6 +6,7 @@ import {
   Calculator,
   FileText,
   Gavel,
+  KeyRound,
   Landmark,
   LayoutGrid,
   Link2,
@@ -59,6 +61,7 @@ const PRIMARY_ITEMS: PrimaryNavItem[] = [
     items: [
       { to: "/module/compliance/gst/dashboard", label: "Dashboard", icon: LayoutGrid },
       { to: "/module/compliance/gst/clients", label: "Clients", icon: Users },
+      { to: "/module/compliance/gst/api-setup", label: "GST API Setup", icon: KeyRound },
       { to: "/module/compliance/gst/gstr1", label: "GSTR-1", icon: FileText },
       { to: "/module/compliance/gst/gstr2b", label: "GSTR-2B", icon: FileText },
       { to: "/module/compliance/gst/ims", label: "IMS", icon: FileText },
@@ -93,11 +96,78 @@ const PRIMARY_ITEMS: PrimaryNavItem[] = [
   },
 ];
 
+const SELECTED_ENTITY_GSTIN_META_KEY = "selected_entity_gstin_meta";
+const SELECTED_ENTITY_GSTIN_EVENT = "selected-entity-gstin-id-change";
+const E_INVOICE_HIDDEN_PATHS = new Set([
+  "/module/compliance/gst/einvoice",
+  "/module/compliance/gst/reconciliation/einvoice",
+]);
+
+type SelectedEntityGstinMeta = {
+  id: number;
+  entity_id: number;
+  gstin: string;
+  e_invoice_applicable?: boolean;
+};
+
+function readSelectedGstinMeta(): SelectedEntityGstinMeta | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = localStorage.getItem(SELECTED_ENTITY_GSTIN_META_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as SelectedEntityGstinMeta;
+    return parsed && typeof parsed === "object" ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
 export default function ComplianceModuleLayout() {
   const { user } = useAuth();
+  const [selectedGstinMeta, setSelectedGstinMeta] = useState<SelectedEntityGstinMeta | null>(() =>
+    readSelectedGstinMeta()
+  );
   const complianceIcon =
     MODULE_OPTIONS.find((moduleItem) => moduleItem.key === "compliance")?.icon || MODULE_OPTIONS[0].icon;
-  const visiblePrimaryItems = PRIMARY_ITEMS.filter((item) => hasEntityAccess(user, "compliance", item.key));
+  const hideEinvoiceNavigation = selectedGstinMeta?.e_invoice_applicable === false;
+  const visiblePrimaryItems = useMemo(
+    () =>
+      PRIMARY_ITEMS.filter((item) => hasEntityAccess(user, "compliance", item.key))
+        .map((item) => {
+          if (!hideEinvoiceNavigation || item.key !== "gst") return item;
+          return {
+            ...item,
+            items: item.items.filter(
+              (subItem) => subItem.type === "divider" || !E_INVOICE_HIDDEN_PATHS.has(subItem.to)
+            ),
+          };
+        })
+        .filter((item) => item.items.some((subItem) => subItem.type !== "divider")),
+    [hideEinvoiceNavigation, user]
+  );
+
+  useEffect(() => {
+    const refreshFromStorage = () => setSelectedGstinMeta(readSelectedGstinMeta());
+    const handleSelectedGstinEvent = (event: Event) => {
+      const detail = (event as CustomEvent<{ entityGstin?: SelectedEntityGstinMeta | null }>).detail;
+      if (detail && Object.prototype.hasOwnProperty.call(detail, "entityGstin")) {
+        setSelectedGstinMeta(detail.entityGstin ?? null);
+        return;
+      }
+      refreshFromStorage();
+    };
+    const handleStorage = (event: StorageEvent) => {
+      if (!event.key || event.key === SELECTED_ENTITY_GSTIN_META_KEY) refreshFromStorage();
+    };
+    window.addEventListener(SELECTED_ENTITY_GSTIN_EVENT, handleSelectedGstinEvent);
+    window.addEventListener("storage", handleStorage);
+    window.addEventListener("focus", refreshFromStorage);
+    return () => {
+      window.removeEventListener(SELECTED_ENTITY_GSTIN_EVENT, handleSelectedGstinEvent);
+      window.removeEventListener("storage", handleStorage);
+      window.removeEventListener("focus", refreshFromStorage);
+    };
+  }, []);
 
   return (
     <ModuleShell

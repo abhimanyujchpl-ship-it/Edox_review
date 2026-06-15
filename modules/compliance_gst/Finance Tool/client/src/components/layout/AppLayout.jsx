@@ -281,6 +281,18 @@ const AppLayout = () => {
   const isParentActive = (subItems) =>
     subItems?.some((item) => isActive(item.path));
 
+  const filteredMenuItems = useMemo(() => {
+    const hideEinvoice = selectedGstin?.e_invoice_applicable === false;
+    if (!hideEinvoice) return menuItems;
+    const hiddenPaths = new Set(['/einvoice', '/reconciliation/einvoice']);
+    return menuItems
+      .map((item) => item.subItems
+        ? { ...item, subItems: item.subItems.filter((subItem) => !hiddenPaths.has(subItem.path)) }
+        : item
+      )
+      .filter((item) => !item.subItems || item.subItems.length > 0);
+  }, [selectedGstin?.e_invoice_applicable]);
+
   const breadcrumb = useMemo(() => {
     const parts = [];
     if (currentClient?.name) {
@@ -459,7 +471,7 @@ const AppLayout = () => {
         }}
       >
         <List sx={{ px: collapsed ? 0.25 : 0.5 }}>
-          {menuItems.map((item) => {
+          {filteredMenuItems.map((item) => {
             const parentActive = item.subItems ? isParentActive(item.subItems) : false;
             const selfActive = item.path ? isActive(item.path) : false;
 

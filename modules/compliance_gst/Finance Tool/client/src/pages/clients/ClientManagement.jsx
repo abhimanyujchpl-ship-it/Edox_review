@@ -88,6 +88,7 @@ const ClientManagement = () => {
 
   const watchClientGstin = watch('gstin', '');
   const watchNewGstin = watchGstin('gstin', '');
+  const watchEInvoiceApplicable = watchGstin('eInvoiceApplicable', true);
 
   useEffect(() => {
     if (currentWorkspace?.id) {
@@ -176,8 +177,9 @@ const ClientManagement = () => {
       setGstinValue('registrationDate', gstin.registration_date ? gstin.registration_date.substring(0, 10) : '');
       setGstinValue('gstinStatus', gstin.gstin_status || 'Active');
       setGstinValue('isPrimary', gstin.is_primary || false);
+      setGstinValue('eInvoiceApplicable', gstin.e_invoice_applicable !== false);
     } else {
-      resetGstin({ gstin: '', tradeName: '', legalName: '', gstnUsername: '', addressLine1: '', addressLine2: '', city: '', district: '', pincode: '', registrationType: 'Regular', registrationDate: '', gstinStatus: 'Active', isPrimary: false });
+      resetGstin({ gstin: '', tradeName: '', legalName: '', gstnUsername: '', addressLine1: '', addressLine2: '', city: '', district: '', pincode: '', registrationType: 'Regular', registrationDate: '', gstinStatus: 'Active', isPrimary: false, eInvoiceApplicable: true });
       setGstinClientId(clientId || '');
     }
     setGstinDialogOpen(true);
@@ -215,6 +217,7 @@ const ClientManagement = () => {
         registration_date: data.registrationDate || null,
         gstin_status: data.gstinStatus || 'Active',
         is_primary: data.isPrimary || false,
+        e_invoice_applicable: data.eInvoiceApplicable !== false,
       };
       if (selectedGstin) {
         await clientAPI.updateGstin(selectedGstin.id, gstinData);
@@ -407,6 +410,7 @@ const ClientManagement = () => {
                                           <TableCell sx={{ fontWeight: 600, fontSize: '0.75rem', py: 1 }}>City</TableCell>
                                         <TableCell sx={{ fontWeight: 600, fontSize: '0.75rem', py: 1 }}>Type</TableCell>
                                         <TableCell sx={{ fontWeight: 600, fontSize: '0.75rem', py: 1 }}>Status</TableCell>
+                                        <TableCell sx={{ fontWeight: 600, fontSize: '0.75rem', py: 1 }}>E-Invoice</TableCell>
                                         <TableCell sx={{ fontWeight: 600, fontSize: '0.75rem', py: 1 }}>Primary</TableCell>
                                         <TableCell sx={{ fontWeight: 600, fontSize: '0.75rem', py: 1 }}>GSTR-1</TableCell>
                                         <TableCell sx={{ fontWeight: 600, fontSize: '0.75rem', py: 1 }}>GSTR-2B</TableCell>
@@ -443,6 +447,20 @@ const ClientManagement = () => {
                                                   bgcolor: (g.gstin_status || 'Active') === 'Active' ? '#10b98115' : '#ef444415',
                                                   color: (g.gstin_status || 'Active') === 'Active' ? '#10b981' : '#ef4444',
                                                   border: `1px solid ${(g.gstin_status || 'Active') === 'Active' ? '#10b98130' : '#ef444430'}` }} />
+                                            </TableCell>
+                                            <TableCell sx={{ py: 1 }}>
+                                              <Chip
+                                                label={g.e_invoice_applicable === false ? 'No' : 'Yes'}
+                                                size="small"
+                                                sx={{
+                                                  height: 20,
+                                                  fontSize: '0.65rem',
+                                                  fontWeight: 600,
+                                                  bgcolor: g.e_invoice_applicable === false ? '#64748b15' : '#10b98115',
+                                                  color: g.e_invoice_applicable === false ? '#64748b' : '#10b981',
+                                                  border: `1px solid ${g.e_invoice_applicable === false ? '#64748b30' : '#10b98130'}`,
+                                                }}
+                                              />
                                             </TableCell>
                                           <TableCell sx={{ py: 1 }}>
                                             {g.is_primary ? <StarIcon sx={{ color: '#f59e0b', fontSize: 20 }} /> : <StarBorderIcon sx={{ color: '#94a3b8', fontSize: 20 }} />}
@@ -595,7 +613,20 @@ const ClientManagement = () => {
                   sx={{ '& .MuiOutlinedInput-root': { borderRadius: 2 } }} />
               </Box>
 
-              <FormControlLabel control={<Switch {...regGstin('isPrimary')} color="primary" />} label="Primary GSTIN" />
+              <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 2 }}>
+                <FormControlLabel control={<Switch {...regGstin('isPrimary')} color="primary" />} label="Primary GSTIN" />
+                <FormControlLabel
+                  control={
+                    <Switch
+                      {...regGstin('eInvoiceApplicable')}
+                      checked={watchEInvoiceApplicable !== false}
+                      onChange={(event) => setGstinValue('eInvoiceApplicable', event.target.checked)}
+                      color="success"
+                    />
+                  }
+                  label="E-Invoice applicable"
+                />
+              </Box>
             </Box>
           </DialogContent>
           <DialogActions sx={{ p: 2 }}>

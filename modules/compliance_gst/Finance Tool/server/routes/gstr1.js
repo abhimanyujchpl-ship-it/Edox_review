@@ -21,15 +21,51 @@ router.use(enforceClientAccess());
 
 // Column guarantees are now handled by centralized schema migrations during server startup.
 
-const resolveGstinId = async (clientId, gstin, requestedGstinId) => {
-  if (gstin) {
+const GSTIN_REGEX = /^[0-9A-Z]{15}$/;
+
+const toPositiveInt = (value) => {
+  const parsed = Number(value);
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
+};
+
+const normalizeGstin = (value) => {
+  const normalized = String(value || '').trim().toUpperCase();
+  return GSTIN_REGEX.test(normalized) ? normalized : '';
+};
+
+const selectedGstinFromRequest = (req) => normalizeGstin(
+  req?.body?.selectedGstin ||
+  req?.body?.selected_gstin ||
+  req?.query?.gstin ||
+  req?.query?.selectedGstin ||
+  req?.query?.selected_gstin ||
+  req?.platformContext?.selectedGstin ||
+  req?.headers?.['x-selected-gstin'] ||
+  req?.headers?.['x-company-gstin']
+);
+
+const hasRequestedGstinScope = (req, requestedGstinId) =>
+  Boolean(toPositiveInt(requestedGstinId) || selectedGstinFromRequest(req));
+
+const resolveGstinId = async (clientId, gstin, requestedGstinId, req = null, options = {}) => {
+  const fallbackToPrimary = options.fallbackToPrimary !== false;
+  const selectedGstin = normalizeGstin(gstin) || selectedGstinFromRequest(req);
+  if (selectedGstin) {
     const lookup = await pool.query(
       `SELECT id FROM client_gstins WHERE client_id = $1 AND gstin = $2`,
-      [clientId, gstin.toUpperCase()]
+      [clientId, selectedGstin]
     );
     if (lookup.rows.length > 0) return lookup.rows[0].id;
   }
-  if (requestedGstinId) return Number(requestedGstinId) || null;
+  const direct = toPositiveInt(requestedGstinId);
+  if (direct) {
+    const lookup = await pool.query(
+      `SELECT id FROM client_gstins WHERE client_id = $1 AND id = $2`,
+      [clientId, direct]
+    );
+    if (lookup.rows.length > 0) return lookup.rows[0].id;
+  }
+  if (!fallbackToPrimary) return null;
   const primary = await pool.query(
     `SELECT id FROM client_gstins WHERE client_id = $1 ORDER BY is_primary DESC, created_at LIMIT 1`,
     [clientId]
@@ -832,6 +868,11 @@ router.get('/client/:clientId', async (req, res) => {
   try {
     const { clientId } = req.params;
     const { returnPeriod, financialYearId, start_date, end_date } = req.query;
+    const requestedGstinInput = req.query.gstin_id || req.query.gstinId;
+    const hasGstinScope = hasRequestedGstinScope(req, requestedGstinInput);
+    const requestedGstinId = hasGstinScope
+      ? await resolveGstinId(clientId, null, requestedGstinInput, req, { fallbackToPrimary: false })
+      : null;
     if (!financialYearId) {
       return res.status(400).json({ success: false, message: 'Financial year is required.' });
     }
@@ -861,6 +902,13 @@ router.get('/client/:clientId', async (req, res) => {
 
     params.push(financialYearId);
     query += ` AND (g.financial_year_id = $${params.length} OR g.financial_year_id IS NULL)`;
+
+    if (hasGstinScope && requestedGstinId) {
+      params.push(requestedGstinId);
+      query += ` AND g.gstin_id = $${params.length}`;
+    } else if (hasGstinScope) {
+      query += ` AND 1 = 0`;
+    }
 
     query += ` ORDER BY ${periodDateExpr} DESC NULLS LAST, invoice_date DESC`;
 
@@ -965,7 +1013,7 @@ router.get('/client/:clientId', async (req, res) => {
         const jsonData = JSON.parse(jsonContent);
         
         const { records, returnPeriod: jsonReturnPeriod, filerGstin, filingDate } = parseGSTR1Json(jsonData);
-        const resolvedGstinId = await resolveGstinId(clientId, filerGstin, requestedGstinId);
+        const resolvedGstinId = await resolveGstinId(clientId, filerGstin, requestedGstinId, req);
       
       // Use return period from JSON if not provided
       if (!finalReturnPeriod && jsonReturnPeriod) {
@@ -1084,7 +1132,7 @@ router.get('/client/:clientId', async (req, res) => {
         });
       }
 
-      const resolvedGstinId = await resolveGstinId(clientId, null, requestedGstinId);
+      const resolvedGstinId = await resolveGstinId(clientId, null, requestedGstinId, req);
 
     const sheets = parseExcelFile(filePath);
 
@@ -1268,6 +1316,11 @@ router.delete('/client/:clientId/period/:returnPeriod', async (req, res) => {
   try {
     const { clientId, returnPeriod } = req.params;
     const { financialYearId } = req.query;
+    const requestedGstinInput = req.query.gstin_id || req.query.gstinId;
+    const hasGstinScope = hasRequestedGstinScope(req, requestedGstinInput);
+    const requestedGstinId = hasGstinScope
+      ? await resolveGstinId(clientId, null, requestedGstinInput, req, { fallbackToPrimary: false })
+      : null;
 
     if (!returnPeriod) {
       return res.status(400).json({
@@ -1284,9 +1337,16 @@ router.delete('/client/:clientId/period/:returnPeriod', async (req, res) => {
       query += ` AND financial_year_id = $${params.length}`;
     }
 
-    await pool.query(query, params);
+    if (hasGstinScope && requestedGstinId) {
+      params.push(requestedGstinId);
+      query += ` AND gstin_id = $${params.length}`;
+    } else if (hasGstinScope) {
+      query += ` AND 1 = 0`;
+    }
 
-    res.json({ success: true, message: 'GSTR-1 data deleted.' });
+    const result = await pool.query(query, params);
+
+    res.json({ success: true, message: `Deleted ${result.rowCount} GSTR-1 records.` });
   } catch (error) {
     console.error('Delete GSTR-1 error:', error);
     res.status(500).json({ success: false, message: 'Server error.' });

@@ -21,12 +21,13 @@ from app.models.company import Company
 from app.models.raw_xml import RawXmlStore
 from app.models.sync import SyncAgentJob, SyncAgentRegistration, SyncCollectorPairing, SyncOfflineSource, SyncRun
 from app.models.tenancy import EntityBook
-from app.models.voucher import VoucherHeader
+from app.models.voucher import VoucherCostAllocation, VoucherHeader, VoucherInventoryLine, VoucherLedgerLine, VoucherTaxLine
 from app.schemas.sync import (
     AgentBatchIn,
     AgentJobOut,
     AgentMastersBatchIn,
     AgentPollStatusOut,
+    AgentTallyDatesIn,
     AgentXmlBatchIn,
     CollectorBootstrapOut,
     CollectorPairCompleteIn,
@@ -46,6 +47,7 @@ from app.modules.connectors.services import xml_parser
 from app.modules.connectors.services.sync_engine import _upsert_vouchers_from_parsed, import_master_xml_payload
 
 router = APIRouter(prefix="/api/sync", tags=["Sync"])
+legacy_router = APIRouter(prefix="/sync", tags=["Sync Legacy"])
 settings = get_settings()
 logger = logging.getLogger(__name__)
 STARTUP_INTERRUPTED_MSG = "Sync interrupted: server restarted while sync was in progress. Resume from checkpoint or re-trigger."
@@ -172,11 +174,32 @@ def _requested_agent_capabilities(capabilities: str | None) -> set[str]:
 
 def _required_agent_capabilities(module_name: str | None) -> set[str]:
     module_norm = (module_name or "all").strip().lower()
+    if module_norm == "dates":
+        return {"dates"}
     if module_norm == "vouchers":
         return {"vouchers"}
     if module_norm == "masters":
         return {"masters"}
     return {"masters", "vouchers"}
+
+
+def _parse_version_tuple(raw: str | None) -> tuple[int, ...]:
+    parts: list[int] = []
+    for item in (raw or "").strip().split("."):
+        if not item.isdigit():
+            break
+        parts.append(int(item))
+    return tuple(parts)
+
+
+def _collector_version_at_least(registration: SyncAgentRegistration | None, minimum: tuple[int, ...]) -> bool:
+    if registration is None:
+        return False
+    current = _parse_version_tuple(registration.collector_version)
+    if not current:
+        return False
+    width = max(len(current), len(minimum))
+    return current + (0,) * (width - len(current)) >= minimum + (0,) * (width - len(minimum))
 
 
 def _find_user_collector_registration(
@@ -222,6 +245,14 @@ def _ensure_user_collector_registration(
         company_id=company_id,
     )
     if registration:
+        if not _collector_version_at_least(registration, (4, 3)):
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    "Your paired Collector V2 is outdated. Download Collector V2 again, "
+                    "run version 4.3 or newer, pair it if needed, then retry."
+                ),
+            )
         return registration
 
     scoped_registration = (
@@ -257,12 +288,18 @@ def _select_queued_agent_job(
     agent_id: str | None = None,
 ) -> tuple[SyncAgentJob | None, SyncRun | None, AgentPollStatusOut]:
     paired_workspace_id = _agent_registration_workspace_id(db, registration)
-    queued_rows = (
-        db.query(SyncAgentJob)
-        .filter(SyncAgentJob.status == "queued")
-        .order_by(SyncAgentJob.id.asc())
-        .all()
-    )
+    normalized_agent_id = (agent_id or "").strip()
+    queued_query = db.query(SyncAgentJob).filter(SyncAgentJob.status == "queued")
+    if normalized_agent_id:
+        queued_query = queued_query.filter(
+            or_(
+                SyncAgentJob.target_agent_id.is_(None),
+                SyncAgentJob.target_agent_id == normalized_agent_id,
+            )
+        )
+    else:
+        queued_query = queued_query.filter(SyncAgentJob.target_agent_id.is_(None))
+    queued_rows = queued_query.order_by(SyncAgentJob.id.asc()).all()
     queued_count = len(queued_rows)
     skipped_workspace = 0
     skipped_target = 0
@@ -285,8 +322,8 @@ def _select_queued_agent_job(
                 skipped_workspace += 1
                 continue
 
-        target_agent_id = getattr(candidate, "target_agent_id", None)
-        if target_agent_id and agent_id != target_agent_id:
+        target_agent_id = (getattr(candidate, "target_agent_id", None) or "").strip()
+        if target_agent_id and normalized_agent_id != target_agent_id:
             skipped_target += 1
             continue
 
@@ -294,6 +331,10 @@ def _select_queued_agent_job(
         if not required_caps.issubset(requested_caps):
             skipped_capability += 1
             continue
+        if (candidate_run.module or "").strip().lower() in {"dates", "masters", "vouchers"}:
+            if not _collector_version_at_least(registration, (4, 3)):
+                skipped_capability += 1
+                continue
 
         compatible_count += 1
         if selected_job is None:
@@ -345,10 +386,14 @@ def _assert_agent_can_access_job(
     registration: SyncAgentRegistration | None,
     job: SyncAgentJob,
 ) -> None:
-    target_agent_id = getattr(job, "target_agent_id", None)
+    target_agent_id = (getattr(job, "target_agent_id", None) or "").strip()
+    registration_agent_id = (registration.agent_id if registration else "").strip()
     if target_agent_id:
-        if not registration or registration.agent_id != target_agent_id:
+        if not registration_agent_id or registration_agent_id != target_agent_id:
             raise HTTPException(status_code=403, detail="Job is assigned to another collector")
+    assigned_agent_id = (job.agent_id or "").strip()
+    if assigned_agent_id and registration_agent_id and assigned_agent_id != registration_agent_id:
+        raise HTTPException(status_code=403, detail="Job is already running on another collector")
     _assert_agent_can_access_company(db, registration, job.company_id)
 
 
@@ -379,7 +424,7 @@ def _expire_stale_jobs(db: Session) -> None:
             run = db.query(SyncRun).filter(SyncRun.id == job.sync_run_id).first()
             if run and run.status in ("running", "queued"):
                 run.status = "failed"
-                run.stage = "offline_import"
+                run.stage = "dates" if (run.module or "").strip().lower() == "dates" else "offline_import"
                 run.stage_status = "failed"
                 run.error_summary = job.error_summary
                 run.finished_at = now
@@ -425,7 +470,7 @@ def _recover_runs_from_active_agent_jobs(db: Session) -> None:
             continue
         run.status = "running"
         run.finished_at = None
-        run.stage = "offline_import"
+        run.stage = "dates" if (run.module or "").strip().lower() == "dates" else "offline_import"
         run.stage_status = "running" if job.status == "running" else "queued"
         if _is_startup_interrupted_error(run.error_summary):
             run.error_summary = None
@@ -484,13 +529,18 @@ def _collector_v2_download_artifact() -> tuple[Path, str]:
         connectors_root = current.parents[4]
 
     agent_dir = connectors_root / "collector_agent_v2"
-    exe_path = agent_dir / "dist" / "TallyCollectorV2.exe"
-    if exe_path.exists():
-        return exe_path, "application/octet-stream"
+    dist_dir = agent_dir / "dist"
+    exe_candidates = sorted(
+        (p for p in dist_dir.glob("TallyCollectorV2*.exe") if p.is_file()),
+        key=lambda p: p.stat().st_mtime,
+        reverse=True,
+    )
+    if exe_candidates:
+        return exe_candidates[0], "application/octet-stream"
 
-    dist_dir = connectors_root / "collector_dist"
-    dist_dir.mkdir(parents=True, exist_ok=True)
-    zip_path = dist_dir / "tally_collector_agent_v2.zip"
+    zip_dist_dir = connectors_root / "collector_dist"
+    zip_dist_dir.mkdir(parents=True, exist_ok=True)
+    zip_path = zip_dist_dir / "tally_collector_agent_v2.zip"
     files = [
         agent_dir / "README.md",
         agent_dir / "run_collector.bat",
@@ -629,7 +679,7 @@ def _enqueue_offline_agent_job(
         payload=_build_agent_job_payload(run, company),
     )
     run.status = "running"
-    run.stage = "offline_import"
+    run.stage = "dates" if (run.module or "").strip().lower() == "dates" else "offline_import"
     run.stage_status = "queued"
     module_label = (run.module or "all").replace("_", " ")
     if target_agent_id:
@@ -638,6 +688,84 @@ def _enqueue_offline_agent_job(
         run.progress_note = f"Waiting for local collector agent to pick {module_label} job"
     run.last_activity_at = datetime.now(timezone.utc)
     db.add(job)
+
+
+def _latest_user_success_run(
+    db: Session,
+    *,
+    company_id: int,
+    entity_book_id: int | None,
+    user_id: int,
+    module: str,
+    min_run_id: int | None = None,
+) -> SyncRun | None:
+    user_run_ids = (
+        db.query(SyncAgentJob.sync_run_id)
+        .filter(SyncAgentJob.requested_by_user_id == user_id)
+    )
+    q = (
+        db.query(SyncRun)
+        .filter(SyncRun.company_id == company_id)
+        .filter(SyncRun.module == module)
+        .filter(SyncRun.status == "success")
+        .filter(SyncRun.id.in_(user_run_ids))
+    )
+    if entity_book_id is None:
+        q = q.filter(SyncRun.entity_book_id.is_(None))
+    else:
+        q = q.filter(SyncRun.entity_book_id == entity_book_id)
+    if min_run_id is not None:
+        q = q.filter(SyncRun.id > min_run_id)
+    return q.order_by(SyncRun.finished_at.desc(), SyncRun.id.desc()).first()
+
+
+def _build_sync_workflow_state(
+    db: Session,
+    *,
+    company_id: int,
+    entity_book_id: int | None,
+    user_id: int,
+) -> dict:
+    latest_dates = _latest_user_success_run(
+        db,
+        company_id=company_id,
+        entity_book_id=entity_book_id,
+        user_id=user_id,
+        module="dates",
+    )
+    latest_masters = _latest_user_success_run(
+        db,
+        company_id=company_id,
+        entity_book_id=entity_book_id,
+        user_id=user_id,
+        module="masters",
+    )
+    latest_vouchers = _latest_user_success_run(
+        db,
+        company_id=company_id,
+        entity_book_id=entity_book_id,
+        user_id=user_id,
+        module="vouchers",
+    )
+    date_from = latest_dates.date_from if latest_dates else None
+    date_to = latest_dates.date_to if latest_dates else None
+    dates_valid = bool(_parse_any_date(date_from) and _parse_any_date(date_to))
+    dates_are_fresh_for_vouchers = bool(
+        latest_dates and dates_valid and (latest_vouchers is None or latest_dates.id > latest_vouchers.id)
+    )
+
+    return {
+        "company_id": company_id,
+        "entity_book_id": entity_book_id,
+        "date_from": date_from,
+        "date_to": date_to,
+        "dates_fresh_for_vouchers": dates_are_fresh_for_vouchers,
+        "can_sync_masters": bool(latest_dates and dates_valid),
+        "can_sync_vouchers": bool(dates_are_fresh_for_vouchers and latest_masters),
+        "dates_run": SyncRunOut.model_validate(latest_dates) if latest_dates else None,
+        "masters_run": SyncRunOut.model_validate(latest_masters) if latest_masters else None,
+        "vouchers_run": SyncRunOut.model_validate(latest_vouchers) if latest_vouchers else None,
+    }
 
 
 def _apply_extraction_filters(vouchers: list[dict], *, include_stock: bool, include_cost_centres: bool) -> list[dict]:
@@ -663,6 +791,64 @@ def _apply_extraction_filters(vouchers: list[dict], *, include_stock: bool, incl
             next_voucher["ledger_lines"] = ledger_lines
         filtered.append(next_voucher)
     return filtered
+
+
+def _checkpoint_dict(run: SyncRun) -> dict:
+    try:
+        value = json.loads(run.checkpoint_token or "{}")
+        return value if isinstance(value, dict) else {}
+    except Exception:
+        return {}
+
+
+def _clear_existing_vouchers_for_full_range(db: Session, run: SyncRun) -> int:
+    if (run.module or "").strip().lower() != "vouchers":
+        return 0
+    if (run.load_mode or "full").strip().lower() != "full":
+        return 0
+
+    checkpoint = _checkpoint_dict(run)
+    if checkpoint.get("range_cleared"):
+        return 0
+    if int(run.records_processed or 0) > 0:
+        checkpoint["range_cleared"] = True
+        checkpoint["range_clear_skipped"] = "records_already_processed"
+        run.checkpoint_token = json.dumps(checkpoint, ensure_ascii=True)
+        return 0
+
+    from_dt = _parse_any_date(run.date_from)
+    to_dt = _parse_any_date(run.date_to)
+    if not from_dt or not to_dt:
+        return 0
+    low, high = (from_dt, to_dt) if from_dt <= to_dt else (to_dt, from_dt)
+
+    q = (
+        db.query(VoucherHeader.id)
+        .filter(VoucherHeader.company_id == run.company_id)
+        .filter(VoucherHeader.voucher_date >= low)
+        .filter(VoucherHeader.voucher_date <= high)
+    )
+    if run.entity_book_id is None:
+        q = q.filter(VoucherHeader.entity_book_id.is_(None))
+    else:
+        q = q.filter(VoucherHeader.entity_book_id == run.entity_book_id)
+
+    voucher_ids = [row[0] for row in q.all()]
+    if voucher_ids:
+        for start in range(0, len(voucher_ids), 500):
+            chunk = voucher_ids[start:start + 500]
+            db.query(VoucherCostAllocation).filter(VoucherCostAllocation.voucher_id.in_(chunk)).delete(synchronize_session=False)
+            db.query(VoucherTaxLine).filter(VoucherTaxLine.voucher_id.in_(chunk)).delete(synchronize_session=False)
+            db.query(VoucherInventoryLine).filter(VoucherInventoryLine.voucher_id.in_(chunk)).delete(synchronize_session=False)
+            db.query(VoucherLedgerLine).filter(VoucherLedgerLine.voucher_id.in_(chunk)).delete(synchronize_session=False)
+            db.query(VoucherHeader).filter(VoucherHeader.id.in_(chunk)).delete(synchronize_session=False)
+
+    checkpoint["range_cleared"] = True
+    checkpoint["range_cleared_count"] = len(voucher_ids)
+    checkpoint["range_cleared_from"] = low.isoformat()
+    checkpoint["range_cleared_to"] = high.isoformat()
+    run.checkpoint_token = json.dumps(checkpoint, ensure_ascii=True)
+    return len(voucher_ids)
 
 
 def _extract_last_voucher_date(vouchers: list[dict]) -> str | None:
@@ -1070,6 +1256,45 @@ def collector_pair_reset(
     )
 
 
+@router.get("/workflow-state")
+def sync_workflow_state(
+    company_id: int,
+    request: Request,
+    entity_book_id: int | None = None,
+    db: Session = Depends(get_db),
+    current_user: LocalAuthUser = Depends(get_current_user),
+):
+    workspace = resolve_user_workspace(db=db, user_id=current_user.id, request=request)
+    company = (
+        db.query(Company)
+        .filter(Company.id == company_id)
+        .filter(Company.workspace_id == workspace.id)
+        .first()
+    )
+    if not company:
+        raise HTTPException(status_code=404, detail="Company not found in selected license")
+
+    selected_book_id: int | None = None
+    if entity_book_id is not None:
+        selected_book = (
+            db.query(EntityBook)
+            .filter(EntityBook.id == entity_book_id, EntityBook.entity_id == company_id)
+            .first()
+        )
+        if not selected_book:
+            raise HTTPException(status_code=404, detail="Book not found for selected entity")
+        if not selected_book.is_active:
+            raise HTTPException(status_code=400, detail="Selected book is inactive")
+        selected_book_id = selected_book.id
+
+    return _build_sync_workflow_state(
+        db,
+        company_id=company_id,
+        entity_book_id=selected_book_id,
+        user_id=current_user.id,
+    )
+
+
 @router.post("/trigger", response_model=SyncRunOut)
 def trigger_sync(
     req: SyncTrigger,
@@ -1101,25 +1326,86 @@ def trigger_sync(
             raise HTTPException(status_code=400, detail="Selected book is inactive")
         selected_book_id = selected_book.id
 
-    module = (req.module or "all").strip().lower()
-    if module not in ("all", "masters", "vouchers"):
-        module = "all"
+    module = (req.module or "dates").strip().lower()
+    if module not in ("dates", "masters", "vouchers"):
+        raise HTTPException(status_code=400, detail="Unsupported sync module")
 
     # Deployed connector sync must run through Collector/offline paths. The
     # backend cannot read another user's local Tally listener.
     strategy = "offline_only"
 
-    if strategy == "offline_only" and module in ("vouchers", "all") and (not req.date_from or not req.date_to):
-        raise HTTPException(
-            status_code=400,
-            detail="For offline_only strategy, date_from and date_to are required.",
+    workflow_state = _build_sync_workflow_state(
+        db,
+        company_id=req.company_id,
+        entity_book_id=selected_book_id,
+        user_id=current_user.id,
+    )
+    run_date_from: str | None = None
+    run_date_to: str | None = None
+    workflow_date_from = workflow_state.get("date_from")
+    workflow_date_to = workflow_state.get("date_to")
+    if module in ("dates", "masters", "vouchers") and _parse_any_date(workflow_date_from) and _parse_any_date(workflow_date_to):
+        run_date_from = workflow_date_from
+        run_date_to = workflow_date_to
+
+    if module in ("masters", "vouchers"):
+        if module == "masters" and not workflow_state.get("can_sync_masters"):
+            raise HTTPException(status_code=400, detail="Fetch Tally dates before syncing masters.")
+        if module == "vouchers" and not workflow_state.get("can_sync_vouchers"):
+            raise HTTPException(
+                status_code=400,
+                detail="Fetch Tally dates before each voucher sync. Sync masters once before syncing vouchers.",
+            )
+
+    if module == "dates" and req.date_from and req.date_to:
+        from_dt = _parse_any_date(req.date_from)
+        to_dt = _parse_any_date(req.date_to)
+        if not from_dt or not to_dt:
+            raise HTTPException(status_code=400, detail="date_from/date_to must be valid dates.")
+        if to_dt < from_dt:
+            raise HTTPException(status_code=400, detail="date_to cannot be before date_from.")
+
+        now = datetime.now(timezone.utc)
+        run = SyncRun(
+            company_id=req.company_id,
+            entity_book_id=selected_book_id,
+            sync_type=req.sync_type,
+            module=module,
+            status="success",
+            started_at=now,
+            finished_at=now,
+            records_processed=1,
+            records_failed=0,
+            total_records=1,
+            triggered_by=current_user.username or "manual",
+            date_from=from_dt.isoformat(),
+            date_to=to_dt.isoformat(),
+            strategy="offline_only",
+            load_mode="full",
+            stage="dates",
+            stage_status="success",
+            progress_note=f"Dates set ({from_dt.isoformat()} to {to_dt.isoformat()})",
+            last_activity_at=now,
+            checkpoint_token=json.dumps(
+                {
+                    "module": "dates",
+                    "source": "manual",
+                    "date_from": from_dt.isoformat(),
+                    "date_to": to_dt.isoformat(),
+                },
+                ensure_ascii=True,
+            ),
         )
+        db.add(run)
+        db.commit()
+        db.refresh(run)
+        return SyncRunOut.model_validate(run)
 
     # Backend-enforced mode: always run in full extraction mode.
     load_mode = "full"
     offline_source_id = req.offline_source_id if module == "vouchers" else None
     target_registration: SyncAgentRegistration | None = None
-    if module in ("vouchers", "masters", "all") and strategy == "offline_only" and not offline_source_id:
+    if module in ("dates", "vouchers", "masters") and strategy == "offline_only" and not offline_source_id:
         target_registration = _ensure_user_collector_registration(
             db,
             workspace_id=workspace.id,
@@ -1140,12 +1426,12 @@ def trigger_sync(
         duplicate_q = duplicate_q.filter(SyncRun.entity_book_id.is_(None))
     else:
         duplicate_q = duplicate_q.filter(SyncRun.entity_book_id == selected_book_id)
-    if req.date_from:
-        duplicate_q = duplicate_q.filter(SyncRun.date_from == req.date_from)
+    if run_date_from:
+        duplicate_q = duplicate_q.filter(SyncRun.date_from == run_date_from)
     else:
         duplicate_q = duplicate_q.filter(SyncRun.date_from.is_(None))
-    if req.date_to:
-        duplicate_q = duplicate_q.filter(SyncRun.date_to == req.date_to)
+    if run_date_to:
+        duplicate_q = duplicate_q.filter(SyncRun.date_to == run_date_to)
     else:
         duplicate_q = duplicate_q.filter(SyncRun.date_to.is_(None))
     if offline_source_id is not None:
@@ -1171,8 +1457,8 @@ def trigger_sync(
         module=module,
         status="queued",
         triggered_by=current_user.username or "manual",
-        date_from=req.date_from,
-        date_to=req.date_to,
+        date_from=run_date_from,
+        date_to=run_date_to,
         strategy=strategy,
         load_mode=load_mode,
         offline_source_id=offline_source_id,
@@ -1183,7 +1469,7 @@ def trigger_sync(
     db.commit()
     db.refresh(run)
 
-    if module in ("vouchers", "masters", "all") and strategy == "offline_only" and not offline_source_id:
+    if module in ("dates", "vouchers", "masters") and strategy == "offline_only" and not offline_source_id:
         _enqueue_offline_agent_job(
             db,
             run,
@@ -1291,7 +1577,7 @@ def pull_agent_job(
     job.heartbeat_at = datetime.now(timezone.utc)
     run.status = "running"
     run.finished_at = None
-    run.stage = "offline_import"
+    run.stage = "dates" if (run.module or "").strip().lower() == "dates" else "offline_import"
     run.stage_status = "running"
     if _is_startup_interrupted_error(run.error_summary):
         run.error_summary = None
@@ -1383,7 +1669,7 @@ def agent_heartbeat(
         run.status = "running"
         run.finished_at = None
         run.last_activity_at = datetime.now(timezone.utc)
-        run.stage = "offline_import"
+        run.stage = "dates" if (run.module or "").strip().lower() == "dates" else "offline_import"
         run.stage_status = "running"
         if _is_startup_interrupted_error(run.error_summary):
             run.error_summary = None
@@ -1415,6 +1701,11 @@ def agent_push_batch(
 
     include_stock, include_cost_centres = _resolve_job_extraction_flags(job, company)
     run.load_mode = "full"
+    cleared_count = _clear_existing_vouchers_for_full_range(db, run)
+    if cleared_count:
+        run.progress_note = f"Cleared {cleared_count:,} existing vouchers before full import"
+    db.commit()
+
     vouchers = _apply_extraction_filters(body.vouchers or [], include_stock=include_stock, include_cost_centres=include_cost_centres)
 
     raw = RawXmlStore(
@@ -1450,14 +1741,18 @@ def agent_push_batch(
     if _is_startup_interrupted_error(run.error_summary):
         run.error_summary = None
     run.error_summary = "; ".join(errs[:5]) if errs else run.error_summary
-    run.checkpoint_token = json.dumps(
+    checkpoint = _checkpoint_dict(run)
+    checkpoint.update(
         {
             "job_id": job.id,
             "processed": run.records_processed,
             "include_stock": include_stock,
             "include_cost_centres": include_cost_centres,
             "last_success_date": _extract_last_voucher_date(vouchers),
-        },
+        }
+    )
+    run.checkpoint_token = json.dumps(
+        checkpoint,
         ensure_ascii=True,
     )
     job.heartbeat_at = datetime.now(timezone.utc)
@@ -1490,10 +1785,15 @@ def agent_push_xml_batch(
 
     include_stock, include_cost_centres = _resolve_job_extraction_flags(job, company)
     xml_text = (body.xml_text or "").strip()
+    run.load_mode = "full"
+    cleared_count = _clear_existing_vouchers_for_full_range(db, run)
+    if cleared_count:
+        run.progress_note = f"Cleared {cleared_count:,} existing vouchers before full import"
+    db.commit()
+
     if not xml_text:
         return {"processed": 0, "failed": 0, "total_processed": run.records_processed or 0, "total_failed": run.records_failed or 0}
 
-    run.load_mode = "full"
     vouchers = xml_parser.parse_vouchers_mode(xml_text, mode="full")
 
     from_dt = _parse_any_date(run.date_from)
@@ -1546,7 +1846,8 @@ def agent_push_xml_batch(
         run.error_summary = None
     run.error_summary = "; ".join(errs[:5]) if errs else run.error_summary
     last_voucher_date = _extract_last_voucher_date(vouchers)
-    run.checkpoint_token = json.dumps(
+    checkpoint = _checkpoint_dict(run)
+    checkpoint.update(
         {
             "job_id": job.id,
             "processed": run.records_processed,
@@ -1555,7 +1856,10 @@ def agent_push_xml_batch(
             "last_voucher_date": last_voucher_date,
             "last_chunk_from": _to_iso_date(_parse_any_date(body.chunk_from)),
             "last_chunk_to": _to_iso_date(_parse_any_date(body.chunk_to)),
-        },
+        }
+    )
+    run.checkpoint_token = json.dumps(
+        checkpoint,
         ensure_ascii=True,
     )
     job.heartbeat_at = datetime.now(timezone.utc)
@@ -1658,6 +1962,86 @@ def agent_push_masters_batch(
     return {"processed": p, "failed": f, "total_processed": run.records_processed, "total_failed": run.records_failed}
 
 
+@router.post("/agent/job/{job_id}/tally-dates")
+def agent_push_tally_dates(
+    job_id: int,
+    body: AgentTallyDatesIn,
+    db: Session = Depends(get_db),
+    x_agent_token: str | None = Header(default=None),
+):
+    registration = _verify_agent_token(db, x_agent_token)
+    job = db.query(SyncAgentJob).filter(SyncAgentJob.id == job_id).first()
+    if not job:
+        raise HTTPException(status_code=404, detail="Agent job not found")
+    _assert_agent_can_access_job(db, registration, job)
+    if job.status != "running":
+        raise HTTPException(status_code=400, detail=f"Job is not running ({job.status})")
+
+    run = db.query(SyncRun).filter(SyncRun.id == job.sync_run_id).first()
+    if not run:
+        raise HTTPException(status_code=404, detail="Sync run not found")
+    if (run.module or "").strip().lower() != "dates":
+        raise HTTPException(status_code=400, detail="This job is not a Tally dates job")
+    company = db.query(Company).filter(Company.id == run.company_id).first()
+    if not company:
+        raise HTTPException(status_code=404, detail="Company not found")
+
+    from_dt = _parse_any_date(body.date_from)
+    to_dt = _parse_any_date(body.date_to)
+    current_dt = _parse_any_date(body.current_date)
+    period_start_dt = _parse_any_date(body.period_start)
+    period_end_dt = _parse_any_date(body.period_end)
+    if not from_dt or not to_dt:
+        raise HTTPException(status_code=400, detail="Tally date_from/date_to must be valid dates")
+    if to_dt < from_dt:
+        raise HTTPException(status_code=400, detail="Tally date_to cannot be before date_from")
+
+    run.date_from = from_dt.isoformat()
+    run.date_to = to_dt.isoformat()
+    run.records_processed = 1
+    run.records_failed = 0
+    run.status = "running"
+    run.finished_at = None
+    run.stage = "dates"
+    run.stage_status = "running"
+    run.progress_note = f"Tally dates fetched ({run.date_from} to {run.date_to})"
+    run.last_activity_at = datetime.now(timezone.utc)
+    run.checkpoint_token = json.dumps(
+        {
+            "job_id": job.id,
+            "module": "dates",
+            "date_from": run.date_from,
+            "date_to": run.date_to,
+            "period_start": _to_iso_date(period_start_dt) or run.date_from,
+            "period_end": _to_iso_date(period_end_dt),
+            "current_date": _to_iso_date(current_dt) or run.date_to,
+        },
+        ensure_ascii=True,
+    )
+
+    raw = RawXmlStore(
+        sync_run_id=run.id,
+        company_id=company.id,
+        request_type=f"agent_tally_dates_{job.id}",
+        request_xml=f"agent:{job.agent_id or ''}",
+        response_xml=body.raw_xml or run.checkpoint_token,
+        status="stored",
+    )
+    db.add(raw)
+    job.heartbeat_at = datetime.now(timezone.utc)
+    db.commit()
+
+    return {"processed": 1, "failed": 0, "total_processed": run.records_processed, "total_failed": run.records_failed}
+
+
+legacy_router.add_api_route(
+    "/agent/job/{job_id}/tally-dates",
+    agent_push_tally_dates,
+    methods=["POST"],
+    name="legacy_agent_push_tally_dates",
+)
+
+
 @router.post("/agent/job/{job_id}/complete")
 def agent_complete(
     job_id: int,
@@ -1674,7 +2058,15 @@ def agent_complete(
         raise HTTPException(status_code=404, detail="Sync run not found")
 
     module_name = (run.module or "all").strip().lower()
-    final_stage = "masters" if module_name == "masters" else "offline_import" if module_name == "vouchers" else "all"
+    final_stage = (
+        "dates"
+        if module_name == "dates"
+        else "masters"
+        if module_name == "masters"
+        else "offline_import"
+        if module_name == "vouchers"
+        else "all"
+    )
 
     job.status = "success"
     job.completed_at = datetime.now(timezone.utc)
@@ -1683,7 +2075,10 @@ def agent_complete(
     run.stage_status = "success"
     run.finished_at = datetime.now(timezone.utc)
     run.last_activity_at = datetime.now(timezone.utc)
-    run.progress_note = f"Agent import completed ({run.records_processed:,} processed)"
+    if module_name == "dates":
+        run.progress_note = f"Tally dates ready ({run.date_from or '-'} to {run.date_to or '-'})"
+    else:
+        run.progress_note = f"Agent import completed ({run.records_processed:,} processed)"
     db.commit()
     return {"ok": True}
 
@@ -1705,7 +2100,15 @@ def agent_fail(
         raise HTTPException(status_code=404, detail="Sync run not found")
 
     module_name = (run.module or "all").strip().lower()
-    final_stage = "masters" if module_name == "masters" else "offline_import" if module_name == "vouchers" else "all"
+    final_stage = (
+        "dates"
+        if module_name == "dates"
+        else "masters"
+        if module_name == "masters"
+        else "offline_import"
+        if module_name == "vouchers"
+        else "all"
+    )
 
     job.status = "failed"
     job.error_summary = error_summary[:1000]

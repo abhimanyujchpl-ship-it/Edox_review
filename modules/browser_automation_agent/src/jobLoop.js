@@ -111,6 +111,12 @@ export class JobLoop {
           { api_base: this.config.apiBase, endpoint: "/automation-agent/pair/start" }
         );
       }
+      if (String(error?.message || "").toLowerCase().includes("fetch failed")) {
+        throw setupError(
+          `Cannot reach the Edox backend at ${this.config.apiBase}. Check the API Base URL, backend service, LAN connectivity, and firewall.`,
+          { api_base: this.config.apiBase, endpoint: "/automation-agent/pair/start" }
+        );
+      }
       throw error;
     }
     const pairCode = clean(start?.pair_code);

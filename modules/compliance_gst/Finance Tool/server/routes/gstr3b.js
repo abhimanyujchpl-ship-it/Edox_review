@@ -9,6 +9,12 @@ const { enforceClientAccess } = require('../middleware/clientAccess');
 const { safeUnlink } = require('../utils/importUtils');
 const { createUploadRecord, finalizeUpload, recordValidationErrors } = require('../utils/uploadTracking');
 const { loadFinancialYearById, isReturnPeriodInFinancialYear } = require('../utils/financialYearPeriod');
+const {
+  appendGstinTextScope,
+  hasRequestedGstinScope,
+  normalizeGstin,
+  resolveGstinScope,
+} = require('../utils/gstinScope');
 
 const router = express.Router();
 router.use(authMiddleware);
@@ -897,6 +903,7 @@ router.get('/client/:clientId', async (req, res) => {
   try {
     const { clientId } = req.params;
     const { returnPeriod, financialYearId, start_date, end_date } = req.query;
+    const gstinScope = await resolveGstinScope(pool, clientId, req, { fallbackToPrimary: false });
 
     let query = `SELECT * FROM gstr3b_data WHERE client_id = $1`;
     const params = [clientId];
@@ -921,6 +928,8 @@ router.get('/client/:clientId', async (req, res) => {
       query += ` AND financial_year_id = $${params.length}`;
     }
 
+    query = appendGstinTextScope(query, params, gstinScope);
+
     query += ` ORDER BY return_period DESC`;
 
     const data = await pool.query(query, params);
@@ -939,11 +948,13 @@ router.get('/client/:clientId', async (req, res) => {
 router.get('/client/:clientId/:returnPeriod', async (req, res) => {
   try {
     const { clientId, returnPeriod } = req.params;
+    const gstinScope = await resolveGstinScope(pool, clientId, req, { fallbackToPrimary: false });
 
-    const data = await pool.query(
-      `SELECT * FROM gstr3b_data WHERE client_id = $1 AND return_period = $2`,
-      [clientId, returnPeriod]
-    );
+    let query = `SELECT * FROM gstr3b_data WHERE client_id = $1 AND return_period = $2`;
+    const params = [clientId, returnPeriod];
+    query = appendGstinTextScope(query, params, gstinScope);
+
+    const data = await pool.query(query, params);
 
     if (data.rows.length === 0) {
       return res.json({
@@ -967,7 +978,8 @@ router.post('/import', upload.single('file'), async (req, res) => {
   let uploadRecord;
   let bodyReturnPeriod;
   try {
-    const { clientId, financialYearId, returnPeriod } = req.body;
+    const { clientId, financialYearId, returnPeriod, gstinId, gstin_id } = req.body;
+    const requestedGstinId = gstinId || gstin_id;
     bodyReturnPeriod = returnPeriod;
     
     if (!req.file) {
@@ -1037,12 +1049,33 @@ router.post('/import', upload.single('file'), async (req, res) => {
           message: `Return period ${finalReturnPeriod} is outside financial year ${financialYear.name}.`,
         });
       }
+
+      const gstinScope = await resolveGstinScope(pool, clientId, req, {
+        gstin: pdfData.gstin,
+        requestedGstinId,
+      });
+      if ((hasRequestedGstinScope(req, requestedGstinId, pdfData.gstin) || normalizeGstin(pdfData.gstin)) && !gstinScope.gstinId) {
+        if (uploadRecord?.id) {
+          await finalizeUpload(uploadRecord.id, {
+            status: 'error',
+            processed: 0,
+            success: 0,
+            failed: 1,
+            errorMessage: 'GSTR-3B GSTIN does not belong to selected client.',
+            returnPeriod: finalReturnPeriod,
+          });
+        }
+        return res.status(400).json({
+          success: false,
+          message: 'GSTR-3B GSTIN does not belong to selected client.',
+        });
+      }
       
       // Check if record exists
-      const existing = await pool.query(
-        `SELECT id, is_frozen FROM gstr3b_data WHERE client_id = $1 AND return_period = $2`,
-        [clientId, finalReturnPeriod]
-      );
+      let existingQuery = `SELECT id, is_frozen FROM gstr3b_data WHERE client_id = $1 AND return_period = $2`;
+      const existingParams = [clientId, finalReturnPeriod];
+      existingQuery = appendGstinTextScope(existingQuery, existingParams, gstinScope);
+      const existing = await pool.query(existingQuery, existingParams);
       
       if (existing.rows.length > 0 && existing.rows[0].is_frozen) {
         if (uploadRecord?.id) {
@@ -1086,8 +1119,9 @@ router.post('/import', upload.single('file'), async (req, res) => {
             tax_paid_cash_rcm_igst = $64, tax_paid_cash_rcm_cgst = $65, tax_paid_cash_rcm_sgst = $66, tax_paid_cash_rcm_cess = $67,
             interest_igst = $68, interest_cgst = $69, interest_sgst = $70, interest_cess = $71,
             late_fee_cgst = $72, late_fee_sgst = $73,
+            gstin_id = $74,
             updated_at = NOW()
-          WHERE client_id = $74 AND return_period = $75
+          WHERE id = $75
           RETURNING *`,
           [
             financialYearId, pdfData.gstin, pdfData.legal_name, pdfData.trade_name,
@@ -1110,13 +1144,13 @@ router.post('/import', upload.single('file'), async (req, res) => {
             pdfData.tax_paid_cash_rcm_igst, pdfData.tax_paid_cash_rcm_cgst, pdfData.tax_paid_cash_rcm_sgst, pdfData.tax_paid_cash_rcm_cess,
             pdfData.interest_igst, pdfData.interest_cgst, pdfData.interest_sgst, pdfData.interest_cess,
             pdfData.late_fee_cgst, pdfData.late_fee_sgst,
-            clientId, finalReturnPeriod
+            gstinScope.gstinId, existing.rows[0].id
           ]
         );
       } else {
         result = await pool.query(
           `INSERT INTO gstr3b_data (
-            client_id, return_period, financial_year_id, gstin, legal_name, trade_name,
+            client_id, return_period, financial_year_id, gstin_id, gstin, legal_name, trade_name,
             arn, filing_date, filing_status,
             outward_taxable_value, outward_taxable_igst, outward_taxable_cgst, outward_taxable_sgst, outward_taxable_cess,
             outward_zero_rated, inward_reverse_charge_value,
@@ -1140,13 +1174,13 @@ router.post('/import', upload.single('file'), async (req, res) => {
           ) VALUES (
             $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20,
             $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40,
-            $41, $42, $43, $44, $45, $46, $47, $48, $49, $50, $51, $52, $53,
-            $54, $55, $56, $57, $58, $59, $60, $61, $62, $63, $64, $65, $66, $67,
-            $68, $69, $70, $71, $72, $73, $74, $75,
+            $41, $42, $43, $44, $45, $46, $47, $48, $49, $50, $51, $52, $53, $54,
+            $55, $56, $57, $58, $59, $60, $61, $62, $63, $64, $65, $66, $67, $68,
+            $69, $70, $71, $72, $73, $74, $75, $76,
             TRUE
           ) RETURNING *`,
           [
-            clientId, finalReturnPeriod, financialYearId, pdfData.gstin, pdfData.legal_name, pdfData.trade_name,
+            clientId, finalReturnPeriod, financialYearId, gstinScope.gstinId, pdfData.gstin, pdfData.legal_name, pdfData.trade_name,
             pdfData.arn, pdfData.filing_date, pdfData.filing_status,
             pdfData.outward_taxable_value, pdfData.outward_taxable_igst, pdfData.outward_taxable_cgst, pdfData.outward_taxable_sgst, pdfData.outward_taxable_cess,
             pdfData.outward_zero_rated, pdfData.inward_reverse_charge_value,
@@ -1233,12 +1267,15 @@ router.post('/import', upload.single('file'), async (req, res) => {
 router.post('/toggle-freeze/:clientId/:returnPeriod', async (req, res) => {
   try {
     const { clientId, returnPeriod } = req.params;
+    const gstinScope = await resolveGstinScope(pool, clientId, req, { fallbackToPrimary: false });
     
-    const result = await pool.query(
-      `UPDATE gstr3b_data SET is_frozen = NOT is_frozen, updated_at = NOW() 
-       WHERE client_id = $1 AND return_period = $2 RETURNING *`,
-      [clientId, returnPeriod]
-    );
+    let query = `UPDATE gstr3b_data SET is_frozen = NOT is_frozen, updated_at = NOW()
+       WHERE client_id = $1 AND return_period = $2`;
+    const params = [clientId, returnPeriod];
+    query = appendGstinTextScope(query, params, gstinScope);
+    query += ` RETURNING *`;
+
+    const result = await pool.query(query, params);
     
     if (result.rows.length === 0) {
       return res.status(404).json({ success: false, message: 'Record not found.' });
@@ -1264,6 +1301,7 @@ router.post('/', async (req, res) => {
     const clientId = data.clientId || data.client_id;
     const returnPeriod = data.returnPeriod || data.return_period;
     const financialYearId = data.financialYearId || data.financial_year_id;
+    const requestedGstinId = data.gstinId || data.gstin_id;
 
     if (!clientId || !returnPeriod) {
       return res.status(400).json({
@@ -1272,11 +1310,22 @@ router.post('/', async (req, res) => {
       });
     }
 
+    const gstinScope = await resolveGstinScope(pool, clientId, req, {
+      gstin: data.gstin,
+      requestedGstinId,
+    });
+    if (hasRequestedGstinScope(req, requestedGstinId, data.gstin) && !gstinScope.gstinId) {
+      return res.status(400).json({
+        success: false,
+        message: 'Selected GSTIN does not belong to selected client.',
+      });
+    }
+
     // Check if record exists and is frozen
-    const existing = await pool.query(
-      `SELECT id, is_frozen FROM gstr3b_data WHERE client_id = $1 AND return_period = $2`,
-      [clientId, returnPeriod]
-    );
+    let existingQuery = `SELECT id, is_frozen FROM gstr3b_data WHERE client_id = $1 AND return_period = $2`;
+    const existingParams = [clientId, returnPeriod];
+    existingQuery = appendGstinTextScope(existingQuery, existingParams, gstinScope);
+    const existing = await pool.query(existingQuery, existingParams);
 
     if (existing.rows.length > 0 && existing.rows[0].is_frozen) {
       return res.status(400).json({
@@ -1306,7 +1355,7 @@ router.post('/', async (req, res) => {
           tax_paid_cash_rcm_igst = $52, tax_paid_cash_rcm_cgst = $53, tax_paid_cash_rcm_sgst = $54, tax_paid_cash_rcm_cess = $55,
           interest = $56, late_fee = $57, filing_status = $58, filing_date = $59, arn = $60,
           updated_at = NOW()
-        WHERE client_id = $61 AND return_period = $62
+        WHERE id = $61
         RETURNING *`,
         [
           data.financial_year_id || financialYearId,
@@ -1325,7 +1374,7 @@ router.post('/', async (req, res) => {
           data.tax_payable_rcm_igst || 0, data.tax_payable_rcm_cgst || 0, data.tax_payable_rcm_sgst || 0, data.tax_payable_rcm_cess || 0,
           data.tax_paid_cash_rcm_igst || 0, data.tax_paid_cash_rcm_cgst || 0, data.tax_paid_cash_rcm_sgst || 0, data.tax_paid_cash_rcm_cess || 0,
           data.interest || 0, data.late_fee || 0, data.filing_status || 'Not Filed', data.filing_date, data.arn,
-          clientId, returnPeriod
+          existing.rows[0].id
         ]
       );
     } else {
@@ -1374,6 +1423,18 @@ router.post('/', async (req, res) => {
       );
     }
 
+    if (result.rows[0] && (gstinScope.gstinId || gstinScope.gstin)) {
+      result = await pool.query(
+        `UPDATE gstr3b_data
+         SET gstin_id = $1,
+             gstin = COALESCE(NULLIF($2, ''), gstin),
+             updated_at = NOW()
+         WHERE id = $3
+         RETURNING *`,
+        [gstinScope.gstinId, gstinScope.gstin || data.gstin || null, result.rows[0].id]
+      );
+    }
+
     res.json({
       success: true,
       message: 'GSTR-3B saved successfully.',
@@ -1389,11 +1450,13 @@ router.post('/', async (req, res) => {
 router.delete('/:clientId/:returnPeriod', async (req, res) => {
   try {
     const { clientId, returnPeriod } = req.params;
+    const gstinScope = await resolveGstinScope(pool, clientId, req, { fallbackToPrimary: false });
 
-    await pool.query(
-      'DELETE FROM gstr3b_data WHERE client_id = $1 AND return_period = $2',
-      [clientId, returnPeriod]
-    );
+    let query = 'DELETE FROM gstr3b_data WHERE client_id = $1 AND return_period = $2';
+    const params = [clientId, returnPeriod];
+    query = appendGstinTextScope(query, params, gstinScope);
+
+    await pool.query(query, params);
 
     res.json({ success: true, message: 'GSTR-3B deleted.' });
   } catch (error) {
@@ -1407,6 +1470,7 @@ router.get('/monthly-consolidated/:clientId', async (req, res) => {
   try {
     const { clientId } = req.params;
     const { financialYearId, fromMonth, fromYear, toMonth, toYear } = req.query;
+    const gstinScope = await resolveGstinScope(pool, clientId, req, { fallbackToPrimary: false });
 
     if (!financialYearId) {
       return res.status(400).json({
@@ -1415,12 +1479,13 @@ router.get('/monthly-consolidated/:clientId', async (req, res) => {
       });
     }
 
-    const result = await pool.query(
-      `SELECT * FROM gstr3b_data 
-       WHERE client_id = $1 AND financial_year_id = $2
-       ORDER BY return_period ASC`,
-      [clientId, financialYearId]
-    );
+    let query = `SELECT * FROM gstr3b_data
+       WHERE client_id = $1 AND financial_year_id = $2`;
+    const params = [clientId, financialYearId];
+    query = appendGstinTextScope(query, params, gstinScope);
+    query += ` ORDER BY return_period ASC`;
+
+    const result = await pool.query(query, params);
 
     // Get financial year details
     const fyResult = await pool.query(
@@ -1510,6 +1575,7 @@ router.get('/export/single/:clientId', async (req, res) => {
   try {
     const { clientId } = req.params;
     const { financialYearId, returnPeriod } = req.query;
+    const gstinScope = await resolveGstinScope(pool, clientId, req, { fallbackToPrimary: false });
 
     if (!financialYearId || !returnPeriod) {
       return res.status(400).json({
@@ -1518,14 +1584,15 @@ router.get('/export/single/:clientId', async (req, res) => {
       });
     }
 
-    const result = await pool.query(
-      `SELECT g.*, c.trade_name as client_name, fy.name as fy_name
+    let query = `SELECT g.*, c.trade_name as client_name, fy.name as fy_name
        FROM gstr3b_data g
        LEFT JOIN clients c ON g.client_id = c.id
        LEFT JOIN financial_years fy ON g.financial_year_id = fy.id
-       WHERE g.client_id = $1 AND g.financial_year_id = $2 AND g.return_period = $3`,
-      [clientId, financialYearId, returnPeriod]
-    );
+       WHERE g.client_id = $1 AND g.financial_year_id = $2 AND g.return_period = $3`;
+    const params = [clientId, financialYearId, returnPeriod];
+    query = appendGstinTextScope(query, params, gstinScope, 'g');
+
+    const result = await pool.query(query, params);
 
     if (result.rows.length === 0) {
       return res.status(404).json({
@@ -1647,6 +1714,7 @@ router.get('/export/monthly/:clientId', async (req, res) => {
   try {
     const { clientId } = req.params;
     const { financialYearId } = req.query;
+    const gstinScope = await resolveGstinScope(pool, clientId, req, { fallbackToPrimary: false });
 
     if (!financialYearId) {
       return res.status(400).json({
@@ -1655,15 +1723,16 @@ router.get('/export/monthly/:clientId', async (req, res) => {
       });
     }
 
-    const result = await pool.query(
-      `SELECT g.*, c.trade_name as client_name, fy.name as fy_name
+    let query = `SELECT g.*, c.trade_name as client_name, fy.name as fy_name
        FROM gstr3b_data g
        LEFT JOIN clients c ON g.client_id = c.id
        LEFT JOIN financial_years fy ON g.financial_year_id = fy.id
-       WHERE g.client_id = $1 AND g.financial_year_id = $2
-       ORDER BY g.return_period ASC`,
-      [clientId, financialYearId]
-    );
+       WHERE g.client_id = $1 AND g.financial_year_id = $2`;
+    const params = [clientId, financialYearId];
+    query = appendGstinTextScope(query, params, gstinScope, 'g');
+    query += ` ORDER BY g.return_period ASC`;
+
+    const result = await pool.query(query, params);
 
     // Get financial year details
     const fyResult = await pool.query(

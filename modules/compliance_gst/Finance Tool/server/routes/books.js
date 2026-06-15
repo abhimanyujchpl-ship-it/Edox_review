@@ -383,6 +383,68 @@ function appendGstr1DocIssue(map, row, noteKind) {
   map.set(docNum, docs);
 }
 
+function normalizeManualGstr1DocumentSummary(value) {
+  if (!Array.isArray(value)) return null;
+  const groups = new Map();
+  value.forEach((item) => {
+    if (!item || typeof item !== 'object') return;
+    const docNum = toPositiveInt(item.docNum ?? item.doc_num ?? item.docType ?? item.doc_type);
+    if (!docNum || docNum < 1 || docNum > 12) return;
+    const from = String(item.from ?? item.srFrom ?? item.sr_from ?? '').trim();
+    const to = String(item.to ?? item.srTo ?? item.sr_to ?? '').trim();
+    const total = Math.max(0, Math.trunc(roundMoney(item.total ?? item.totalNumber ?? item.total_number)));
+    const cancelled = Math.max(0, Math.trunc(roundMoney(item.cancelled ?? item.cancel ?? item.cancelledNumber ?? 0)));
+    if (!from || !to || total <= 0) return;
+    const safeCancelled = Math.min(cancelled, total);
+    const docs = groups.get(docNum) || [];
+    docs.push({
+      from,
+      to,
+      totnum: total,
+      cancel: safeCancelled,
+      net_issue: Math.max(0, total - safeCancelled),
+    });
+    groups.set(docNum, docs);
+  });
+
+  return Array.from(groups.entries())
+    .sort(([a], [b]) => a - b)
+    .map(([docNum, docs]) => ({
+      doc_num: docNum,
+      docs: docs.map((doc, index) => ({ num: index + 1, ...doc })),
+    }))
+    .filter((entry) => entry.docs.length > 0);
+}
+
+function normalizeManualGstr1HsnSummary(value) {
+  if (!Array.isArray(value)) return null;
+  const hsn = { hsn_b2b: [], hsn_b2c: [] };
+  value.forEach((item) => {
+    if (!item || typeof item !== 'object') return;
+    const supplyType = String(item.supplyType ?? item.supply_type ?? '').trim().toUpperCase();
+    const bucket = supplyType === 'B2B' ? 'hsn_b2b' : 'hsn_b2c';
+    const hsnCode = String(item.hsnCode ?? item.hsn_code ?? item.hsn_sc ?? '').trim();
+    if (!hsnCode) return;
+    const taxableValue = roundMoney(item.taxableValue ?? item.taxable_value ?? item.txval);
+    if (taxableValue <= 0) return;
+    hsn[bucket].push({
+      hsn_sc: hsnCode,
+      desc: String(item.description ?? item.desc ?? item.productName ?? item.product_name ?? '').trim() || undefined,
+      uqc: String(item.uqc ?? 'NA').trim() || 'NA',
+      qty: roundMoney(item.quantity ?? item.qty),
+      txval: taxableValue,
+      rt: roundMoney(item.rate ?? item.rt),
+      iamt: roundMoney(item.igst ?? item.iamt),
+      camt: roundMoney(item.cgst ?? item.camt),
+      samt: roundMoney(item.sgst ?? item.samt),
+      csamt: roundMoney(item.cess ?? item.csamt),
+    });
+  });
+  hsn.hsn_b2b = hsn.hsn_b2b.map((row, index) => ({ num: index + 1, ...row }));
+  hsn.hsn_b2c = hsn.hsn_b2c.map((row, index) => ({ num: index + 1, ...row }));
+  return hsn.hsn_b2b.length || hsn.hsn_b2c.length ? hsn : null;
+}
+
 function getOrCreate(map, key, factory) {
   if (!map.has(key)) map.set(key, factory());
   return map.get(key);
@@ -440,12 +502,20 @@ function generatedGstr1SectionSummary(payload) {
 function booksSalesTotalsForDownload(rows) {
   return (rows || []).reduce(
     (totals, row) => {
-      totals.taxable = roundMoney(totals.taxable + roundMoney(row.taxable_value));
-      totals.igst = roundMoney(totals.igst + roundMoney(row.igst));
-      totals.cgst = roundMoney(totals.cgst + roundMoney(row.cgst));
-      totals.sgst = roundMoney(totals.sgst + roundMoney(row.sgst));
-      totals.cess = roundMoney(totals.cess + roundMoney(row.cess));
-      totals.invoice_value = roundMoney(totals.invoice_value + invoiceValueForGstr1(row, false));
+      const noteKind = inferGstr1NoteKind(row);
+      const invoiceValue = invoiceValueForGstr1(row, false);
+      totals.taxable = roundMoney(totals.taxable + signedB2csAmount(row, 'taxable_value', noteKind));
+      totals.igst = roundMoney(totals.igst + signedB2csAmount(row, 'igst', noteKind));
+      totals.cgst = roundMoney(totals.cgst + signedB2csAmount(row, 'cgst', noteKind));
+      totals.sgst = roundMoney(totals.sgst + signedB2csAmount(row, 'sgst', noteKind));
+      totals.cess = roundMoney(totals.cess + signedB2csAmount(row, 'cess', noteKind));
+      totals.invoice_value = roundMoney(totals.invoice_value + (
+        noteKind === 'C' && invoiceValue > 0
+          ? -invoiceValue
+          : noteKind === 'D' && invoiceValue < 0
+            ? Math.abs(invoiceValue)
+            : invoiceValue
+      ));
       return totals;
     },
     { taxable: 0, igst: 0, cgst: 0, sgst: 0, cess: 0, invoice_value: 0 }
@@ -591,7 +661,7 @@ async function resolveGstr1ExportGstin(clientId, requestedGstinId, rows) {
   };
 }
 
-function buildGstr1JsonFromBooksSales(rows, supplierProfile) {
+function buildGstr1JsonFromBooksSales(rows, supplierProfile, options = {}) {
   if (!Array.isArray(rows) || rows.length === 0) {
     throw createHttpError('Select at least one Books Sales transaction.');
   }
@@ -623,6 +693,9 @@ function buildGstr1JsonFromBooksSales(rows, supplierProfile) {
     throw createHttpError(`Selected rows include ${missingInvoiceFields.length} row(s) without invoice number or invoice/book date.`);
   }
 
+  const manualDocumentSummary = normalizeManualGstr1DocumentSummary(options.documentSummary);
+  const hasManualDocumentSummary = Array.isArray(manualDocumentSummary);
+  const manualHsnSummary = normalizeManualGstr1HsnSummary(options.hsnSummary);
   const supplierStateCode = resolveStateCode(supplierProfile.state_code, supplierProfile.gstin.slice(0, 2));
   const b2bByGstin = new Map();
   const b2clByPos = new Map();
@@ -645,7 +718,9 @@ function buildGstr1JsonFromBooksSales(rows, supplierProfile) {
     const isB2cLarge = !customerGstin && supplyType === 'INTER' && Math.abs(invoiceValueForGstr1(row, true)) > B2CL_INVOICE_THRESHOLD;
 
     appendGstr1HsnRow(customerGstin ? hsnB2b : hsnB2c, row, customerGstin ? 'b2b' : 'b2c', noteKind);
-    appendGstr1DocIssue(docIssueByType, row, noteKind);
+    if (!hasManualDocumentSummary) {
+      appendGstr1DocIssue(docIssueByType, row, noteKind);
+    }
 
     if (customerGstin) {
       if (noteKind) {
@@ -753,13 +828,17 @@ function buildGstr1JsonFromBooksSales(rows, supplierProfile) {
     hsn_b2c: finalizeObjectArray(hsnB2c, (a, b) => `${a.hsn_sc}-${a.rt}`.localeCompare(`${b.hsn_sc}-${b.rt}`))
       .map((row, index) => ({ num: index + 1, ...row })),
   };
-  if (hsn.hsn_b2b.length || hsn.hsn_b2c.length) {
+  if (manualHsnSummary) {
+    payload.hsn = manualHsnSummary;
+  } else if (hsn.hsn_b2b.length || hsn.hsn_b2c.length) {
     payload.hsn = hsn;
   }
 
-  const docDet = Array.from(docIssueByType.entries())
-    .sort(([a], [b]) => a - b)
-    .map(([docNum, docs]) => ({ doc_num: docNum, docs: docs.map((doc, index) => ({ ...doc, num: index + 1 })) }));
+  const docDet = hasManualDocumentSummary
+    ? manualDocumentSummary
+    : Array.from(docIssueByType.entries())
+      .sort(([a], [b]) => a - b)
+      .map(([docNum, docs]) => ({ doc_num: docNum, docs: docs.map((doc, index) => ({ ...doc, num: index + 1 })) }));
   if (docDet.length) {
     payload.doc_issue = { doc_det: docDet };
   }
@@ -814,10 +893,27 @@ async function ensureScopedRecordAccess({ req, tableName, recordId }) {
 }
 
 const resolvePrimaryGstinId = async (clientId, requestedGstinId) => {
-  if (requestedGstinId) return Number(requestedGstinId) || null;
+  const parsedClientId = toPositiveInt(clientId);
+  if (!parsedClientId) return null;
+  const parsedGstinId = toPositiveInt(requestedGstinId);
+  if (parsedGstinId) {
+    const direct = await pool.query(
+      `SELECT id FROM client_gstins WHERE id = $1 AND client_id = $2 LIMIT 1`,
+      [parsedGstinId, parsedClientId]
+    );
+    if (direct.rows[0]?.id) return direct.rows[0].id;
+    const error = new Error('Selected GSTIN is not valid for this client.');
+    error.status = 400;
+    throw error;
+  }
   const primary = await pool.query(
-    `SELECT id FROM client_gstins WHERE client_id = $1 ORDER BY is_primary DESC, created_at LIMIT 1`,
-    [clientId]
+    `SELECT id
+       FROM client_gstins
+      WHERE client_id = $1
+        AND COALESCE(is_active, true) = true
+      ORDER BY is_primary DESC, created_at
+      LIMIT 1`,
+    [parsedClientId]
   );
   return primary.rows[0]?.id || null;
 };
@@ -891,9 +987,24 @@ const parseExcelFile = (filePath) => {
 
 const parseNumber = (value, fallback = 0) => {
   if (value === null || value === undefined || value === '') return fallback;
-  const cleaned = String(value).replace(/,/g, '').trim();
-  const n = parseFloat(cleaned);
-  return Number.isFinite(n) ? n : fallback;
+  if (typeof value === 'number') return Number.isFinite(value) ? value : fallback;
+  let text = String(value).trim();
+  if (!text) return fallback;
+  let negative = false;
+  if (/^\(.*\)$/.test(text)) {
+    negative = true;
+    text = text.slice(1, -1);
+  }
+  if (/-\s*$/.test(text)) {
+    negative = true;
+    text = text.replace(/-\s*$/, '');
+  }
+  if (/\b(CR|CREDIT)\b/i.test(text)) negative = true;
+  text = text.replace(/\b(CR|CREDIT|DR|DEBIT)\b/gi, '');
+  text = text.replace(/[,₹$€£\s]/g, '');
+  const n = parseFloat(text);
+  if (!Number.isFinite(n)) return fallback;
+  return negative ? -Math.abs(n) : n;
 };
 
 const parseDateValue = (value) => {
@@ -1137,7 +1248,43 @@ function appendBooksWhereClauses({ whereClauses, params, filters, moduleKey, dat
   }
 }
 
+function salesNoteSignalSql(alias = '') {
+  const prefix = alias ? `${alias}.` : '';
+  return `LOWER(CONCAT_WS(' ', ${prefix}note_type, ${prefix}invoice_type, ${prefix}vch_type, ${prefix}voucher_reference, ${prefix}invoice_number))`;
+}
+
+function salesCreditNoteSql(alias = '') {
+  const prefix = alias ? `${alias}.` : '';
+  const signal = salesNoteSignalSql(alias);
+  return `(${signal} ~ '\\m(credit|cr[ ._-]?note|cn)\\M' OR COALESCE(${prefix}taxable_value, 0) < 0 OR COALESCE(${prefix}invoice_value, 0) < 0)`;
+}
+
+function salesDebitNoteSql(alias = '') {
+  return `(${salesNoteSignalSql(alias)} ~ '\\m(debit|dr[ ._-]?note|dn)\\M')`;
+}
+
+function salesSignedAmountSql(column, alias = '') {
+  const prefix = alias ? `${alias}.` : '';
+  const value = `COALESCE(${prefix}${column}, 0)`;
+  return `CASE
+      WHEN ${salesDebitNoteSql(alias)} THEN ABS(${value})
+      WHEN ${salesCreditNoteSql(alias)} THEN -ABS(${value})
+      ELSE ${value}
+    END`;
+}
+
 function booksSelectFields(moduleKey, gstinField, dateExpr) {
+  const salesNoteFields = moduleKey === 'sales'
+    ? `,
+    CASE WHEN ${salesCreditNoteSql()} AND NOT ${salesDebitNoteSql()} THEN TRUE ELSE FALSE END AS is_credit_note,
+    CASE WHEN ${salesDebitNoteSql()} THEN TRUE ELSE FALSE END AS is_debit_note,
+    ${salesSignedAmountSql('invoice_value')} AS signed_invoice_value,
+    ${salesSignedAmountSql('taxable_value')} AS signed_taxable_value,
+    ${salesSignedAmountSql('igst')} AS signed_igst,
+    ${salesSignedAmountSql('cgst')} AS signed_cgst,
+    ${salesSignedAmountSql('sgst')} AS signed_sgst,
+    ${salesSignedAmountSql('cess')} AS signed_cess`
+    : '';
   return `
     *,
     CASE
@@ -1163,6 +1310,7 @@ function booksSelectFields(moduleKey, gstinField, dateExpr) {
       LOWER(REGEXP_REPLACE(COALESCE(invoice_number, ''), '[^a-z0-9]', '', 'g')),
       UPPER(REGEXP_REPLACE(COALESCE(${gstinField}, ''), '[^A-Z0-9]', '', 'g'))
     )::int AS duplicate_count
+    ${salesNoteFields}
     ${moduleKey === 'purchases' ? ", COALESCE(itc_eligible, TRUE) AS itc_eligible_normalized" : ''}
   `;
 }
@@ -1214,15 +1362,26 @@ async function loadBooksDataset({
     ORDER BY ${sortColumn} ${sortDirection} NULLS LAST, id DESC
     ${limitSql}`;
 
-  const summarySql = `
-    SELECT
-      COUNT(*)::int AS total_invoices,
+  const summaryFields = moduleKey === 'sales'
+    ? `
+      COALESCE(SUM(${salesSignedAmountSql('taxable_value')}), 0) AS total_taxable,
+      COALESCE(SUM(${salesSignedAmountSql('igst')}), 0) AS total_igst,
+      COALESCE(SUM(${salesSignedAmountSql('cgst')}), 0) AS total_cgst,
+      COALESCE(SUM(${salesSignedAmountSql('sgst')}), 0) AS total_sgst,
+      COALESCE(SUM(${salesSignedAmountSql('cess')}), 0) AS total_cess,
+      COALESCE(SUM(${salesSignedAmountSql('invoice_value')}), 0) AS total_value`
+    : `
       COALESCE(SUM(taxable_value), 0) AS total_taxable,
       COALESCE(SUM(igst), 0) AS total_igst,
       COALESCE(SUM(cgst), 0) AS total_cgst,
       COALESCE(SUM(sgst), 0) AS total_sgst,
       COALESCE(SUM(cess), 0) AS total_cess,
-      COALESCE(SUM(invoice_value), 0) AS total_value
+      COALESCE(SUM(invoice_value), 0) AS total_value`;
+
+  const summarySql = `
+    SELECT
+      COUNT(*)::int AS total_invoices,
+      ${summaryFields}
       ${moduleKey === 'purchases' ? ', COALESCE(SUM(CASE WHEN COALESCE(itc_eligible, TRUE) THEN COALESCE(igst,0)+COALESCE(cgst,0)+COALESCE(sgst,0)+COALESCE(cess,0) ELSE 0 END), 0) AS eligible_itc' : ''}
     FROM ${tableName}
     ${whereSql}`;
@@ -1584,7 +1743,16 @@ function normalizeSelectedIds(value) {
   return Array.from(new Set(text.split(',').map((id) => toPositiveInt(id)).filter(Boolean)));
 }
 
-async function generateGstr1FileFromBooks({ req, clientId, financialYearId, returnPeriod, gstinId, selectedIds }) {
+async function generateGstr1FileFromBooks({
+  req,
+  clientId,
+  financialYearId,
+  returnPeriod,
+  gstinId,
+  selectedIds,
+  documentSummary,
+  hsnSummary,
+}) {
   const filters = buildGstr1FileFilters(financialYearId, returnPeriod, gstinId);
   const ids = normalizeSelectedIds(selectedIds);
   const dataset = await loadBooksDataset({
@@ -1610,7 +1778,10 @@ async function generateGstr1FileFromBooks({ req, clientId, financialYearId, retu
     throw createHttpError(`Resolve ${issueCounts.errors} blocking issue(s) before generating GSTR-1 JSON.`);
   }
 
-  const payload = buildGstr1JsonFromBooksSales(dataset.records, supplierProfile);
+  const payload = buildGstr1JsonFromBooksSales(dataset.records, supplierProfile, {
+    documentSummary,
+    hsnSummary,
+  });
   const filename = `gstr1_books_${payload.gstin}_${payload.fp}_${ids.length ? 'selected' : 'period'}.json`;
   const generatedFile = await saveGeneratedGstr1DownloadFile({
     clientId,
@@ -1808,6 +1979,8 @@ router.post('/sales/client/:clientId/file-gstr1/generate', async (req, res) => {
       returnPeriod,
       gstinId: gstin?.id || null,
       selectedIds: req.body?.selectedIds || req.body?.ids || req.query.ids,
+      documentSummary: req.body?.documentSummary,
+      hsnSummary: req.body?.hsnSummary,
     });
 
     return res.json({
@@ -2358,7 +2531,10 @@ router.get('/downloads/client/:clientId/:downloadId/download', async (req, res) 
       }
     }
     console.error('Import sales error:', error);
-    res.status(500).json({ success: false, message: 'Server error during import.' });
+    res.status(error.status || 500).json({
+      success: false,
+      message: error.status ? error.message : 'Server error during import.',
+    });
   } finally {
     safeUnlink(req.file?.path);
   }
@@ -2378,6 +2554,7 @@ router.post('/sales', async (req, res) => {
     }
 
     const recordReturnPeriod = getReturnPeriodFromDate(data.book_date);
+    const resolvedGstinId = await resolvePrimaryGstinId(data.client_id, data.gstin_id || data.gstinId);
     const result = await pool.query(
       `INSERT INTO books_sales (
           client_id, financial_year_id, return_period, invoice_number, invoice_date, book_date,
@@ -2393,7 +2570,7 @@ router.post('/sales', async (req, res) => {
           data.sales_ledger_name || null, data.vch_type || null, data.voucher_reference || null,
           data.invoice_value || 0, data.taxable_value || 0, data.igst || 0, data.cgst || 0, data.sgst || 0, data.cess || 0,
           data.rate || 0, data.hsn_code, data.description,
-          data.gstin_id || data.gstinId || null,
+          resolvedGstinId,
         ]
       );
 
@@ -2404,7 +2581,10 @@ router.post('/sales', async (req, res) => {
     });
   } catch (error) {
     console.error('Add sales error:', error);
-    res.status(500).json({ success: false, message: 'Server error.' });
+    res.status(error.status || 500).json({
+      success: false,
+      message: error.status ? error.message : 'Server error.',
+    });
   }
 });
 
@@ -2736,7 +2916,10 @@ router.get('/purchases/client/:clientId', async (req, res) => {
       }
     }
     console.error('Import purchases error:', error);
-    res.status(500).json({ success: false, message: 'Server error during import.' });
+    res.status(error.status || 500).json({
+      success: false,
+      message: error.status ? error.message : 'Server error during import.',
+    });
   } finally {
     safeUnlink(req.file?.path);
   }
@@ -2814,6 +2997,7 @@ router.post('/purchases', async (req, res) => {
     }
 
     const recordReturnPeriod = getReturnPeriodFromDate(data.book_voucher_date);
+    const resolvedGstinId = await resolvePrimaryGstinId(data.client_id, data.gstin_id || data.gstinId);
     const result = await pool.query(
       `INSERT INTO books_purchases (
           client_id, financial_year_id, return_period, invoice_number, invoice_date,
@@ -2831,7 +3015,7 @@ router.post('/purchases', async (req, res) => {
           data.other_amount || 0, data.boe_date || null, data.boe_number || null,
           data.invoice_value || 0, data.taxable_value || 0, data.igst || 0, data.cgst || 0, data.sgst || 0,
           data.cess || 0, data.rate || 0, data.hsn_code, data.description, data.itc_eligible !== false,
-          data.gstin_id || data.gstinId || null,
+          resolvedGstinId,
         ]
       );
 
@@ -2842,7 +3026,10 @@ router.post('/purchases', async (req, res) => {
     });
   } catch (error) {
     console.error('Add purchase error:', error);
-    res.status(500).json({ success: false, message: 'Server error.' });
+    res.status(error.status || 500).json({
+      success: false,
+      message: error.status ? error.message : 'Server error.',
+    });
   }
 });
 

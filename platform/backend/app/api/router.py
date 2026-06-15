@@ -5,7 +5,14 @@ from fastapi import APIRouter, Depends
 
 from app.api import admin, auth, automation_agent, companies, external_connectors, kyc, master_admin, me, reports, sync_api
 from app.core.permissions import require_route_permission
-from app.modules.compliance.api import form26as_proxy, gst_proxy as compliance_gst_proxy, tds_bridge, traces_session_proxy
+from app.modules.compliance.api import (
+    form26as_proxy,
+    gst_proxy as compliance_gst_proxy,
+    tds_bridge,
+    traces_session_proxy,
+    whitebooks_gst_api,
+)
+from app.modules.connectors.api import zoho_books_api
 from app.modules.gst_portal.api import gst_proxy as gst_portal_proxy
 from app.modules.books_closure import api as books_closure_api
 from app.modules.finance_reporting.api import (
@@ -54,6 +61,8 @@ api_router.include_router(master_admin.router, dependencies=protected)
 api_router.include_router(external_connectors.router, dependencies=protected)
 api_router.include_router(external_connectors_module_router, dependencies=protected)
 api_router.include_router(sync_api.router, dependencies=protected)
+api_router.include_router(sync_api.legacy_router, dependencies=protected)
+api_router.include_router(zoho_books_api.router, dependencies=protected)
 api_router.include_router(automation_agent.router, dependencies=protected)
 api_router.include_router(reports.router, dependencies=protected)
 api_router.include_router(kyc.router, dependencies=protected)
@@ -74,6 +83,7 @@ api_router.include_router(cost_centres.router, dependencies=protected)
 api_router.include_router(retail_mis.router, dependencies=protected)
 api_router.include_router(metalco_mis.router, dependencies=protected)
 # tds_bridge mounts the platform-served TDS module from modules/Compliance_TDS.
+api_router.include_router(whitebooks_gst_api.router, dependencies=protected)
 api_router.include_router(compliance_gst_proxy.router, dependencies=protected)
 api_router.include_router(form26as_proxy.router, dependencies=protected)
 api_router.include_router(tds_bridge.router, dependencies=protected)

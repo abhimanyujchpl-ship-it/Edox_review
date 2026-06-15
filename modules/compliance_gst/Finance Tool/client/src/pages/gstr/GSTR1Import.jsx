@@ -132,6 +132,9 @@ const GSTR1Import = () => {
       } else {
         params.returnPeriod = selectedReturnPeriod;
       }
+      if (selectedGstin?.id) {
+        params.gstin_id = selectedGstin.id;
+      }
       const response = await gstr1API.getByClient(selectedClient.id, params);
       const records = response.data?.data?.records || response.data?.records || [];
       setData(records);
@@ -142,7 +145,7 @@ const GSTR1Import = () => {
     } finally {
       setLoading(false);
     }
-  }, [selectedClient, selectedFinancialYear, selectedReturnPeriod, rangeParams]);
+  }, [selectedClient, selectedGstin?.id, selectedFinancialYear, selectedReturnPeriod, rangeParams]);
 
   useEffect(() => {
     if (selectedClient?.id && selectedFinancialYear?.id && (selectedReturnPeriod || hasRange)) {
@@ -237,7 +240,7 @@ const GSTR1Import = () => {
   const handleDeleteAll = async () => {
     if (!window.confirm('Are you sure you want to delete all GSTR-1 data for this period?')) return;
     try {
-      await gstr1API.deleteByPeriod(selectedClient.id, selectedFinancialYear.id, selectedReturnPeriod);
+      await gstr1API.deleteByPeriod(selectedClient.id, selectedFinancialYear.id, selectedReturnPeriod, selectedGstin?.id);
       toast.success('All records deleted');
       fetchData();
     } catch (error) {

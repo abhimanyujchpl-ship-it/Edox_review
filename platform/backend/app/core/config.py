@@ -53,6 +53,12 @@ class Settings(BaseSettings):
     SMTP_TIMEOUT_SECONDS: float = 15.0
     EDOX_APP_URL: str = ""
     MASTER_ADMIN_URL: str = ""
+    ZOHO_BOOKS_CLIENT_ID: str = ""
+    ZOHO_BOOKS_CLIENT_SECRET: str = ""
+    ZOHO_BOOKS_REFRESH_TOKEN: str = ""
+    ZOHO_BOOKS_API_DOMAIN: str = "https://www.zohoapis.in"
+    ZOHO_BOOKS_ACCOUNTS_DOMAIN: str = "https://accounts.zoho.in"
+    ZOHO_BOOKS_ORGANIZATION_ID: str = ""
 
     @property
     def allowed_origins_list(self) -> List[str]:

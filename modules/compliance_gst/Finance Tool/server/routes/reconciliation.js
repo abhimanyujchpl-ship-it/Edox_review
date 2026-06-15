@@ -94,21 +94,24 @@ const resolveSelectedGstinScope = async (req, clientId) => {
     req.headers['x-company-gstin'] ||
     req.platformContext?.selectedGstin
   );
-  if (!selectedGstin) return { gstinId: null, gstin: '' };
+  if (!selectedGstin) return { gstinId: null, gstin: '', requested: Boolean(explicitGstinId) };
 
   const result = await pool.query(
     `SELECT id, gstin FROM client_gstins WHERE client_id = $1 AND UPPER(gstin) = $2 LIMIT 1`,
     [clientId, selectedGstin]
   );
-  if (!result.rows[0]) return { gstinId: null, gstin: selectedGstin };
+  if (!result.rows[0]) return { gstinId: null, gstin: selectedGstin, requested: true };
   return {
     gstinId: Number(result.rows[0].id),
     gstin: normalizeSelectedGstin(result.rows[0].gstin),
+    requested: true,
   };
 };
 
 const appendGstinScope = (query, params, gstinScope, prefix = '') => {
-  if (!gstinScope?.gstinId) return query;
+  if (!gstinScope?.gstinId) {
+    return gstinScope?.requested ? `${query} AND 1 = 0` : query;
+  }
   params.push(gstinScope.gstinId);
   const column = prefix ? `${prefix}.gstin_id` : 'gstin_id';
   return `${query} AND ${column} = $${params.length}`;
@@ -119,6 +122,373 @@ const isB2cSalesSection = (section) => section === 'B2C' || section === 'B2CL';
 const isRegularGstr1SalesRow = (row) => !isB2cSalesSection(inferGstr1Section(row));
 
 const isRegularBooksSalesRow = (row) => !isB2cSalesSection(inferBooksSection(row));
+
+const E_INVOICE_APPLICABLE_DOCUMENT_TYPES = new Set(['B2B', 'CDNR']);
+const E_INVOICE_GENERATION_WINDOW_DAYS = 30;
+const E_INVOICE_EXPIRING_SOON_DAYS = 5;
+
+const normalizeEinvoiceDocumentType = (value) => String(value || '').trim().toUpperCase();
+
+const isEinvoiceApplicableDocument = (row) => {
+  const documentType = normalizeEinvoiceDocumentType(row.document_type || row.invoice_type);
+  return E_INVOICE_APPLICABLE_DOCUMENT_TYPES.has(documentType);
+};
+
+const countBy = (rows, keyFn) => rows.reduce((acc, row) => {
+  const key = keyFn(row) || 'unknown';
+  acc[key] = (acc[key] || 0) + 1;
+  return acc;
+}, {});
+
+const isValidGstinFormat = (value) => /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/.test(normalizeGstin(value));
+
+const parseAmount = (value) => {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : 0;
+  if (value === null || value === undefined || value === '') return 0;
+  let text = String(value).trim();
+  if (!text) return 0;
+  let negative = false;
+  if (/^\(.*\)$/.test(text)) {
+    negative = true;
+    text = text.slice(1, -1);
+  }
+  if (/-\s*$/.test(text)) {
+    negative = true;
+    text = text.replace(/-\s*$/, '');
+  }
+  if (/\b(CR|CREDIT)\b/i.test(text)) negative = true;
+  text = text.replace(/\b(CR|CREDIT|DR|DEBIT)\b/gi, '');
+  text = text.replace(/[,₹$€£\s]/g, '');
+  const parsed = parseFloat(text);
+  if (!Number.isFinite(parsed)) return 0;
+  return negative ? -Math.abs(parsed) : parsed;
+};
+
+const noteSignal = (row = {}) => [
+  row.note_type,
+  row.document_type,
+  row.invoice_type,
+  row.vch_type,
+  row.voucher_reference,
+  row.invoice_number,
+].map((value) => String(value || '').toLowerCase()).join(' ');
+
+const hasDebitNoteSignal = (row = {}) => /\b(debit|dr[ ._-]?note|dn|dbn)\b/.test(noteSignal(row));
+
+const hasCreditNoteSignal = (row = {}) => {
+  if (hasDebitNoteSignal(row)) return false;
+  const signal = noteSignal(row);
+  return /\b(credit|cr[ ._-]?note|cn|crn)\b/.test(signal)
+    || parseAmount(row.taxable_value) < 0
+    || parseAmount(row.invoice_value) < 0;
+};
+
+const isCreditOrDebitNote = (row = {}) => hasCreditNoteSignal(row)
+  || hasDebitNoteSignal(row)
+  || ['CDNR', 'CDNUR'].includes(normalizeEinvoiceDocumentType(row.document_type || row.invoice_type));
+
+const signedAmount = (row = {}, field) => {
+  const value = parseAmount(row[field]);
+  if (hasDebitNoteSignal(row)) return Math.abs(value);
+  if (hasCreditNoteSignal(row)) return -Math.abs(value);
+  return value;
+};
+
+const signedTaxTotal = (row = {}) =>
+  signedAmount(row, 'igst') + signedAmount(row, 'cgst') + signedAmount(row, 'sgst') + signedAmount(row, 'cess');
+
+const sumSignedAmount = (rows = [], field) => rows.reduce((sum, item) => sum + signedAmount(item, field), 0);
+const sumSignedTaxTotal = (rows = []) => rows.reduce((sum, item) => sum + signedTaxTotal(item), 0);
+
+const classifyBooksEinvoiceDocumentType = (row) => {
+  const invoiceType = String(row.invoice_type || '').trim().toUpperCase();
+  const noteType = String(row.note_type || '').trim().toUpperCase();
+  if (invoiceType.includes('EXPORT') || invoiceType === 'EXP' || invoiceType === 'EXPWP' || invoiceType === 'EXPWOP') {
+    return 'EXP';
+  }
+  if (noteType.includes('CREDIT') || noteType.includes('DEBIT')) {
+    return normalizeGstin(row.customer_gstin) ? 'CDNR' : 'CDNUR';
+  }
+  return normalizeGstin(row.customer_gstin) ? 'B2B' : 'B2C';
+};
+
+const getBooksEinvoiceExclusion = (row) => {
+  const invoiceType = String(row.invoice_type || '').trim().toUpperCase();
+  const documentType = classifyBooksEinvoiceDocumentType(row);
+  const booksSection = inferBooksSection(row);
+  const totalTax = parseAmount(row.igst) + parseAmount(row.cgst) + parseAmount(row.sgst) + parseAmount(row.cess);
+  const taxableValue = parseAmount(row.taxable_value);
+  const explicitB2b = invoiceType.includes('B2B') || documentType === 'CDNR';
+
+  if (row.is_ignored === true || String(row.is_ignored || '').toLowerCase() === 'true') {
+    return {
+      action_bucket: 'einvoice_excluded_ignored',
+      action_label: 'Ignored in Books',
+      exclusion_reason: 'Books row is marked ignored',
+      exception_code: 'IGNORED',
+    };
+  }
+  if (documentType === 'EXP') {
+    return {
+      action_bucket: 'einvoice_excluded_export',
+      action_label: 'Export row excluded',
+      exclusion_reason: 'Export transactions are outside this B2B E-Invoice vs Sales queue',
+      exception_code: 'EXPORT',
+    };
+  }
+  if (!normalizeGstin(row.customer_gstin)) {
+    if (explicitB2b) {
+      return {
+        action_bucket: 'einvoice_gstin_missing',
+        action_label: 'GSTIN missing',
+        exclusion_reason: 'B2B transaction is missing customer GSTIN',
+        exception_code: 'GSTIN_MISSING',
+      };
+    }
+    return {
+      action_bucket: 'einvoice_excluded_b2c',
+      action_label: 'B2C not required',
+      exclusion_reason: 'B2C sales and B2C credit/debit notes do not require E-Invoice',
+      exception_code: 'B2C',
+    };
+  }
+  if (isB2cSalesSection(booksSection) || documentType === 'B2C' || documentType === 'CDNUR') {
+    return {
+      action_bucket: 'einvoice_excluded_b2c',
+      action_label: 'B2C not required',
+      exclusion_reason: 'B2C sales and B2C credit/debit notes do not require E-Invoice',
+      exception_code: 'B2C',
+    };
+  }
+  if (!E_INVOICE_APPLICABLE_DOCUMENT_TYPES.has(documentType)) {
+    return {
+      action_bucket: 'einvoice_invalid_b2b_data',
+      action_label: 'Invalid document type',
+      exclusion_reason: `Document type ${documentType || '-'} is not part of the B2B E-Invoice reconciliation queue`,
+      exception_code: 'INVALID_DOCUMENT_TYPE',
+    };
+  }
+  if (Math.abs(taxableValue) <= 0.005 && Math.abs(totalTax) <= 0.005) {
+    return {
+      action_bucket: 'einvoice_invalid_b2b_data',
+      action_label: 'Non-taxable row',
+      exclusion_reason: 'Taxable value and tax breakup are both zero',
+      exception_code: 'NON_TAXABLE',
+    };
+  }
+  return null;
+};
+
+const isBooksEinvoiceCandidate = (row) => !getBooksEinvoiceExclusion(row);
+
+const buildEinvoiceMatchKey = (row) => [
+  normalizeEinvoiceDocumentType(row.document_type || row.invoice_type),
+  normalizeGstin(row.receiver_gstin),
+  normalizeInvoiceNumber(row.invoice_number || row.note_number),
+].join('_');
+
+const buildBooksEinvoiceMatchKey = (row) => [
+  classifyBooksEinvoiceDocumentType(row),
+  normalizeGstin(row.customer_gstin),
+  normalizeInvoiceNumber(row.invoice_number),
+].join('_');
+
+const parseDateOnlyUtc = (value) => {
+  if (!value) return null;
+  const parsed = new Date(value);
+  if (Number.isNaN(parsed.getTime())) return null;
+  return Date.UTC(parsed.getUTCFullYear(), parsed.getUTCMonth(), parsed.getUTCDate());
+};
+
+const daysBetweenDates = (fromValue, toValue = new Date()) => {
+  const from = parseDateOnlyUtc(fromValue);
+  const to = parseDateOnlyUtc(toValue);
+  if (from === null || to === null) return null;
+  return Math.floor((to - from) / (24 * 60 * 60 * 1000));
+};
+
+const validateBooksForEinvoiceGeneration = (booksItem) => {
+  const documentType = classifyBooksEinvoiceDocumentType(booksItem);
+  const totalTax = parseAmount(booksItem.igst) + parseAmount(booksItem.cgst) + parseAmount(booksItem.sgst) + parseAmount(booksItem.cess);
+  const taxableValue = parseAmount(booksItem.taxable_value);
+  const invoiceValue = parseAmount(booksItem.invoice_value);
+  const errors = [];
+
+  if (!E_INVOICE_APPLICABLE_DOCUMENT_TYPES.has(documentType)) {
+    errors.push({ code: 'INVALID_DOCUMENT_TYPE', message: 'Document type is not valid for B2B E-Invoice creation.' });
+  }
+  if (!normalizeInvoiceNumber(booksItem.invoice_number)) {
+    errors.push({ code: 'INVOICE_NUMBER_MISSING', message: 'Invoice number is missing.' });
+  }
+  if (!normalizeGstin(booksItem.customer_gstin)) {
+    errors.push({ code: 'GSTIN_MISSING', message: 'Customer GSTIN is missing.' });
+  } else if (!isValidGstinFormat(booksItem.customer_gstin)) {
+    errors.push({ code: 'GSTIN_INVALID', message: 'Customer GSTIN format is invalid.' });
+  }
+  if (!booksItem.invoice_date && !booksItem.book_date) {
+    errors.push({ code: 'INVOICE_DATE_MISSING', message: 'Invoice date is missing.' });
+  }
+  if (Math.abs(invoiceValue) <= 0.005) {
+    errors.push({ code: 'INVOICE_VALUE_MISSING', message: 'Invoice value must be non-zero.' });
+  }
+  if (Math.abs(taxableValue) <= 0.005 && Math.abs(totalTax) <= 0.005) {
+    errors.push({ code: 'TAX_BREAKUP_MISSING', message: 'Taxable value or tax breakup is required.' });
+  }
+  if (!String(booksItem.place_of_supply || '').trim()) {
+    errors.push({ code: 'PLACE_OF_SUPPLY_MISSING', message: 'Place of supply is missing.' });
+  }
+  if (!String(booksItem.hsn_code || booksItem.description || '').trim()) {
+    errors.push({ code: 'ITEM_DETAILS_MISSING', message: 'HSN or item description is missing.' });
+  }
+
+  return {
+    valid: errors.length === 0,
+    errors,
+    document_type: documentType,
+  };
+};
+
+const getEinvoiceGenerationStatus = (booksItem) => {
+  const validation = validateBooksForEinvoiceGeneration(booksItem);
+  const gstinMissing = validation.errors.find((error) => error.code === 'GSTIN_MISSING' || error.code === 'GSTIN_INVALID');
+  if (gstinMissing) {
+    return {
+      action_bucket: 'einvoice_gstin_missing',
+      action_label: gstinMissing.code === 'GSTIN_INVALID' ? 'GSTIN invalid' : 'GSTIN missing',
+      validation_errors: validation.errors,
+      reason_codes: validation.errors.map((error) => error.code),
+      days_since_invoice: null,
+      days_remaining: null,
+    };
+  }
+  const dateMissing = validation.errors.find((error) => error.code === 'INVOICE_DATE_MISSING');
+  if (dateMissing) {
+    return {
+      action_bucket: 'einvoice_date_missing',
+      action_label: 'Invoice date missing',
+      validation_errors: validation.errors,
+      reason_codes: validation.errors.map((error) => error.code),
+      days_since_invoice: null,
+      days_remaining: null,
+    };
+  }
+  if (!validation.valid) {
+    return {
+      action_bucket: 'einvoice_invalid_b2b_data',
+      action_label: 'Invalid B2B data',
+      validation_errors: validation.errors,
+      reason_codes: validation.errors.map((error) => error.code),
+      days_since_invoice: null,
+      days_remaining: null,
+    };
+  }
+
+  const sourceDate = booksItem.invoice_date || booksItem.book_date;
+  const daysSinceInvoice = daysBetweenDates(sourceDate);
+  if (daysSinceInvoice === null) {
+    return {
+      action_bucket: 'einvoice_date_missing',
+      action_label: 'Invoice date missing',
+      days_since_invoice: null,
+      days_remaining: null,
+    };
+  }
+  if (daysSinceInvoice <= E_INVOICE_GENERATION_WINDOW_DAYS) {
+    const normalizedDaysSince = Math.max(0, daysSinceInvoice);
+    const daysRemaining = Math.max(0, E_INVOICE_GENERATION_WINDOW_DAYS - normalizedDaysSince);
+    if (daysRemaining <= E_INVOICE_EXPIRING_SOON_DAYS) {
+      return {
+        action_bucket: 'einvoice_expiring_soon',
+        action_label: 'Expiring soon - create E-Invoice',
+        validation_errors: [],
+        reason_codes: [],
+        days_since_invoice: normalizedDaysSince,
+        days_remaining: daysRemaining,
+      };
+    }
+    return {
+      action_bucket: 'can_create_einvoice',
+      action_label: 'You can create E-Invoice',
+      validation_errors: [],
+      reason_codes: [],
+      days_since_invoice: normalizedDaysSince,
+      days_remaining: daysRemaining,
+    };
+  }
+  return {
+    action_bucket: 'einvoice_creation_expired',
+    action_label: 'Invoice creation not possible',
+    validation_errors: [],
+    reason_codes: [],
+    days_since_invoice: daysSinceInvoice,
+    days_remaining: 0,
+  };
+};
+
+const getEinvoiceIrnStatus = (row) => {
+  const statusText = [
+    row.einvoice_status,
+    row.irn_status,
+    row.gstr1_autopop_status,
+  ].map((value) => String(value || '').trim().toUpperCase()).filter(Boolean).join(' ');
+  if (statusText.includes('CANCEL')) return 'cancelled';
+  if (statusText.includes('FAIL') || statusText.includes('ERROR') || statusText.includes('REJECT')) return 'failed';
+  if (statusText.includes('PENDING') || statusText.includes('PROCESS')) return 'pending';
+  if (String(row.irn || '').trim()) return 'generated';
+  return 'not_generated';
+};
+
+const getEinvoiceStatusLabel = (status) => ({
+  generated: 'Generated',
+  cancelled: 'Cancelled',
+  pending: 'Pending',
+  failed: 'Failed',
+  not_generated: 'Not Generated',
+}[status] || 'Unknown');
+
+const buildDuplicateWarnings = (einvoiceRows, booksRows) => {
+  const warnings = [];
+  const addGroups = (source, duplicateType, groups) => {
+    groups.forEach(([key, rows]) => {
+      if (!key || rows.length <= 1) return;
+      warnings.push({
+        source,
+        duplicate_type: duplicateType,
+        duplicate_key: key,
+        count: rows.length,
+        action_bucket: 'duplicate_warning',
+        action_label: duplicateType === 'IRN' ? 'Duplicate IRN' : 'Duplicate invoice/GSTIN',
+        records: rows.map((row) => ({
+          id: row.id,
+          invoice_number: row.invoice_number || row.note_number || '',
+          invoice_date: row.invoice_date || row.note_date || '',
+          gstin: row.receiver_gstin || row.customer_gstin || '',
+          irn: row.irn || '',
+        })),
+      });
+    });
+  };
+
+  const groupRows = (rows, keyFn) => {
+    const map = new Map();
+    rows.forEach((row) => {
+      const key = keyFn(row);
+      if (!key) return;
+      if (!map.has(key)) map.set(key, []);
+      map.get(key).push(row);
+    });
+    return Array.from(map.entries());
+  };
+
+  addGroups('einvoice', 'IRN', groupRows(einvoiceRows, (row) => String(row.irn || '').trim().toUpperCase()));
+  addGroups('einvoice', 'Invoice/GSTIN', groupRows(einvoiceRows, (row) =>
+    normalizeInvoiceNumber(row.invoice_number || row.note_number) ? buildEinvoiceMatchKey(row) : ''
+  ));
+  addGroups('books', 'Invoice/GSTIN', groupRows(booksRows, (row) =>
+    normalizeInvoiceNumber(row.invoice_number) ? buildBooksEinvoiceMatchKey(row) : ''
+  ));
+  return warnings;
+};
 
 const GST_STATE_CODE_TO_NAME = {
   '01': 'Jammu and Kashmir',
@@ -707,12 +1077,10 @@ router.get('/sales/:clientId', async (req, res) => {
       deleteFromGstr1: deleteFromGstr1.length,
       classificationIssues: classificationIssues.length,
       reviewRequired: reviewRequired.length,
-      gstr1TaxableValue: regularGstr1Data.reduce((sum, item) => sum + parseFloat(item.taxable_value || 0), 0),
-      booksTaxableValue: regularBooksData.reduce((sum, item) => sum + parseFloat(item.taxable_value || 0), 0),
-      gstr1TotalTax: regularGstr1Data.reduce((sum, item) => 
-        sum + parseFloat(item.igst || 0) + parseFloat(item.cgst || 0) + parseFloat(item.sgst || 0), 0),
-      booksTotalTax: regularBooksData.reduce((sum, item) => 
-        sum + parseFloat(item.igst || 0) + parseFloat(item.cgst || 0) + parseFloat(item.sgst || 0), 0),
+      gstr1TaxableValue: sumSignedAmount(regularGstr1Data, 'taxable_value'),
+      booksTaxableValue: sumSignedAmount(regularBooksData, 'taxable_value'),
+      gstr1TotalTax: sumSignedTaxTotal(regularGstr1Data),
+      booksTotalTax: sumSignedTaxTotal(regularBooksData),
     };
 
     summary.taxableValueDifference = summary.gstr1TaxableValue - summary.booksTaxableValue;
@@ -763,8 +1131,8 @@ router.get('/einvoice/:clientId', async (req, res) => {
 
     // Fetch E-Invoice data (including einvoice_status and irn)
     let einvoiceQuery = `SELECT id, invoice_number, invoice_date, return_period, receiver_gstin, receiver_name, place_of_supply,
-              document_type, taxable_value, rate as tax_rate, igst, cgst, sgst, cess, invoice_value,
-              einvoice_status, irn, irn_date
+              document_type, invoice_type, export_type, taxable_value, rate as tax_rate, igst, cgst, sgst, cess, invoice_value,
+              einvoice_status, irn, irn_date, gstr1_autopop_status
        FROM e_invoice_data
        WHERE client_id = $1 AND financial_year_id = $2`;
     const einvoiceParams = [clientId, financialYearId];
@@ -782,9 +1150,9 @@ router.get('/einvoice/:clientId', async (req, res) => {
     const einvoiceResult = await pool.query(einvoiceQuery, einvoiceParams);
 
     // Fetch Books Sales data
-    let booksQuery = `SELECT id, invoice_number, invoice_date, book_date, customer_gstin, place_of_supply,
+    let booksQuery = `SELECT id, invoice_number, invoice_date, book_date, return_period, customer_gstin, place_of_supply,
               taxable_value, COALESCE(tax_rate, rate) as tax_rate, igst, cgst, sgst, cess, invoice_value,
-              customer_name
+              customer_name, invoice_type, note_type, hsn_code, description, is_ignored
        FROM books_sales
        WHERE client_id = $1 AND financial_year_id = $2`;
     const booksParams = [clientId, financialYearId];
@@ -801,8 +1169,41 @@ router.get('/einvoice/:clientId', async (req, res) => {
     booksQuery += ` ORDER BY invoice_number`;
     const booksResult = await pool.query(booksQuery, booksParams);
 
-    const einvoiceData = einvoiceResult.rows;
-    const booksData = booksResult.rows;
+    const rawEinvoiceData = einvoiceResult.rows;
+    const rawBooksData = booksResult.rows;
+    const enrichEinvoiceRow = (row) => {
+      const irnStatus = getEinvoiceIrnStatus(row);
+      return {
+        ...row,
+        irn_status_bucket: irnStatus,
+        irn_status_label: getEinvoiceStatusLabel(irnStatus),
+      };
+    };
+    const enrichBooksRow = (row) => ({
+      ...row,
+      einvoice_document_type: classifyBooksEinvoiceDocumentType(row),
+    });
+    const rawEinvoiceById = new Map(rawEinvoiceData.map((row) => [row.id, enrichEinvoiceRow(row)]));
+    const rawBooksById = new Map(rawBooksData.map((row) => [row.id, enrichBooksRow(row)]));
+    const einvoiceData = rawEinvoiceData
+      .filter(isEinvoiceApplicableDocument)
+      .map(enrichEinvoiceRow);
+    const excludedBooks = rawBooksData
+      .map((row) => {
+        const exclusion = getBooksEinvoiceExclusion(row);
+        if (!exclusion) return null;
+        return {
+          source: 'books',
+          ...enrichBooksRow(row),
+          ...exclusion,
+        };
+      })
+      .filter(Boolean);
+    const excludedBooksById = new Map(excludedBooks.map((row) => [row.id, row]));
+    const booksData = rawBooksData
+      .filter(isBooksEinvoiceCandidate)
+      .map(enrichBooksRow);
+    const duplicateWarnings = buildDuplicateWarnings(einvoiceData, booksData);
 
     const einvoiceById = new Map();
     einvoiceData.forEach((item) => {
@@ -821,7 +1222,7 @@ router.get('/einvoice/:clientId', async (req, res) => {
 
     // Pull confirmed tags and treat them as matched/mismatched
     let tagsQuery = `
-      SELECT t.einvoice_id, t.books_sales_id, t.match_type
+      SELECT t.id as tag_id, t.einvoice_id, t.books_sales_id, t.match_type
       FROM einvoice_books_tags t
       JOIN e_invoice_data e ON e.id = t.einvoice_id
       JOIN books_sales b ON b.id = t.books_sales_id
@@ -852,57 +1253,101 @@ router.get('/einvoice/:clientId', async (req, res) => {
 
     const taggedEinvoiceIds = new Set();
     const taggedBooksIds = new Set();
+    let outOfScopeTaggedCount = 0;
     tagsResult.rows.forEach((tag) => {
-      const einvoiceItem = einvoiceById.get(tag.einvoice_id);
-      const booksItem = booksById.get(tag.books_sales_id);
+      const einvoiceItem = einvoiceById.get(tag.einvoice_id) || rawEinvoiceById.get(tag.einvoice_id);
+      const booksItem = booksById.get(tag.books_sales_id) || excludedBooksById.get(tag.books_sales_id) || rawBooksById.get(tag.books_sales_id);
       if (!einvoiceItem || !booksItem) return;
       taggedEinvoiceIds.add(einvoiceItem.id);
       taggedBooksIds.add(booksItem.id);
       const differences = compareEinvoiceInvoices(einvoiceItem, booksItem);
+      const scopeDifferences = [];
+      if (!einvoiceById.has(tag.einvoice_id)) {
+        scopeDifferences.push({
+          field: 'E-Invoice Scope',
+          einvoice: normalizeEinvoiceDocumentType(einvoiceItem.document_type || einvoiceItem.invoice_type) || 'Unknown',
+          books: 'B2B/CDNR only',
+          difference: 'Tagged E-Invoice row is outside E-Invoice vs Books reconciliation scope',
+        });
+      }
+      if (!booksById.has(tag.books_sales_id)) {
+        const exclusion = excludedBooksById.get(tag.books_sales_id);
+        scopeDifferences.push({
+          field: 'Books Scope',
+          einvoice: 'Tagged',
+          books: exclusion?.reason || exclusion?.action_label || 'Books row is outside E-Invoice reconciliation scope',
+          difference: 'Tagged Books row is outside E-Invoice vs Books reconciliation scope',
+        });
+      }
+      if (scopeDifferences.length > 0) {
+        outOfScopeTaggedCount += 1;
+        mismatched.push({
+          einvoice: einvoiceItem,
+          books: booksItem,
+          differences: [...scopeDifferences, ...differences],
+          tag_type: tag.match_type,
+          tag_id: tag.tag_id,
+          reconciliation_status: 'tagged_out_of_scope',
+          action_bucket: 'tagged_out_of_scope',
+          action_label: 'Tagged row outside current E-Invoice scope',
+          reason_codes: ['TAGGED_OUT_OF_SCOPE'],
+          requires_action: true,
+        });
+        return;
+      }
       if (differences.length > 0) {
         mismatched.push({
           einvoice: einvoiceItem,
           books: booksItem,
           differences,
           tag_type: tag.match_type,
+          tag_id: tag.tag_id,
         });
       } else {
         matched.push({
           einvoice: einvoiceItem,
           books: booksItem,
           tag_type: tag.match_type,
+          tag_id: tag.tag_id,
         });
       }
     });
 
-    // Create lookup maps for untagged records only
-    const einvoiceMap = new Map();
+    // One-to-one auto matching for untagged rows. Keys include applicable document type,
+    // customer GSTIN, and normalized invoice number to avoid cross-GSTIN matches.
+    const usedEinvoiceIds = new Set(taggedEinvoiceIds);
+    const usedBooksIds = new Set(taggedBooksIds);
+    const einvoiceBuckets = new Map();
     einvoiceData.forEach((item) => {
-      if (taggedEinvoiceIds.has(item.id)) return;
-      const key = normalizeInvoiceNumber(item.invoice_number);
-      einvoiceMap.set(key, item);
+      if (usedEinvoiceIds.has(item.id)) return;
+      const key = buildEinvoiceMatchKey(item);
+      if (!einvoiceBuckets.has(key)) einvoiceBuckets.set(key, []);
+      einvoiceBuckets.get(key).push(item);
     });
-
-    const booksMap = new Map();
-    booksData.forEach((item) => {
-      if (taggedBooksIds.has(item.id)) return;
-      const key = normalizeInvoiceNumber(item.invoice_number);
-      booksMap.set(key, item);
+    einvoiceBuckets.forEach((bucket) => {
+      bucket.sort((a, b) => {
+        const rank = { generated: 0, pending: 1, failed: 2, not_generated: 3, cancelled: 4 };
+        return (rank[a.irn_status_bucket] ?? 9) - (rank[b.irn_status_bucket] ?? 9);
+      });
     });
 
     // Compare Books with E-Invoice
     booksData.forEach((booksItem) => {
-      if (taggedBooksIds.has(booksItem.id)) return;
-      const key = normalizeInvoiceNumber(booksItem.invoice_number);
-      const einvoiceItem = einvoiceMap.get(key);
+      if (usedBooksIds.has(booksItem.id)) return;
+      const key = buildBooksEinvoiceMatchKey(booksItem);
+      const bucket = einvoiceBuckets.get(key) || [];
+      const einvoiceItem = bucket.find((item) => !usedEinvoiceIds.has(item.id));
 
       if (!einvoiceItem) {
         missingInEinvoice.push({
           source: 'books',
           ...booksItem,
           issue: 'Invoice present in Books but missing in E-Invoice',
+          ...getEinvoiceGenerationStatus(booksItem),
         });
       } else {
+        usedEinvoiceIds.add(einvoiceItem.id);
+        usedBooksIds.add(booksItem.id);
         const differences = compareEinvoiceInvoices(einvoiceItem, booksItem);
         if (differences.length > 0) {
           mismatched.push({
@@ -921,30 +1366,66 @@ router.get('/einvoice/:clientId', async (req, res) => {
 
     // Find invoices in E-Invoice but not in Books
     einvoiceData.forEach((einvoiceItem) => {
-      if (taggedEinvoiceIds.has(einvoiceItem.id)) return;
-      const key = normalizeInvoiceNumber(einvoiceItem.invoice_number);
-      if (!booksMap.has(key)) {
+      if (usedEinvoiceIds.has(einvoiceItem.id)) return;
         missingInBooks.push({
           source: 'einvoice',
           ...einvoiceItem,
           issue: 'Invoice present in E-Invoice but missing in Books',
+          action_bucket: 'add_to_books',
+          action_label: 'Add or verify Books entry',
         });
-      }
     });
+
+    const einvoiceActionQueue = [
+      ...missingInEinvoice,
+      ...excludedBooks.filter((item) =>
+        ['einvoice_gstin_missing', 'einvoice_invalid_b2b_data', 'einvoice_date_missing'].includes(item.action_bucket)
+      ),
+    ];
+    const actionQueueCounts = countBy(einvoiceActionQueue, (item) => item.action_bucket);
+    const excludedBooksCounts = countBy(excludedBooks, (item) => item.exception_code);
+    const duplicateWarningCounts = countBy(duplicateWarnings, (item) => `${item.source}_${item.duplicate_type}`);
+    const irnStatusCounts = countBy(einvoiceData, (item) => item.irn_status_bucket);
+    const booksWithEinvoiceCount = Math.max(0, booksData.length - missingInEinvoice.length);
+    const generatedPercent = booksData.length > 0
+      ? Math.round((booksWithEinvoiceCount / booksData.length) * 10000) / 100
+      : 0;
 
     const summary = {
       totalEinvoice: einvoiceData.length,
       totalBooks: booksData.length,
+      nonApplicableEinvoiceExcluded: rawEinvoiceData.length - einvoiceData.length,
+      nonApplicableBooksExcluded: excludedBooks.length,
       matched: matched.length,
       mismatched: mismatched.length,
       missingInEinvoice: missingInEinvoice.length,
       missingInBooks: missingInBooks.length,
-      einvoiceTaxableValue: einvoiceData.reduce((sum, item) => sum + parseFloat(item.taxable_value || 0), 0),
-      booksTaxableValue: booksData.reduce((sum, item) => sum + parseFloat(item.taxable_value || 0), 0),
-      einvoiceTotalTax: einvoiceData.reduce((sum, item) =>
-        sum + parseFloat(item.igst || 0) + parseFloat(item.cgst || 0) + parseFloat(item.sgst || 0), 0),
-      booksTotalTax: booksData.reduce((sum, item) =>
-        sum + parseFloat(item.igst || 0) + parseFloat(item.cgst || 0) + parseFloat(item.sgst || 0), 0),
+      actionQueue: einvoiceActionQueue.length,
+      canCreateEinvoice: actionQueueCounts.can_create_einvoice || 0,
+      expiringSoonEinvoice: actionQueueCounts.einvoice_expiring_soon || 0,
+      einvoiceCreationExpired: actionQueueCounts.einvoice_creation_expired || 0,
+      einvoiceDateMissing: actionQueueCounts.einvoice_date_missing || 0,
+      einvoiceGstinMissing: actionQueueCounts.einvoice_gstin_missing || 0,
+      invalidB2bEinvoiceData: actionQueueCounts.einvoice_invalid_b2b_data || 0,
+      excludedBooksCounts,
+      duplicateWarnings: duplicateWarnings.length,
+      duplicateWarningCounts,
+      irnStatusCounts,
+      outOfScopeTagged: outOfScopeTaggedCount,
+      periodDashboard: {
+        booksB2bCount: booksData.length,
+        einvoiceCount: einvoiceData.length,
+        generatedCount: booksWithEinvoiceCount,
+        generatedPercent,
+        missingCount: missingInEinvoice.length,
+        expiredCount: actionQueueCounts.einvoice_creation_expired || 0,
+        canCreateCount: actionQueueCounts.can_create_einvoice || 0,
+        expiringSoonCount: actionQueueCounts.einvoice_expiring_soon || 0,
+      },
+      einvoiceTaxableValue: sumSignedAmount(einvoiceData, 'taxable_value'),
+      booksTaxableValue: sumSignedAmount(booksData, 'taxable_value'),
+      einvoiceTotalTax: sumSignedTaxTotal(einvoiceData),
+      booksTotalTax: sumSignedTaxTotal(booksData),
     };
 
     summary.taxableValueDifference = summary.einvoiceTaxableValue - summary.booksTaxableValue;
@@ -958,6 +1439,9 @@ router.get('/einvoice/:clientId', async (req, res) => {
         mismatched,
         missingInEinvoice,
         missingInBooks,
+        einvoiceActionQueue,
+        excludedBooks,
+        duplicateWarnings,
       },
     });
   } catch (error) {
@@ -1309,12 +1793,14 @@ router.get('/gstr3b/:clientId', async (req, res) => {
         message: 'Financial year is required',
       });
     }
+    const gstinScope = await resolveSelectedGstinScope(req, clientId);
 
     // Fetch GSTR-3B data
     let gstr3bQuery = `SELECT * FROM gstr3b_data
        WHERE client_id = $1 AND financial_year_id = $2`;
     const gstr3bParams = [clientId, financialYearId];
     gstr3bQuery = appendPeriodFilters(gstr3bQuery, gstr3bParams, returnPeriod, start_date, end_date);
+    gstr3bQuery = appendGstinScope(gstr3bQuery, gstr3bParams, gstinScope);
     const gstr3bResult = await pool.query(gstr3bQuery, gstr3bParams);
 
     // Fetch GSTR-1 summary
@@ -1330,6 +1816,7 @@ router.get('/gstr3b/:clientId', async (req, res) => {
        WHERE client_id = $1 AND financial_year_id = $2`;
     const gstr1Params = [clientId, financialYearId];
     gstr1Query = appendPeriodFilters(gstr1Query, gstr1Params, returnPeriod, start_date, end_date);
+    gstr1Query = appendGstinScope(gstr1Query, gstr1Params, gstinScope);
     gstr1Query += ` GROUP BY invoice_type`;
     const gstr1Result = await pool.query(gstr1Query, gstr1Params);
 
@@ -1347,6 +1834,7 @@ router.get('/gstr3b/:clientId', async (req, res) => {
        WHERE client_id = $1 AND financial_year_id = $2`;
     const gstr2bParams = [clientId, financialYearId];
     gstr2bQuery = appendPeriodFilters(gstr2bQuery, gstr2bParams, returnPeriod, start_date, end_date);
+    gstr2bQuery = appendGstinScope(gstr2bQuery, gstr2bParams, gstinScope);
     gstr2bQuery += ` GROUP BY itc_availability, note_type`;
     const gstr2bResult = await pool.query(gstr2bQuery, gstr2bParams);
 
@@ -1705,8 +2193,63 @@ function compareEinvoiceInvoices(einvoiceItem, booksItem) {
   const differences = [];
   const tolerance = 1;
 
-  const einvoiceTaxable = parseFloat(einvoiceItem.taxable_value || 0);
-  const booksTaxable = parseFloat(booksItem.taxable_value || 0);
+  const compareText = (field, einvoiceValue, booksValue, normalizer = (value) => String(value || '').trim().toUpperCase()) => {
+    const left = normalizer(einvoiceValue);
+    const right = normalizer(booksValue);
+    if (left && right && left !== right) {
+      differences.push({
+        field,
+        einvoice: einvoiceValue || '',
+        books: booksValue || '',
+        difference: 'Mismatch',
+      });
+    }
+  };
+
+  const einvoiceDocumentType = normalizeEinvoiceDocumentType(einvoiceItem.document_type || einvoiceItem.invoice_type);
+  const booksDocumentType = classifyBooksEinvoiceDocumentType(booksItem);
+  const compareNoteAmountsByMagnitude = isCreditOrDebitNote(einvoiceItem) || isCreditOrDebitNote(booksItem);
+  const comparableAmount = (row, field) => {
+    const value = parseAmount(row?.[field]);
+    return compareNoteAmountsByMagnitude ? Math.abs(value) : value;
+  };
+  if (einvoiceDocumentType && booksDocumentType && einvoiceDocumentType !== booksDocumentType) {
+    differences.push({
+      field: 'Document Type',
+      einvoice: einvoiceDocumentType,
+      books: booksDocumentType,
+      difference: 'Mismatch',
+    });
+  }
+
+  const irnStatus = getEinvoiceIrnStatus(einvoiceItem);
+  if (irnStatus !== 'generated') {
+    differences.push({
+      field: 'IRN Status',
+      einvoice: getEinvoiceStatusLabel(irnStatus),
+      books: 'Generated E-Invoice required',
+      difference: irnStatus === 'cancelled'
+        ? 'Cancelled E-Invoice cannot be treated as a valid match'
+        : 'E-Invoice is not in generated status',
+    });
+  }
+
+  compareText('Receiver GSTIN', einvoiceItem.receiver_gstin, booksItem.customer_gstin, normalizeGstin);
+  compareText('Place of Supply', einvoiceItem.place_of_supply, booksItem.place_of_supply);
+
+  const einvoiceRate = parseFloat(einvoiceItem.tax_rate || einvoiceItem.rate || 0);
+  const booksRate = parseFloat(booksItem.tax_rate || booksItem.rate || 0);
+  if ((einvoiceRate || booksRate) && Math.abs(einvoiceRate - booksRate) > 0.01) {
+    differences.push({
+      field: 'Tax Rate',
+      einvoice: einvoiceRate,
+      books: booksRate,
+      difference: einvoiceRate - booksRate,
+    });
+  }
+
+  const einvoiceTaxable = comparableAmount(einvoiceItem, 'taxable_value');
+  const booksTaxable = comparableAmount(booksItem, 'taxable_value');
   if (Math.abs(einvoiceTaxable - booksTaxable) > tolerance) {
     differences.push({
       field: 'Taxable Value',
@@ -1716,8 +2259,8 @@ function compareEinvoiceInvoices(einvoiceItem, booksItem) {
     });
   }
 
-  const einvoiceIgst = parseFloat(einvoiceItem.igst || 0);
-  const booksIgst = parseFloat(booksItem.igst || 0);
+  const einvoiceIgst = comparableAmount(einvoiceItem, 'igst');
+  const booksIgst = comparableAmount(booksItem, 'igst');
   if (Math.abs(einvoiceIgst - booksIgst) > tolerance) {
     differences.push({
       field: 'IGST',
@@ -1727,8 +2270,8 @@ function compareEinvoiceInvoices(einvoiceItem, booksItem) {
     });
   }
 
-  const einvoiceCgst = parseFloat(einvoiceItem.cgst || 0);
-  const booksCgst = parseFloat(booksItem.cgst || 0);
+  const einvoiceCgst = comparableAmount(einvoiceItem, 'cgst');
+  const booksCgst = comparableAmount(booksItem, 'cgst');
   if (Math.abs(einvoiceCgst - booksCgst) > tolerance) {
     differences.push({
       field: 'CGST',
@@ -1738,8 +2281,8 @@ function compareEinvoiceInvoices(einvoiceItem, booksItem) {
     });
   }
 
-  const einvoiceSgst = parseFloat(einvoiceItem.sgst || 0);
-  const booksSgst = parseFloat(booksItem.sgst || 0);
+  const einvoiceSgst = comparableAmount(einvoiceItem, 'sgst');
+  const booksSgst = comparableAmount(booksItem, 'sgst');
   if (Math.abs(einvoiceSgst - booksSgst) > tolerance) {
     differences.push({
       field: 'SGST',
@@ -1749,10 +2292,32 @@ function compareEinvoiceInvoices(einvoiceItem, booksItem) {
     });
   }
 
-  const einvoiceDate = new Date(einvoiceItem.invoice_date).toDateString();
+  const einvoiceCess = comparableAmount(einvoiceItem, 'cess');
+  const booksCess = comparableAmount(booksItem, 'cess');
+  if (Math.abs(einvoiceCess - booksCess) > tolerance) {
+    differences.push({
+      field: 'CESS',
+      einvoice: einvoiceCess,
+      books: booksCess,
+      difference: einvoiceCess - booksCess,
+    });
+  }
+
+  const einvoiceValue = comparableAmount(einvoiceItem, 'invoice_value');
+  const booksValue = comparableAmount(booksItem, 'invoice_value');
+  if ((einvoiceValue || booksValue) && Math.abs(einvoiceValue - booksValue) > tolerance) {
+    differences.push({
+      field: 'Invoice Value',
+      einvoice: einvoiceValue,
+      books: booksValue,
+      difference: einvoiceValue - booksValue,
+    });
+  }
+
+  const einvoiceDate = parseDateOnlyUtc(einvoiceItem.invoice_date);
   const booksDateValue = booksItem.book_date || booksItem.invoice_date;
-  const booksDate = new Date(booksDateValue).toDateString();
-  if (einvoiceDate !== booksDate) {
+  const booksDate = parseDateOnlyUtc(booksDateValue);
+  if (einvoiceDate !== null && booksDate !== null && einvoiceDate !== booksDate) {
     differences.push({
       field: 'Invoice vs Book Date',
       einvoice: einvoiceItem.invoice_date,

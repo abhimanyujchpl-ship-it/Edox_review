@@ -27,7 +27,7 @@ On first launch, enter the API base URL, then click Save or Start. If no token i
 For your current LAN setup, enter the API base as:
 
 ```text
-http://192.168.10.42:8016/api
+http://192.168.10.85:8016/api
 ```
 
 The token field is for manual recovery only. Normal users should leave it blank and use the pair-code flow.
@@ -65,6 +65,14 @@ Build it with:
 npm run build:exe
 ```
 
+For a LAN deployment, embed the backend API URL in the EXE so old user-side
+`agent_state.json` files that still contain localhost can be corrected on
+startup:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\build_exe.ps1 -DefaultApiBaseUrl http://192.168.10.85:8016/api
+```
+
 The EXE is a Windows GUI bootstrapper. It extracts the current agent runtime to `%LOCALAPPDATA%\Edox\BrowserAutomationAgent\runtime`, uses the bundled Node.js runtime and packaged Node dependencies, uses installed Microsoft Edge by default, and starts/stops the worker from the GUI. A separate Node.js installation is not required for normal user machines.
 
 Until that EXE exists, `/api/automation-agent/download` returns a ZIP of this scaffold for development review.
@@ -81,6 +89,11 @@ Copy `.env.example` to `.env` and set:
 - `EDOX_AGENT_HEADLESS_CONCURRENCY`: safe initial value is `2`.
 - `EDOX_AGENT_BROWSER_CHANNEL`: optional `msedge` or `chrome`.
 - `EDOX_AGENT_WORKFLOW_SYNC_ENABLED`: defaults to `true`. When enabled, the agent checks the backend for newer workflow code before running each job.
+
+Do not configure `http://127.0.0.1:8016/api` on a normal user workstation.
+That address only works on the backend machine. Use the reachable backend API
+address, such as `http://192.168.10.85:8016/api`, then start the agent and pair
+the code shown in the EXE from the Edox web app.
 
 ## Backend Contract Status
 

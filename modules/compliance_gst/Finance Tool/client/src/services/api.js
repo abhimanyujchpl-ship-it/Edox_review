@@ -40,6 +40,19 @@ api.interceptors.request.use(
     if (token) {
       config.headers.Authorization = `Bearer ${token}`;
     }
+    const selectedGstinRaw = localStorage.getItem('selectedGstin');
+    if (selectedGstinRaw) {
+      try {
+        const selectedGstin = JSON.parse(selectedGstinRaw);
+        const gstin = String(selectedGstin?.gstin || '').trim().toUpperCase();
+        if (gstin) {
+          config.headers['x-selected-gstin'] = gstin;
+          config.headers['x-company-gstin'] = gstin;
+        }
+      } catch {
+        localStorage.removeItem('selectedGstin');
+      }
+    }
     return config;
   },
   (error) => {
@@ -144,8 +157,8 @@ export const gstr1API = {
   updateFiling: (clientId, returnPeriod, data) =>
     api.put(`/gstr1/filing/${clientId}/${returnPeriod}`, data),
   delete: (id) => api.delete(`/gstr1/${id}`),
-  deleteByPeriod: (clientId, financialYearId, returnPeriod) => 
-    api.delete(`/gstr1/client/${clientId}/period/${returnPeriod}?financialYearId=${financialYearId}`),
+  deleteByPeriod: (clientId, financialYearId, returnPeriod, gstinId) =>
+    api.delete(`/gstr1/client/${clientId}/period/${returnPeriod}`, { params: { financialYearId, gstin_id: gstinId || undefined } }),
 };
 
 // GSTR-2B APIs
@@ -165,10 +178,10 @@ export const gstr2bAPI = {
     });
   },
   delete: (id) => api.delete(`/gstr2b/${id}`),
-  deleteByPeriod: (clientId, financialYearId, returnPeriod) => 
-    api.delete(`/gstr2b/client/${clientId}/period/${returnPeriod}?financialYearId=${financialYearId}`),
-  deleteByRange: (clientId, financialYearId, start_date, end_date) =>
-    api.delete(`/gstr2b/client/${clientId}/range`, { params: { financialYearId, start_date, end_date } }),
+  deleteByPeriod: (clientId, financialYearId, returnPeriod, gstinId) =>
+    api.delete(`/gstr2b/client/${clientId}/period/${returnPeriod}`, { params: { financialYearId, gstin_id: gstinId || undefined } }),
+  deleteByRange: (clientId, financialYearId, start_date, end_date, gstinId) =>
+    api.delete(`/gstr2b/client/${clientId}/range`, { params: { financialYearId, start_date, end_date, gstin_id: gstinId || undefined } }),
 };
 
 // IMS APIs
@@ -210,20 +223,23 @@ export const gstr3bAPI = {
   getById: (id) => api.get(`/gstr3b/${id}`),
   create: (data) => api.post('/gstr3b', data),
   update: (idOrData, data) => api.post('/gstr3b', data ?? idOrData),
-  delete: (clientId, returnPeriod) => api.delete(`/gstr3b/${clientId}/${returnPeriod}`),
-  import: (clientId, financialYearId, returnPeriod, file) => {
+  delete: (clientId, returnPeriod, gstinId) =>
+    api.delete(`/gstr3b/${clientId}/${returnPeriod}`, { params: { gstin_id: gstinId || undefined } }),
+  import: (clientId, financialYearId, returnPeriod, file, gstinId) => {
     const formData = new FormData();
     formData.append('file', file);
     formData.append('clientId', clientId);
     formData.append('financialYearId', financialYearId);
     formData.append('returnPeriod', returnPeriod);
+    if (gstinId) formData.append('gstinId', gstinId);
     return api.post('/gstr3b/import', formData, {
       headers: { 'Content-Type': 'multipart/form-data' },
     });
   },
-  toggleFreeze: (clientId, returnPeriod) => api.post(`/gstr3b/toggle-freeze/${clientId}/${returnPeriod}`),
-  deleteByPeriod: (clientId, _financialYearId, returnPeriod) => 
-    api.delete(`/gstr3b/${clientId}/${returnPeriod}`),
+  toggleFreeze: (clientId, returnPeriod, gstinId) =>
+    api.post(`/gstr3b/toggle-freeze/${clientId}/${returnPeriod}`, null, { params: { gstin_id: gstinId || undefined } }),
+  deleteByPeriod: (clientId, _financialYearId, returnPeriod, gstinId) =>
+    api.delete(`/gstr3b/${clientId}/${returnPeriod}`, { params: { gstin_id: gstinId || undefined } }),
   // Month-on-Month consolidated view
   getMonthlyConsolidated: (clientId, params) => api.get(`/gstr3b/monthly-consolidated/${clientId}`, { params }),
   // Export APIs
@@ -246,8 +262,8 @@ export const einvoiceAPI = {
     });
   },
   delete: (id) => api.delete(`/einvoice/${id}`),
-  deleteByPeriod: (clientId, financialYearId, returnPeriod) =>
-    api.delete(`/einvoice/client/${clientId}/period/${returnPeriod}?financialYearId=${financialYearId}`),
+  deleteByPeriod: (clientId, financialYearId, returnPeriod, gstinId) =>
+    api.delete(`/einvoice/client/${clientId}/period/${returnPeriod}`, { params: { financialYearId, gstin_id: gstinId || undefined } }),
 };
 
 // Books APIs (Sales & Purchases)

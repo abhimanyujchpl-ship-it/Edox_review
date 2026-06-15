@@ -138,6 +138,7 @@ const MIGRATIONS = [
         gstr1_autopop_error TEXT,
         raw_data JSONB,
         gstin_id INTEGER REFERENCES client_gstins(id),
+        fingerprint VARCHAR(64),
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
       )`,
       `DO $$
@@ -145,6 +146,20 @@ const MIGRATIONS = [
          IF to_regclass('public.e_invoice_data') IS NOT NULL THEN
            EXECUTE 'CREATE INDEX IF NOT EXISTS idx_einvoice_client_fy_period ON e_invoice_data (client_id, financial_year_id, return_period)';
            EXECUTE 'CREATE INDEX IF NOT EXISTS idx_einvoice_date_filter ON e_invoice_data (invoice_date, return_period)';
+           EXECUTE 'CREATE UNIQUE INDEX IF NOT EXISTS uniq_einvoice_import_fingerprint ON e_invoice_data (client_id, financial_year_id, return_period, fingerprint) WHERE fingerprint IS NOT NULL';
+         END IF;
+       END $$`,
+    ],
+  },
+  {
+    id: '20260608_einvoice_gstin_applicability_and_dedup',
+    statements: [
+      `ALTER TABLE IF EXISTS client_gstins ADD COLUMN IF NOT EXISTS e_invoice_applicable BOOLEAN DEFAULT true`,
+      `ALTER TABLE IF EXISTS e_invoice_data ADD COLUMN IF NOT EXISTS fingerprint VARCHAR(64)`,
+      `DO $$
+       BEGIN
+         IF to_regclass('public.e_invoice_data') IS NOT NULL THEN
+           EXECUTE 'CREATE UNIQUE INDEX IF NOT EXISTS uniq_einvoice_import_fingerprint ON e_invoice_data (client_id, financial_year_id, return_period, fingerprint) WHERE fingerprint IS NOT NULL';
          END IF;
        END $$`,
     ],
@@ -673,6 +688,35 @@ const MIGRATIONS = [
        ON gst_portal_download_files(client_id, gstin, downloaded_at DESC)`,
       `CREATE INDEX IF NOT EXISTS idx_gst_portal_download_files_run
        ON gst_portal_download_files(source_run_id, downloaded_at DESC)`,
+    ],
+  },
+  {
+    id: '20260610_gstr3b_gstin_scope',
+    statements: [
+      `ALTER TABLE IF EXISTS gstr3b_data ADD COLUMN IF NOT EXISTS gstin_id INTEGER REFERENCES client_gstins(id)`,
+      `UPDATE gstr3b_data g
+       SET gstin_id = cg.id
+       FROM client_gstins cg
+       WHERE g.gstin_id IS NULL
+         AND cg.client_id = g.client_id
+         AND UPPER(COALESCE(cg.gstin, '')) = UPPER(COALESCE(g.gstin, ''))
+         AND COALESCE(g.gstin, '') <> ''`,
+      `ALTER TABLE IF EXISTS gstr3b_data DROP CONSTRAINT IF EXISTS gstr3b_data_client_id_return_period_key`,
+      `CREATE INDEX IF NOT EXISTS idx_gstr3b_client_gstin_period
+       ON gstr3b_data (client_id, gstin_id, financial_year_id, return_period)`,
+      `CREATE UNIQUE INDEX IF NOT EXISTS uniq_gstr3b_client_period_gstin_id
+       ON gstr3b_data (client_id, return_period, gstin_id)
+       WHERE gstin_id IS NOT NULL`,
+      `CREATE UNIQUE INDEX IF NOT EXISTS uniq_gstr3b_client_period_gstin_text
+       ON gstr3b_data (client_id, return_period, UPPER(gstin))
+       WHERE gstin_id IS NULL AND gstin IS NOT NULL`,
+    ],
+  },
+  {
+    id: '20260608_books_sales_item_details_columns',
+    statements: [
+      `ALTER TABLE IF EXISTS books_sales ADD COLUMN IF NOT EXISTS hsn_code VARCHAR(20)`,
+      `ALTER TABLE IF EXISTS books_sales ADD COLUMN IF NOT EXISTS description TEXT`,
     ],
   },
 ];

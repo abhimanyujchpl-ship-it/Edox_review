@@ -65,6 +65,20 @@ class EntityGstin(Base):
     gstn_username = Column(String(150), nullable=True)
     gstn_password_encrypted = Column(Text, nullable=True)
     book_id = Column(Integer, ForeignKey("entity_books.id", ondelete="SET NULL"), nullable=True, index=True)
+    whitebooks_base_url = Column(String(255), nullable=True)
+    whitebooks_email = Column(String(255), nullable=True)
+    whitebooks_gstin_override = Column(String(20), nullable=True)
+    whitebooks_client_id = Column(String(255), nullable=True)
+    whitebooks_client_secret_encrypted = Column(Text, nullable=True)
+    whitebooks_gst_username = Column(String(150), nullable=True)
+    whitebooks_ip_address = Column(String(64), nullable=True)
+    whitebooks_txn_encrypted = Column(Text, nullable=True)
+    whitebooks_token_status = Column(String(30), nullable=True)
+    whitebooks_last_gstr2b_request_id = Column(String(120), nullable=True)
+    whitebooks_last_otp_at = Column(DateTime(timezone=True), nullable=True)
+    whitebooks_last_auth_at = Column(DateTime(timezone=True), nullable=True)
+    whitebooks_last_gstr2b_test_at = Column(DateTime(timezone=True), nullable=True)
+    e_invoice_applicable = Column(Boolean, default=True)
     is_active = Column(Boolean, default=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
@@ -73,6 +87,14 @@ class EntityGstin(Base):
     def has_gstn_password(self) -> bool:
         return bool(self.gstn_password_encrypted)
 
+    @property
+    def has_whitebooks_client_secret(self) -> bool:
+        return bool(self.whitebooks_client_secret_encrypted)
+
+    @property
+    def has_whitebooks_txn(self) -> bool:
+        return bool(self.whitebooks_txn_encrypted)
+
 
 class EntityBook(Base):
     __tablename__ = "entity_books"
@@ -80,14 +102,32 @@ class EntityBook(Base):
     id = Column(Integer, primary_key=True, index=True)
     entity_id = Column(Integer, ForeignKey("companies.id", ondelete="CASCADE"), nullable=False, index=True)
     book_name = Column(String(255), nullable=False)
+    source_type = Column(String(30), nullable=False, default="tally")
     tally_company_name = Column(String(255), nullable=True)
     tally_host = Column(String(255), default="localhost")
     tally_port = Column(Integer, default=9000)
+    zoho_client_id = Column(String(255), nullable=True)
+    zoho_client_secret_encrypted = Column(Text, nullable=True)
+    zoho_refresh_token_encrypted = Column(Text, nullable=True)
+    zoho_accounts_domain = Column(String(255), nullable=True)
+    zoho_api_domain = Column(String(255), nullable=True)
+    zoho_organization_id = Column(String(80), nullable=True)
+    zoho_organization_name = Column(String(255), nullable=True)
+    zoho_token_status = Column(String(30), nullable=True)
+    zoho_last_token_verified_at = Column(DateTime(timezone=True), nullable=True)
     is_primary = Column(Boolean, default=False)
     is_active = Column(Boolean, default=True)
     notes = Column(Text, nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+    @property
+    def has_zoho_client_secret(self) -> bool:
+        return bool(self.zoho_client_secret_encrypted)
+
+    @property
+    def has_zoho_refresh_token(self) -> bool:
+        return bool(self.zoho_refresh_token_encrypted)
 
 
 class BranchGstinMapping(Base):

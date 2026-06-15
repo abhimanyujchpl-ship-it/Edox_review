@@ -1,9 +1,11 @@
 using System.Net;
 using System.Net.Http.Headers;
+using System.Net.NetworkInformation;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
+using System.Globalization;
 
 namespace TallyCollector;
 
@@ -19,7 +21,7 @@ internal sealed class CollectorService : IDisposable
     public CollectorState State { get; } = new();
     public event Action? StateChanged;
 
-    private const string CollectorVersion = "3.5";
+    private const string CollectorVersion = "4.6";
     private string _backendBaseUrl;
     private readonly List<string> _backendCandidates;
     private readonly List<string> _bootstrapUrlCandidates;
@@ -38,10 +40,15 @@ internal sealed class CollectorService : IDisposable
     private readonly bool _forcePairing = ParseBool("COLLECTOR_FORCE_PAIRING", false);
     private readonly int _chunkDays = ParseInt("COLLECTOR_CHUNK_DAYS", 1);
     private readonly int _tallyTimeoutSec = ParseInt("COLLECTOR_TALLY_TIMEOUT_SEC", 900);
+    private readonly int _voucherTallyTimeoutSec = ParseInt("COLLECTOR_VOUCHER_TALLY_TIMEOUT_SEC", 120);
     private readonly int _backendTimeoutSec = Math.Max(30, ParseInt("COLLECTOR_BACKEND_TIMEOUT_SEC", 180));
     private readonly int _backendPushTimeoutSec = ParseInt("COLLECTOR_PUSH_TIMEOUT_SEC", 900);
     private readonly bool _allowUnfilteredFallback = ParseBool("COLLECTOR_ALLOW_UNFILTERED_FALLBACK", false);
-    private readonly string _voucherFetchMode = ParseVoucherFetchMode("COLLECTOR_VOUCHER_FETCH_MODE", "legacy");
+    private readonly string _voucherFetchMode = ParseVoucherFetchMode("COLLECTOR_VOUCHER_FETCH_MODE", "tdl_first");
+    private readonly bool _lanDiscoveryEnabled = ParseBool("COLLECTOR_LAN_DISCOVERY", true);
+    private readonly int _lanDiscoveryTimeoutMs = Math.Max(250, ParseInt("COLLECTOR_LAN_DISCOVERY_TIMEOUT_MS", 700));
+    private readonly int _lanDiscoveryConcurrency = Math.Clamp(ParseInt("COLLECTOR_LAN_DISCOVERY_CONCURRENCY", 48), 8, 96);
+    private bool _lanDiscoveryAttempted;
 
     public CollectorService()
     {
@@ -131,7 +138,9 @@ internal sealed class CollectorService : IDisposable
         Log($"Backend endpoint (initial): {_backendBaseUrl}");
         Log($"Tally endpoint: http://{_tallyHost}:{_tallyPort}");
         Log($"Timeouts => backend={_backendTimeoutSec}s push={_backendPushTimeoutSec}s tally={_tallyTimeoutSec}s");
+        Log($"Voucher Tally timeout per attempt: {_voucherTallyTimeoutSec}s");
         Log($"Voucher fetch mode: {_voucherFetchMode}");
+        Log($"LAN backend discovery: {(_lanDiscoveryEnabled ? "enabled" : "disabled")}");
         if (_forcePairing)
         {
             Log("COLLECTOR_FORCE_PAIRING=true; forcing new pair code flow.");
@@ -238,10 +247,43 @@ internal sealed class CollectorService : IDisposable
             var includeCostCentres = job.IncludeCostCentres ?? false;
             var module = (job.Module ?? "vouchers").Trim().ToLowerInvariant();
             Log($"Job module: {module}; extraction flags: include_stock={includeStock}; include_cost_centres={includeCostCentres}");
-            var precheck = await RunTallyPrecheckAsync(job.Id, companyName, includeStock, includeCostCentres, module);
 
             var processed = 0;
             var failed = 0;
+            TallyPrecheckResult? precheck = null;
+
+            if (module == "dates")
+            {
+                UpdateState(message: $"Fetching Tally dates for {companyName}");
+                await SendHeartbeatLenientAsync(job.Id, $"before Tally dates fetch");
+                TallyDateResult tallyDates;
+                try
+                {
+                    tallyDates = await FetchTallyDatesAsync(companyName, _cts.Token);
+                }
+                catch (Exception ex) when (!IsTallyConnectivityError(ex))
+                {
+                    var fallbackDates = BuildJobDateFallback(job, companyName);
+                    if (fallbackDates is null)
+                    {
+                        throw;
+                    }
+                    Log(
+                        $"Tally date probe failed; using backend workflow date fallback "
+                        + $"{fallbackDates.DateFrom} to {fallbackDates.DateTo}. {ex.Message}"
+                    );
+                    tallyDates = fallbackDates;
+                }
+                Log($"Fetched Tally dates: from={tallyDates.DateFrom} to={tallyDates.DateTo} current={tallyDates.CurrentDate ?? "-"} period_end={tallyDates.PeriodEnd ?? "-"}");
+                var batchResponse = await PushTallyDatesAsync(job.Id, tallyDates);
+                processed = batchResponse.TotalProcessed;
+                failed = batchResponse.TotalFailed;
+                UpdateState(processed: processed, failed: failed, message: $"Tally dates ready: {tallyDates.DateFrom} to {tallyDates.DateTo}");
+            }
+            else
+            {
+                precheck = await RunTallyPrecheckAsync(job.Id, companyName, includeStock, includeCostCentres, module);
+            }
 
             if (module is "masters" or "all")
             {
@@ -250,7 +292,7 @@ internal sealed class CollectorService : IDisposable
                     companyName,
                     includeStock,
                     includeCostCentres,
-                    precheck.UseActiveCompanyContextForMasters
+                    precheck!.UseActiveCompanyContextForMasters
                 );
                 processed = masterTotals.TotalProcessed;
                 failed = masterTotals.TotalFailed;
@@ -287,6 +329,7 @@ internal sealed class CollectorService : IDisposable
                                 chunkTo,
                                 includeStock,
                                 includeCostCentres,
+                                includeCurrentCompany: !(precheck?.UseActiveCompanyContextForMasters ?? false),
                                 _cts.Token
                             );
                             var approx = EstimateVoucherCount(rawXml);
@@ -334,7 +377,7 @@ internal sealed class CollectorService : IDisposable
                 }
             }
 
-            if (module != "masters" && module != "vouchers" && module != "all")
+            if (module != "dates" && module != "masters" && module != "vouchers" && module != "all")
             {
                 throw new InvalidOperationException($"Unsupported job module '{module}'");
             }
@@ -545,6 +588,105 @@ internal sealed class CollectorService : IDisposable
         return JsonSerializer.Deserialize<BatchResponse>(json, JsonOpts) ?? new BatchResponse();
     }
 
+    private async Task<BatchResponse> PushTallyDatesAsync(int jobId, TallyDateResult dates)
+    {
+        var normalizedBaseUrl = CollectorConfigStore.NormalizeBackendBaseUrl(_backendBaseUrl) ?? _backendBaseUrl.Trim().TrimEnd('/');
+        if (!string.Equals(normalizedBaseUrl, _backendBaseUrl.Trim().TrimEnd('/'), StringComparison.OrdinalIgnoreCase))
+        {
+            SwitchBackendEndpoint(normalizedBaseUrl);
+            PinBackendCandidate(normalizedBaseUrl);
+        }
+
+        using var client = CreateBackendClient(_backendBaseUrl, TimeSpan.FromSeconds(_backendPushTimeoutSec));
+        using var content = CreateTallyDatesContent(dates);
+        using var response = await client.PostAsync($"sync/agent/job/{jobId}/tally-dates", content, _cts.Token);
+        if (response.StatusCode == HttpStatusCode.NotFound && TryBuildApiBaseUrl(_backendBaseUrl, out var apiBaseUrl))
+        {
+            Log($"Backend Tally dates push returned 404 at {_backendBaseUrl}; retrying with normalized API endpoint {apiBaseUrl}.");
+            SwitchBackendEndpoint(apiBaseUrl);
+            PinBackendCandidate(apiBaseUrl);
+            using var retryContent = CreateTallyDatesContent(dates);
+            using var retryResponse = await _backendClient.PostAsync($"sync/agent/job/{jobId}/tally-dates", retryContent, _cts.Token);
+            await EnsureSuccessWithBodyAsync(retryResponse, "Backend Tally dates push retry", _cts.Token);
+            var retryJson = await retryResponse.Content.ReadAsStringAsync(_cts.Token);
+            return JsonSerializer.Deserialize<BatchResponse>(retryJson, JsonOpts) ?? new BatchResponse();
+        }
+        if (response.StatusCode == HttpStatusCode.NotFound)
+        {
+            var fallback = await TryPushTallyDatesViaExplicitUrlsAsync(jobId, dates, response);
+            if (fallback is not null)
+            {
+                return fallback;
+            }
+        }
+        await EnsureSuccessWithBodyAsync(response, "Backend Tally dates push", _cts.Token);
+        var json = await response.Content.ReadAsStringAsync(_cts.Token);
+        return JsonSerializer.Deserialize<BatchResponse>(json, JsonOpts) ?? new BatchResponse();
+    }
+
+    private static StringContent CreateTallyDatesContent(TallyDateResult dates)
+    {
+        return new StringContent(
+            JsonSerializer.Serialize(
+                new
+                {
+                    date_from = dates.DateFrom,
+                    date_to = dates.DateTo,
+                    current_date = dates.CurrentDate,
+                    period_start = dates.PeriodStart,
+                    period_end = dates.PeriodEnd,
+                    raw_xml = dates.RawXml,
+                }
+            ),
+            Encoding.UTF8,
+            "application/json"
+        );
+    }
+
+    private async Task<BatchResponse?> TryPushTallyDatesViaExplicitUrlsAsync(
+        int jobId,
+        TallyDateResult dates,
+        HttpResponseMessage originalResponse)
+    {
+        var attempted = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (originalResponse.RequestMessage?.RequestUri is Uri originalUri)
+        {
+            attempted.Add(originalUri.ToString());
+        }
+
+        foreach (var endpoint in BuildExplicitBackendEndpointUrls($"sync/agent/job/{jobId}/tally-dates"))
+        {
+            if (!attempted.Add(endpoint))
+            {
+                continue;
+            }
+
+            try
+            {
+                using var fallbackClient = new HttpClient { Timeout = TimeSpan.FromSeconds(_backendPushTimeoutSec) };
+                fallbackClient.DefaultRequestHeaders.Add("x-agent-token", _activeAgentToken);
+                using var fallbackContent = CreateTallyDatesContent(dates);
+                using var fallbackResponse = await fallbackClient.PostAsync(endpoint, fallbackContent, _cts.Token);
+                if (fallbackResponse.StatusCode == HttpStatusCode.NotFound)
+                {
+                    Log($"Backend Tally dates explicit retry returned 404 at {endpoint}.");
+                    continue;
+                }
+
+                await EnsureSuccessWithBodyAsync(fallbackResponse, $"Backend Tally dates explicit retry ({endpoint})", _cts.Token);
+                PinApiBaseFromSuccessfulEndpoint(endpoint);
+                var json = await fallbackResponse.Content.ReadAsStringAsync(_cts.Token);
+                return JsonSerializer.Deserialize<BatchResponse>(json, JsonOpts) ?? new BatchResponse();
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                Log($"Backend Tally dates explicit retry failed at {endpoint}: {ex.Message}");
+            }
+        }
+
+        return null;
+    }
+
     private async Task<AgentJob?> PullJobAsync()
     {
         try
@@ -715,7 +857,7 @@ internal sealed class CollectorService : IDisposable
         {
             if (!string.IsNullOrWhiteSpace(bootstrap.ApiBaseUrl))
             {
-                var normalized = bootstrap.ApiBaseUrl.Trim().TrimEnd('/');
+                var normalized = CollectorConfigStore.NormalizeBackendBaseUrl(bootstrap.ApiBaseUrl) ?? bootstrap.ApiBaseUrl.Trim().TrimEnd('/');
                 if (!string.Equals(normalized, _backendBaseUrl, StringComparison.OrdinalIgnoreCase))
                 {
                     SwitchBackendEndpoint(normalized, new InvalidOperationException("Resolved backend from collector bootstrap"));
@@ -780,8 +922,88 @@ internal sealed class CollectorService : IDisposable
             }
         }
 
+        var discovered = await TryDiscoverLanBootstrapAsync();
+        if (discovered is not null)
+        {
+            return discovered;
+        }
+
         Log("Bootstrap endpoint unavailable; continuing with fallback endpoint resolution");
         return null;
+    }
+
+    private async Task<BootstrapResponse?> TryDiscoverLanBootstrapAsync()
+    {
+        if (!_lanDiscoveryEnabled || _lanDiscoveryAttempted)
+        {
+            return null;
+        }
+        _lanDiscoveryAttempted = true;
+
+        var endpoints = BuildLanBootstrapCandidates().ToList();
+        if (endpoints.Count == 0)
+        {
+            Log("LAN backend discovery skipped: no private IPv4 network adapters found.");
+            return null;
+        }
+
+        Log($"LAN backend discovery scanning {endpoints.Count} endpoints with {_lanDiscoveryConcurrency} workers.");
+        foreach (var batch in endpoints.Chunk(_lanDiscoveryConcurrency))
+        {
+            var tasks = batch.Select(async endpoint =>
+            {
+                var bootstrap = await ProbeBootstrapEndpointAsync(endpoint, _lanDiscoveryTimeoutMs, _cts.Token);
+                return new LanBootstrapProbeResult(endpoint, bootstrap);
+            }).ToArray();
+
+            LanBootstrapProbeResult[] results;
+            try
+            {
+                results = await Task.WhenAll(tasks);
+            }
+            catch (OperationCanceledException) when (_cts.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch
+            {
+                continue;
+            }
+
+            var found = results.FirstOrDefault(result => result.Bootstrap is not null);
+            if (found.Bootstrap is not null)
+            {
+                Log($"LAN backend discovery succeeded via {found.Endpoint}; api_base_url={found.Bootstrap.ApiBaseUrl}");
+                return found.Bootstrap;
+            }
+        }
+
+        Log("LAN backend discovery did not find a reachable Edox backend.");
+        return null;
+    }
+
+    private static async Task<BootstrapResponse?> ProbeBootstrapEndpointAsync(
+        string endpoint,
+        int timeoutMs,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            using var client = new HttpClient { Timeout = TimeSpan.FromMilliseconds(Math.Max(250, timeoutMs)) };
+            using var response = await client.GetAsync(endpoint, cancellationToken);
+            if (!response.IsSuccessStatusCode)
+            {
+                return null;
+            }
+
+            var json = await response.Content.ReadAsStringAsync(cancellationToken);
+            var bootstrap = JsonSerializer.Deserialize<BootstrapResponse>(json, JsonOpts);
+            return string.IsNullOrWhiteSpace(bootstrap?.ApiBaseUrl) ? null : bootstrap;
+        }
+        catch
+        {
+            return null;
+        }
     }
 
     private async Task<BootstrapResponse?> TryResolveBackendFromUserAsync()
@@ -883,16 +1105,17 @@ internal sealed class CollectorService : IDisposable
                 && !string.IsNullOrWhiteSpace(poll.ApiBaseUrl))
             {
                 _activeAgentToken = poll.AgentToken.Trim();
+                var pairedApiBaseUrl = CollectorConfigStore.NormalizeBackendBaseUrl(poll.ApiBaseUrl) ?? poll.ApiBaseUrl.Trim().TrimEnd('/');
                 SaveCredentials(new CollectorCredentials
                 {
-                    ApiBaseUrl = poll.ApiBaseUrl.Trim().TrimEnd('/'),
+                    ApiBaseUrl = pairedApiBaseUrl,
                     AgentToken = _activeAgentToken
                 });
                 _hasPersistentAgentToken = true;
 
-                if (!string.Equals(_backendBaseUrl, poll.ApiBaseUrl.Trim().TrimEnd('/'), StringComparison.OrdinalIgnoreCase))
+                if (!string.Equals(_backendBaseUrl, pairedApiBaseUrl, StringComparison.OrdinalIgnoreCase))
                 {
-                    SwitchBackendEndpoint(poll.ApiBaseUrl.Trim().TrimEnd('/'), new InvalidOperationException("Collector paired"));
+                    SwitchBackendEndpoint(pairedApiBaseUrl, new InvalidOperationException("Collector paired"));
                 }
                 else
                 {
@@ -955,7 +1178,7 @@ internal sealed class CollectorService : IDisposable
             {
                 return null;
             }
-            parsed.ApiBaseUrl = parsed.ApiBaseUrl.Trim().TrimEnd('/');
+            parsed.ApiBaseUrl = CollectorConfigStore.NormalizeBackendBaseUrl(parsed.ApiBaseUrl) ?? parsed.ApiBaseUrl.Trim().TrimEnd('/');
             return parsed;
         }
         catch (Exception ex)
@@ -983,7 +1206,7 @@ internal sealed class CollectorService : IDisposable
     private void SaveBackendBaseUrl(string apiBaseUrl)
     {
         var existing = LoadCredentials() ?? new CollectorCredentials();
-        existing.ApiBaseUrl = apiBaseUrl.Trim().TrimEnd('/');
+        existing.ApiBaseUrl = CollectorConfigStore.NormalizeBackendBaseUrl(apiBaseUrl) ?? apiBaseUrl.Trim().TrimEnd('/');
         if (_hasPersistentAgentToken && string.IsNullOrWhiteSpace(existing.AgentToken))
         {
             existing.AgentToken = _activeAgentToken;
@@ -991,7 +1214,7 @@ internal sealed class CollectorService : IDisposable
         SaveCredentials(existing);
 
         var config = CollectorConfigStore.Load(Log) ?? new CollectorRuntimeConfig();
-        config.BackendBaseUrl = apiBaseUrl.Trim().TrimEnd('/');
+        config.BackendBaseUrl = CollectorConfigStore.NormalizeBackendBaseUrl(apiBaseUrl) ?? apiBaseUrl.Trim().TrimEnd('/');
         config.TallyHost = CollectorConfigStore.NormalizeTallyHost(config.TallyHost) ?? _tallyHost;
         config.TallyPort = CollectorConfigStore.NormalizeTallyPort(config.TallyPort) ?? _tallyPort;
         CollectorConfigStore.Save(config, Log);
@@ -1000,7 +1223,7 @@ internal sealed class CollectorService : IDisposable
     private async Task<AgentJob?> PullJobCoreAsync()
     {
         using var response = await _backendClient.GetAsync(
-            $"sync/agent/job?agent_id={Uri.EscapeDataString(_agentId)}&capabilities=masters,vouchers",
+            $"sync/agent/job?agent_id={Uri.EscapeDataString(_agentId)}&capabilities=dates,masters,vouchers",
             _cts.Token
         );
         if (response.StatusCode == System.Net.HttpStatusCode.NoContent)
@@ -1021,7 +1244,7 @@ internal sealed class CollectorService : IDisposable
         try
         {
             using var response = await _backendClient.GetAsync(
-                $"sync/agent/job/status?agent_id={Uri.EscapeDataString(_agentId)}&capabilities=masters,vouchers",
+                $"sync/agent/job/status?agent_id={Uri.EscapeDataString(_agentId)}&capabilities=dates,masters,vouchers",
                 _cts.Token
             );
             await EnsureSuccessWithBodyAsync(response, "Backend job status", _cts.Token);
@@ -1171,7 +1394,7 @@ internal sealed class CollectorService : IDisposable
                 return;
             }
 
-            var normalized = value.Trim().TrimEnd('/');
+            var normalized = CollectorConfigStore.NormalizeBackendBaseUrl(value) ?? value.Trim().TrimEnd('/');
             if (!Uri.TryCreate(normalized, UriKind.Absolute, out _))
             {
                 return;
@@ -1212,6 +1435,82 @@ internal sealed class CollectorService : IDisposable
         return candidates;
     }
 
+    private static bool TryBuildApiBaseUrl(string baseUrl, out string apiBaseUrl)
+    {
+        apiBaseUrl = string.Empty;
+        var normalized = CollectorConfigStore.NormalizeBackendBaseUrl(baseUrl);
+        if (string.IsNullOrWhiteSpace(normalized)
+            || string.Equals(normalized, baseUrl.Trim().TrimEnd('/'), StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+        apiBaseUrl = normalized;
+        return true;
+    }
+
+    private IEnumerable<string> BuildExplicitBackendEndpointUrls(string relativePath)
+    {
+        var path = relativePath.TrimStart('/');
+        var endpoints = new List<string>();
+
+        void AddFromBase(string? value)
+        {
+            if (string.IsNullOrWhiteSpace(value) || !Uri.TryCreate(value.Trim().TrimEnd('/'), UriKind.Absolute, out var uri))
+            {
+                return;
+            }
+
+            var root = uri.GetLeftPart(UriPartial.Authority).TrimEnd('/');
+            var currentBase = value.Trim().TrimEnd('/');
+            var candidates = new[]
+            {
+                $"{currentBase}/{path}",
+                $"{root}/api/{path}",
+                $"{root}/{path}",
+            };
+
+            foreach (var candidate in candidates)
+            {
+                if (!endpoints.Contains(candidate, StringComparer.OrdinalIgnoreCase))
+                {
+                    endpoints.Add(candidate);
+                }
+            }
+        }
+
+        AddFromBase(_backendBaseUrl);
+        foreach (var candidate in _backendCandidates)
+        {
+            AddFromBase(candidate);
+        }
+
+        return endpoints;
+    }
+
+    private void PinApiBaseFromSuccessfulEndpoint(string endpoint)
+    {
+        if (!Uri.TryCreate(endpoint, UriKind.Absolute, out var uri))
+        {
+            return;
+        }
+
+        var path = uri.AbsolutePath;
+        const string apiSyncSegment = "/api/sync/";
+        if (!path.StartsWith(apiSyncSegment, StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        var apiBaseUrl = $"{uri.GetLeftPart(UriPartial.Authority).TrimEnd('/')}/api";
+        if (string.Equals(apiBaseUrl, _backendBaseUrl.Trim().TrimEnd('/'), StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        SwitchBackendEndpoint(apiBaseUrl, new InvalidOperationException("Tally dates explicit retry succeeded"));
+        PinBackendCandidate(apiBaseUrl);
+    }
+
     private static IEnumerable<string> BuildBootstrapCandidates(string configuredBootstrapUrl, IEnumerable<string> backendCandidates)
     {
         var candidates = new List<string>();
@@ -1248,6 +1547,88 @@ internal sealed class CollectorService : IDisposable
         return candidates;
     }
 
+    private static IEnumerable<string> BuildLanBootstrapCandidates()
+    {
+        var endpoints = new List<string>();
+        var ports = new[] { 8016, 8014, 8012 };
+
+        void Add(string host, int port)
+        {
+            var endpoint = $"http://{host}:{port}/api/sync/collector/bootstrap";
+            if (!endpoints.Contains(endpoint, StringComparer.OrdinalIgnoreCase))
+            {
+                endpoints.Add(endpoint);
+            }
+        }
+
+        foreach (var networkInterface in NetworkInterface.GetAllNetworkInterfaces())
+        {
+            if (networkInterface.OperationalStatus != OperationalStatus.Up
+                || networkInterface.NetworkInterfaceType is NetworkInterfaceType.Loopback or NetworkInterfaceType.Tunnel)
+            {
+                continue;
+            }
+
+            IPInterfaceProperties properties;
+            try
+            {
+                properties = networkInterface.GetIPProperties();
+            }
+            catch
+            {
+                continue;
+            }
+
+            foreach (var gateway in properties.GatewayAddresses)
+            {
+                if (gateway.Address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork
+                    && IsPrivateIpv4(gateway.Address))
+                {
+                    foreach (var port in ports)
+                    {
+                        Add(gateway.Address.ToString(), port);
+                    }
+                }
+            }
+
+            foreach (var address in properties.UnicastAddresses)
+            {
+                if (address.Address.AddressFamily != System.Net.Sockets.AddressFamily.InterNetwork
+                    || !IsPrivateIpv4(address.Address))
+                {
+                    continue;
+                }
+
+                var bytes = address.Address.GetAddressBytes();
+                var prefix = $"{bytes[0]}.{bytes[1]}.{bytes[2]}.";
+                var localIp = address.Address.ToString();
+                foreach (var port in ports)
+                {
+                    for (var host = 1; host <= 254; host++)
+                    {
+                        var candidateHost = $"{prefix}{host}";
+                        if (string.Equals(candidateHost, localIp, StringComparison.OrdinalIgnoreCase))
+                        {
+                            continue;
+                        }
+                        Add(candidateHost, port);
+                    }
+                }
+            }
+        }
+
+        return endpoints;
+    }
+
+    private static bool IsPrivateIpv4(IPAddress address)
+    {
+        var bytes = address.GetAddressBytes();
+        return bytes.Length == 4
+            && (bytes[0] == 10
+                || (bytes[0] == 172 && bytes[1] is >= 16 and <= 31)
+                || (bytes[0] == 192 && bytes[1] == 168));
+    }
+
     private static string? PromptForBackendBaseUrl()
     {
         string? result = null;
@@ -1258,7 +1639,7 @@ internal sealed class CollectorService : IDisposable
                 Text = "Tally Collector V2 - Backend URL",
                 StartPosition = FormStartPosition.CenterScreen,
                 Width = 560,
-                Height = 230,
+                Height = 310,
                 FormBorderStyle = FormBorderStyle.FixedDialog,
                 MaximizeBox = false,
                 MinimizeBox = false,
@@ -1270,7 +1651,7 @@ internal sealed class CollectorService : IDisposable
                 Top = 18,
                 Width = 510,
                 Height = 72,
-                Text = "Collector cannot find the Edox backend on this computer.\r\n\r\nEnter the backend API URL from the system where backend is running.\r\nExample: http://192.168.1.10:8016/api",
+                Text = "Collector cannot find the Edox backend on this computer.\r\n\r\nEnter the backend API URL from the system where backend is running.\r\nExample: http://BACKEND-IP:8016/api",
             };
             var textBox = new TextBox
             {
@@ -1279,34 +1660,65 @@ internal sealed class CollectorService : IDisposable
                 Width = 510,
                 Text = "http://SERVER-IP:8016/api",
             };
+            var errorLabel = new Label
+            {
+                Left = 18,
+                Top = 132,
+                Width = 510,
+                Height = 82,
+                ForeColor = System.Drawing.Color.FromArgb(185, 28, 28),
+                Text = string.Empty,
+            };
             var ok = new Button
             {
                 Text = "Save",
                 Left = 354,
                 Width = 82,
-                Top = 145,
-                DialogResult = DialogResult.OK,
+                Top = 224,
+                DialogResult = DialogResult.None,
             };
             var cancel = new Button
             {
                 Text = "Cancel",
                 Left = 446,
                 Width = 82,
-                Top = 145,
+                Top = 224,
                 DialogResult = DialogResult.Cancel,
+            };
+
+            ok.Click += (_, _) =>
+            {
+                var normalized = CollectorConfigStore.NormalizeBackendBaseUrl(textBox.Text);
+                if (string.IsNullOrWhiteSpace(normalized))
+                {
+                    errorLabel.Text = "Enter a valid backend URL, for example http://BACKEND-IP:8016/api.";
+                    return;
+                }
+
+                if (!CollectorConfigStore.CanReachBackendBootstrap(normalized, out var probeDetail))
+                {
+                    var loopbackHint = CollectorConfigStore.IsLoopbackBackendBaseUrl(normalized)
+                        ? " On a user system, 127.0.0.1/localhost points to that user system. Use the backend system IP."
+                        : string.Empty;
+                    var detail = string.IsNullOrWhiteSpace(probeDetail) ? string.Empty : $" ({probeDetail})";
+                    errorLabel.Text = $"Cannot reach backend at {normalized}.{loopbackHint}{detail}";
+                    return;
+                }
+
+                result = normalized;
+                form.DialogResult = DialogResult.OK;
+                form.Close();
             };
 
             form.Controls.Add(label);
             form.Controls.Add(textBox);
+            form.Controls.Add(errorLabel);
             form.Controls.Add(ok);
             form.Controls.Add(cancel);
             form.AcceptButton = ok;
             form.CancelButton = cancel;
 
-            if (form.ShowDialog() == DialogResult.OK)
-            {
-                result = textBox.Text;
-            }
+            form.ShowDialog();
         });
         thread.SetApartmentState(ApartmentState.STA);
         thread.Start();
@@ -1367,6 +1779,461 @@ internal sealed class CollectorService : IDisposable
                 : $"fetching {masterType.Replace("_", " ")} from active Tally company for '{companyName}'",
             cancellationToken
         );
+    }
+
+    private async Task<TallyDateResult> FetchTallyDatesAsync(string companyName, CancellationToken cancellationToken)
+    {
+        async Task<TallyDateResult?> TryFetchAsync(bool includeCurrentCompany)
+        {
+            var operation = includeCurrentCompany
+                ? $"fetching Tally dates from company '{companyName}'"
+                : $"fetching Tally dates from active Tally company for '{companyName}'";
+            string rawXml;
+            try
+            {
+                rawXml = await PostTallyXmlAsync(
+                    BuildTallyDatesXml(companyName, includeCurrentCompany, includeCurrentDate: true),
+                    operation,
+                    cancellationToken
+                );
+            }
+            catch (InvalidOperationException ex) when (IsCurrentDateProbeError(ex))
+            {
+                Log($"Tally date probe could not read SVCurrentDate; retrying with period dates only. {ex.Message}");
+                rawXml = await PostTallyXmlAsync(
+                    BuildTallyDatesXml(companyName, includeCurrentCompany, includeCurrentDate: false),
+                    $"{operation} (period only)",
+                    cancellationToken
+                );
+            }
+            var parsed = ParseTallyDatesXml(rawXml);
+            if (parsed is null)
+            {
+                Log($"Tally date probe returned no readable date range; xml_len={rawXml.Length}; sample={TrimForLog(rawXml)}");
+            }
+            return parsed;
+        }
+
+        async Task<TallyDateResult?> TryFetchActiveReportAsync(string reportName, bool includeCurrentCompany, bool legacyEnvelope)
+        {
+            var operation = includeCurrentCompany
+                ? $"probing active Tally period from {reportName} for company '{companyName}'"
+                : $"probing active Tally period from active company {reportName} for '{companyName}'";
+            var rawXml = await PostTallyXmlAsync(
+                BuildActivePeriodReportXml(companyName, reportName, includeCurrentCompany, legacyEnvelope),
+                operation,
+                cancellationToken
+            );
+            var parsed = ParseTallyDatesXml(rawXml, allowSequentialDateFallback: false)
+                ?? InferDateRangeFromVoucherDates(rawXml);
+            if (parsed is not null)
+            {
+                Log(
+                    $"Active {reportName} probe resolved date range {parsed.DateFrom} to {parsed.DateTo}; "
+                    + $"xml_len={rawXml.Length}"
+                );
+                return parsed;
+            }
+            Log($"Active {reportName} probe returned no usable period/voucher dates; xml_len={rawXml.Length}; sample={TrimForLog(rawXml)}");
+            return null;
+        }
+
+        try
+        {
+            var withCompany = await TryFetchAsync(includeCurrentCompany: true);
+            if (withCompany is not null)
+            {
+                return withCompany;
+            }
+        }
+        catch (InvalidOperationException ex) when (IsCurrentCompanySetError(ex))
+        {
+            Log($"Tally date probe could not set SVCurrentCompany to '{companyName}'; retrying with active Tally company context.");
+        }
+        catch (InvalidOperationException ex) when (!IsTallyConnectivityError(ex))
+        {
+            Log($"Tally date probe with company context failed; retrying active Tally company context. {ex.Message}");
+        }
+
+        TallyDateResult? activeContext = null;
+        try
+        {
+            activeContext = await TryFetchAsync(includeCurrentCompany: false);
+        }
+        catch (InvalidOperationException ex) when (!IsTallyConnectivityError(ex))
+        {
+            Log($"Tally date probe with active company context failed. {ex.Message}");
+        }
+        if (activeContext is not null)
+        {
+            return activeContext;
+        }
+
+        foreach (var (reportName, legacyEnvelope) in new[]
+                 {
+                     ("Voucher Register", false),
+                     ("Voucher Register", true),
+                     ("Day Book", false),
+                     ("DayBook", false),
+                     ("Day Book", true),
+                 })
+        {
+            try
+            {
+                var reportContext = await TryFetchActiveReportAsync(reportName, includeCurrentCompany: true, legacyEnvelope: legacyEnvelope);
+                if (reportContext is not null)
+                {
+                    return reportContext;
+                }
+            }
+            catch (InvalidOperationException ex) when (IsCurrentCompanySetError(ex))
+            {
+                Log($"Active {reportName} period probe could not set SVCurrentCompany to '{companyName}'; retrying active Tally company context.");
+            }
+            catch (InvalidOperationException ex) when (!IsTallyConnectivityError(ex))
+            {
+                Log($"Active {reportName} period probe with company context failed. {ex.Message}");
+            }
+
+            try
+            {
+                var reportContext = await TryFetchActiveReportAsync(reportName, includeCurrentCompany: false, legacyEnvelope: legacyEnvelope);
+                if (reportContext is not null)
+                {
+                    return reportContext;
+                }
+            }
+            catch (InvalidOperationException ex) when (!IsTallyConnectivityError(ex))
+            {
+                Log($"Active {reportName} period probe with active company context failed. {ex.Message}");
+            }
+        }
+
+        throw new InvalidOperationException(
+            $"Could not read date range from Tally company '{companyName}'. "
+            + "Set the period in Tally, keep the company open, then retry Fetch Dates."
+        );
+    }
+
+    private static string BuildActivePeriodReportXml(
+        string companyName,
+        string reportName,
+        bool includeCurrentCompany,
+        bool legacyEnvelope
+    )
+    {
+        var currentCompanyLine = includeCurrentCompany
+            ? $"  <SVCURRENTCOMPANY>{Escape(companyName)}</SVCURRENTCOMPANY>{Environment.NewLine}"
+            : string.Empty;
+
+        if (legacyEnvelope)
+        {
+            return $"""
+<ENVELOPE>
+<HEADER><TALLYREQUEST>Export Data</TALLYREQUEST></HEADER>
+<BODY><EXPORTDATA><REQUESTDESC>
+<REPORTNAME>{Escape(reportName)}</REPORTNAME>
+<STATICVARIABLES>
+  <SVEXPORTFORMAT>$$SysName:XML</SVEXPORTFORMAT>
+{currentCompanyLine}</STATICVARIABLES>
+</REQUESTDESC></EXPORTDATA></BODY></ENVELOPE>
+""";
+        }
+
+        return $"""
+<ENVELOPE>
+<HEADER><VERSION>1</VERSION><TALLYREQUEST>Export</TALLYREQUEST><TYPE>Data</TYPE><ID>{Escape(reportName)}</ID></HEADER>
+<BODY><DESC>
+<STATICVARIABLES>
+  <SVEXPORTFORMAT>$$SysName:XML</SVEXPORTFORMAT>
+{currentCompanyLine}</STATICVARIABLES>
+</DESC></BODY></ENVELOPE>
+""";
+    }
+
+    private static string BuildTallyDatesXml(string companyName, bool includeCurrentCompany = true, bool includeCurrentDate = true)
+    {
+        var currentCompanyLine = includeCurrentCompany
+            ? $"  <SVCURRENTCOMPANY>{Escape(companyName)}</SVCURRENTCOMPANY>{Environment.NewLine}"
+            : string.Empty;
+        var currentVariableName = includeCurrentDate ? ", SVCurrentDate" : string.Empty;
+        var currentFieldName = includeCurrentDate ? ", CollectorCurrentDate, CollectorCurrentDateText" : string.Empty;
+        var currentFieldDefinition = includeCurrentDate
+            ? """
+  <FIELD NAME="CollectorCurrentDate"><SET>##SVCurrentDate</SET><XMLTAG>COLLECTORCURRENTDATE</XMLTAG></FIELD>
+  <FIELD NAME="CollectorCurrentDateText"><SET>$$String:##SVCurrentDate</SET><XMLTAG>COLLECTORCURRENTDATETEXT</XMLTAG></FIELD>
+"""
+            : string.Empty;
+
+        return $"""
+<ENVELOPE>
+<HEADER><VERSION>1</VERSION><TALLYREQUEST>Export</TALLYREQUEST><TYPE>Data</TYPE><ID>Collector Date Probe</ID></HEADER>
+<BODY><DESC>
+<STATICVARIABLES>
+  <SVEXPORTFORMAT>$$SysName:XML</SVEXPORTFORMAT>
+{currentCompanyLine}</STATICVARIABLES>
+<TDL><TDLMESSAGE>
+  <REPORT NAME="Collector Date Probe"><FORMS>Collector Date Probe</FORMS><VARIABLES>SVFromDate, SVToDate{currentVariableName}</VARIABLES></REPORT>
+  <FORM NAME="Collector Date Probe"><PARTS>Collector Date Probe</PARTS></FORM>
+  <PART NAME="Collector Date Probe"><LINES>Collector Date Probe</LINES></PART>
+  <LINE NAME="Collector Date Probe"><FIELDS>CollectorPeriodFrom, CollectorPeriodTo, CollectorPeriodFromText, CollectorPeriodToText{currentFieldName}</FIELDS></LINE>
+  <FIELD NAME="CollectorPeriodFrom"><SET>##SVFromDate</SET><XMLTAG>COLLECTORPERIODFROM</XMLTAG></FIELD>
+  <FIELD NAME="CollectorPeriodTo"><SET>##SVToDate</SET><XMLTAG>COLLECTORPERIODTO</XMLTAG></FIELD>
+  <FIELD NAME="CollectorPeriodFromText"><SET>$$String:##SVFromDate</SET><XMLTAG>COLLECTORPERIODFROMTEXT</XMLTAG></FIELD>
+  <FIELD NAME="CollectorPeriodToText"><SET>$$String:##SVToDate</SET><XMLTAG>COLLECTORPERIODTOTEXT</XMLTAG></FIELD>
+{currentFieldDefinition}
+</TDLMESSAGE></TDL>
+</DESC></BODY></ENVELOPE>
+""";
+    }
+
+    private static TallyDateResult? ParseTallyDatesXml(string rawXml, bool allowSequentialDateFallback = true)
+    {
+        if (string.IsNullOrWhiteSpace(rawXml))
+        {
+            return null;
+        }
+
+        var periodStart = ExtractTaggedTallyDate(
+            rawXml,
+            "COLLECTORPERIODFROM",
+            "COLLECTORPERIODFROMTEXT",
+            "SVFROMDATE",
+            "FROMDATE",
+            "DATEFROM",
+            "PERIODFROM"
+        );
+        var periodEnd = ExtractTaggedTallyDate(
+            rawXml,
+            "COLLECTORPERIODTO",
+            "COLLECTORPERIODTOTEXT",
+            "SVTODATE",
+            "TODATE",
+            "DATETO",
+            "PERIODTO"
+        );
+        var currentDate = ExtractTaggedTallyDate(
+            rawXml,
+            "COLLECTORCURRENTDATE",
+            "COLLECTORCURRENTDATETEXT",
+            "SVCURRENTDATE",
+            "CURRENTDATE",
+            "CURRENT"
+        );
+
+        if (allowSequentialDateFallback)
+        {
+            var allDates = ExtractAllTallyDates(rawXml);
+            periodStart ??= allDates.Count > 0 ? allDates[0] : null;
+            periodEnd ??= allDates.Count > 1 ? allDates[1] : null;
+            currentDate ??= allDates.Count > 2 ? allDates[2] : null;
+        }
+
+        var dateFrom = periodStart;
+        var dateTo = periodEnd;
+        if (dateFrom is null || dateTo is null)
+        {
+            return null;
+        }
+
+        var fromParsed = ParseIsoDateOnly(dateFrom);
+        var toParsed = ParseIsoDateOnly(dateTo);
+        if (fromParsed is null || toParsed is null)
+        {
+            return null;
+        }
+        if (toParsed < fromParsed && periodEnd is not null)
+        {
+            var periodEndParsed = ParseIsoDateOnly(periodEnd);
+            if (periodEndParsed is not null && periodEndParsed >= fromParsed)
+            {
+                dateTo = periodEnd;
+                toParsed = periodEndParsed;
+            }
+        }
+        if (toParsed < fromParsed)
+        {
+            return null;
+        }
+
+        return new TallyDateResult
+        {
+            DateFrom = dateFrom,
+            DateTo = dateTo,
+            CurrentDate = currentDate,
+            PeriodStart = periodStart,
+            PeriodEnd = periodEnd,
+            RawXml = rawXml.Length <= 20000 ? rawXml : rawXml[..20000],
+        };
+    }
+
+    private static TallyDateResult? InferDateRangeFromVoucherDates(string rawXml)
+    {
+        var voucherDates = ExtractVoucherDates(rawXml);
+        if (voucherDates.Count == 0)
+        {
+            return null;
+        }
+
+        var min = voucherDates.Min();
+        var max = voucherDates.Max();
+        DateOnly from;
+        DateOnly to;
+
+        if (!voucherDates.All(date => date.Year == min.Year && date.Month == min.Month))
+        {
+            return null;
+        }
+
+        from = new DateOnly(min.Year, min.Month, 1);
+        to = from.AddMonths(1).AddDays(-1);
+
+        return new TallyDateResult
+        {
+            DateFrom = from.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+            DateTo = to.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+            CurrentDate = max.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+            PeriodStart = from.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+            PeriodEnd = to.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+            RawXml = rawXml.Length <= 20000 ? rawXml : rawXml[..20000],
+        };
+    }
+
+    private static List<DateOnly> ExtractVoucherDates(string xml)
+    {
+        var result = new List<DateOnly>();
+        if (string.IsNullOrWhiteSpace(xml))
+        {
+            return result;
+        }
+
+        foreach (var tag in new[] { "DATE", "VCHDATE", "VOUCHERDATE" })
+        {
+            var matches = Regex.Matches(
+                xml,
+                $@"<{Regex.Escape(tag)}(?:\s[^>]*)?>(.*?)</{Regex.Escape(tag)}>",
+                RegexOptions.IgnoreCase | RegexOptions.Singleline
+            );
+            foreach (Match match in matches)
+            {
+                var normalized = NormalizeTallyDate(match.Groups[1].Value);
+                var parsed = ParseIsoDateOnly(normalized);
+                if (parsed is not null && !result.Contains(parsed.Value))
+                {
+                    result.Add(parsed.Value);
+                }
+            }
+        }
+        return result;
+    }
+
+    private static string? ExtractTaggedTallyDate(string xml, params string[] tags)
+    {
+        foreach (var tag in tags)
+        {
+            var matches = Regex.Matches(
+                xml,
+                $@"<{Regex.Escape(tag)}(?:\s[^>]*)?>(.*?)</{Regex.Escape(tag)}>",
+                RegexOptions.IgnoreCase | RegexOptions.Singleline
+            );
+            foreach (Match match in matches)
+            {
+                var normalized = NormalizeTallyDate(match.Groups[1].Value);
+                if (normalized is not null)
+                {
+                    return normalized;
+                }
+            }
+        }
+        return null;
+    }
+
+    private static List<string> ExtractAllTallyDates(string xml)
+    {
+        var found = new List<(int Index, string Value)>();
+        void AddMatches(string pattern)
+        {
+            foreach (Match match in Regex.Matches(xml, pattern, RegexOptions.IgnoreCase))
+            {
+                found.Add((match.Index, match.Value));
+            }
+        }
+
+        AddMatches(@"\b\d{4}-\d{2}-\d{2}\b");
+        AddMatches(@"\b\d{8}\b");
+        AddMatches(@"\b\d{1,2}[-/][A-Za-z]{3,9}[-/]\d{2,4}\b");
+        AddMatches(@"\b\d{1,2}[-/]\d{1,2}[-/]\d{2,4}\b");
+
+        var result = new List<string>();
+        foreach (var item in found.OrderBy(item => item.Index))
+        {
+            var normalized = NormalizeTallyDate(item.Value);
+            if (normalized is not null && !result.Contains(normalized))
+            {
+                result.Add(normalized);
+            }
+        }
+        return result;
+    }
+
+    private static string? NormalizeTallyDate(string? raw)
+    {
+        var value = WebUtility.HtmlDecode(raw ?? string.Empty);
+        value = Regex.Replace(value, @"<[^>]+>", " ");
+        value = Regex.Replace(value, @"\s+", " ").Trim().Trim('"', '\'');
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return null;
+        }
+
+        if (Regex.IsMatch(value, @"^\d{8}$"))
+        {
+            if (DateOnly.TryParseExact(value, "yyyyMMdd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var compact))
+            {
+                return compact.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+            }
+            if (DateOnly.TryParseExact(value, "ddMMyyyy", CultureInfo.InvariantCulture, DateTimeStyles.None, out compact))
+            {
+                return compact.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+            }
+        }
+
+        var formats = new[]
+        {
+            "yyyy-MM-dd",
+            "dd-MM-yyyy",
+            "d-M-yyyy",
+            "dd/MM/yyyy",
+            "d/M/yyyy",
+            "dd-MM-yy",
+            "d-M-yy",
+            "dd/MM/yy",
+            "d/M/yy",
+            "dd-MMM-yyyy",
+            "d-MMM-yyyy",
+            "dd-MMM-yy",
+            "d-MMM-yy",
+            "dd/MMM/yyyy",
+            "d/MMM/yyyy",
+            "dd/MMM/yy",
+            "d/MMM/yy",
+        };
+        if (DateOnly.TryParseExact(value, formats, CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsed))
+        {
+            return parsed.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        }
+        if (DateTime.TryParse(value, CultureInfo.InvariantCulture, DateTimeStyles.AssumeLocal, out var dateTime))
+        {
+            return DateOnly.FromDateTime(dateTime).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        }
+        return null;
+    }
+
+    private static DateOnly? ParseIsoDateOnly(string? value)
+    {
+        return DateOnly.TryParseExact(value, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsed)
+            ? parsed
+            : null;
     }
 
     private static string BuildMasterCollectionXml(
@@ -1460,14 +2327,25 @@ internal sealed class CollectorService : IDisposable
         DateOnly toDate,
         bool includeStock,
         bool includeCostCentres,
+        bool includeCurrentCompany,
         CancellationToken cancellationToken
     )
     {
         var fetchFields = BuildFetchFields(includeStock, includeCostCentres);
+        CancellationTokenSource CreateVoucherCallCts()
+        {
+            var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            cts.CancelAfter(TimeSpan.FromSeconds(Math.Max(30, _voucherTallyTimeoutSec)));
+            return cts;
+        }
+
         if (_voucherFetchMode is "legacy" or "legacy_first")
         {
-            Log($"Voucher fetch using built-in Voucher Register first ({fromDate:yyyy-MM-dd} to {toDate:yyyy-MM-dd})");
-            var legacyFirst = await FetchVoucherRegisterXmlAsync(companyName, fromDate, toDate, cancellationToken);
+            Log(includeCurrentCompany
+                ? $"Voucher fetch using built-in Voucher Register first ({fromDate:yyyy-MM-dd} to {toDate:yyyy-MM-dd})"
+                : $"Voucher fetch using built-in Voucher Register first with active Tally company context ({fromDate:yyyy-MM-dd} to {toDate:yyyy-MM-dd})");
+            using var legacyFirstCts = CreateVoucherCallCts();
+            var legacyFirst = await FetchVoucherRegisterXmlAsync(companyName, fromDate, toDate, legacyFirstCts.Token, includeCurrentCompany);
             if (_voucherFetchMode == "legacy" || EstimateVoucherCount(legacyFirst) > 0)
             {
                 return legacyFirst;
@@ -1475,11 +2353,23 @@ internal sealed class CollectorService : IDisposable
             Log("Voucher Register returned 0 vouchers; trying collection export because mode=legacy_first");
         }
 
-        var filtered = await PostTallyXmlAsync(
-            BuildCollectionXml(companyName, fromDate, toDate, fetchFields),
-            $"fetching vouchers from '{companyName}' ({fromDate:yyyy-MM-dd} to {toDate:yyyy-MM-dd})",
-            cancellationToken
-        );
+        string filtered;
+        try
+        {
+            using var collectionCts = CreateVoucherCallCts();
+            filtered = await PostTallyXmlAsync(
+                BuildCollectionXml(companyName, fromDate, toDate, fetchFields, includeCurrentCompany: includeCurrentCompany),
+                includeCurrentCompany
+                    ? $"fetching vouchers from '{companyName}' ({fromDate:yyyy-MM-dd} to {toDate:yyyy-MM-dd})"
+                    : $"fetching vouchers from active Tally company for '{companyName}' ({fromDate:yyyy-MM-dd} to {toDate:yyyy-MM-dd})",
+                collectionCts.Token
+            );
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            Log($"Collection export timed out after {Math.Max(30, _voucherTallyTimeoutSec)}s; retrying with Voucher Register.");
+            filtered = string.Empty;
+        }
         if (EstimateVoucherCount(filtered) > 0)
         {
             return filtered;
@@ -1487,7 +2377,8 @@ internal sealed class CollectorService : IDisposable
 
         Log("Collection export returned 0 vouchers; retrying with Voucher Register");
 
-        var legacy = await FetchVoucherRegisterXmlAsync(companyName, fromDate, toDate, cancellationToken);
+        using var legacyCts = CreateVoucherCallCts();
+        var legacy = await FetchVoucherRegisterXmlAsync(companyName, fromDate, toDate, legacyCts.Token, includeCurrentCompany);
         if (EstimateVoucherCount(legacy) > 0 || !_allowUnfilteredFallback)
         {
             return legacy;
@@ -1495,10 +2386,13 @@ internal sealed class CollectorService : IDisposable
 
         Log("Voucher Register also returned 0 vouchers; retrying unfiltered fallback (enabled)");
 
+        using var unfilteredCts = CreateVoucherCallCts();
         return await PostTallyXmlAsync(
-            BuildCollectionXml(companyName, fromDate, toDate, fetchFields, includeFilter: false),
-            $"fetching unfiltered vouchers from '{companyName}' ({fromDate:yyyy-MM-dd} to {toDate:yyyy-MM-dd})",
-            cancellationToken
+            BuildCollectionXml(companyName, fromDate, toDate, fetchFields, includeFilter: false, includeCurrentCompany: includeCurrentCompany),
+            includeCurrentCompany
+                ? $"fetching unfiltered vouchers from '{companyName}' ({fromDate:yyyy-MM-dd} to {toDate:yyyy-MM-dd})"
+                : $"fetching unfiltered vouchers from active Tally company for '{companyName}' ({fromDate:yyyy-MM-dd} to {toDate:yyyy-MM-dd})",
+            unfilteredCts.Token
         );
     }
 
@@ -1542,18 +2436,27 @@ internal sealed class CollectorService : IDisposable
         return count;
     }
 
-    private static string BuildCollectionXml(string companyName, DateOnly fromDate, DateOnly toDate, string fetchFields, bool includeFilter = true)
+    private static string BuildCollectionXml(
+        string companyName,
+        DateOnly fromDate,
+        DateOnly toDate,
+        string fetchFields,
+        bool includeFilter = true,
+        bool includeCurrentCompany = true
+    )
     {
         var filterLine = includeFilter ? "<FILTERS>DateRange</FILTERS>" : string.Empty;
         var formulaLine = includeFilter ? "<SYSTEM TYPE=\"Formulae\" NAME=\"DateRange\">$$ISBETWEEN:$DATE:##SVFROMDATE:##SVTODATE</SYSTEM>" : string.Empty;
+        var currentCompanyLine = includeCurrentCompany
+            ? $"  <SVCURRENTCOMPANY>{Escape(companyName)}</SVCURRENTCOMPANY>{Environment.NewLine}"
+            : string.Empty;
         return $"""
 <ENVELOPE>
 <HEADER><VERSION>1</VERSION><TALLYREQUEST>Export</TALLYREQUEST><TYPE>Collection</TYPE><ID>VouchersExport</ID></HEADER>
 <BODY><DESC>
 <STATICVARIABLES>
   <SVEXPORTFORMAT>$$SysName:XML</SVEXPORTFORMAT>
-  <SVCURRENTCOMPANY>{Escape(companyName)}</SVCURRENTCOMPANY>
-  <SVFROMDATE>{fromDate:yyyyMMdd}</SVFROMDATE>
+{currentCompanyLine}  <SVFROMDATE>{fromDate:yyyyMMdd}</SVFROMDATE>
   <SVTODATE>{toDate:yyyyMMdd}</SVTODATE>
 </STATICVARIABLES>
 <TDL><TDLMESSAGE>
@@ -1572,14 +2475,17 @@ internal sealed class CollectorService : IDisposable
         string companyName,
         DateOnly fromDate,
         DateOnly toDate,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        bool includeCurrentCompany = true
     )
     {
         try
         {
             return await PostTallyXmlAsync(
-                BuildLegacyXml(companyName, fromDate, toDate),
-                $"fetching voucher register from '{companyName}' ({fromDate:yyyy-MM-dd} to {toDate:yyyy-MM-dd})",
+                BuildLegacyXml(companyName, fromDate, toDate, includeCurrentCompany),
+                includeCurrentCompany
+                    ? $"fetching voucher register from '{companyName}' ({fromDate:yyyy-MM-dd} to {toDate:yyyy-MM-dd})"
+                    : $"fetching voucher register from active Tally company for '{companyName}' ({fromDate:yyyy-MM-dd} to {toDate:yyyy-MM-dd})",
                 cancellationToken
             );
         }
@@ -1624,6 +2530,21 @@ internal sealed class CollectorService : IDisposable
         return message.Contains("SVCurrentCompany", StringComparison.OrdinalIgnoreCase)
             || (message.Contains("Could not set", StringComparison.OrdinalIgnoreCase)
                 && message.Contains("CurrentCompany", StringComparison.OrdinalIgnoreCase));
+    }
+
+    private static bool IsCurrentDateProbeError(Exception ex)
+    {
+        var message = ex.ToString();
+        return message.Contains("SVCurrentDate", StringComparison.OrdinalIgnoreCase)
+            || message.Contains("CollectorCurrentDate", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool IsTallyConnectivityError(Exception ex)
+    {
+        var message = ex.ToString();
+        return message.Contains("Cannot reach Tally", StringComparison.OrdinalIgnoreCase)
+            || message.Contains("Start Tally", StringComparison.OrdinalIgnoreCase)
+            || message.Contains("timed out", StringComparison.OrdinalIgnoreCase);
     }
 
     private async Task<string> PostTallyXmlAsync(string xml, string operation, CancellationToken cancellationToken)
@@ -1823,6 +2744,40 @@ internal sealed class CollectorService : IDisposable
     private static DateOnly? ParseDate(string? raw)
         => DateOnly.TryParse(raw, out var value) ? value : null;
 
+    private static TallyDateResult? BuildJobDateFallback(AgentJob job, string companyName)
+    {
+        var parsedFrom = ParseDate(job.DateFrom);
+        var parsedTo = ParseDate(job.DateTo);
+        if (parsedFrom is null || parsedTo is null)
+        {
+            return null;
+        }
+
+        var dateFrom = parsedFrom.Value;
+        var dateTo = parsedTo.Value;
+        if (dateTo < dateFrom)
+        {
+            (dateFrom, dateTo) = (dateTo, dateFrom);
+        }
+
+        var fromIso = dateFrom.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        var toIso = dateTo.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        var rawXml =
+            $"<COLLECTORDATEFALLBACK><SOURCE>backend_previous_workflow</SOURCE>"
+            + $"<COMPANY>{Escape(companyName)}</COMPANY>"
+            + $"<DATEFROM>{fromIso}</DATEFROM><DATETO>{toIso}</DATETO></COLLECTORDATEFALLBACK>";
+
+        return new TallyDateResult
+        {
+            DateFrom = fromIso,
+            DateTo = toIso,
+            CurrentDate = toIso,
+            PeriodStart = fromIso,
+            PeriodEnd = toIso,
+            RawXml = rawXml,
+        };
+    }
+
     private static string Escape(string value)
         => System.Security.SecurityElement.Escape(value) ?? value;
 
@@ -1895,6 +2850,8 @@ internal sealed class CollectorService : IDisposable
         [JsonPropertyName("verify_hint")]
         public string? VerifyHint { get; set; }
     }
+
+    private readonly record struct LanBootstrapProbeResult(string Endpoint, BootstrapResponse? Bootstrap);
 
     private sealed class PairStartRequest
     {
@@ -2032,6 +2989,21 @@ internal sealed class CollectorService : IDisposable
 
         [JsonPropertyName("total_failed")]
         public int TotalFailed { get; set; }
+    }
+
+    private sealed class TallyDateResult
+    {
+        public string DateFrom { get; set; } = "";
+
+        public string DateTo { get; set; } = "";
+
+        public string? CurrentDate { get; set; }
+
+        public string? PeriodStart { get; set; }
+
+        public string? PeriodEnd { get; set; }
+
+        public string? RawXml { get; set; }
     }
 
     private sealed class TallyPrecheckResult

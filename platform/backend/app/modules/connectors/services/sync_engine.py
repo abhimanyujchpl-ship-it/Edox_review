@@ -1183,9 +1183,10 @@ def _resolve_default_txn_assignment(
     book_id = None
     method = "unassigned"
     confidence = 0
+    selected_book_requested = selected_book_id is not None
 
     selected_book_branch_ids: list[int] = []
-    if selected_book_id is not None:
+    if selected_book_requested:
         selected_book = (
             db.query(EntityBook)
             .filter(
@@ -1219,25 +1220,13 @@ def _resolve_default_txn_assignment(
                 method = "selected_book_single_branch_mapping"
                 confidence = 92
             elif len(selected_book_branch_ids) > 1:
-                primary_branch = (
-                    db.query(EntityBranch.id)
-                    .filter(EntityBranch.id.in_(selected_book_branch_ids))
-                    .filter(EntityBranch.is_primary == True)  # noqa: E712
-                    .order_by(EntityBranch.id.asc())
-                    .first()
-                )
-                if primary_branch:
-                    branch_id = int(primary_branch.id)
-                    method = "selected_book_multi_branch_primary_fallback"
-                    confidence = 60
-                else:
-                    method = "selected_book_multi_branch_unresolved"
-                    confidence = 35
+                method = "selected_book_multi_branch_unresolved"
+                confidence = 35
             else:
                 method = "selected_book_unmapped_branch"
                 confidence = 40
 
-    if branch_id is None and method != "selected_book_multi_branch_unresolved":
+    if branch_id is None and not selected_book_requested:
         branch = (
             db.query(EntityBranch)
             .filter(EntityBranch.entity_id == company.id)
@@ -1268,7 +1257,7 @@ def _resolve_default_txn_assignment(
             if method in {"primary_branch_default", "unassigned"}:
                 method = "branch_book_mapping_default"
                 confidence = 80
-    if book_id is None:
+    if book_id is None and not selected_book_requested:
         primary_book = (
             db.query(EntityBook)
             .filter(EntityBook.entity_id == company.id)
@@ -1313,7 +1302,23 @@ def _resolve_default_txn_assignment(
                 method = "selected_book_shared_gstin_default"
                 confidence = max(confidence, 58)
 
-    if gstin_id is None:
+    if gstin_id is None and book_id is not None:
+        book_gstin_rows = (
+            db.query(EntityGstin.id)
+            .filter(EntityGstin.entity_id == company.id)
+            .filter(EntityGstin.book_id == book_id)
+            .filter(EntityGstin.is_active == True)  # noqa: E712
+            .order_by(EntityGstin.id.asc())
+            .all()
+        )
+        book_gstin_ids = [int(row.id) for row in book_gstin_rows if row.id is not None]
+        if len(book_gstin_ids) == 1:
+            gstin_id = book_gstin_ids[0]
+            if method.startswith("selected_book_"):
+                method = "selected_book_book_gstin_default"
+                confidence = max(confidence, 50)
+
+    if gstin_id is None and not selected_book_requested:
         active_gstin = (
             db.query(EntityGstin)
             .filter(EntityGstin.entity_id == company.id)
@@ -1432,10 +1437,15 @@ def _upsert_vouchers_from_parsed(
             # Check for existing voucher by GUID
             existing = None
             if h.get("tally_guid"):
-                existing = db.query(VoucherHeader).filter(
+                existing_q = db.query(VoucherHeader).filter(
                     VoucherHeader.company_id == company.id,
                     VoucherHeader.tally_guid == h["tally_guid"]
-                ).first()
+                )
+                if default_assignment.get("entity_book_id") is None:
+                    existing_q = existing_q.filter(VoucherHeader.entity_book_id.is_(None))
+                else:
+                    existing_q = existing_q.filter(VoucherHeader.entity_book_id == default_assignment.get("entity_book_id"))
+                existing = existing_q.first()
             already_counted_for_run = bool(existing and existing.sync_run_id == run.id)
 
             if existing:

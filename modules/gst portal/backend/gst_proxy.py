@@ -5,7 +5,7 @@ import base64
 import calendar
 import csv
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 import gzip
 import mimetypes
 import html as html_lib
@@ -83,22 +83,42 @@ GST_VISIBLE_BROWSER_SLOW_MO_MS = 0
 GST_BROWSER_ARGS = [
     "--start-maximized",
     "--disable-blink-features=AutomationControlled",
+    "--disable-infobars",
+    "--disable-notifications",
+    "--disable-popup-blocking",
+    "--disable-hang-monitor",
+    "--disable-prompt-on-repost",
+    "--disable-dev-shm-usage",
+    "--disable-background-timer-throttling",
+    "--disable-backgrounding-occluded-windows",
+    "--disable-renderer-backgrounding",
     "--no-first-run",
     "--no-default-browser-check",
     "--disable-extensions",
     "--disable-background-networking",
     "--disable-sync",
     "--disable-component-update",
+    "--disable-features=Translate,MediaRouter,OptimizationHints,GlobalMediaControls",
 ]
+GST_HEADLESS_BROWSER_ARGS = [arg for arg in GST_BROWSER_ARGS if arg != "--start-maximized"]
 GST_PORTAL_NOTICES_URL = "https://services.gst.gov.in/services/auth/notices"
 GST_PORTAL_CHALLAN_HISTORY_URL = "https://payment.gst.gov.in/payment/challanhistory"
 GST_PORTAL_CHALLAN_UPDATE_UTR_URL_FRAGMENT = "payment/challan/updateutr"
+GST_PORTAL_CASH_LEDGER_DETAILED_URL = "https://payment.gst.gov.in/payment/auth/ledger/detailedledger"
 GST_PORTAL_LIABILITY_REGISTER_URL = "https://return.gst.gov.in/returns/auth/ledger/taxledger"
 GST_PORTAL_LIABILITY_PART1_URL = "https://return.gst.gov.in/returns/auth/ledger/taxdetailedledger"
 GST_PORTAL_VIEW_FILED_RETURNS_URL = "https://return.gst.gov.in/returns/auth/efiledreturns"
 AUTOMATION_HISTORY_MAX_ITEMS = 2000
 GST_AUTOMATION_ENGINE_VERSION = "2026-05-15-credit-ledger-detailed-click-fix-30__gst-returns-fresh-session-retry-fix-33__gst-platform-context-local-fix-34__gst-view-filed-select-fix-35__gst-einvoice-quarterly-automation-36__app-month-exact-select-fix-37__gstr1-view-filed-json-fix-38__gstr1-exact-label-search-fix-39__gstr1-view-download-fix-40__gstr3b-summary-close-fix-41__gstr1-page-download-fix-42__gstr1-view-row-click-fix-43__einvoice-stable-flow-44__einvoice-runtime-flow-45__gstr1-immediate-download-close-fix-46__gstr1-dashboard-json-zip-fix-47__gstr1-generate-poll-download-fix-48__gst-services-menu-click-fix-49__gst-dashboard-ready-wait-fix-50__gst-dashboard-gstr-page-false-positive-fix-51__gst-returns-dashboard-filter-fill-fix-52__gst-gstr1-card-download-fix-53__einvoice-view-filed-restore-fix-54__gstr2-json-excel-sequence-fix-55__gstr2-dashboard-card-flow-fix-56__gstr2-fast-offline-download-fix-57__gstr2a-long-generate-wait-fix-58__gstr2b-card-context-return-fix-59__returns-dashboard-final-filter-verify-fix-60__gstr2a-generate-reclick-fix-61__filesystem-history-fallback-fix-62__gstr2a-excel-after-json-click-fix-63__gstr2a-generate-both-before-poll-fix-64__gstr2a-click-generated-link-fix-65__gstr2a-strict-generate-click-fix-66__gstr2a-json-complete-before-excel-fix-67__gstr2a-generate-once-only-fix-68__gstr2a-gstr1-style-link-first-fix-69__gstr2a-excel-zip-classification-fix-70__gstr2a-ignore-json-zip-during-excel-fix-71__gstr2a-link-first-5sec-poll-fix-72__q4-period-verify-retry-fix-73__post-login-speed-utils-74__gstr2a-download-recheck-after-generate-75__gstr2a-excel-row-context-link-fix-76__gstr2a-generated-status-refresh-fix-77__notices-menu-hover-page-detect-fix-78__notices-navigation-hidden-menu-fix-79__notices-table-sync-fix-80__notices-login-detection-fix-81__notices-login-hard-stop-fix-82__notices-visible-browser-fix-83__notices-frontend-portal-popup-fix-84__notices-controlled-visible-captcha-flow-85__notices-focus-window-fix-86__notices-controlled-browser-only-fix-87__notices-returns-style-browser-fix-88__notices-start-waits-browser-fix-89__notices-read-existing-table-no-date-search-fix-90__notices-view-download-document-fix-91__notices-blank-page-action-fallback-92__notices-row-view-dom-click-fix-93__notices-cache-all-row-reports-fix-94__notices-click-all-view-buttons-fix-95__notices-real-mouse-view-click-fix-96__notices-action-cell-locator-click-fix-97__liability-quicklinks-strict-transition-fix-101__liability-access-denied-recovery-fix-102__liability-click-only-navigation-fix-103__liability-part1-href-force-open-fix-104__liability-part1-direct-open-diagnostics-fix-105__liability-taxdetailedledger-enforce-fix-106__liability-part1-page-handle-recovery-fix-107__liability-part1-taxledger-wait-and-click-fix-108__liability-period-go-click-fix-109__liability-period-text-cleanup-fix-110__liability-balance-columns-fix-111__gst-login-angular-home-handoff-fix-112__einvoice-action-validation-exempt-fix-113"
 GST_AUTOMATION_ENGINE_VERSION = f"{GST_AUTOMATION_ENGINE_VERSION}__no-results-skip-next-month-fix-129__view-filed-force-month-select-fix-130__strict-month-number-match-fix-131__no-record-hard-skip-fix-132__no-record-no-retry-fix-133__efiled-current-month-index-fix-134__view-filed-angular-month-repair-fix-135__selected-months-only-fix-136__portal-close-finalizer-fix-137__gstr2a-sequential-generate-next-month-fix-138__ledger-session-detection-fix-139__notices-original-document-fix-140__ledger-pdf-excel-buttons-fix-141__liability-single-go-table-fix-142__notices-original-report-download-fix-143__liability-registration-month-retry-fix-144__notices-view-no-400-fix-145__notices-lut-rfd11-render-fix-146__notices-portal-report-cache-fix-147__notices-view-original-html-fix-148__gstr1-search-system-error-retry-fix-149__einvoice-generation-status-fix-150__generation-progress-no-repeat-fix-151__notices-row-once-close-fix-152__notices-view-download-cache-fix-153__gstr1-json-upload-fix-154"
+GST_AUTOMATION_ENGINE_VERSION = "2026-06-06-gst-portal-stability-gstin-fix-159"
+AUTOMATION_RUN_MESSAGES_MAX = 140
+AUTOMATION_RUN_LOG_ENTRIES_MAX = 180
+AUTOMATION_MESSAGE_MAX_CHARS = 1200
+AUTOMATION_STORE_FILE_FLUSH_INTERVAL_SECONDS = 2.0
+AUTOMATION_STORE_DB_FLUSH_INTERVAL_SECONDS = 30.0
+AUTOMATION_ACTIVE_RUN_INTERRUPT_GRACE_SECONDS = 15 * 60
+CHALLAN_SESSION_MESSAGES_MAX = 180
 ALL_GSTR_RETURN_TYPES: tuple[str, ...] = ("GSTR1", "GSTR2A", "GSTR2B", "GSTR3B")
 DOWNLOAD_FORMATS: dict[str, tuple[str, ...]] = {
     "GSTR1": ("JSON", "Excel", "PDF"),
@@ -265,6 +285,9 @@ _automation_lock = threading.Lock()
 _automation_runs: dict[str, dict] = {}
 _automation_history: list[str] = []
 _automation_store_loaded = False
+_automation_store_dirty = False
+_automation_store_last_file_flush_at = 0.0
+_automation_store_last_db_flush_at = 0.0
 _credentials_lock = threading.Lock()
 _notice_sessions_lock = threading.Lock()
 _notice_sessions: dict[str, dict[str, Any]] = {}
@@ -1887,7 +1910,10 @@ def _notices_store_setting_key() -> str:
     return "gst_portal:notices_orders:v2"
 
 
-def _challan_store_setting_key(company_id: int) -> str:
+def _challan_store_setting_key(company_id: int, gstin: str | None = None) -> str:
+    normalized_gstin = _normalize_gstin(gstin)
+    if normalized_gstin:
+        return f"gst_portal:challan_history:{int(company_id)}:{normalized_gstin}:v3"
     return f"gst_portal:challan_history:{int(company_id)}:v2"
 
 
@@ -1901,6 +1927,111 @@ def _ledger_liability_metadata_setting_key(run_id: str) -> str:
 
 def _automation_store_path() -> Path:
     return _repo_root() / "GSTDownloads" / "_automation_runs.json"
+
+
+def _parse_automation_timestamp(value: Any) -> datetime | None:
+    text = str(value or "").strip()
+    if not text:
+        return None
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is not None:
+        return parsed.astimezone(timezone.utc).replace(tzinfo=None)
+    return parsed
+
+
+def _automation_run_age_seconds(run: dict, *, now: datetime) -> float | None:
+    updated = _parse_automation_timestamp(run.get("updated_at") or run.get("created_at"))
+    if not updated:
+        return None
+    return max(0.0, (now - updated).total_seconds())
+
+
+def _loaded_run_should_be_interrupted(run: dict, *, now: datetime) -> bool:
+    status_text = str(run.get("status") or "").strip().lower()
+    if status_text in {"completed", "failed"}:
+        return False
+    age_seconds = _automation_run_age_seconds(run, now=now)
+    if age_seconds is None:
+        return True
+    return age_seconds >= AUTOMATION_ACTIVE_RUN_INTERRUPT_GRACE_SECONDS
+
+
+def _compact_automation_message(message: Any) -> str:
+    text = re.sub(r"\s+", " ", str(message or "").strip())
+    if not text:
+        return ""
+    if text.lower().startswith("automation engine:"):
+        return f"Automation Engine: {GST_AUTOMATION_ENGINE_VERSION}"
+    if len(text) > AUTOMATION_MESSAGE_MAX_CHARS:
+        return f"{text[: AUTOMATION_MESSAGE_MAX_CHARS - 3]}..."
+    return text
+
+
+def _append_automation_message_locked(run: dict, message: Any, *, at: str) -> None:
+    compact = _compact_automation_message(message)
+    if not compact:
+        return
+    messages = run.get("messages")
+    if not isinstance(messages, list):
+        messages = []
+        run["messages"] = messages
+    if not messages or str(messages[-1]) != compact:
+        messages.append(compact)
+    if len(messages) > AUTOMATION_RUN_MESSAGES_MAX:
+        del messages[: len(messages) - AUTOMATION_RUN_MESSAGES_MAX]
+
+    log_entries = run.get("log_entries")
+    if not isinstance(log_entries, list):
+        log_entries = []
+        run["log_entries"] = log_entries
+    if not log_entries or str((log_entries[-1] or {}).get("message") if isinstance(log_entries[-1], dict) else log_entries[-1]) != compact:
+        log_entries.append({"at": at, "message": compact})
+    if len(log_entries) > AUTOMATION_RUN_LOG_ENTRIES_MAX:
+        del log_entries[: len(log_entries) - AUTOMATION_RUN_LOG_ENTRIES_MAX]
+
+
+def _compact_automation_run_locked(run: dict) -> None:
+    now = str(run.get("updated_at") or run.get("created_at") or datetime.utcnow().isoformat())
+    raw_messages = run.get("messages")
+    compact_messages: list[str] = []
+    if isinstance(raw_messages, list):
+        for item in raw_messages:
+            message = _compact_automation_message(item)
+            if message and (not compact_messages or compact_messages[-1] != message):
+                compact_messages.append(message)
+    run["messages"] = compact_messages[-AUTOMATION_RUN_MESSAGES_MAX:]
+
+    raw_log_entries = run.get("log_entries")
+    compact_logs: list[dict[str, str]] = []
+    if isinstance(raw_log_entries, list):
+        for item in raw_log_entries:
+            if isinstance(item, dict):
+                message = _compact_automation_message(item.get("message"))
+                at = str(item.get("at") or now)
+            else:
+                message = _compact_automation_message(item)
+                at = now
+            if message and (not compact_logs or compact_logs[-1]["message"] != message):
+                compact_logs.append({"at": at, "message": message})
+    if not compact_logs and compact_messages:
+        compact_logs = [{"at": now, "message": message} for message in compact_messages]
+    run["log_entries"] = compact_logs[-AUTOMATION_RUN_LOG_ENTRIES_MAX:]
+
+
+def _automation_store_payload_locked() -> dict[str, Any]:
+    now = datetime.utcnow().isoformat()
+    history = [run_id for run_id in _automation_history[:AUTOMATION_HISTORY_MAX_ITEMS] if run_id in _automation_runs]
+    runs: dict[str, dict] = {}
+    for run_id in history:
+        run = _automation_runs.get(run_id)
+        if not isinstance(run, dict):
+            continue
+        _compact_automation_run_locked(run)
+        runs[run_id] = run
+    return {"updated_at": now, "history": history, "runs": runs}
 
 
 def _credentials_store_path() -> Path:
@@ -2076,44 +2207,63 @@ def _load_automation_store() -> None:
                 return
         runs = payload.get("runs") if isinstance(payload, dict) else None
         history = payload.get("history") if isinstance(payload, dict) else None
+        changed = False
+        now = datetime.utcnow()
         if isinstance(runs, dict):
             for run_id, raw_run in runs.items():
                 if not isinstance(raw_run, dict):
                     continue
                 run = dict(raw_run)
-                if run.get("status") not in {"completed", "failed"}:
+                if _loaded_run_should_be_interrupted(run, now=now):
                     run["status"] = "failed"
                     run["progress"] = 100
                     run["error"] = "Automation run interrupted. Please start again."
-                    run.setdefault("messages", []).append("Automation run interrupted. Please start again.")
                     interrupted_at = datetime.utcnow().isoformat()
-                    run.setdefault("log_entries", []).append(
-                        {"at": interrupted_at, "message": "Automation run interrupted. Please start again."}
-                    )
+                    _append_automation_message_locked(run, "Automation run interrupted. Please start again.", at=interrupted_at)
                     run["updated_at"] = interrupted_at
+                    changed = True
+                _compact_automation_run_locked(run)
                 _automation_runs[str(run_id)] = run
         if isinstance(history, list):
             _automation_history[:] = [str(item) for item in history if str(item) in _automation_runs][
                 :AUTOMATION_HISTORY_MAX_ITEMS
             ]
-        if loaded_from_legacy_file and isinstance(payload, dict):
-            _write_system_setting_json(_automation_store_setting_key(), payload)
+        if (loaded_from_legacy_file or changed) and isinstance(payload, dict):
+            _persist_automation_store_locked(force=True)
 
 
-def _persist_automation_store_locked() -> None:
-    payload = {
-        "history": _automation_history[:AUTOMATION_HISTORY_MAX_ITEMS],
-        "runs": {run_id: _automation_runs[run_id] for run_id in _automation_history if run_id in _automation_runs},
-    }
-    _write_system_setting_json(_automation_store_setting_key(), payload)
+def _persist_automation_store_locked(*, force: bool = False) -> None:
+    global _automation_store_dirty, _automation_store_last_file_flush_at, _automation_store_last_db_flush_at
+    _automation_store_dirty = True
+    now_monotonic = time.monotonic()
+    if not force and (now_monotonic - _automation_store_last_file_flush_at) < AUTOMATION_STORE_FILE_FLUSH_INTERVAL_SECONDS:
+        return
+
+    payload = _automation_store_payload_locked()
     path = _automation_store_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        _automation_store_last_file_flush_at = now_monotonic
+        _automation_store_dirty = False
+    except Exception:
+        LOGGER.exception("Failed to persist GST automation run store to file.")
+
+    should_write_db = force or (now_monotonic - _automation_store_last_db_flush_at) >= AUTOMATION_STORE_DB_FLUSH_INTERVAL_SECONDS
+    if should_write_db:
+        try:
+            _write_system_setting_json(_automation_store_setting_key(), payload)
+            _automation_store_last_db_flush_at = now_monotonic
+        except Exception:
+            LOGGER.exception("Failed to persist GST automation run store to system settings.")
 
 
 def _run_snapshot(run_id: str, *, resolve_file_references: bool = True) -> dict:
     _load_automation_store()
     with _automation_lock:
+        if run_id not in _automation_runs:
+            raise KeyError(run_id)
+        _compact_automation_run_locked(_automation_runs[run_id])
         run = dict(_automation_runs[run_id])
         run["messages"] = list(run.get("messages", []))
         raw_log_entries = run.get("log_entries")
@@ -2136,10 +2286,11 @@ def _run_snapshot(run_id: str, *, resolve_file_references: bool = True) -> dict:
             fallback_at = str(run.get("updated_at") or run.get("created_at") or "")
             run["log_entries"] = [{"at": fallback_at, "message": str(msg)} for msg in run.get("messages", []) if str(msg).strip()]
         run["downloaded_files"] = list(run.get("downloaded_files", []))
-        run["download_records"] = [_enrich_download_record_file_state(dict(item)) for item in run.get("download_records", [])]
+        raw_download_records = [dict(item) for item in run.get("download_records", []) if isinstance(item, dict)]
         run["tracker"] = dict(run.get("tracker", {}))
         should_resolve_files = resolve_file_references and str(run.get("automation_kind") or "").strip().lower() == "ledgers"
 
+    run["download_records"] = [_enrich_download_record_file_state(item) for item in raw_download_records]
     if should_resolve_files:
         pdf_path, pdf_available = _download_file_reference_status(str(run.get("ledger_pdf_file") or ""))
         excel_path, excel_available = _download_file_reference_status(str(run.get("ledger_excel_file") or ""))
@@ -2290,7 +2441,7 @@ def _create_automation_run(payload: GstAutomationFetchRequest, user: LocalAuthUs
         _automation_runs[run_id] = run
         _automation_history.insert(0, run_id)
         del _automation_history[AUTOMATION_HISTORY_MAX_ITEMS:]
-        _persist_automation_store_locked()
+        _persist_automation_store_locked(force=True)
     return _run_snapshot(run_id)
 
 
@@ -2352,7 +2503,7 @@ def _create_gstr1_upload_automation_run(
         _automation_runs[run_id] = run
         _automation_history.insert(0, run_id)
         del _automation_history[AUTOMATION_HISTORY_MAX_ITEMS:]
-        _persist_automation_store_locked()
+        _persist_automation_store_locked(force=True)
     return _run_snapshot(run_id)
 
 
@@ -2414,7 +2565,7 @@ def _create_ledger_automation_run(payload: GstLedgerAutomationRequest, user: Loc
         _automation_runs[run_id] = run
         _automation_history.insert(0, run_id)
         del _automation_history[AUTOMATION_HISTORY_MAX_ITEMS:]
-        _persist_automation_store_locked()
+        _persist_automation_store_locked(force=True)
     return _run_snapshot(run_id)
 
 
@@ -2463,7 +2614,7 @@ def _create_einvoice_automation_run(
         _automation_runs[run_id] = run
         _automation_history.insert(0, run_id)
         del _automation_history[AUTOMATION_HISTORY_MAX_ITEMS:]
-        _persist_automation_store_locked()
+        _persist_automation_store_locked(force=True)
     return _run_snapshot(run_id)
 
 
@@ -2488,14 +2639,14 @@ def _update_automation_run(
         if progress is not None:
             run["progress"] = max(0, min(100, int(progress)))
         if message:
-            run.setdefault("messages", []).append(message)
-            run.setdefault("log_entries", []).append({"at": now, "message": message})
+            _append_automation_message_locked(run, message, at=now)
         if error is not None:
             run["error"] = error
         if downloaded_file:
             run.setdefault("downloaded_files", []).append(downloaded_file)
         run["updated_at"] = now
-        _persist_automation_store_locked()
+        force_persist = bool(status in {"completed", "failed"} or error or downloaded_file)
+        _persist_automation_store_locked(force=force_persist)
 
 
 def _set_automation_tracker(
@@ -2695,7 +2846,7 @@ def _append_download_record(
         elif status in {"failed", "missing", "error"}:
             tracker["failed_downloads_count"] = int(tracker.get("failed_downloads_count", 0) or 0) + 1
         run["updated_at"] = now
-        _persist_automation_store_locked()
+        _persist_automation_store_locked(force=True)
 
 
 def _append_upload_record(
@@ -2733,7 +2884,7 @@ def _append_upload_record(
         elif status in {"failed", "missing", "error"}:
             tracker["failed_uploads_count"] = int(tracker.get("failed_uploads_count", 0) or 0) + 1
         run["updated_at"] = now
-        _persist_automation_store_locked()
+        _persist_automation_store_locked(force=True)
 
 
 def _speed_start() -> float:
@@ -3173,7 +3324,7 @@ def _set_ledger_run_result(
         run["ledger_period_text"] = period_text
         run["ledger_metadata_file"] = metadata_path
         run["updated_at"] = datetime.utcnow().isoformat()
-        _persist_automation_store_locked()
+        _persist_automation_store_locked(force=True)
 
 
 def _set_ledger_run_period(
@@ -4493,21 +4644,20 @@ async def _open_cash_ledger_page(run_id: str, page):
         raise RuntimeError(f"Unable to open Electronic Cash Ledger via Services -> Ledgers. Debug saved: {debug_path}")
 
     if "payment/auth/ledger/detailedledger" not in (active_page.url or "").lower():
+        _update_automation_run(run_id, message="Cash ledger summary page opened. Opening detailed cash ledger link...")
         clicked_cash = await _click_first(
             active_page,
             [
-                "a:visible:has-text('Electronic Cash Ledger')",
-                "button:visible:has-text('Electronic Cash Ledger')",
-                "text=Electronic Cash Ledger",
+                "ul li a:visible:has-text('Electronic Cash Ledger')",
+                "ol li a:visible:has-text('Electronic Cash Ledger')",
+                "li a:visible:has-text('Electronic Cash Ledger')",
+                "a[href*='detailedledger']:visible:has-text('Electronic Cash Ledger')",
+                "button[ng-click*='detailedledger']:visible:has-text('Electronic Cash Ledger')",
             ],
             timeout=5000,
         )
         if not clicked_cash:
-            clicked_cash = await _click_visible_control_by_text_dom(
-                active_page,
-                ["Electronic Cash Ledger", "Cash Ledger"],
-                exclude_patterns=["credit", "liability"],
-            )
+            clicked_cash = await _click_cash_ledger_summary_detail_link_dom(active_page)
         await _click_link_by_href_dom(active_page, ["ledger/detailedledger"], text_patterns=["electronic cash ledger", "cash ledger"])
         try:
             await active_page.wait_for_load_state("domcontentloaded", timeout=15000)
@@ -4517,8 +4667,17 @@ async def _open_cash_ledger_page(run_id: str, page):
         if "payment/auth/ledger/detailedledger" not in (active_page.url or "").lower():
             date_scope = await _wait_for_ledger_date_scope(active_page, timeout_seconds=10)
             if not date_scope:
-                debug_path = await _capture_page_debug(run_id, active_page, "cash_ledger_detailed_page_not_opened")
-                raise RuntimeError(f"Electronic Cash Ledger detailed page not opened. Debug saved: {debug_path}")
+                _update_automation_run(run_id, message="Detailed cash ledger link did not open. Opening detailed ledger URL directly...")
+                await _capture_page_debug(run_id, active_page, "cash_ledger_summary_before_direct_fallback")
+                try:
+                    await active_page.goto(GST_PORTAL_CASH_LEDGER_DETAILED_URL, wait_until="domcontentloaded", timeout=25000)
+                except Exception:
+                    pass
+                await _wait_smart_after_click(active_page, timeout_ms=5000)
+                date_scope = await _wait_for_ledger_date_scope(active_page, timeout_seconds=10)
+                if not date_scope and "payment/auth/ledger/detailedledger" not in (active_page.url or "").lower():
+                    debug_path = await _capture_page_debug(run_id, active_page, "cash_ledger_detailed_page_not_opened")
+                    raise RuntimeError(f"Electronic Cash Ledger detailed page not opened. Debug saved: {debug_path}")
 
     if await _is_access_denied_page(active_page):
         raise RuntimeError("GST Access Denied while opening Electronic Cash Ledger")
@@ -5931,8 +6090,8 @@ async def _run_gst_ledger_automation_async(run_id: str, payload: GstLedgerAutoma
                 raise RuntimeError("GST Portal password field not found.")
 
             _update_automation_run(run_id, message="Waiting for captcha/manual login...")
-            _update_automation_run(run_id, message="Login details auto-filled. Enter CAPTCHA and click LOGIN manually.")
-            await _wait_for_manual_captcha_and_submit(run_id, page, allow_auto_login_click=False)
+            _update_automation_run(run_id, message="Login details auto-filled. Enter CAPTCHA; automation will click LOGIN if the page does not continue.")
+            await _wait_for_manual_captcha_and_submit(run_id, page, allow_auto_login_click=True)
             await _wait_for_login_result(run_id, page)
             await _run_ledgers_workflow_after_login(run_id, page, payload, context=context)
             await context.close()
@@ -6958,7 +7117,7 @@ def _recover_missing_ledger_download(file_path: str) -> Path | None:
             if isinstance(existing, dict):
                 existing["ledger_pdf_file"] = str(target)
                 existing["updated_at"] = datetime.utcnow().isoformat()
-                _persist_automation_store_locked()
+                _persist_automation_store_locked(force=True)
         return target
 
     if extension in {".csv", ".xlsx", ".xls"}:
@@ -7006,7 +7165,7 @@ def _recover_missing_ledger_download(file_path: str) -> Path | None:
             if isinstance(existing, dict):
                 existing["ledger_excel_file"] = str(target)
                 existing["updated_at"] = datetime.utcnow().isoformat()
-                _persist_automation_store_locked()
+                _persist_automation_store_locked(force=True)
         return target
 
     return None
@@ -7947,6 +8106,53 @@ async def _click_link_by_href_dom(
         return False
 
 
+async def _click_cash_ledger_summary_detail_link_dom(page) -> bool:
+    try:
+        return bool(
+            await page.evaluate(
+                """() => {
+                    const normalize = (value) => (value || '').toString().replace(/\\s+/g, ' ').trim().toLowerCase();
+                    const isVisible = (item) => !!(item && (item.offsetWidth || item.offsetHeight || item.getClientRects().length));
+                    const rawNodes = Array.from(document.querySelectorAll('li a, li button, li [role=button], ul a, ol a, a, button, [ng-click]'));
+                    const nodes = rawNodes
+                        .map((node) => node.closest('a, button, [role=button]') || node)
+                        .filter((node, index, list) => !!node && list.indexOf(node) === index && isVisible(node));
+                    const candidates = [];
+                    for (const node of nodes) {
+                        const text = normalize(node.innerText || node.textContent || node.getAttribute('aria-label') || node.getAttribute('title') || '');
+                        if (text !== 'electronic cash ledger') continue;
+                        const breadcrumb = node.closest('.breadcrumb, [class*="breadcrumb" i], nav[aria-label*="breadcrumb" i]');
+                        if (breadcrumb) continue;
+                        const href = normalize(node.href || node.getAttribute('href') || '');
+                        const ngClick = normalize(node.getAttribute('ng-click') || node.getAttribute('data-ng-click') || '');
+                        const parent = node.closest('li, ul, ol') || node.parentElement || node;
+                        const parentText = normalize(parent.innerText || parent.textContent || '');
+                        let score = 0;
+                        if (node.closest('li')) score += 80;
+                        if (href.includes('detailedledger') || ngClick.includes('detailedledger')) score += 60;
+                        if (href.includes('cashledger')) score -= 20;
+                        if (parentText === 'electronic cash ledger') score += 30;
+                        if (parentText.includes('file gst pmt-09') || parentText.includes('view filed gst pmt-09')) score += 15;
+                        candidates.push({ node, score });
+                    }
+                    candidates.sort((left, right) => right.score - left.score);
+                    const target = candidates[0]?.node;
+                    if (!target) return false;
+                    target.scrollIntoView({ block: 'center', inline: 'center' });
+                    try { target.focus(); } catch (e) {}
+                    const eventOptions = { bubbles: true, cancelable: true, view: window };
+                    target.dispatchEvent(new MouseEvent('mouseover', eventOptions));
+                    target.dispatchEvent(new MouseEvent('mousedown', eventOptions));
+                    target.dispatchEvent(new MouseEvent('mouseup', eventOptions));
+                    target.click();
+                    return true;
+                }"""
+            )
+        )
+    except Exception:
+        return False
+
+
 async def _click_visible_control_by_text_dom(
     page,
     text_patterns: list[str],
@@ -8792,6 +8998,29 @@ async def _capture_page_debug(run_id: str, page, label: str) -> str:
                             name: el.getAttribute('name') || '',
                             href: el.getAttribute('href') || '',
                             ngClick: el.getAttribute('ng-click') || el.getAttribute('data-ng-click') || '',
+                            disabled: !!(el.disabled || el.getAttribute('aria-disabled') === 'true' || el.classList.contains('disabled')),
+                        }));
+                }"""
+            )
+            details["visible_controls"] = await page.evaluate(
+                """() => {
+                    const normalize = (value) => (value || '').toString().replace(/\\s+/g, ' ').trim();
+                    const isVisible = (el) => !!(el && (el.offsetWidth || el.offsetHeight || el.getClientRects().length));
+                    return Array.from(document.querySelectorAll('a, button, input[type=button], input[type=submit], [role=button], [ng-click], [data-ng-click]'))
+                        .filter(isVisible)
+                        .slice(0, 120)
+                        .map((el) => ({
+                            tag: el.tagName || '',
+                            text: normalize(el.innerText || el.textContent || el.value || el.getAttribute('aria-label') || el.getAttribute('title')),
+                            id: el.id || '',
+                            className: el.className || '',
+                            name: el.getAttribute('name') || '',
+                            href: el.getAttribute('href') || '',
+                            ngClick: el.getAttribute('ng-click') || el.getAttribute('data-ng-click') || '',
+                            uiSref: el.getAttribute('ui-sref') || el.getAttribute('data-ui-sref') || '',
+                            role: el.getAttribute('role') || '',
+                            parentTag: el.parentElement ? el.parentElement.tagName : '',
+                            parentText: el.parentElement ? normalize(el.parentElement.innerText || el.parentElement.textContent || '').slice(0, 300) : '',
                             disabled: !!(el.disabled || el.getAttribute('aria-disabled') === 'true' || el.classList.contains('disabled')),
                         }));
                 }"""
@@ -14732,8 +14961,14 @@ async def _download_gstr1_files_for_month(
         portal_error = await _read_gstr2_portal_error_text(page)
         if portal_error:
             _update_automation_run(run_id, message="GSTR2B portal returned no-record/not-generated alert. Refreshing download status once...")
-            await _refresh_gstr_offline_download_status(page)
-            await _wait_for_page_blockers_hidden(page, timeout_ms=15000)
+            try:
+                await asyncio.wait_for(_refresh_gstr_offline_download_status(page), timeout=6.0)
+            except Exception:
+                pass
+            try:
+                await asyncio.wait_for(_wait_for_page_blockers_hidden(page, timeout_ms=15000), timeout=8.0)
+            except Exception:
+                pass
             portal_error = await _read_gstr2_portal_error_text(page)
             if portal_error:
                 raise RuntimeError(f"Return Not Available: {portal_error}")
@@ -15065,7 +15300,10 @@ async def _wait_for_gstr2_generated_download(
                         f"elapsed {elapsed}s"
                     ),
                 )
-            await _refresh_gstr_offline_download_status(page)
+            try:
+                await asyncio.wait_for(_refresh_gstr_offline_download_status(page), timeout=6.0)
+            except Exception:
+                pass
             await _dismiss_gst_inline_alerts(page)
         else:
             await _dismiss_gst_inline_alerts(page)
@@ -15475,8 +15713,14 @@ async def _wait_for_gstr2_download_link_with_refresh(
             return True
         now = time.monotonic()
         if now >= next_refresh:
-            await _refresh_gstr_offline_download_status(page)
-            await _wait_for_page_blockers_hidden(page, timeout_ms=1200)
+            try:
+                await asyncio.wait_for(_refresh_gstr_offline_download_status(page), timeout=4.0)
+            except Exception:
+                pass
+            try:
+                await asyncio.wait_for(_wait_for_page_blockers_hidden(page, timeout_ms=1200), timeout=2.0)
+            except Exception:
+                pass
             next_refresh = now + max(0.75, refresh_interval_seconds)
         await asyncio.sleep(RETURNS_SPEED_POLL_SECONDS)
     return await _gstr2_generated_download_link_visible(page, file_format)
@@ -20716,30 +20960,71 @@ def _challan_store_dir(company_id: int) -> Path:
     return _repo_root() / "data" / "gst" / str(int(company_id)) / "payments"
 
 
-def _challan_store_path(company_id: int) -> Path:
+def _challan_store_path(company_id: int, gstin: str | None = None) -> Path:
+    normalized_gstin = _normalize_gstin(gstin)
+    if normalized_gstin:
+        return _challan_store_dir(company_id) / normalized_gstin / "challan-history.json"
     return _challan_store_dir(company_id) / "challan-history.json"
 
 
-def _load_challan_store(company_id: int) -> dict[str, Any]:
-    payload = _read_system_setting_json(_challan_store_setting_key(company_id))
-    if isinstance(payload, dict):
+def _filter_challan_store_payload(payload: dict[str, Any], gstin: str | None) -> dict[str, Any]:
+    normalized_gstin = _normalize_gstin(gstin)
+    if not normalized_gstin:
         return payload
-    path = _challan_store_path(company_id)
-    if not path.exists():
-        return {}
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+    payload_gstin = _normalize_gstin(payload.get("gstin") if isinstance(payload, dict) else "")
+    rows_raw = payload.get("rows") if isinstance(payload, dict) else None
+    rows: list[dict[str, Any]] = []
+    if isinstance(rows_raw, list):
+        for item in rows_raw:
+            if not isinstance(item, dict):
+                continue
+            row_gstin = _normalize_gstin(item.get("gstin") or payload_gstin)
+            if row_gstin == normalized_gstin:
+                row = dict(item)
+                row["gstin"] = normalized_gstin
+                rows.append(row)
+    filtered = dict(payload)
+    filtered["gstin"] = normalized_gstin
+    filtered["rows"] = rows
+    return filtered
+
+
+def _load_challan_store(company_id: int, gstin: str | None = None) -> dict[str, Any]:
+    normalized_gstin = _normalize_gstin(gstin)
+    candidate_keys = [_challan_store_setting_key(company_id, normalized_gstin)]
+    candidate_paths = [_challan_store_path(company_id, normalized_gstin)]
+    if normalized_gstin:
+        candidate_keys.append(_challan_store_setting_key(company_id))
+        candidate_paths.append(_challan_store_path(company_id))
+
+    for key in candidate_keys:
+        payload = _read_system_setting_json(key)
+        if isinstance(payload, dict):
+            return _filter_challan_store_payload(payload, normalized_gstin)
+
+    for path in candidate_paths:
+        if not path.exists():
+            continue
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except Exception:
+            continue
         if isinstance(data, dict):
-            _write_system_setting_json(_challan_store_setting_key(company_id), data)
-            return data
-        return {}
-    except Exception:
-        return {}
+            filtered = _filter_challan_store_payload(data, normalized_gstin)
+            if normalized_gstin:
+                _save_challan_store(company_id, filtered, gstin=normalized_gstin)
+            else:
+                _write_system_setting_json(_challan_store_setting_key(company_id), filtered)
+            return filtered
+    return {}
 
 
-def _save_challan_store(company_id: int, payload: dict[str, Any]) -> None:
-    _write_system_setting_json(_challan_store_setting_key(company_id), payload)
-    path = _challan_store_path(company_id)
+def _save_challan_store(company_id: int, payload: dict[str, Any], gstin: str | None = None) -> None:
+    normalized_gstin = _normalize_gstin(gstin or payload.get("gstin"))
+    if normalized_gstin:
+        payload = _filter_challan_store_payload({**payload, "gstin": normalized_gstin}, normalized_gstin)
+    _write_system_setting_json(_challan_store_setting_key(company_id, normalized_gstin), payload)
+    path = _challan_store_path(company_id, normalized_gstin)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
 
@@ -20947,7 +21232,8 @@ def _sorted_challan_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
 def _sync_challan_rows(company_id: int, gstin: str, business_name: str, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     if company_id <= 0:
         return []
-    store = _load_challan_store(company_id)
+    normalized_gstin = _normalize_gstin(gstin)
+    store = _load_challan_store(company_id, normalized_gstin)
     existing_rows_raw = store.get("rows")
     existing_rows: list[dict[str, Any]] = []
     if isinstance(existing_rows_raw, list):
@@ -20963,7 +21249,7 @@ def _sync_challan_rows(company_id: int, gstin: str, business_name: str, rows: li
         merged[cpin_key] = _normalize_challan_row(
             item,
             company_id=company_id,
-            gstin=gstin,
+            gstin=normalized_gstin,
             business_name=business_name,
             fetched_at=fetched_at,
         )
@@ -20977,26 +21263,27 @@ def _sync_challan_rows(company_id: int, gstin: str, business_name: str, rows: li
         merged[cpin_key] = _normalize_challan_row(
             merged_source,
             company_id=company_id,
-            gstin=gstin,
+            gstin=normalized_gstin,
             business_name=business_name,
             fetched_at=fetched_at,
         )
 
     payload = {
         "clientId": int(company_id),
-        "gstin": _normalize_gstin(gstin),
+        "gstin": normalized_gstin,
         "businessName": business_name,
         "updatedAt": fetched_at,
         "rows": _sorted_challan_rows(list(merged.values())),
     }
-    _save_challan_store(company_id, payload)
+    _save_challan_store(company_id, payload, gstin=normalized_gstin)
     return list(payload["rows"])
 
 
-def _list_challan_rows(company_id: int) -> list[dict[str, Any]]:
+def _list_challan_rows(company_id: int, gstin: str | None = None) -> list[dict[str, Any]]:
     if company_id <= 0:
         return []
-    payload = _load_challan_store(company_id)
+    normalized_gstin = _normalize_gstin(gstin)
+    payload = _load_challan_store(company_id, normalized_gstin)
     rows_raw = payload.get("rows")
     if not isinstance(rows_raw, list):
         return []
@@ -21008,6 +21295,11 @@ def _list_challan_rows(company_id: int) -> list[dict[str, Any]]:
         cpin = _normalize_challan_cpin(row.get("cpin"))
         if not cpin:
             continue
+        row_gstin = _normalize_gstin(row.get("gstin") or payload.get("gstin"))
+        if normalized_gstin and row_gstin != normalized_gstin:
+            continue
+        if normalized_gstin:
+            row["gstin"] = normalized_gstin
         challan_reason, expiry_date, deposit_date, deposit_status = _normalize_challan_row_dates_and_status(row)
         row["cpin"] = cpin
         row["challanReason"] = challan_reason
@@ -21019,11 +21311,11 @@ def _list_challan_rows(company_id: int) -> list[dict[str, Any]]:
     return _sorted_challan_rows(rows)
 
 
-def _find_challan_row(company_id: int, cpin: str) -> dict[str, Any] | None:
+def _find_challan_row(company_id: int, cpin: str, gstin: str | None = None) -> dict[str, Any] | None:
     target = _normalize_challan_cpin(cpin)
     if company_id <= 0 or not target:
         return None
-    for row in _list_challan_rows(company_id):
+    for row in _list_challan_rows(company_id, gstin):
         if _normalize_challan_cpin(row.get("cpin")) == target:
             return row
     return None
@@ -21235,7 +21527,13 @@ def _gst_captcha_update(session_id: str, **updates: Any) -> None:
         session["updated_at"] = datetime.utcnow().isoformat() + "Z"
         message = updates.get("message")
         if message:
-            session.setdefault("messages", []).append(str(message))
+            messages = session.setdefault("messages", [])
+            if isinstance(messages, list):
+                compact_message = _compact_automation_message(message)
+                if compact_message:
+                    messages.append(compact_message)
+                    if len(messages) > CHALLAN_SESSION_MESSAGES_MAX:
+                        del messages[: len(messages) - CHALLAN_SESSION_MESSAGES_MAX]
         event = session.get("event")
     if event:
         try:
@@ -21497,7 +21795,7 @@ async def _open_gst_captcha_session_login_page(session_id: str, username: str, p
         playwright = await async_playwright().start()
         browser = await playwright.chromium.launch(
             headless=True,
-            args=["--disable-blink-features=AutomationControlled"],
+            args=GST_HEADLESS_BROWSER_ARGS,
         )
         context = await browser.new_context(
             accept_downloads=True,
@@ -21704,9 +22002,15 @@ def _challan_session(session_id: str) -> dict[str, Any]:
     return session
 
 
-def _resolve_challan_session_for_company(company_id: int, session_id: str | None = None) -> tuple[str, dict[str, Any]]:
+def _resolve_challan_session_for_company(
+    company_id: int,
+    session_id: str | None = None,
+    *,
+    gstin: str | None = None,
+) -> tuple[str, dict[str, Any]]:
     if company_id <= 0:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Missing clientId for challan action.")
+    normalized_gstin = _normalize_gstin(gstin)
 
     if session_id:
         session = _challan_session(session_id)
@@ -21715,6 +22019,12 @@ def _resolve_challan_session_for_company(company_id: int, session_id: str | None
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Challan session does not belong to selected company.",
+            )
+        session_gstin = _normalize_gstin(session.get("gstin") or "")
+        if normalized_gstin and session_gstin and session_gstin != normalized_gstin:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Challan session does not belong to selected GSTIN.",
             )
         if not session.get("page"):
             raise HTTPException(
@@ -21733,6 +22043,9 @@ def _resolve_challan_session_for_company(company_id: int, session_id: str | None
         for sid, row in _challan_sessions.items():
             row_company_id = _parse_positive_int(str(row.get("company_id") or "")) or 0
             if row_company_id != company_id:
+                continue
+            row_gstin = _normalize_gstin(row.get("gstin") or "")
+            if normalized_gstin and row_gstin and row_gstin != normalized_gstin:
                 continue
             if not row.get("page"):
                 continue
@@ -25605,6 +25918,10 @@ async def _collect_challan_rows_across_pages(session_id: str, page) -> list[dict
 
 
 async def _process_challans_across_pages(session_id: str, page, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    session = _challan_session(session_id)
+    company_id = int(session.get("company_id") or 0)
+    gstin = _normalize_gstin(session.get("gstin") or "")
+    business_name = _normalize_challan_text(session.get("business_name") or session.get("company_name"))
     grouped: dict[int, list[dict[str, Any]]] = {}
     for row in rows:
         page_index = int(row.get("pageIndex") or 1)
@@ -25694,7 +26011,8 @@ async def _process_challans_across_pages(session_id: str, page, rows: list[dict[
                     pass
                 _challan_update(session_id, message="Processing next CPIN")
             processed_rows.append(result_row)
-            _challan_update(session_id, rows=list(processed_rows))
+            merged_rows = _sync_challan_rows(company_id, gstin, business_name, [result_row]) if company_id else list(processed_rows)
+            _challan_update(session_id, rows=merged_rows)
             _challan_update(session_id, message=f"Completed CPIN {page_serial} of {len(page_rows)} on page {page_index}")
     return processed_rows
 
@@ -25800,7 +26118,7 @@ async def _fetch_single_challan_report_for_session(session_id: str, cpin: str) -
         rows=merged_rows,
         message=f"On-demand CPIN fetch completed: {target_cpin}",
     )
-    updated_row = _find_challan_row(company_id, target_cpin) or result_row
+    updated_row = _find_challan_row(company_id, target_cpin, gstin) or result_row
     if fetch_error:
         raise RuntimeError(str(fetch_error) or fetch_error.__class__.__name__)
     return updated_row
@@ -25812,10 +26130,12 @@ def _ensure_challan_row_report(
     *,
     require_file: bool,
     preferred_session_id: str | None = None,
+    gstin: str | None = None,
 ) -> dict[str, Any]:
     target_cpin = _normalize_challan_cpin(cpin)
     if not target_cpin:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid CPIN.")
+    normalized_gstin = _normalize_gstin(gstin)
 
     LOGGER.info(
         "Challan CPIN lookup request: company_id=%s cpin=%s require_file=%s session_id=%s",
@@ -25824,7 +26144,7 @@ def _ensure_challan_row_report(
         require_file,
         preferred_session_id or "",
     )
-    cached_row = _find_challan_row(company_id, target_cpin)
+    cached_row = _find_challan_row(company_id, target_cpin, normalized_gstin)
     if _challan_row_ready_for_response(cached_row, require_file=require_file):
         LOGGER.info("Challan CPIN cache hit: company_id=%s cpin=%s", company_id, target_cpin)
         return cached_row or {}
@@ -25840,7 +26160,7 @@ def _ensure_challan_row_report(
         target_cpin,
     )
     try:
-        session_id, session = _resolve_challan_session_for_company(company_id, preferred_session_id)
+        session_id, session = _resolve_challan_session_for_company(company_id, preferred_session_id, gstin=normalized_gstin)
     except HTTPException as exc:
         if require_file and exc.status_code == status.HTTP_400_BAD_REQUEST:
             if isinstance(cached_row, dict):
@@ -25866,7 +26186,7 @@ def _ensure_challan_row_report(
         )
         deadline = time.monotonic() + 45.0
         while time.monotonic() < deadline:
-            latest_row = _find_challan_row(company_id, target_cpin)
+            latest_row = _find_challan_row(company_id, target_cpin, normalized_gstin)
             if _challan_row_ready_for_response(latest_row, require_file=require_file):
                 LOGGER.info(
                     "Challan CPIN became ready during active fetch: company_id=%s cpin=%s",
@@ -25879,7 +26199,7 @@ def _ensure_challan_row_report(
             if latest_status not in busy_statuses:
                 break
             time.sleep(1.0)
-        latest_row = _find_challan_row(company_id, target_cpin)
+        latest_row = _find_challan_row(company_id, target_cpin, normalized_gstin)
         if _challan_row_ready_for_response(latest_row, require_file=require_file):
             return latest_row or {}
         session = _challan_session(session_id)
@@ -25896,7 +26216,7 @@ def _ensure_challan_row_report(
         future.result(timeout=180)
     except Exception as exc:
         LOGGER.exception("Challan CPIN portal fetch failed: company_id=%s cpin=%s", company_id, target_cpin)
-        latest_row = _find_challan_row(company_id, target_cpin)
+        latest_row = _find_challan_row(company_id, target_cpin, normalized_gstin)
         if _challan_row_ready_for_response(latest_row, require_file=require_file):
             return latest_row or {}
         latest_error = _normalize_challan_text((latest_row or {}).get("errorMessage"))
@@ -25906,7 +26226,7 @@ def _ensure_challan_row_report(
             detail=latest_error or detail_message,
         ) from exc
 
-    refreshed_row = _find_challan_row(company_id, target_cpin)
+    refreshed_row = _find_challan_row(company_id, target_cpin, normalized_gstin)
     if _challan_row_ready_for_response(refreshed_row, require_file=require_file):
         LOGGER.info("Challan CPIN response ready: company_id=%s cpin=%s", company_id, target_cpin)
         return refreshed_row or {}
@@ -26075,7 +26395,7 @@ def _start_challan_fetch_session(
             "company_id": int(company_id),
             "gstin": _normalize_gstin(gstin),
             "business_name": _normalize_challan_text(business_name),
-            "rows": _list_challan_rows(int(company_id)),
+            "rows": _list_challan_rows(int(company_id), gstin),
             "messages": [
                 "Opening GST portal",
                 "Filling login credentials",
@@ -27203,10 +27523,29 @@ async def get_gst_payments_challan_history_table(
     user: LocalAuthUser = Depends(get_current_user),
 ) -> dict:
     scope = _resolve_scope(db, request, user)
-    session = _challan_session(sessionId)
+    try:
+        session = _challan_session(sessionId)
+    except HTTPException as exc:
+        if exc.status_code != status.HTTP_404_NOT_FOUND:
+            raise
+        rows = _list_challan_rows(scope.company_id, scope.entity_gstin or scope.company_gstin)
+        return {
+            "success": True,
+            "sessionId": sessionId,
+            "status": "completed" if rows else "failed",
+            "message": "Live challan session was not found. Loaded saved challan rows.",
+            "rows": rows,
+            "messages": ["Live challan session was not found. Loaded saved challan rows."],
+            "warning": "Live GST portal session was no longer available; showing saved data.",
+            "error": "" if rows else "Challan history automation session not found.",
+        }
     session_company_id = _parse_positive_int(str(session.get("company_id") or "")) or 0
     if session_company_id and session_company_id != scope.company_id:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Challan history session access denied.")
+    scope_gstin = _normalize_gstin(scope.entity_gstin or scope.company_gstin)
+    session_gstin = _normalize_gstin(session.get("gstin") or "")
+    if scope_gstin and session_gstin and session_gstin != scope_gstin:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Challan history session access denied for selected GSTIN.")
     return _challan_session_response(sessionId, session)
 
 
@@ -27219,7 +27558,7 @@ async def list_gst_payments_challan_history(
 ) -> dict:
     scope = _resolve_scope(db, request, user)
     company_id = _resolve_challan_action_company_id(client_id, scope.company_id)
-    rows = _list_challan_rows(company_id)
+    rows = _list_challan_rows(company_id, scope.entity_gstin or scope.company_gstin)
     return {
         "success": True,
         "message": "Saved challan history loaded.",
@@ -27238,7 +27577,13 @@ async def get_gst_payments_challan_history_row(
 ) -> dict:
     scope = _resolve_scope(db, request, user)
     company_id = _resolve_challan_action_company_id(client_id, scope.company_id)
-    row = _ensure_challan_row_report(company_id, cpin, require_file=False, preferred_session_id=sessionId)
+    row = _ensure_challan_row_report(
+        company_id,
+        cpin,
+        require_file=False,
+        preferred_session_id=sessionId,
+        gstin=scope.entity_gstin or scope.company_gstin,
+    )
     requested_cpin = _normalize_challan_cpin(cpin)
     resolved_cpin = _normalize_challan_cpin(row.get("cpin"))
     if requested_cpin and resolved_cpin and requested_cpin != resolved_cpin:
@@ -27263,7 +27608,13 @@ async def download_gst_payments_challan_report(
 ) -> FileResponse:
     scope = _resolve_scope(db, request, user)
     company_id = _resolve_challan_action_company_id(client_id, scope.company_id)
-    row = _ensure_challan_row_report(company_id, cpin, require_file=True, preferred_session_id=sessionId)
+    row = _ensure_challan_row_report(
+        company_id,
+        cpin,
+        require_file=True,
+        preferred_session_id=sessionId,
+        gstin=scope.entity_gstin or scope.company_gstin,
+    )
     file_path = _normalize_challan_text(row.get("filePath"))
     if not file_path:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Challan report not downloaded yet.")
@@ -27779,26 +28130,32 @@ async def list_gst_portal_fetch_history(
                         existing_file_paths.add(str(file_path))
 
         if scope:
-            runs.extend(
-                _cloud_download_history_runs(
-                    scope=scope,
-                    request=request,
-                    user=user,
-                    existing_file_paths=existing_file_paths,
+            try:
+                runs.extend(
+                    _cloud_download_history_runs(
+                        scope=scope,
+                        request=request,
+                        user=user,
+                        existing_file_paths=existing_file_paths,
+                    )
                 )
-            )
+            except Exception:
+                LOGGER.exception("Failed to enrich GST portal history with cloud download rows.")
 
         if scope and scope.company_name:
-            filesystem_runs = _filesystem_download_history_runs(
-                company_name=scope.company_name,
-                selected_gstin=scope.entity_gstin or scope.company_gstin or "",
-                created_by=user.username,
-                existing_file_paths=existing_file_paths,
-            )
-            for run in filesystem_runs:
-                run.update(_scope_metadata(scope))
-                if _run_matches_scope(run, scope):
-                    runs.append(run)
+            try:
+                filesystem_runs = _filesystem_download_history_runs(
+                    company_name=scope.company_name,
+                    selected_gstin=scope.entity_gstin or scope.company_gstin or "",
+                    created_by=user.username,
+                    existing_file_paths=existing_file_paths,
+                )
+                for run in filesystem_runs:
+                    run.update(_scope_metadata(scope))
+                    if _run_matches_scope(run, scope):
+                        runs.append(run)
+            except Exception:
+                LOGGER.exception("Failed to enrich GST portal history with filesystem download rows.")
         return sorted(runs, key=lambda item: str(item.get("updated_at") or item.get("created_at") or ""), reverse=True)[
             :AUTOMATION_HISTORY_MAX_ITEMS
         ]
@@ -28200,7 +28557,7 @@ async def get_gst_portal_ledger_run_data(
                     existing_run["ledger_data_file"] = data_path
                     existing_run["ledger_row_count"] = row_count
                     existing_run["updated_at"] = datetime.utcnow().isoformat()
-                    _persist_automation_store_locked()
+                    _persist_automation_store_locked(force=True)
     return {
         "columns": columns_out,
         "rows": rows_out,

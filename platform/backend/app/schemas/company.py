@@ -1,7 +1,13 @@
 from datetime import date, datetime
 from typing import Dict, List, Optional
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
+
+
+class DeleteMetadataMixin(BaseModel):
+    can_delete: bool = True
+    delete_blocked_reason: Optional[str] = None
+    dependent_counts: Dict[str, int] = Field(default_factory=dict)
 
 
 class LicenseOut(BaseModel):
@@ -20,6 +26,7 @@ class GroupCreate(BaseModel):
     name: str
     series_code: str
     workspace_id: Optional[int] = None
+    is_active: bool = True
 
 
 class GroupUpdate(BaseModel):
@@ -28,7 +35,7 @@ class GroupUpdate(BaseModel):
     is_active: Optional[bool] = None
 
 
-class GroupOut(BaseModel):
+class GroupOut(DeleteMetadataMixin):
     id: int
     workspace_id: int
     name: str
@@ -55,7 +62,7 @@ class BranchUpdate(BaseModel):
     is_active: Optional[bool] = None
 
 
-class BranchOut(BaseModel):
+class BranchOut(DeleteMetadataMixin):
     id: int
     entity_id: int
     branch_name: str
@@ -123,7 +130,7 @@ class CompanyUpdate(BaseModel):
     notes: Optional[str] = None
 
 
-class CompanyOut(BaseModel):
+class CompanyOut(DeleteMetadataMixin):
     id: int
     workspace_id: Optional[int] = None
     workspace_name: Optional[str] = None
@@ -225,6 +232,7 @@ class GstinCreate(BaseModel):
     registration_type: Optional[str] = None
     gstn_username: Optional[str] = None
     gstn_password: Optional[str] = None
+    e_invoice_applicable: bool = True
     is_active: bool = True
 
 
@@ -235,10 +243,11 @@ class GstinUpdate(BaseModel):
     gstn_username: Optional[str] = None
     gstn_password: Optional[str] = None
     clear_gstn_password: Optional[bool] = None
+    e_invoice_applicable: Optional[bool] = None
     is_active: Optional[bool] = None
 
 
-class GstinOut(BaseModel):
+class GstinOut(DeleteMetadataMixin):
     id: int
     entity_id: int
     book_id: Optional[int] = None
@@ -249,6 +258,7 @@ class GstinOut(BaseModel):
     registration_type: Optional[str] = None
     gstn_username: Optional[str] = None
     has_gstn_password: bool = False
+    e_invoice_applicable: bool = True
     is_active: bool
     created_at: Optional[datetime] = None
     updated_at: Optional[datetime] = None
@@ -259,9 +269,15 @@ class GstinOut(BaseModel):
 
 class BookCreate(BaseModel):
     book_name: str
+    source_type: str = "tally"
     tally_company_name: Optional[str] = None
     tally_host: str = "localhost"
     tally_port: int = 9000
+    zoho_client_id: Optional[str] = None
+    zoho_accounts_domain: Optional[str] = None
+    zoho_api_domain: Optional[str] = None
+    zoho_organization_id: Optional[str] = None
+    zoho_organization_name: Optional[str] = None
     is_primary: bool = False
     is_active: bool = True
     notes: Optional[str] = None
@@ -269,21 +285,38 @@ class BookCreate(BaseModel):
 
 class BookUpdate(BaseModel):
     book_name: Optional[str] = None
+    source_type: Optional[str] = None
     tally_company_name: Optional[str] = None
     tally_host: Optional[str] = None
     tally_port: Optional[int] = None
+    zoho_client_id: Optional[str] = None
+    zoho_accounts_domain: Optional[str] = None
+    zoho_api_domain: Optional[str] = None
+    zoho_organization_id: Optional[str] = None
+    zoho_organization_name: Optional[str] = None
+    clear_zoho_token: Optional[bool] = None
     is_primary: Optional[bool] = None
     is_active: Optional[bool] = None
     notes: Optional[str] = None
 
 
-class BookOut(BaseModel):
+class BookOut(DeleteMetadataMixin):
     id: int
     entity_id: int
     book_name: str
+    source_type: str = "tally"
     tally_company_name: Optional[str] = None
     tally_host: str
     tally_port: int
+    zoho_client_id: Optional[str] = None
+    zoho_accounts_domain: Optional[str] = None
+    zoho_api_domain: Optional[str] = None
+    zoho_organization_id: Optional[str] = None
+    zoho_organization_name: Optional[str] = None
+    zoho_token_status: Optional[str] = None
+    zoho_last_token_verified_at: Optional[datetime] = None
+    has_zoho_client_secret: bool = False
+    has_zoho_refresh_token: bool = False
     is_primary: bool
     is_active: bool
     notes: Optional[str] = None
@@ -292,6 +325,13 @@ class BookOut(BaseModel):
 
     class Config:
         from_attributes = True
+
+
+class ZohoBookTokenGenerateIn(BaseModel):
+    client_id: str
+    client_secret: str
+    generated_code: str
+    accounts_domain: str = "https://accounts.zoho.in"
 
 
 class BranchGstinAssignIn(BaseModel):

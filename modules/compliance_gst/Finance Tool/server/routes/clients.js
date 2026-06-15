@@ -51,7 +51,8 @@ router.get('/workspace/:workspaceId', async (req, res) => {
                   'state', state,
                   'state_code', state_code,
                   'is_primary', is_primary,
-                  'gstn_username', gstn_username
+                  'gstn_username', gstn_username,
+                  'e_invoice_applicable', COALESCE(e_invoice_applicable, true)
                 ) ORDER BY is_primary DESC, created_at) as gstins_list
          FROM client_gstins 
          GROUP BY client_id
@@ -439,7 +440,8 @@ router.get('/:clientId/gstins', async (req, res) => {
 router.post('/:clientId/gstins', async (req, res) => {
   try {
     const { clientId } = req.params;
-    const { gstin, trade_name, state, state_code, is_primary, gstn_username } = req.body;
+    const { gstin, trade_name, state, state_code, is_primary, gstn_username, e_invoice_applicable } = req.body;
+    const eInvoiceApplicable = e_invoice_applicable === undefined ? true : Boolean(e_invoice_applicable);
 
     if (!gstin) {
       return res.status(400).json({ success: false, message: 'GSTIN is required.' });
@@ -470,13 +472,14 @@ router.post('/:clientId/gstins', async (req, res) => {
       `INSERT INTO client_gstins (
         client_id, gstin, trade_name, state, state_code, is_primary,
         legal_name, address_line1, address_line2, city, district, pincode,
-        registration_type, registration_date, gstin_status, last_filing_date, gstn_username
-      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17) RETURNING *`,
+        registration_type, registration_date, gstin_status, last_filing_date, gstn_username,
+        e_invoice_applicable
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18) RETURNING *`,
       [clientId, gstin.toUpperCase(), trade_name, state, state_code, is_primary || false,
        legal_name || null, address_line1 || null, address_line2 || null, city || null,
        district || null, pincode || null, registration_type || 'Regular',
        registration_date || null, gstin_status || 'Active', last_filing_date || null,
-       gstn_username || null]
+       gstn_username || null, eInvoiceApplicable]
     );
 
     // Update client's primary GSTIN if this is primary
@@ -499,7 +502,7 @@ router.post('/:clientId/gstins', async (req, res) => {
 router.put('/gstins/:gstinId', async (req, res) => {
   try {
     const { gstinId } = req.params;
-    const { gstin, trade_name, state, state_code, is_primary, gstn_username,
+    const { gstin, trade_name, state, state_code, is_primary, gstn_username, e_invoice_applicable,
             legal_name, address_line1, address_line2, city, district, pincode,
             registration_type, registration_date, gstin_status, last_filing_date } = req.body;
 
@@ -518,6 +521,10 @@ router.put('/gstins/:gstinId', async (req, res) => {
       await pool.query(`UPDATE client_gstins SET is_primary = false WHERE client_id = $1`, [existing.rows[0].client_id]);
     }
 
+    const eInvoiceApplicable = e_invoice_applicable === undefined
+      ? existing.rows[0].e_invoice_applicable !== false
+      : Boolean(e_invoice_applicable);
+
     const result = await pool.query(
       `UPDATE client_gstins SET 
         gstin = $1, trade_name = $2, state = $3, state_code = $4, is_primary = $5,
@@ -525,12 +532,13 @@ router.put('/gstins/:gstinId', async (req, res) => {
         district = $10, pincode = $11, registration_type = $12,
         registration_date = $13, gstin_status = $14, last_filing_date = $15,
         gstn_username = $16,
+        e_invoice_applicable = $17,
         updated_at = CURRENT_TIMESTAMP
-       WHERE id = $17 RETURNING *`,
+       WHERE id = $18 RETURNING *`,
       [gstin?.toUpperCase() || existing.rows[0].gstin, trade_name, state, state_code, is_primary || false,
        legal_name, address_line1, address_line2, city, district, pincode,
        registration_type || 'Regular', registration_date || null,
-       gstin_status || 'Active', last_filing_date || null, gstn_username || null, gstinId]
+       gstin_status || 'Active', last_filing_date || null, gstn_username || null, eInvoiceApplicable, gstinId]
     );
 
     if (is_primary) {

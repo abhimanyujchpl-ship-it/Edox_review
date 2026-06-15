@@ -4,8 +4,11 @@ import {
   BookOpen,
   Building2,
   CalendarRange,
+  Cloud,
   Edit2,
   GitBranch,
+  HelpCircle,
+  KeyRound,
   Landmark,
   Layers,
   Link2,
@@ -32,7 +35,13 @@ type License = {
   is_active: boolean;
 };
 
-type Group = {
+type DeleteMetadata = {
+  can_delete?: boolean;
+  delete_blocked_reason?: string | null;
+  dependent_counts?: Record<string, number>;
+};
+
+type Group = DeleteMetadata & {
   id: number;
   workspace_id: number;
   name: string;
@@ -40,7 +49,7 @@ type Group = {
   is_active: boolean;
 };
 
-type Entity = {
+type Entity = DeleteMetadata & {
   id: number;
   workspace_id: number | null;
   workspace_name: string | null;
@@ -66,7 +75,7 @@ type Entity = {
   notes: string | null;
 };
 
-type Branch = {
+type Branch = DeleteMetadata & {
   id: number;
   entity_id: number;
   branch_name: string;
@@ -78,9 +87,12 @@ type Branch = {
 type GroupForm = {
   name: string;
   series_code: string;
+  is_active: boolean;
 };
 
-type Gstin = {
+type BookSourceType = "tally" | "zoho_books";
+
+type Gstin = DeleteMetadata & {
   id: number;
   entity_id: number;
   book_id: number | null;
@@ -91,16 +103,27 @@ type Gstin = {
   registration_type: string | null;
   gstn_username: string | null;
   has_gstn_password: boolean;
+  e_invoice_applicable: boolean;
   is_active: boolean;
 };
 
-type Book = {
+type Book = DeleteMetadata & {
   id: number;
   entity_id: number;
   book_name: string;
+  source_type: BookSourceType;
   tally_company_name: string | null;
   tally_host: string;
   tally_port: number;
+  zoho_client_id: string | null;
+  zoho_accounts_domain: string | null;
+  zoho_api_domain: string | null;
+  zoho_organization_id: string | null;
+  zoho_organization_name: string | null;
+  zoho_token_status: string | null;
+  zoho_last_token_verified_at: string | null;
+  has_zoho_client_secret: boolean;
+  has_zoho_refresh_token: boolean;
   is_primary: boolean;
   is_active: boolean;
   notes: string | null;
@@ -164,14 +187,25 @@ type GstinForm = {
   gstn_username: string;
   gstn_password: string;
   clear_gstn_password: boolean;
+  e_invoice_applicable: boolean;
+  is_active: boolean;
 };
 
 type BookForm = {
   book_name: string;
+  source_type: BookSourceType;
   tally_company_name: string;
   tally_host: string;
   tally_port: number;
+  zoho_client_id: string;
+  zoho_client_secret: string;
+  zoho_generated_code: string;
+  zoho_accounts_domain: string;
+  zoho_api_domain: string;
+  zoho_organization_id: string;
+  zoho_organization_name: string;
   is_primary: boolean;
+  is_active: boolean;
 };
 
 const TABS: Array<{ key: WorkspaceTabKey; label: string; icon: LucideIcon }> = [
@@ -187,7 +221,8 @@ const ENTITIES_UPDATED_EVENT = "entities-updated";
 
 const EMPTY_GROUP_FORM: GroupForm = {
   name: "",
-  series_code: ""
+  series_code: "",
+  is_active: true
 };
 
 function makeEmptyEntityForm(groupId: number): EntityForm {
@@ -228,15 +263,41 @@ const EMPTY_GSTIN_FORM: GstinForm = {
   gstn_username: "",
   gstn_password: "",
   clear_gstn_password: false,
+  e_invoice_applicable: true,
+  is_active: true
 };
 
 const EMPTY_BOOK_FORM: BookForm = {
   book_name: "",
+  source_type: "tally",
   tally_company_name: "",
   tally_host: "localhost",
   tally_port: 9000,
-  is_primary: false
+  zoho_client_id: "",
+  zoho_client_secret: "",
+  zoho_generated_code: "",
+  zoho_accounts_domain: "https://accounts.zoho.in",
+  zoho_api_domain: "",
+  zoho_organization_id: "",
+  zoho_organization_name: "",
+  is_primary: false,
+  is_active: true
 };
+
+function deleteBlockedReason(row: DeleteMetadata, fallback = "Cannot delete because dependent records exist.") {
+  if (row.can_delete === false) {
+    return row.delete_blocked_reason || fallback;
+  }
+  return "";
+}
+
+function deleteButtonClass(disabled: boolean) {
+  return `p-1.5 rounded-lg transition ${
+    disabled
+      ? "text-slate-300 cursor-not-allowed"
+      : "hover:bg-red-50 text-slate-400 hover:text-red-500"
+  }`;
+}
 
 export default function CompaniesPage() {
   const toast = useToast();
@@ -260,6 +321,7 @@ export default function CompaniesPage() {
   const [globalError, setGlobalError] = useState("");
 
   const [showGroupModal, setShowGroupModal] = useState(false);
+  const [editingGroup, setEditingGroup] = useState<Group | null>(null);
   const [groupForm, setGroupForm] = useState<GroupForm>(EMPTY_GROUP_FORM);
   const [groupSaving, setGroupSaving] = useState(false);
   const [groupError, setGroupError] = useState("");
@@ -290,6 +352,8 @@ export default function CompaniesPage() {
   const [editingBook, setEditingBook] = useState<Book | null>(null);
   const [bookForm, setBookForm] = useState<BookForm>(EMPTY_BOOK_FORM);
   const [bookSaving, setBookSaving] = useState(false);
+  const [bookTokenSaving, setBookTokenSaving] = useState(false);
+  const [showZohoBookHelp, setShowZohoBookHelp] = useState(false);
   const [bookError, setBookError] = useState("");
   const [bookLoading, setBookLoading] = useState(false);
 
@@ -537,39 +601,57 @@ export default function CompaniesPage() {
   }, [selectedEntityId]);
 
   function openCreateGroupModal() {
+    setEditingGroup(null);
     setGroupForm(EMPTY_GROUP_FORM);
+    setGroupError("");
+    setShowGroupModal(true);
+  }
+
+  function openEditGroupModal(group: Group) {
+    setEditingGroup(group);
+    setGroupForm({
+      name: group.name || "",
+      series_code: group.series_code || "",
+      is_active: Boolean(group.is_active)
+    });
     setGroupError("");
     setShowGroupModal(true);
   }
 
   function closeGroupModal() {
     setShowGroupModal(false);
+    setEditingGroup(null);
     setGroupSaving(false);
     setGroupError("");
     setGroupForm(EMPTY_GROUP_FORM);
   }
 
-  async function createGroup() {
+  async function saveGroup() {
     setGroupSaving(true);
     setGroupError("");
     try {
       const payload = {
         name: groupForm.name.trim(),
-        series_code: groupForm.series_code.trim().toUpperCase()
+        series_code: groupForm.series_code.trim().toUpperCase(),
+        is_active: groupForm.is_active
       };
       if (!payload.name || !payload.series_code) {
         setGroupError("Group name and series code are required.");
         return;
       }
-      await api.post("/companies/groups", payload);
+      if (editingGroup) {
+        await api.put(`/companies/groups/${editingGroup.id}`, payload);
+      } else {
+        await api.post("/companies/groups", payload);
+      }
       closeGroupModal();
       await loadBaseData();
       notifyEntitiesUpdated();
-      toast.success("Group created.");
+      toast.success(editingGroup ? "Group updated." : "Group created.");
     } catch (err: unknown) {
       const detail =
         (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail ||
-        "Failed to create group.";
+        "Failed to save group.";
       setGroupError(detail);
       toast.error(detail);
     } finally {
@@ -678,7 +760,7 @@ export default function CompaniesPage() {
   }
 
   async function deleteEntity(entityId: number) {
-    openConfirm("Delete this entity and all synced data?", async () => {
+    openConfirm("Delete this entity?", async () => {
       try {
         await api.delete(`/companies/${entityId}`);
         if (selectedEntityId === entityId) {
@@ -838,6 +920,8 @@ export default function CompaniesPage() {
       gstn_username: gstin.gstn_username || "",
       gstn_password: "",
       clear_gstn_password: false,
+      e_invoice_applicable: gstin.e_invoice_applicable !== false,
+      is_active: Boolean(gstin.is_active)
     });
     setShowGstinModal(true);
   }
@@ -872,6 +956,8 @@ export default function CompaniesPage() {
         state_name: gstinForm.state_name.trim() || null,
         registration_type: gstinForm.registration_type.trim() || null,
         gstn_username: gstinForm.gstn_username.trim() || null,
+        e_invoice_applicable: gstinForm.e_invoice_applicable,
+        is_active: gstinForm.is_active,
         ...(gstnPasswordTrimmed ? { gstn_password: gstnPasswordTrimmed } : {}),
         ...(editingGstin ? { clear_gstn_password: gstinForm.clear_gstn_password } : {}),
       };
@@ -921,6 +1007,7 @@ export default function CompaniesPage() {
     }
     setEditingBook(null);
     setBookError("");
+    setShowZohoBookHelp(false);
     setBookForm(EMPTY_BOOK_FORM);
     setShowBookModal(true);
   }
@@ -932,12 +1019,22 @@ export default function CompaniesPage() {
     }
     setEditingBook(book);
     setBookError("");
+    setShowZohoBookHelp(false);
     setBookForm({
       book_name: book.book_name || "",
+      source_type: book.source_type || "tally",
       tally_company_name: book.tally_company_name || "",
       tally_host: book.tally_host || "localhost",
       tally_port: Number(book.tally_port || 9000),
+      zoho_client_id: book.zoho_client_id || "",
+      zoho_client_secret: "",
+      zoho_generated_code: "",
+      zoho_accounts_domain: book.zoho_accounts_domain || "https://accounts.zoho.in",
+      zoho_api_domain: book.zoho_api_domain || "",
+      zoho_organization_id: book.zoho_organization_id || "",
+      zoho_organization_name: book.zoho_organization_name || "",
       is_primary: Boolean(book.is_primary),
+      is_active: Boolean(book.is_active)
     });
     setShowBookModal(true);
   }
@@ -946,8 +1043,57 @@ export default function CompaniesPage() {
     setShowBookModal(false);
     setEditingBook(null);
     setBookSaving(false);
+    setBookTokenSaving(false);
+    setShowZohoBookHelp(false);
     setBookError("");
     setBookForm(EMPTY_BOOK_FORM);
+  }
+
+  async function storeZohoBookToken(bookId: number, silent = false): Promise<Book | null> {
+    if (!selectedEntityId) return null;
+    const clientId = bookForm.zoho_client_id.trim();
+    const clientSecret = bookForm.zoho_client_secret.trim();
+    const generatedCode = bookForm.zoho_generated_code.trim();
+    if (!clientId || !clientSecret || !generatedCode) {
+      setBookError("Client ID, client secret, and generated code are required to generate the Zoho refresh token.");
+      return null;
+    }
+    setBookTokenSaving(true);
+    setBookError("");
+    try {
+      const response = await api.post<Book>(`/companies/${selectedEntityId}/books/${bookId}/zoho-token`, {
+        client_id: clientId,
+        client_secret: clientSecret,
+        generated_code: generatedCode,
+        accounts_domain: bookForm.zoho_accounts_domain.trim() || "https://accounts.zoho.in"
+      });
+      const nextBook = response.data;
+      setBookForm((prev) => ({
+        ...prev,
+        source_type: "zoho_books",
+        zoho_client_id: nextBook.zoho_client_id || prev.zoho_client_id,
+        zoho_client_secret: "",
+        zoho_generated_code: "",
+        zoho_accounts_domain: nextBook.zoho_accounts_domain || prev.zoho_accounts_domain,
+        zoho_api_domain: nextBook.zoho_api_domain || "",
+        zoho_organization_id: nextBook.zoho_organization_id || "",
+        zoho_organization_name: nextBook.zoho_organization_name || ""
+      }));
+      setEditingBook(nextBook);
+      if (!silent) {
+        toast.success("Zoho token stored for this book.");
+      }
+      return nextBook;
+    } catch (err: unknown) {
+      const detail =
+        (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail ||
+        "Failed to generate Zoho token.";
+      setBookError(detail);
+      toast.error(detail);
+      return null;
+    } finally {
+      setBookTokenSaving(false);
+    }
   }
 
   async function saveBook() {
@@ -957,27 +1103,54 @@ export default function CompaniesPage() {
     try {
       const payload = {
         book_name: bookForm.book_name.trim(),
-        tally_company_name: bookForm.tally_company_name.trim() || null,
-        tally_host: bookForm.tally_host.trim() || "localhost",
-        tally_port: bookForm.tally_port || 9000,
+        source_type: bookForm.source_type,
+        tally_company_name: bookForm.source_type === "tally" ? bookForm.tally_company_name.trim() || null : null,
+        tally_host: bookForm.source_type === "tally" ? bookForm.tally_host.trim() || "localhost" : "localhost",
+        tally_port: bookForm.source_type === "tally" ? bookForm.tally_port || 9000 : 9000,
+        zoho_client_id: bookForm.source_type === "zoho_books" ? bookForm.zoho_client_id.trim() || null : null,
+        zoho_accounts_domain:
+          bookForm.source_type === "zoho_books"
+            ? bookForm.zoho_accounts_domain.trim() || "https://accounts.zoho.in"
+            : null,
+        zoho_api_domain: bookForm.source_type === "zoho_books" ? bookForm.zoho_api_domain.trim() || null : null,
+        zoho_organization_id: bookForm.source_type === "zoho_books" ? bookForm.zoho_organization_id.trim() || null : null,
+        zoho_organization_name:
+          bookForm.source_type === "zoho_books" ? bookForm.zoho_organization_name.trim() || null : null,
         is_primary: bookForm.is_primary,
-        is_active: true
+        is_active: bookForm.is_active
       };
       if (!payload.book_name) {
         setBookError("Book name is required.");
         return;
       }
+      if (payload.source_type === "zoho_books" && !payload.zoho_client_id) {
+        setBookError("Zoho Client ID is required.");
+        return;
+      }
+      const wantsTokenGeneration = Boolean(bookForm.zoho_client_secret.trim() || bookForm.zoho_generated_code.trim());
+      if (
+        payload.source_type === "zoho_books" &&
+        wantsTokenGeneration &&
+        (!bookForm.zoho_client_secret.trim() || !bookForm.zoho_generated_code.trim())
+      ) {
+        setBookError("Enter both Zoho client secret and generated code to generate the refresh token.");
+        return;
+      }
 
+      let savedBook: Book | null = null;
       if (editingBook) {
-        await api.put(`/companies/${selectedEntityId}/books/${editingBook.id}`, {
-          book_name: payload.book_name,
-          tally_company_name: payload.tally_company_name,
-          tally_host: payload.tally_host,
-          tally_port: payload.tally_port,
-          is_primary: payload.is_primary
-        });
+        const response = await api.put<Book>(`/companies/${selectedEntityId}/books/${editingBook.id}`, payload);
+        savedBook = response.data;
       } else {
-        await api.post(`/companies/${selectedEntityId}/books`, payload);
+        const response = await api.post<Book>(`/companies/${selectedEntityId}/books`, payload);
+        savedBook = response.data;
+      }
+      if (payload.source_type === "zoho_books" && wantsTokenGeneration && savedBook?.id) {
+        const tokenBook = await storeZohoBookToken(savedBook.id, true);
+        if (!tokenBook) {
+          setBookSaving(false);
+          return;
+        }
       }
       closeBookModal();
       await Promise.all([loadBooks(selectedEntityId), loadMappings(selectedEntityId)]);
@@ -1130,31 +1303,43 @@ export default function CompaniesPage() {
                     </tr>
                   </thead>
                   <tbody>
-                    {groups.map((group) => (
-                      <tr key={group.id} className="border-b border-slate-50 hover:bg-slate-50/70">
-                        <td className="py-2 px-3 font-medium text-slate-800">{group.name}</td>
-                        <td className="py-2 px-3 text-slate-600">{group.series_code}</td>
-                        <td className="py-2 px-3">
-                          <span
-                            className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
-                              group.is_active ? "bg-emerald-50 text-emerald-700" : "bg-slate-100 text-slate-500"
-                            }`}
-                          >
-                            {group.is_active ? "Active" : "Inactive"}
-                          </span>
-                        </td>
-                        <td className="py-2 px-3 text-right text-slate-600">{groupEntityCount.get(group.id) || 0}</td>
-                        <td className="py-2 px-3 text-right">
-                          <button
-                            onClick={() => deleteGroup(group.id)}
-                            className="p-1.5 rounded-lg hover:bg-red-50 text-slate-400 hover:text-red-500 transition"
-                            title="Delete group"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </td>
-                      </tr>
-                    ))}
+                    {groups.map((group) => {
+                      const deleteReason = deleteBlockedReason(group);
+                      const deleteDisabled = Boolean(deleteReason);
+                      return (
+                        <tr key={group.id} className="border-b border-slate-50 hover:bg-slate-50/70">
+                          <td className="py-2 px-3 font-medium text-slate-800">{group.name}</td>
+                          <td className="py-2 px-3 text-slate-600">{group.series_code}</td>
+                          <td className="py-2 px-3">
+                            <span
+                              className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
+                                group.is_active ? "bg-emerald-50 text-emerald-700" : "bg-slate-100 text-slate-500"
+                              }`}
+                            >
+                              {group.is_active ? "Active" : "Inactive"}
+                            </span>
+                          </td>
+                          <td className="py-2 px-3 text-right text-slate-600">{groupEntityCount.get(group.id) || 0}</td>
+                          <td className="py-2 px-3 text-right">
+                            <button
+                              onClick={() => openEditGroupModal(group)}
+                              className="p-1.5 rounded-lg hover:bg-primary-50 text-slate-400 hover:text-primary-600 transition"
+                              title="Edit group"
+                            >
+                              <Edit2 className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              onClick={() => deleteGroup(group.id)}
+                              disabled={deleteDisabled}
+                              className={deleteButtonClass(deleteDisabled)}
+                              title={deleteReason || "Delete group"}
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </TableWrapper>
@@ -1187,56 +1372,61 @@ export default function CompaniesPage() {
                     </tr>
                   </thead>
                   <tbody>
-                    {entities.map((entity) => (
-                      <tr key={entity.id} className="border-b border-slate-50 hover:bg-slate-50/70">
-                        <td className="py-2 px-3">
-                          <div className="flex items-center gap-2">
-                            <Building2 className="w-3.5 h-3.5 text-slate-400" />
-                            <div>
-                              <p className="font-medium text-slate-800">{entity.display_name}</p>
-                              <p className="text-[10px] text-slate-400">{entity.tally_company_name}</p>
+                    {entities.map((entity) => {
+                      const deleteReason = deleteBlockedReason(entity);
+                      const deleteDisabled = Boolean(deleteReason);
+                      return (
+                        <tr key={entity.id} className="border-b border-slate-50 hover:bg-slate-50/70">
+                          <td className="py-2 px-3">
+                            <div className="flex items-center gap-2">
+                              <Building2 className="w-3.5 h-3.5 text-slate-400" />
+                              <div>
+                                <p className="font-medium text-slate-800">{entity.display_name}</p>
+                                <p className="text-[10px] text-slate-400">{entity.tally_company_name}</p>
+                              </div>
                             </div>
-                          </div>
-                        </td>
-                        <td className="py-2 px-3 text-slate-600">
-                          {entity.group_name || "-"} ({entity.group_series_code || "-"})
-                        </td>
-                        <td className="py-2 px-3 text-slate-600">{entity.pan || "-"}</td>
-                        <td className="py-2 px-3 text-slate-600">{entity.entity_code || "-"}</td>
-                        <td className="py-2 px-3 text-slate-600">{entity.branch_name || "-"}</td>
-                        <td className="py-2 px-3 text-slate-600">
-                          {entity.has_multiple_branches ? "Multi-branch" : "Single-branch"}
-                        </td>
-                        <td className="py-2 px-3 text-slate-600">
-                          {entity.tally_host}:{entity.tally_port}
-                        </td>
-                        <td className="py-2 px-3 text-right">
-                          <div className="inline-flex items-center gap-1">
-                            <button
-                              onClick={() => openEntityInBranchTab(entity.id)}
-                              className="p-1.5 rounded-lg hover:bg-slate-100 text-slate-400 hover:text-primary-600 transition"
-                              title="Manage branches"
-                            >
-                              <GitBranch className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              onClick={() => openEditEntityModal(entity)}
-                              className="p-1.5 rounded-lg hover:bg-slate-100 text-slate-400 hover:text-primary-600 transition"
-                              title="Edit entity"
-                            >
-                              <Edit2 className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              onClick={() => deleteEntity(entity.id)}
-                              className="p-1.5 rounded-lg hover:bg-red-50 text-slate-400 hover:text-red-500 transition"
-                              title="Delete entity"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
-                    ))}
+                          </td>
+                          <td className="py-2 px-3 text-slate-600">
+                            {entity.group_name || "-"} ({entity.group_series_code || "-"})
+                          </td>
+                          <td className="py-2 px-3 text-slate-600">{entity.pan || "-"}</td>
+                          <td className="py-2 px-3 text-slate-600">{entity.entity_code || "-"}</td>
+                          <td className="py-2 px-3 text-slate-600">{entity.branch_name || "-"}</td>
+                          <td className="py-2 px-3 text-slate-600">
+                            {entity.has_multiple_branches ? "Multi-branch" : "Single-branch"}
+                          </td>
+                          <td className="py-2 px-3 text-slate-600">
+                            {entity.tally_host}:{entity.tally_port}
+                          </td>
+                          <td className="py-2 px-3 text-right">
+                            <div className="inline-flex items-center gap-1">
+                              <button
+                                onClick={() => openEntityInBranchTab(entity.id)}
+                                className="p-1.5 rounded-lg hover:bg-slate-100 text-slate-400 hover:text-primary-600 transition"
+                                title="Manage branches"
+                              >
+                                <GitBranch className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                onClick={() => openEditEntityModal(entity)}
+                                className="p-1.5 rounded-lg hover:bg-slate-100 text-slate-400 hover:text-primary-600 transition"
+                                title="Edit entity"
+                              >
+                                <Edit2 className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                onClick={() => deleteEntity(entity.id)}
+                                disabled={deleteDisabled}
+                                className={deleteButtonClass(deleteDisabled)}
+                                title={deleteReason || "Delete entity"}
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </TableWrapper>
@@ -1296,40 +1486,45 @@ export default function CompaniesPage() {
                     </tr>
                   </thead>
                   <tbody>
-                    {branches.map((branch) => (
-                      <tr key={branch.id} className="border-b border-slate-50 hover:bg-slate-50/70">
-                        <td className="py-2 px-3 font-medium text-slate-800">{branch.branch_name}</td>
-                        <td className="py-2 px-3 text-slate-600">{branch.branch_code || "-"}</td>
-                        <td className="py-2 px-3 text-slate-600">{branch.is_primary ? "Yes" : "No"}</td>
-                        <td className="py-2 px-3 text-slate-600">{branch.is_active ? "Active" : "Inactive"}</td>
-                        <td className="py-2 px-3 text-right">
-                          <div className="inline-flex items-center gap-1">
-                            {!branch.is_primary && (
+                    {branches.map((branch) => {
+                      const deleteReason = deleteBlockedReason(branch);
+                      const deleteDisabled = Boolean(deleteReason);
+                      return (
+                        <tr key={branch.id} className="border-b border-slate-50 hover:bg-slate-50/70">
+                          <td className="py-2 px-3 font-medium text-slate-800">{branch.branch_name}</td>
+                          <td className="py-2 px-3 text-slate-600">{branch.branch_code || "-"}</td>
+                          <td className="py-2 px-3 text-slate-600">{branch.is_primary ? "Yes" : "No"}</td>
+                          <td className="py-2 px-3 text-slate-600">{branch.is_active ? "Active" : "Inactive"}</td>
+                          <td className="py-2 px-3 text-right">
+                            <div className="inline-flex items-center gap-1">
+                              {!branch.is_primary && (
+                                <button
+                                  onClick={() => makePrimaryBranch(branch.id)}
+                                  className="h-7 px-2 rounded border border-slate-200 text-[10px] text-slate-600 hover:bg-slate-50"
+                                >
+                                  Make Primary
+                                </button>
+                              )}
                               <button
-                                onClick={() => makePrimaryBranch(branch.id)}
-                                className="h-7 px-2 rounded border border-slate-200 text-[10px] text-slate-600 hover:bg-slate-50"
+                                onClick={() => openEditBranchModal(branch)}
+                                className="p-1.5 rounded-lg hover:bg-primary-50 text-slate-400 hover:text-primary-600 transition"
+                                title="Edit branch"
                               >
-                                Make Primary
+                                <Edit2 className="w-3.5 h-3.5" />
                               </button>
-                            )}
-                            <button
-                              onClick={() => openEditBranchModal(branch)}
-                              className="p-1.5 rounded-lg hover:bg-primary-50 text-slate-400 hover:text-primary-600 transition"
-                              title="Edit branch"
-                            >
-                              <Edit2 className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              onClick={() => deleteBranch(branch.id)}
-                              className="p-1.5 rounded-lg hover:bg-red-50 text-slate-400 hover:text-red-500 transition"
-                              title="Delete branch"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
-                    ))}
+                              <button
+                                onClick={() => deleteBranch(branch.id)}
+                                disabled={deleteDisabled}
+                                className={deleteButtonClass(deleteDisabled)}
+                                title={deleteReason || "Delete branch"}
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </TableWrapper>
@@ -1377,39 +1572,46 @@ export default function CompaniesPage() {
                       <th className="text-left py-2 px-3 font-semibold">Linked Book</th>
                       <th className="text-left py-2 px-3 font-semibold">GSTN Username</th>
                       <th className="text-left py-2 px-3 font-semibold">GSTN Password</th>
+                      <th className="text-left py-2 px-3 font-semibold">E-Invoice</th>
                       <th className="text-left py-2 px-3 font-semibold">Status</th>
                       <th className="text-right py-2 px-3 font-semibold">Actions</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {gstins.map((row) => (
-                      <tr key={row.id} className="border-b border-slate-50 hover:bg-slate-50/70">
-                        <td className="py-2 px-3 font-medium text-slate-800">{row.gstin}</td>
-                        <td className="py-2 px-3 text-slate-600">{row.pan}</td>
-                        <td className="py-2 px-3 text-slate-600">{row.state_name || row.state_code || "-"}</td>
-                        <td className="py-2 px-3 text-slate-600">{row.registration_type || "-"}</td>
-                        <td className="py-2 px-3 text-slate-600">{row.book_id ? bookNameById.get(row.book_id) || `Book #${row.book_id}` : "-"}</td>
-                        <td className="py-2 px-3 text-slate-600">{row.gstn_username || "-"}</td>
-                        <td className="py-2 px-3 text-slate-600">{row.has_gstn_password ? "Saved" : "Not Set"}</td>
-                        <td className="py-2 px-3 text-slate-600">{row.is_active ? "Active" : "Inactive"}</td>
-                        <td className="py-2 px-3 text-right">
-                          <button
-                            onClick={() => openEditGstinModal(row)}
-                            className="p-1.5 rounded-lg hover:bg-primary-50 text-slate-400 hover:text-primary-600 transition"
-                            title="Edit GSTIN"
-                          >
-                            <Edit2 className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            onClick={() => deleteGstin(row.id)}
-                            className="p-1.5 rounded-lg hover:bg-red-50 text-slate-400 hover:text-red-500 transition"
-                            title="Delete GSTIN"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </td>
-                      </tr>
-                    ))}
+                    {gstins.map((row) => {
+                      const deleteReason = deleteBlockedReason(row);
+                      const deleteDisabled = Boolean(deleteReason);
+                      return (
+                        <tr key={row.id} className="border-b border-slate-50 hover:bg-slate-50/70">
+                          <td className="py-2 px-3 font-medium text-slate-800">{row.gstin}</td>
+                          <td className="py-2 px-3 text-slate-600">{row.pan}</td>
+                          <td className="py-2 px-3 text-slate-600">{row.state_name || row.state_code || "-"}</td>
+                          <td className="py-2 px-3 text-slate-600">{row.registration_type || "-"}</td>
+                          <td className="py-2 px-3 text-slate-600">{row.book_id ? bookNameById.get(row.book_id) || `Book #${row.book_id}` : "-"}</td>
+                          <td className="py-2 px-3 text-slate-600">{row.gstn_username || "-"}</td>
+                          <td className="py-2 px-3 text-slate-600">{row.has_gstn_password ? "Saved" : "Not Set"}</td>
+                          <td className="py-2 px-3 text-slate-600">{row.e_invoice_applicable !== false ? "Applicable" : "Not Applicable"}</td>
+                          <td className="py-2 px-3 text-slate-600">{row.is_active ? "Active" : "Inactive"}</td>
+                          <td className="py-2 px-3 text-right">
+                            <button
+                              onClick={() => openEditGstinModal(row)}
+                              className="p-1.5 rounded-lg hover:bg-primary-50 text-slate-400 hover:text-primary-600 transition"
+                              title="Edit GSTIN"
+                            >
+                              <Edit2 className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              onClick={() => deleteGstin(row.id)}
+                              disabled={deleteDisabled}
+                              className={deleteButtonClass(deleteDisabled)}
+                              title={deleteReason || "Delete GSTIN"}
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </TableWrapper>
@@ -1451,41 +1653,70 @@ export default function CompaniesPage() {
                   <thead>
                     <tr className="bg-slate-50 text-slate-500">
                       <th className="text-left py-2 px-3 font-semibold">Book Name</th>
-                      <th className="text-left py-2 px-3 font-semibold">Tally Company</th>
-                      <th className="text-left py-2 px-3 font-semibold">Endpoint</th>
+                      <th className="text-left py-2 px-3 font-semibold">Source</th>
+                      <th className="text-left py-2 px-3 font-semibold">Details</th>
                       <th className="text-left py-2 px-3 font-semibold">Primary</th>
                       <th className="text-left py-2 px-3 font-semibold">Status</th>
                       <th className="text-right py-2 px-3 font-semibold">Actions</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {books.map((row) => (
-                      <tr key={row.id} className="border-b border-slate-50 hover:bg-slate-50/70">
-                        <td className="py-2 px-3 font-medium text-slate-800">{row.book_name}</td>
-                        <td className="py-2 px-3 text-slate-600">{row.tally_company_name || "-"}</td>
-                        <td className="py-2 px-3 text-slate-600">
-                          {row.tally_host}:{row.tally_port}
-                        </td>
-                        <td className="py-2 px-3 text-slate-600">{row.is_primary ? "Yes" : "No"}</td>
-                        <td className="py-2 px-3 text-slate-600">{row.is_active ? "Active" : "Inactive"}</td>
-                        <td className="py-2 px-3 text-right">
-                          <button
-                            onClick={() => openEditBookModal(row)}
-                            className="p-1.5 rounded-lg hover:bg-primary-50 text-slate-400 hover:text-primary-600 transition"
-                            title="Edit Book"
-                          >
-                            <Edit2 className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            onClick={() => deleteBook(row.id)}
-                            className="p-1.5 rounded-lg hover:bg-red-50 text-slate-400 hover:text-red-500 transition"
-                            title="Delete Book"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </td>
-                      </tr>
-                    ))}
+                    {books.map((row) => {
+                      const deleteReason = deleteBlockedReason(row);
+                      const deleteDisabled = Boolean(deleteReason);
+                      return (
+                        <tr key={row.id} className="border-b border-slate-50 hover:bg-slate-50/70">
+                          <td className="py-2 px-3 font-medium text-slate-800">{row.book_name}</td>
+                          <td className="py-2 px-3 text-slate-600">
+                            <span
+                              className={`inline-flex rounded border px-2 py-0.5 text-[10px] font-medium ${
+                                row.source_type === "zoho_books"
+                                  ? "border-sky-200 bg-sky-50 text-sky-700"
+                                  : "border-slate-200 bg-slate-50 text-slate-600"
+                              }`}
+                            >
+                              {row.source_type === "zoho_books" ? "Zoho Books" : "Tally"}
+                            </span>
+                          </td>
+                          <td className="py-2 px-3 text-slate-600">
+                            {row.source_type === "zoho_books" ? (
+                              <div>
+                                <div>{row.zoho_organization_name || row.zoho_organization_id || "-"}</div>
+                                <div className="text-[10px] text-slate-400">
+                                  {row.has_zoho_refresh_token ? "Token stored" : "Token missing"}
+                                </div>
+                              </div>
+                            ) : (
+                              <div>
+                                <div>{row.tally_company_name || "-"}</div>
+                                <div className="text-[10px] text-slate-400">
+                                  {row.tally_host}:{row.tally_port}
+                                </div>
+                              </div>
+                            )}
+                          </td>
+                          <td className="py-2 px-3 text-slate-600">{row.is_primary ? "Yes" : "No"}</td>
+                          <td className="py-2 px-3 text-slate-600">{row.is_active ? "Active" : "Inactive"}</td>
+                          <td className="py-2 px-3 text-right">
+                            <button
+                              onClick={() => openEditBookModal(row)}
+                              className="p-1.5 rounded-lg hover:bg-primary-50 text-slate-400 hover:text-primary-600 transition"
+                              title="Edit Book"
+                            >
+                              <Edit2 className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              onClick={() => deleteBook(row.id)}
+                              disabled={deleteDisabled}
+                              className={deleteButtonClass(deleteDisabled)}
+                              title={deleteReason || "Delete Book"}
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </TableWrapper>
@@ -1604,7 +1835,7 @@ export default function CompaniesPage() {
       </div>
 
       {showGroupModal && (
-        <Modal title="Create Group" onClose={closeGroupModal}>
+        <Modal title={editingGroup ? "Edit Group" : "Create Group"} onClose={closeGroupModal}>
           {groupError && <ErrorStrip message={groupError} />}
           <div className="space-y-3">
             <Field label="Group Name">
@@ -1623,11 +1854,19 @@ export default function CompaniesPage() {
                 placeholder="SZ01"
               />
             </Field>
+            <label className="flex items-center gap-1.5 text-xs text-slate-600">
+              <input
+                type="checkbox"
+                checked={groupForm.is_active}
+                onChange={(event) => setGroupForm((prev) => ({ ...prev, is_active: event.target.checked }))}
+              />
+              Active
+            </label>
           </div>
           <ModalFooter
             saving={groupSaving}
-            saveLabel="Create"
-            onSave={createGroup}
+            saveLabel={editingGroup ? "Update" : "Create"}
+            onSave={saveGroup}
             onCancel={closeGroupModal}
           />
         </Modal>
@@ -1866,6 +2105,24 @@ export default function CompaniesPage() {
                 Clear saved GSTN password
               </label>
             ) : null}
+            <label className="flex items-center gap-1.5 text-xs text-slate-600">
+              <input
+                type="checkbox"
+                checked={gstinForm.is_active}
+                onChange={(event) => setGstinForm((prev) => ({ ...prev, is_active: event.target.checked }))}
+              />
+              Active
+            </label>
+            <label className="flex items-center gap-1.5 text-xs text-slate-600">
+              <input
+                type="checkbox"
+                checked={gstinForm.e_invoice_applicable}
+                onChange={(event) =>
+                  setGstinForm((prev) => ({ ...prev, e_invoice_applicable: event.target.checked }))
+                }
+              />
+              E-Invoice applicable
+            </label>
           </div>
           <ModalFooter
             saving={gstinSaving}
@@ -1877,49 +2134,180 @@ export default function CompaniesPage() {
       )}
 
       {showBookModal && (
-        <Modal title={editingBook ? "Edit Book / Tally" : "Add Book / Tally"} onClose={closeBookModal}>
+        <Modal title={editingBook ? "Edit Book" : "Add Book"} onClose={closeBookModal}>
           {bookError && <ErrorStrip message={bookError} />}
-          <div className="grid sm:grid-cols-2 gap-3">
-            <Field label="Book Name">
-              <input
-                value={bookForm.book_name}
-                onChange={(event) => setBookForm((prev) => ({ ...prev, book_name: event.target.value }))}
-                className={inputClass}
-              />
-            </Field>
-            <Field label="Tally Company Name">
-              <input
-                value={bookForm.tally_company_name}
-                onChange={(event) => setBookForm((prev) => ({ ...prev, tally_company_name: event.target.value }))}
-                className={inputClass}
-              />
-            </Field>
-            <Field label="Tally Host">
-              <input
-                value={bookForm.tally_host}
-                onChange={(event) => setBookForm((prev) => ({ ...prev, tally_host: event.target.value }))}
-                className={inputClass}
-              />
-            </Field>
-            <Field label="Tally Port">
-              <input
-                type="number"
-                value={bookForm.tally_port}
-                onChange={(event) => setBookForm((prev) => ({ ...prev, tally_port: Number(event.target.value || 0) }))}
-                className={inputClass}
-              />
-            </Field>
-            <label className="flex items-center gap-1.5 text-xs text-slate-600">
-              <input
-                type="checkbox"
-                checked={bookForm.is_primary}
-                onChange={(event) => setBookForm((prev) => ({ ...prev, is_primary: event.target.checked }))}
-              />
-              Set as Primary Book
-            </label>
+          <div className="space-y-4">
+            <div className="grid sm:grid-cols-2 gap-3">
+              <Field label="Book Name">
+                <input
+                  value={bookForm.book_name}
+                  onChange={(event) => setBookForm((prev) => ({ ...prev, book_name: event.target.value }))}
+                  className={inputClass}
+                />
+              </Field>
+              <Field label="Source">
+                <div className="inline-flex h-9 rounded-lg border border-slate-200 bg-slate-50 p-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setBookForm((prev) => ({ ...prev, source_type: "tally" }))}
+                    className={`px-3 rounded-md text-xs font-medium transition ${
+                      bookForm.source_type === "tally" ? "bg-white text-slate-900 shadow-sm" : "text-slate-600"
+                    }`}
+                  >
+                    Tally
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setBookForm((prev) => ({ ...prev, source_type: "zoho_books" }))}
+                    className={`px-3 rounded-md text-xs font-medium transition flex items-center gap-1.5 ${
+                      bookForm.source_type === "zoho_books" ? "bg-white text-slate-900 shadow-sm" : "text-slate-600"
+                    }`}
+                  >
+                    <Cloud className="w-3 h-3" />
+                    Zoho Books
+                  </button>
+                </div>
+              </Field>
+            </div>
+
+            {bookForm.source_type === "tally" && (
+              <div className="grid sm:grid-cols-3 gap-3">
+                <Field label="Tally Company Name">
+                  <input
+                    value={bookForm.tally_company_name}
+                    onChange={(event) => setBookForm((prev) => ({ ...prev, tally_company_name: event.target.value }))}
+                    className={inputClass}
+                  />
+                </Field>
+                <Field label="Tally Host">
+                  <input
+                    value={bookForm.tally_host}
+                    onChange={(event) => setBookForm((prev) => ({ ...prev, tally_host: event.target.value }))}
+                    className={inputClass}
+                  />
+                </Field>
+                <Field label="Tally Port">
+                  <input
+                    type="number"
+                    value={bookForm.tally_port}
+                    onChange={(event) => setBookForm((prev) => ({ ...prev, tally_port: Number(event.target.value || 0) }))}
+                    className={inputClass}
+                  />
+                </Field>
+              </div>
+            )}
+
+            {bookForm.source_type === "zoho_books" && (
+              <div className="space-y-3 rounded-lg border border-sky-100 bg-sky-50/60 p-3">
+                <div className="grid sm:grid-cols-2 gap-3">
+                  <Field label="Client ID">
+                    <input
+                      value={bookForm.zoho_client_id}
+                      onChange={(event) => setBookForm((prev) => ({ ...prev, zoho_client_id: event.target.value }))}
+                      className={inputClass}
+                    />
+                  </Field>
+                  <Field label="Accounts Domain">
+                    <input
+                      value={bookForm.zoho_accounts_domain}
+                      onChange={(event) => setBookForm((prev) => ({ ...prev, zoho_accounts_domain: event.target.value }))}
+                      className={inputClass}
+                    />
+                  </Field>
+                  <Field label={editingBook?.has_zoho_client_secret ? "Client Secret (leave blank to keep existing)" : "Client Secret"}>
+                    <input
+                      type="password"
+                      value={bookForm.zoho_client_secret}
+                      onChange={(event) => setBookForm((prev) => ({ ...prev, zoho_client_secret: event.target.value }))}
+                      className={inputClass}
+                    />
+                  </Field>
+                  <Field
+                    label={
+                      <span className="inline-flex items-center gap-1.5">
+                        Generated Code
+                        <button
+                          type="button"
+                          onClick={() => setShowZohoBookHelp((current) => !current)}
+                          className="text-sky-600 hover:text-sky-800"
+                          title="How to generate Zoho Self Client code"
+                        >
+                          <HelpCircle className="w-3.5 h-3.5" />
+                        </button>
+                      </span>
+                    }
+                  >
+                    <input
+                      value={bookForm.zoho_generated_code}
+                      onChange={(event) => setBookForm((prev) => ({ ...prev, zoho_generated_code: event.target.value }))}
+                      className={inputClass}
+                      placeholder="1000.xxxxx.xxxxx"
+                    />
+                  </Field>
+                </div>
+
+                {showZohoBookHelp && (
+                  <div className="rounded border border-sky-200 bg-white p-2 text-[11px] text-slate-600 space-y-1">
+                    <div>Zoho API Console: api-console.zoho.in → Self Client → Generate Code.</div>
+                    <div>Enter this scope exactly:</div>
+                    <div className="rounded bg-slate-50 border border-slate-200 p-2 font-mono text-[10px] break-all">
+                      ZohoBooks.settings.READ,ZohoBooks.contacts.READ,ZohoBooks.invoices.READ,ZohoBooks.creditnotes.READ,ZohoBooks.customerpayments.READ,ZohoBooks.projects.READ,ZohoBooks.expenses.READ,ZohoBooks.salesorders.READ,ZohoBooks.purchaseorders.READ,ZohoBooks.bills.READ,ZohoBooks.vendorpayments.READ,ZohoBooks.accountants.READ
+                    </div>
+                  </div>
+                )}
+
+                <div className="grid sm:grid-cols-3 gap-3">
+                  <Field label="API Domain">
+                    <input value={bookForm.zoho_api_domain} readOnly className={`${inputClass} bg-slate-50`} />
+                  </Field>
+                  <Field label="Organization ID">
+                    <input value={bookForm.zoho_organization_id} readOnly className={`${inputClass} bg-slate-50`} />
+                  </Field>
+                  <Field label="Organization Name">
+                    <input value={bookForm.zoho_organization_name} readOnly className={`${inputClass} bg-slate-50`} />
+                  </Field>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-600">
+                  <button
+                    type="button"
+                    onClick={() => editingBook && storeZohoBookToken(editingBook.id)}
+                    disabled={!editingBook || bookTokenSaving}
+                    className="h-8 px-3 rounded border border-sky-300 bg-white text-xs font-medium hover:bg-sky-100 transition disabled:opacity-50 flex items-center gap-1.5"
+                  >
+                    <KeyRound className="w-3.5 h-3.5" />
+                    {bookTokenSaving ? "Generating..." : "Generate & Store Token"}
+                  </button>
+                  {editingBook ? (
+                    <span>{editingBook.has_zoho_refresh_token ? "Refresh token stored." : "Refresh token not generated yet."}</span>
+                  ) : (
+                    <span>For a new book, token will be generated after Create when secret and code are filled.</span>
+                  )}
+                </div>
+              </div>
+            )}
+
+            <div className="flex flex-wrap gap-4">
+              <label className="flex items-center gap-1.5 text-xs text-slate-600">
+                <input
+                  type="checkbox"
+                  checked={bookForm.is_primary}
+                  onChange={(event) => setBookForm((prev) => ({ ...prev, is_primary: event.target.checked }))}
+                />
+                Set as Primary Book
+              </label>
+              <label className="flex items-center gap-1.5 text-xs text-slate-600">
+                <input
+                  type="checkbox"
+                  checked={bookForm.is_active}
+                  onChange={(event) => setBookForm((prev) => ({ ...prev, is_active: event.target.checked }))}
+                />
+                Active
+              </label>
+            </div>
           </div>
           <ModalFooter
-            saving={bookSaving}
+            saving={bookSaving || bookTokenSaving}
             saveLabel={editingBook ? "Update" : "Create"}
             onSave={saveBook}
             onCancel={closeBookModal}
@@ -1981,7 +2369,7 @@ function Modal({
 }) {
   return (
     <div className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4">
-      <div className="w-full max-w-2xl bg-white rounded-xl border border-slate-200 shadow-2xl">
+      <div className="w-full max-w-3xl bg-white rounded-xl border border-slate-200 shadow-2xl">
         <div className="px-4 py-3 border-b border-slate-100 flex items-center justify-between">
           <h3 className="text-sm font-semibold text-slate-800">{title}</h3>
           <button onClick={onClose} className="text-slate-400 hover:text-slate-700">
@@ -2031,10 +2419,10 @@ function ErrorStrip({ message }: { message: string }) {
   );
 }
 
-function Field({ label, children }: { label: string; children: React.ReactNode }) {
+function Field({ label, children }: { label: React.ReactNode; children: React.ReactNode }) {
   return (
     <div>
-      <label className="block text-[10px] font-medium text-slate-500 mb-1">{label}</label>
+      <div className="block text-[10px] font-medium text-slate-500 mb-1">{label}</div>
       {children}
     </div>
   );

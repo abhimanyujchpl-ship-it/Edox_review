@@ -46,7 +46,13 @@ const MONTHS = [
   ['NOVEMBER', '11'],
   ['DECEMBER', '12'],
 ];
-const MONTH_BY_NAME = Object.fromEntries(MONTHS);
+const MONTH_BY_NAME = Object.fromEntries(
+  MONTHS.flatMap(([name, mm]) => [
+    [name, mm],
+    [name.slice(0, 3), mm],
+    ...(name === 'SEPTEMBER' ? [['SEPT', mm]] : []),
+  ])
+);
 const MONTH_NAME_BY_MM = Object.fromEntries(MONTHS.map(([name, mm]) => [mm, name]));
 
 const REPO_ROOT = path.resolve(__dirname, '../../../../../');
@@ -140,8 +146,24 @@ function returnPeriodFromMonth(monthName, financialYear) {
 function returnPeriodFromText(text) {
   const value = String(text || '').toUpperCase();
   const matches = [...value.matchAll(/(?:^|[^0-9])((0[1-9]|1[0-2])20\d{2})(?:[^0-9]|$)/g)];
-  if (!matches.length) return '';
-  return matches[matches.length - 1][1];
+  if (matches.length) return matches[matches.length - 1][1];
+
+  const monthToken = '(JAN(?:UARY)?|FEB(?:RUARY)?|MAR(?:CH)?|APR(?:IL)?|MAY|JUN(?:E)?|JUL(?:Y)?|AUG(?:UST)?|SEP(?:T|TEMBER)?|OCT(?:OBER)?|NOV(?:EMBER)?|DEC(?:EMBER)?)';
+  const monthFirst = [...value.matchAll(new RegExp(`\\b${monthToken}[\\s._-]*(20\\d{2})\\b`, 'g'))];
+  if (monthFirst.length) {
+    const match = monthFirst[monthFirst.length - 1];
+    const mm = MONTH_BY_NAME[match[1]] || MONTH_BY_NAME[match[1].slice(0, 3)];
+    if (mm) return `${mm}${match[2]}`;
+  }
+
+  const yearFirst = [...value.matchAll(new RegExp(`\\b(20\\d{2})[\\s._-]*${monthToken}\\b`, 'g'))];
+  if (yearFirst.length) {
+    const match = yearFirst[yearFirst.length - 1];
+    const mm = MONTH_BY_NAME[match[2]] || MONTH_BY_NAME[match[2].slice(0, 3)];
+    if (mm) return `${mm}${match[1]}`;
+  }
+
+  return '';
 }
 
 function normalizeFinancialYearLabel(value) {
@@ -266,6 +288,10 @@ function extractGstinsFromText(text) {
   return Array.from(new Set(matches || []));
 }
 
+function uniqueGstins(values) {
+  return Array.from(new Set((values || []).map(normalizeGstin).filter(Boolean)));
+}
+
 function isInsideRoot(target, root) {
   const resolvedTarget = path.resolve(target);
   const resolvedRoot = path.resolve(root);
@@ -379,7 +405,7 @@ async function listCloudPortalFiles({ clientId, returnType, financialYear, retur
   const files = [];
   for (const row of result.rows) {
     const rowGstin = normalizeGstin(row.gstin);
-    if (selected && rowGstin && rowGstin !== selected) continue;
+    if (selected && rowGstin !== selected) continue;
 
     const rowFy = normalizeFinancialYearLabel(row.financial_year || '');
     if (targetFy && rowFy && rowFy !== targetFy) continue;
@@ -445,6 +471,21 @@ async function restoreCloudPortalFile(filePath) {
 
   fs.writeFileSync(target, buffer);
   return target;
+}
+
+async function inferSelectedPortalFileReturnPeriod(filePath, financialYear) {
+  const id = parsePortalDbFileId(filePath);
+  if (id) {
+    const result = await pool.query(
+      `SELECT return_period, month, file_name, local_file_path
+         FROM gst_portal_download_files
+        WHERE id = $1
+        LIMIT 1`,
+      [id]
+    );
+    if (result.rows[0]) return inferReturnPeriodFromCloudRow(result.rows[0], financialYear);
+  }
+  return inferReturnPeriodFromPath(String(filePath || ''), financialYear);
 }
 
 function gstDownloadsRootFromPath(filePath) {
@@ -630,6 +671,51 @@ function walkFiles(root, visitor, limit = 1500) {
   }
 }
 
+function inferJsonPortalScope(json, fallbackText = '') {
+  if (!isPlainObject(json)) return { gstins: extractGstinsFromText(fallbackText), returnPeriod: returnPeriodFromText(fallbackText) };
+  const gstins = uniqueGstins([
+    json.gstin,
+    json.gstn,
+    json.gstinNo,
+    json.gstin_no,
+    json.ctin,
+    json?.data?.gstin,
+    json?.data?.gstn,
+    json?.data?.gstinNo,
+    ...extractGstinsFromText(fallbackText),
+  ]);
+  const returnPeriod = returnPeriodFromText(
+    json.fp ||
+    json.rtnprd ||
+    json.returnPeriod ||
+    json.return_period ||
+    json.period ||
+    json?.data?.fp ||
+    json?.data?.rtnprd ||
+    json?.data?.returnPeriod ||
+    json?.data?.return_period ||
+    fallbackText
+  );
+  return { gstins, returnPeriod };
+}
+
+function inferPortalFileContentScope(filePath, returnType) {
+  const ext = path.extname(filePath).toLowerCase();
+  if (!['GSTR1', 'GSTR2B'].includes(returnType) || !['.json', '.zip'].includes(ext)) {
+    return { gstins: [], returnPeriod: '' };
+  }
+  try {
+    if (ext === '.json') {
+      return inferJsonPortalScope(readJsonFile(filePath), path.basename(filePath));
+    }
+    const objects = extractZipJsonObjects(filePath);
+    const first = objects[0] || {};
+    return inferJsonPortalScope(first.json, `${path.basename(filePath)} ${first.fileName || ''}`);
+  } catch {
+    return { gstins: [], returnPeriod: '' };
+  }
+}
+
 async function listPortalCandidateFiles({ clientId, returnType, financialYear, returnPeriod, selectedGstin }) {
   const aliases = financialYearAliases(financialYear);
   const selected = normalizeGstin(selectedGstin);
@@ -639,9 +725,13 @@ async function listPortalCandidateFiles({ clientId, returnType, financialYear, r
   const addCandidateObject = (file) => {
     if (!file?.filePath || !file?.fileName) return;
     const inferredReturnPeriod = file.inferredReturnPeriod || '';
+    if (returnPeriod && inferredReturnPeriod !== returnPeriod) return;
+    const fileGstins = uniqueGstins(file.gstins || []);
+    if (selected && (!fileGstins.length || !fileGstins.includes(selected))) return;
     const logicalKey = [
       returnType,
       inferredReturnPeriod,
+      fileGstins.join(','),
       String(file.fileName || '').toLowerCase(),
       String(file.size || ''),
     ].join('|');
@@ -660,7 +750,11 @@ async function listPortalCandidateFiles({ clientId, returnType, financialYear, r
     if (filesByPath.has(resolved)) return;
 
     const stat = fs.statSync(filePath);
-    const inferredReturnPeriod = inferReturnPeriodFromPath(filePath, financialYear);
+    const contentScope = inferPortalFileContentScope(filePath, returnType);
+    const fileGstins = uniqueGstins([...pathGstins, ...(contentScope.gstins || [])]);
+    if (selected && (!fileGstins.length || !fileGstins.includes(selected))) return;
+    const inferredReturnPeriod = contentScope.returnPeriod || inferReturnPeriodFromPath(filePath, financialYear);
+    if (returnPeriod && inferredReturnPeriod !== returnPeriod) return;
     addCandidateObject({
       filePath: resolved,
       fileName: path.basename(filePath),
@@ -670,7 +764,7 @@ async function listPortalCandidateFiles({ clientId, returnType, financialYear, r
       inferredPeriodLabel: formatReturnPeriod(inferredReturnPeriod),
       size: stat.size,
       modifiedAt: stat.mtime.toISOString(),
-      gstins: pathGstins,
+      gstins: fileGstins,
       matchesSelectedPeriod: returnPeriod ? inferredReturnPeriod === returnPeriod : false,
       source: 'local',
     });
@@ -989,7 +1083,7 @@ async function loadExistingRows({ clientId, financialYearId, returnPeriod, retur
   let query = `SELECT * FROM ${table} WHERE client_id = $1 AND financial_year_id = $2 AND return_period = $3`;
   if (gstinId) {
     params.push(gstinId);
-    query += ` AND (gstin_id = $${params.length} OR gstin_id IS NULL)`;
+    query += ` AND gstin_id = $${params.length}`;
   }
   const result = await pool.query(query, params);
   return result.rows || [];
@@ -1065,11 +1159,18 @@ function gstr3bComparable(row) {
   }).join('|');
 }
 
-async function classifyGstr3b({ clientId, financialYearId, returnPeriod, pdfData }) {
-  const existing = await pool.query(
-    `SELECT * FROM gstr3b_data WHERE client_id = $1 AND return_period = $2 AND (financial_year_id = $3 OR financial_year_id IS NULL) LIMIT 1`,
-    [clientId, returnPeriod, financialYearId]
-  );
+async function classifyGstr3b({ clientId, financialYearId, returnPeriod, pdfData, gstinId }) {
+  let query = `SELECT * FROM gstr3b_data WHERE client_id = $1 AND return_period = $2 AND (financial_year_id = $3 OR financial_year_id IS NULL)`;
+  const params = [clientId, returnPeriod, financialYearId];
+  if (gstinId) {
+    params.push(gstinId);
+    query += ` AND gstin_id = $${params.length}`;
+  } else if (pdfData?.gstin) {
+    params.push(normalizeGstin(pdfData.gstin));
+    query += ` AND UPPER(COALESCE(gstin, '')) = $${params.length}`;
+  }
+  query += ` LIMIT 1`;
+  const existing = await pool.query(query, params);
   const row = existing.rows[0] || null;
   if (!row) return { duplicates: 0, mismatches: 0, newRecords: 1, existingOnly: 0, isFrozen: false };
   const duplicate = gstr3bComparable(row) === gstr3bComparable(pdfData);
@@ -1154,9 +1255,13 @@ async function buildPreview({ clientId, financialYearId, returnType, returnPerio
     selectedGstin: resolvedSelectedGstin,
     resolvedGstinId,
   } = await resolveContext({ clientId, financialYearId, gstinId, selectedGstin });
+  const fileScopeReturnPeriod = await inferSelectedPortalFileReturnPeriod(filePath, financialYear);
   const resolvedFile = await resolvePortalFilePath(filePath);
   const parsed = await parsePortalFile({ filePath: resolvedFile, returnType });
-  const detectedReturnPeriod = validateParsedScope({ parsed, selectedGstin: resolvedSelectedGstin, returnPeriod, financialYear });
+  const scopedParsed = returnType === 'EINVOICE'
+    ? { ...parsed, detectedReturnPeriod: fileScopeReturnPeriod || returnPeriod || parsed.detectedReturnPeriod || '' }
+    : parsed;
+  const detectedReturnPeriod = validateParsedScope({ parsed: scopedParsed, selectedGstin: resolvedSelectedGstin, returnPeriod, financialYear });
   const records = parsed.records || [];
 
   let classification;
@@ -1166,6 +1271,7 @@ async function buildPreview({ clientId, financialYearId, returnType, returnPerio
       financialYearId,
       returnPeriod: detectedReturnPeriod,
       pdfData: parsed.pdfData,
+      gstinId: resolvedGstinId,
     });
   } else {
     const existing = await loadExistingRows({
@@ -1397,13 +1503,20 @@ async function applyEinvoice({ db, preview, clientId, financialYearId, gstinId, 
   return { imported, deleted, errors };
 }
 
-async function applyGstr3b({ db, preview, clientId, financialYearId }) {
+async function applyGstr3b({ db, preview, clientId, financialYearId, gstinId }) {
   const pdfData = preview._parsed.pdfData || {};
   const returnPeriod = preview.detected.returnPeriod;
-  const existing = await db.query(
-    `SELECT id, is_frozen FROM gstr3b_data WHERE client_id = $1 AND return_period = $2 AND (financial_year_id = $3 OR financial_year_id IS NULL) LIMIT 1 FOR UPDATE`,
-    [clientId, returnPeriod, financialYearId]
-  );
+  let existingQuery = `SELECT id, is_frozen FROM gstr3b_data WHERE client_id = $1 AND return_period = $2 AND (financial_year_id = $3 OR financial_year_id IS NULL)`;
+  const existingParams = [clientId, returnPeriod, financialYearId];
+  if (gstinId) {
+    existingParams.push(gstinId);
+    existingQuery += ` AND gstin_id = $${existingParams.length}`;
+  } else if (pdfData.gstin) {
+    existingParams.push(normalizeGstin(pdfData.gstin));
+    existingQuery += ` AND UPPER(COALESCE(gstin, '')) = $${existingParams.length}`;
+  }
+  existingQuery += ` LIMIT 1 FOR UPDATE`;
+  const existing = await db.query(existingQuery, existingParams);
   const existingRow = existing.rows[0] || null;
   if (existingRow?.is_frozen) throw fail(400, 'This GSTR-3B record is frozen. Unfreeze it first.');
 
@@ -1411,14 +1524,14 @@ async function applyGstr3b({ db, preview, clientId, financialYearId }) {
   if (existingRow) {
     const assignments = GSTR3B_FIELDS.map((field, idx) => `${field} = $${idx + 1}`).join(', ');
     await db.query(
-      `UPDATE gstr3b_data SET financial_year_id = $${values.length + 1}, ${assignments}, updated_at = NOW() WHERE id = $${values.length + 2}`,
-      [...values, financialYearId, existingRow.id]
+      `UPDATE gstr3b_data SET financial_year_id = $${values.length + 1}, ${assignments}, gstin_id = $${values.length + 2}, updated_at = NOW() WHERE id = $${values.length + 3}`,
+      [...values, financialYearId, gstinId || null, existingRow.id]
     );
     return { imported: 0, updated: 1, deleted: 0, errors: [] };
   }
 
-  const columns = ['client_id', 'return_period', 'financial_year_id', ...GSTR3B_FIELDS, 'is_frozen'];
-  const params = [clientId, returnPeriod, financialYearId, ...values, true];
+  const columns = ['client_id', 'return_period', 'financial_year_id', 'gstin_id', ...GSTR3B_FIELDS, 'is_frozen'];
+  const params = [clientId, returnPeriod, financialYearId, gstinId || null, ...values, true];
   const placeholders = params.map((_, idx) => `$${idx + 1}`).join(', ');
   await db.query(
     `INSERT INTO gstr3b_data (${columns.join(', ')}) VALUES (${placeholders})`,
@@ -1722,7 +1835,7 @@ router.post('/apply', async (req, res) => {
       } else if (returnType === 'GSTR2B') {
         result = await applyGstr2b({ db, preview, clientId, financialYearId, gstinId: targetGstinId, applyMode });
       } else if (returnType === 'GSTR3B') {
-        result = await applyGstr3b({ db, preview, clientId, financialYearId });
+        result = await applyGstr3b({ db, preview, clientId, financialYearId, gstinId: targetGstinId });
       } else {
         result = await applyEinvoice({ db, preview, clientId, financialYearId, gstinId: targetGstinId, applyMode });
       }

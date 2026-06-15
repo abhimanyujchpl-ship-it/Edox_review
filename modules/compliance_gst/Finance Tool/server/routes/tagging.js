@@ -168,6 +168,9 @@ const booksSalesB2cCondition = (alias = 'b') => `(
   OR UPPER(TRIM(COALESCE(${alias}.customer_gstin, ''))) IN ('NA', 'B2C', 'URP', 'UNREGISTERED')
 )`;
 
+const einvoiceBooksDocumentCondition = (alias = 'e') =>
+  `COALESCE(NULLIF(UPPER(TRIM(${alias}.document_type)), ''), NULLIF(UPPER(TRIM(${alias}.invoice_type)), '')) IN ('B2B', 'CDNR')`;
+
 // ============================================================
 // GSTR-1 TO BOOKS TAGGING
 // ============================================================
@@ -947,7 +950,8 @@ router.get('/gstr1-books/all/:clientId', async (req, res) => {
 router.post('/einvoice-books/auto-tag/:clientId', async (req, res) => {
   try {
     const { clientId } = req.params;
-    const { financialYearId, returnPeriod, start_date, end_date } = req.body;
+    const { financialYearId, returnPeriod, start_date, end_date, gstin_id, gstinId } = req.body;
+    const selectedGstinId = Number.parseInt(String(gstin_id || gstinId || ''), 10) || null;
 
     if (!await verifyAccess(clientId, req.user.id)) {
       return res.status(403).json({ success: false, message: 'Access denied.' });
@@ -957,8 +961,13 @@ router.post('/einvoice-books/auto-tag/:clientId', async (req, res) => {
     let einvoiceQuery = `SELECT e.* FROM e_invoice_data e
        LEFT JOIN einvoice_books_tags t ON e.id = t.einvoice_id
        WHERE e.client_id = $1 AND e.financial_year_id = $2
-       AND t.id IS NULL`;
+       AND t.id IS NULL
+       AND ${einvoiceBooksDocumentCondition('e')}`;
     const einvoiceParams = [clientId, financialYearId];
+    if (selectedGstinId) {
+      einvoiceParams.push(selectedGstinId);
+      einvoiceQuery += ` AND e.gstin_id = $${einvoiceParams.length}`;
+    }
     einvoiceQuery = appendPeriodFilters(
       einvoiceQuery,
       einvoiceParams,
@@ -974,8 +983,14 @@ router.post('/einvoice-books/auto-tag/:clientId', async (req, res) => {
     let booksQuery = `SELECT b.* FROM books_sales b
        LEFT JOIN einvoice_books_tags t ON b.id = t.books_sales_id
        WHERE b.client_id = $1 AND b.financial_year_id = $2
-       AND t.id IS NULL`;
+       AND t.id IS NULL
+       AND ${booksSalesNotIgnoredCondition('b')}
+       AND NOT ${booksSalesB2cCondition('b')}`;
     const booksParams = [clientId, financialYearId];
+    if (selectedGstinId) {
+      booksParams.push(selectedGstinId);
+      booksQuery += ` AND b.gstin_id = $${booksParams.length}`;
+    }
     booksQuery = appendPeriodFilters(
       booksQuery,
       booksParams,
@@ -1004,7 +1019,7 @@ router.post('/einvoice-books/auto-tag/:clientId', async (req, res) => {
         const booksGstin = normalizeGstin(b.customer_gstin);
         const gstinMatch = Boolean(einvoiceGstin) && Boolean(booksGstin) && einvoiceGstin === booksGstin;
 
-        if (invMatch) {
+        if (invMatch && gstinMatch) {
           exactMatches.push({
             einvoice_id: e.id,
             books_sales_id: b.id,
@@ -1036,7 +1051,7 @@ router.post('/einvoice-books/auto-tag/:clientId', async (req, res) => {
 
         const score = (invSim * 0.5) + (gstinSim * 0.3) + (amountSim * 0.2);
 
-        if (score >= 80 && score > bestScore) {
+        if (gstinSim === 100 && score >= 80 && score > bestScore) {
           bestScore = score;
           bestMatch = {
             einvoice_id: e.id,
@@ -1136,7 +1151,9 @@ router.get('/einvoice-books/summary/:clientId', async (req, res) => {
       return res.status(403).json({ success: false, message: 'Access denied.' });
     }
 
-    let einvoiceQuery = `SELECT COUNT(*) FROM e_invoice_data WHERE client_id = $1 AND financial_year_id = $2`;
+    let einvoiceQuery = `SELECT COUNT(*) FROM e_invoice_data e
+      WHERE e.client_id = $1 AND e.financial_year_id = $2
+        AND ${einvoiceBooksDocumentCondition('e')}`;
     const einvoiceParams = [clientId, financialYearId];
     einvoiceQuery = appendPeriodFilters(
       einvoiceQuery,
@@ -1144,12 +1161,15 @@ router.get('/einvoice-books/summary/:clientId', async (req, res) => {
       returnPeriod,
       start_date,
       end_date,
-      '',
-      `COALESCE(invoice_date, to_date(return_period, 'MMYYYY'))`
+      'e',
+      `COALESCE(e.invoice_date, to_date(e.return_period, 'MMYYYY'))`
     );
     const einvoiceCount = await pool.query(einvoiceQuery, einvoiceParams);
 
-    let booksQuery = `SELECT COUNT(*) FROM books_sales WHERE client_id = $1 AND financial_year_id = $2`;
+    let booksQuery = `SELECT COUNT(*) FROM books_sales b
+      WHERE b.client_id = $1 AND b.financial_year_id = $2
+        AND ${booksSalesNotIgnoredCondition('b')}
+        AND NOT ${booksSalesB2cCondition('b')}`;
     const booksParams = [clientId, financialYearId];
     booksQuery = appendPeriodFilters(
       booksQuery,
@@ -1157,8 +1177,8 @@ router.get('/einvoice-books/summary/:clientId', async (req, res) => {
       returnPeriod,
       start_date,
       end_date,
-      '',
-      `COALESCE(book_date, invoice_date, to_date(return_period, 'MMYYYY'))`
+      'b',
+      `COALESCE(b.book_date, b.invoice_date, to_date(b.return_period, 'MMYYYY'))`
     );
     const booksCount = await pool.query(booksQuery, booksParams);
 
@@ -1170,6 +1190,7 @@ router.get('/einvoice-books/summary/:clientId', async (req, res) => {
          COUNT(*) FILTER (WHERE t.match_type = 'manual') as manual_tagged
        FROM einvoice_books_tags t
        JOIN e_invoice_data e ON e.id = t.einvoice_id
+       JOIN books_sales b ON b.id = t.books_sales_id
        WHERE t.client_id = $1 AND t.financial_year_id = $2`;
     const taggedParams = [clientId, financialYearId];
     taggedQuery = appendPeriodFilters(
@@ -1181,6 +1202,16 @@ router.get('/einvoice-books/summary/:clientId', async (req, res) => {
       'e',
       `COALESCE(e.invoice_date, to_date(e.return_period, 'MMYYYY'))`
     );
+    taggedQuery = appendPeriodFilters(
+      taggedQuery,
+      taggedParams,
+      returnPeriod,
+      start_date,
+      end_date,
+      'b',
+      `COALESCE(b.book_date, b.invoice_date, to_date(b.return_period, 'MMYYYY'))`
+    );
+    taggedQuery += ` AND ${einvoiceBooksDocumentCondition('e')} AND ${booksSalesNotIgnoredCondition('b')} AND NOT ${booksSalesB2cCondition('b')}`;
     const taggedCount = await pool.query(taggedQuery, taggedParams);
 
     const stats = taggedCount.rows[0];
@@ -1274,10 +1305,48 @@ router.patch('/einvoice-books/:tagId/confirm', async (req, res) => {
 // Manual tag
 router.post('/einvoice-books/manual', async (req, res) => {
   try {
-    const { clientId, financialYearId, einvoiceId, booksSalesId, notes } = req.body;
+    const { clientId, financialYearId, einvoiceId, booksSalesId, notes, gstinId, gstin_id } = req.body;
+    const selectedGstinId = Number.parseInt(String(gstin_id || gstinId || ''), 10) || null;
 
     if (!await verifyAccess(clientId, req.user.id)) {
       return res.status(403).json({ success: false, message: 'Access denied.' });
+    }
+
+    let pairQuery = `SELECT e.id as einvoice_id, b.id as books_sales_id
+       FROM e_invoice_data e
+       JOIN books_sales b
+         ON b.id = $4
+        AND b.client_id = $1
+        AND b.financial_year_id = $2
+        AND ${booksSalesNotIgnoredCondition('b')}
+        AND NOT ${booksSalesB2cCondition('b')}
+       WHERE e.id = $3
+         AND e.client_id = $1
+         AND e.financial_year_id = $2
+         AND ${einvoiceBooksDocumentCondition('e')}`;
+    const pairParams = [clientId, financialYearId, einvoiceId, booksSalesId];
+    if (selectedGstinId) {
+      pairParams.push(selectedGstinId);
+      pairQuery += ` AND e.gstin_id = $${pairParams.length} AND b.gstin_id = $${pairParams.length}`;
+    }
+    const pair = await pool.query(pairQuery, pairParams);
+    if (pair.rows.length === 0) {
+      return res.status(404).json({ success: false, message: 'Selected E-Invoice or Books Sales record not found, outside GSTIN scope, ignored, or not E-Invoice applicable.' });
+    }
+
+    const existingDifferent = await pool.query(
+      `SELECT id
+       FROM einvoice_books_tags
+       WHERE client_id = $1
+         AND financial_year_id = $2
+         AND is_confirmed = true
+         AND (einvoice_id = $3 OR books_sales_id = $4)
+         AND NOT (einvoice_id = $3 AND books_sales_id = $4)
+       LIMIT 1`,
+      [clientId, financialYearId, einvoiceId, booksSalesId]
+    );
+    if (existingDifferent.rows.length > 0) {
+      return res.status(400).json({ success: false, message: 'E-Invoice tagging supports one-to-one links only. One selected record is already tagged.' });
     }
 
     await pool.query(
@@ -1331,7 +1400,9 @@ router.get('/einvoice-books/untagged/:clientId', async (req, res) => {
     if (source === 'einvoice') {
       let query = `SELECT e.* FROM e_invoice_data e
          LEFT JOIN einvoice_books_tags t ON e.id = t.einvoice_id
-         WHERE e.client_id = $1 AND e.financial_year_id = $2 AND t.id IS NULL`;
+         WHERE e.client_id = $1 AND e.financial_year_id = $2
+           AND t.id IS NULL
+           AND ${einvoiceBooksDocumentCondition('e')}`;
       const params = [clientId, financialYearId];
       query = appendPeriodFilters(
         query,
@@ -1348,7 +1419,10 @@ router.get('/einvoice-books/untagged/:clientId', async (req, res) => {
     } else {
       let query = `SELECT b.* FROM books_sales b
          LEFT JOIN einvoice_books_tags t ON b.id = t.books_sales_id
-         WHERE b.client_id = $1 AND b.financial_year_id = $2 AND t.id IS NULL`;
+         WHERE b.client_id = $1 AND b.financial_year_id = $2
+           AND t.id IS NULL
+           AND ${booksSalesNotIgnoredCondition('b')}
+           AND NOT ${booksSalesB2cCondition('b')}`;
       const params = [clientId, financialYearId];
       query = appendPeriodFilters(
         query,
@@ -2135,8 +2209,8 @@ router.get('/b2c/summary/:clientId', async (req, res) => {
       returnPeriod,
       start_date,
       end_date,
-      '',
-      `COALESCE(invoice_date, to_date(return_period, 'MMYYYY'))`
+      'e',
+      `COALESCE(e.invoice_date, to_date(e.return_period, 'MMYYYY'))`
     );
     b2csQuery += `
       GROUP BY place_of_supply, rate, return_period
@@ -2182,8 +2256,8 @@ router.get('/b2c/summary/:clientId', async (req, res) => {
       returnPeriod,
       start_date,
       end_date,
-      '',
-      `COALESCE(book_date, invoice_date, to_date(return_period, 'MMYYYY'))`
+      'b',
+      `COALESCE(b.book_date, b.invoice_date, to_date(b.return_period, 'MMYYYY'))`
     );
     b2cBooksQuery += `
       GROUP BY place_of_supply, rate, return_period

@@ -35,6 +35,7 @@ internal sealed class AgentService : IDisposable
     {
         lock (_sync)
         {
+            var normalizedConfig = AgentConfigStore.Normalize(config);
             if (_isStarting)
             {
                 Log("Agent is already starting.");
@@ -45,7 +46,15 @@ internal sealed class AgentService : IDisposable
                 Log("Agent is already running.");
                 return;
             }
-            SaveConfig(config);
+            if (AgentConfigStore.BlocksPairingStart(normalizedConfig))
+            {
+                Config = normalizedConfig;
+                var message = AgentConfigStore.GetPairingSetupMessage();
+                Log(message);
+                UpdateState(status: "Setup Error", message: message, apiBaseUrl: Config.ApiBaseUrl, errorsDelta: 1, isRunning: false);
+                return;
+            }
+            SaveConfig(normalizedConfig);
             _startCts?.Cancel();
             _startCts = new CancellationTokenSource();
             _isStarting = true;

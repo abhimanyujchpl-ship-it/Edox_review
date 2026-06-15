@@ -1,13 +1,16 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   Ban,
   CheckCircle,
   ChevronDown,
   ChevronRight,
+  Cloud,
   Clock,
   Play,
   RefreshCw,
+  Search,
+  Server,
   XCircle
 } from "lucide-react";
 import api from "../../../lib/api";
@@ -28,7 +31,11 @@ type Book = {
   id: number;
   entity_id: number;
   book_name: string;
+  source_type?: string;
   tally_company_name: string | null;
+  zoho_organization_name?: string | null;
+  zoho_organization_id?: string | null;
+  has_zoho_refresh_token?: boolean;
   is_primary: boolean;
   is_active: boolean;
 };
@@ -62,6 +69,47 @@ type SyncRun = {
 };
 
 type SyncStrategy = "offline_only";
+type SyncSource = "tally" | "zoho_books";
+type ZohoMasterResource = "chartofaccounts" | "contacts" | "items" | "projects" | "reporting_tags";
+
+const ZOHO_MASTER_OPTIONS: Array<{ key: ZohoMasterResource; label: string }> = [
+  { key: "chartofaccounts", label: "Chart of Accounts" },
+  { key: "contacts", label: "Contacts" },
+  { key: "items", label: "Items" },
+  { key: "projects", label: "Projects" },
+  { key: "reporting_tags", label: "Reporting Tags" }
+];
+
+const DEFAULT_ZOHO_MASTER_RESOURCES: ZohoMasterResource[] = ["chartofaccounts", "contacts", "items"];
+
+const ZOHO_MASTER_LABELS: Record<ZohoMasterResource, string> = {
+  chartofaccounts: "Chart of Accounts",
+  contacts: "Contacts",
+  items: "Items",
+  projects: "Projects",
+  reporting_tags: "Reporting Tags"
+};
+const ZOHO_COUNTS_TIMEOUT_MS = 5 * 60 * 1000;
+
+type ZohoConnectionStatus = {
+  connected: boolean;
+  api_domain?: string | null;
+  organization_id?: string | null;
+  organization_name?: string | null;
+  organizations_found?: number | null;
+};
+
+type ZohoResourceCounts = {
+  masters_first_page?: Record<string, number | string | null>;
+  transactions_first_page?: Record<string, number | string | null>;
+  masters_total?: Record<string, number | string | null>;
+  transactions_total?: Record<string, number | string | null>;
+  errors?: Record<string, string>;
+  date_from?: string | null;
+  date_to?: string | null;
+  master_resources?: ZohoMasterResource[];
+  counts_exact?: boolean;
+};
 
 type OfflineSource = {
   id: number;
@@ -91,6 +139,19 @@ type AgentStatus = {
   } | null;
 };
 
+type SyncWorkflowState = {
+  company_id: number;
+  entity_book_id: number | null;
+  date_from: string | null;
+  date_to: string | null;
+  dates_fresh_for_vouchers: boolean;
+  can_sync_masters: boolean;
+  can_sync_vouchers: boolean;
+  dates_run: SyncRun | null;
+  masters_run: SyncRun | null;
+  vouchers_run: SyncRun | null;
+};
+
 type PairCompleteResult = {
   pair_code: string;
   status: string;
@@ -104,19 +165,6 @@ type PairResetResult = {
   revoked_registration_count: number;
   expired_pairing_count: number;
   company_scope_count: number;
-};
-
-type TestConnectionResult = {
-  connected: boolean;
-  error?: string;
-  company_loaded?: boolean | null;
-  ledgers_found?: number;
-  companies_found?: string[];
-  raw_snippet?: string;
-  resolved_tally_company_name?: string;
-  resolved_tally_host?: string;
-  resolved_tally_port?: number;
-  resolved_entity_book_id?: number | null;
 };
 
 function getStoredCompanyId(): number | null {
@@ -164,6 +212,32 @@ function nextIsoDay(value: string): string {
   const d = new Date(`${value}T00:00:00Z`);
   d.setUTCDate(d.getUTCDate() + 1);
   return d.toISOString().slice(0, 10);
+}
+
+function localIsoDate(date: Date): string {
+  const normalized = new Date(date.getTime() - date.getTimezoneOffset() * 60_000);
+  return normalized.toISOString().slice(0, 10);
+}
+
+function formatZohoCountSummary(
+  counts: Record<string, number | string | null> | undefined,
+  labels: Record<string, string> = {}
+): string {
+  const entries = Object.entries(counts || {});
+  if (!entries.length) return "-";
+  return entries
+    .map(([key, value]) => `${labels[key] || key.replace(/_/g, " ")}: ${value ?? "-"}`)
+    .join(" | ");
+}
+
+function pickRecord<T>(record: Record<string, T> | undefined, keys: readonly string[]): Record<string, T> {
+  const result: Record<string, T> = {};
+  for (const key of keys) {
+    if (record && Object.prototype.hasOwnProperty.call(record, key)) {
+      result[key] = record[key];
+    }
+  }
+  return result;
 }
 
 function suggestedResumeFrom(run: SyncRun): string {
@@ -227,6 +301,11 @@ async function apiErrorDetail(err: unknown, fallback: string): Promise<string> {
   return (data as { detail?: string } | undefined)?.detail || fallback;
 }
 
+function isRequestTimeout(err: unknown): boolean {
+  const item = err as { code?: string; message?: string } | null | undefined;
+  return item?.code === "ECONNABORTED" || /timeout/i.test(String(item?.message || ""));
+}
+
 export default function SyncPage() {
   const toast = useToast();
   const [companies, setCompanies] = useState<Company[]>([]);
@@ -236,7 +315,7 @@ export default function SyncPage() {
   const [history, setHistory] = useState<SyncRun[]>([]);
   const [loading, setLoading] = useState(true);
   const [triggering, setTriggering] = useState(false);
-  const [testResult, setTestResult] = useState<TestConnectionResult | null>(null);
+  const [syncSource, setSyncSource] = useState<SyncSource>("tally");
   const [syncFromDate, setSyncFromDate] = useState("");
   const [syncToDate, setSyncToDate] = useState("");
   const [expandedRunId, setExpandedRunId] = useState<number | null>(null);
@@ -246,6 +325,13 @@ export default function SyncPage() {
   const [offlineSource, setOfflineSource] = useState<OfflineSource | null>(null);
   const [uploadingOffline, setUploadingOffline] = useState(false);
   const [agentStatus, setAgentStatus] = useState<AgentStatus | null>(null);
+  const [workflowState, setWorkflowState] = useState<SyncWorkflowState | null>(null);
+  const [zohoBusy, setZohoBusy] = useState<"test" | "counts" | null>(null);
+  const [zohoConnection, setZohoConnection] = useState<ZohoConnectionStatus | null>(null);
+  const [zohoCounts, setZohoCounts] = useState<ZohoResourceCounts | null>(null);
+  const [zohoMasterResources, setZohoMasterResources] = useState<ZohoMasterResource[]>(
+    DEFAULT_ZOHO_MASTER_RESOURCES
+  );
   const [pairCode, setPairCode] = useState("");
   const [pairingBusy, setPairingBusy] = useState(false);
   const [pairingMessage, setPairingMessage] = useState<{ kind: "success" | "error"; text: string } | null>(null);
@@ -269,10 +355,31 @@ export default function SyncPage() {
     () => books.find((book) => book.id === selectedBookId) || null,
     [books, selectedBookId]
   );
+  const sourceBooks = useMemo(
+    () => (syncSource === "zoho_books" ? books.filter((book) => book.source_type === "zoho_books") : books),
+    [books, syncSource]
+  );
   const historyPageSize = 25;
   const strategyOptions = useMemo(() => {
     return ["offline_only"] as const;
   }, []);
+  const isZohoSource = syncSource === "zoho_books";
+  const selectedBookIsZohoReady = Boolean(selectedBook?.source_type === "zoho_books" && selectedBook.has_zoho_refresh_token);
+  const hasZohoMasterSelection = zohoMasterResources.length > 0;
+  const selectedZohoMasterCounts = useMemo(
+    () => pickRecord(zohoCounts?.masters_total || zohoCounts?.masters_first_page, zohoMasterResources),
+    [zohoCounts, zohoMasterResources]
+  );
+  const selectedZohoMasterErrors = useMemo(
+    () => pickRecord(zohoCounts?.errors, zohoMasterResources),
+    [zohoCounts, zohoMasterResources]
+  );
+  const canSyncMasters = isZohoSource
+    ? Boolean(selectedCompanyId && selectedBookIsZohoReady && hasZohoMasterSelection)
+    : Boolean(selectedCompanyId && workflowState?.can_sync_masters);
+  const canSyncVouchers = isZohoSource
+    ? Boolean(selectedCompanyId && selectedBookIsZohoReady && isIsoDate(syncFromDate) && isIsoDate(syncToDate))
+    : Boolean(selectedCompanyId && workflowState?.can_sync_vouchers);
 
   async function loadCompanies() {
     try {
@@ -309,8 +416,32 @@ export default function SyncPage() {
       if (selectedCompanyId) {
         const statusResp = await api.get<AgentStatus>(`/sync/agent/status/${selectedCompanyId}`);
         setAgentStatus(statusResp.data);
+        const workflowResp = await api.get<SyncWorkflowState>("/sync/workflow-state", {
+          params: {
+            company_id: selectedCompanyId,
+            entity_book_id: selectedBookId || undefined
+          }
+        });
+        const nextWorkflow = workflowResp.data || null;
+        setWorkflowState(nextWorkflow);
+        if (!isZohoSource) {
+          if (
+            nextWorkflow?.dates_fresh_for_vouchers &&
+            isIsoDate(nextWorkflow?.date_from) &&
+            isIsoDate(nextWorkflow?.date_to)
+          ) {
+            setSyncFromDate(nextWorkflow.date_from);
+            setSyncToDate(nextWorkflow.date_to);
+          } else {
+            setSyncFromDate("");
+            setSyncToDate("");
+          }
+        }
       } else {
         setAgentStatus(null);
+        setWorkflowState(null);
+        setSyncFromDate("");
+        setSyncToDate("");
       }
     } finally {
       if (!silent) setLoading(false);
@@ -420,6 +551,37 @@ export default function SyncPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [history]);
 
+  function chooseSyncSource(nextSource: SyncSource) {
+    setSyncSource(nextSource);
+    setZohoCounts(null);
+    if (nextSource !== "zoho_books") return;
+    const currentBook = books.find((book) => book.id === selectedBookId);
+    if (currentBook?.source_type !== "zoho_books") {
+      const firstZohoBook = books.find((book) => book.source_type === "zoho_books" && book.is_active);
+      if (firstZohoBook) setSelectedBookId(firstZohoBook.id);
+    }
+    const today = new Date();
+    const from = new Date(today);
+    from.setDate(today.getDate() - 30);
+    if (!syncFromDate) setSyncFromDate(localIsoDate(from));
+    if (!syncToDate) setSyncToDate(localIsoDate(today));
+  }
+
+  function selectZohoMasterResources(nextResources: ZohoMasterResource[]) {
+    setZohoMasterResources(nextResources);
+    setZohoCounts(null);
+  }
+
+  function toggleZohoMasterResource(resource: ZohoMasterResource) {
+    setZohoCounts(null);
+    setZohoMasterResources((current) => {
+      if (current.includes(resource)) {
+        return current.filter((item) => item !== resource);
+      }
+      return [...current, resource];
+    });
+  }
+
   async function triggerSync(module: string) {
     if (!selectedCompanyId) return;
     setTriggering(true);
@@ -429,8 +591,8 @@ export default function SyncPage() {
         entity_book_id: selectedBookId || null,
         sync_type: "manual",
         module,
-        date_from: syncFromDate || null,
-        date_to: syncToDate || null,
+        date_from: module === "vouchers" ? syncFromDate || null : null,
+        date_to: module === "vouchers" ? syncToDate || null : null,
         strategy,
         load_mode: "full",
         offline_source_id: module === "vouchers" ? offlineSource?.id || null : null
@@ -443,6 +605,112 @@ export default function SyncPage() {
       toast.error(detail);
     } finally {
       setTriggering(false);
+    }
+  }
+
+  async function triggerZohoSync(module: "masters" | "vouchers") {
+    if (!selectedCompanyId) return;
+    if (!selectedBookId) {
+      toast.error("Select a Zoho Books book before fetching data.");
+      return;
+    }
+    if (!selectedBookIsZohoReady) {
+      toast.error("Selected book does not have a stored Zoho refresh token.");
+      return;
+    }
+    if (module === "masters" && !hasZohoMasterSelection) {
+      toast.error("Select at least one Zoho master group.");
+      return;
+    }
+    if (module === "vouchers" && (!isIsoDate(syncFromDate) || !isIsoDate(syncToDate))) {
+      toast.error("Select a valid From and To date for Zoho vouchers.");
+      return;
+    }
+    setTriggering(true);
+    try {
+      await api.post("/sync/zoho-books/trigger", {
+        company_id: selectedCompanyId,
+        entity_book_id: selectedBookId || null,
+        sync_type: "manual",
+        module,
+        date_from: module === "vouchers" ? syncFromDate : null,
+        date_to: module === "vouchers" ? syncToDate : null,
+        strategy: "zoho_books_api",
+        load_mode: "full",
+        offline_source_id: null,
+        zoho_master_resources: module === "masters" ? zohoMasterResources : undefined
+      });
+      toast.success(`Zoho Books ${module} sync started.`);
+      setTimeout(() => loadHistory(), 1200);
+    } catch (err: unknown) {
+      toast.error(await apiErrorDetail(err, "Zoho Books sync trigger failed."));
+    } finally {
+      setTriggering(false);
+    }
+  }
+
+  async function testZohoConnection() {
+    if (!selectedCompanyId || !selectedBookId) {
+      toast.error("Select a Zoho Books book before testing.");
+      return;
+    }
+    if (!selectedBookIsZohoReady) {
+      toast.error("Selected book does not have a stored Zoho refresh token.");
+      return;
+    }
+    setZohoBusy("test");
+    try {
+      const response = await api.get<ZohoConnectionStatus>("/sync/zoho-books/test-connection", {
+        params: {
+          company_id: selectedCompanyId,
+          entity_book_id: selectedBookId
+        }
+      });
+      setZohoConnection(response.data);
+      toast.success(response.data.organization_name ? `Zoho connected: ${response.data.organization_name}` : "Zoho Books connected.");
+    } catch (err: unknown) {
+      toast.error(await apiErrorDetail(err, "Zoho Books connection failed."));
+    } finally {
+      setZohoBusy(null);
+    }
+  }
+
+  async function loadZohoCounts() {
+    if (!selectedCompanyId || !selectedBookId) {
+      toast.error("Select a Zoho Books book before checking counts.");
+      return;
+    }
+    if (!selectedBookIsZohoReady) {
+      toast.error("Selected book does not have a stored Zoho refresh token.");
+      return;
+    }
+    if (!isIsoDate(syncFromDate) || !isIsoDate(syncToDate)) {
+      toast.error("Select a valid From and To date before checking Zoho counts.");
+      return;
+    }
+    setZohoBusy("counts");
+    setZohoCounts(null);
+    try {
+      const response = await api.get<ZohoResourceCounts>("/sync/zoho-books/resource-counts", {
+        params: {
+          company_id: selectedCompanyId,
+          entity_book_id: selectedBookId,
+          date_from: syncFromDate,
+          date_to: syncToDate,
+          master_resources: zohoMasterResources.join(",")
+        },
+        timeout: ZOHO_COUNTS_TIMEOUT_MS
+      });
+      setZohoCounts(response.data);
+      toast.success("Zoho counts loaded.");
+    } catch (err: unknown) {
+      if (isRequestTimeout(err)) {
+        toast.error("Zoho count check timed out. Try a smaller date range or retry.");
+      } else {
+        toast.error(await apiErrorDetail(err, "Zoho count check failed."));
+      }
+    } finally {
+      setZohoBusy(null);
     }
   }
 
@@ -635,36 +903,6 @@ export default function SyncPage() {
     }
   }
 
-  async function testConnection() {
-    if (!selectedCompanyId) return;
-    setTestResult(null);
-    try {
-      const response = await api.post<TestConnectionResult>("/sync/test-connection", null, {
-        params: {
-          company_id: selectedCompanyId,
-          entity_book_id: selectedBookId || undefined
-        }
-      });
-      const data = response.data || ({} as TestConnectionResult);
-      setTestResult({
-        connected: Boolean(data.connected),
-        error: data.error,
-        company_loaded: data.company_loaded,
-        ledgers_found: typeof data.ledgers_found === "number" ? data.ledgers_found : undefined,
-        companies_found: Array.isArray(data.companies_found) ? data.companies_found : [],
-        raw_snippet: data.raw_snippet,
-        resolved_tally_company_name: data.resolved_tally_company_name,
-        resolved_tally_host: data.resolved_tally_host,
-        resolved_tally_port: data.resolved_tally_port,
-        resolved_entity_book_id: data.resolved_entity_book_id
-      });
-    } catch (err: unknown) {
-      const detail =
-        (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail || "Test failed.";
-      setTestResult({ connected: false, error: detail });
-    }
-  }
-
   function applyHistoryFilters() {
     setHistoryPage(1);
   }
@@ -686,59 +924,86 @@ export default function SyncPage() {
         <div className="flex flex-wrap gap-3 items-end">
           <div>
             <label className="block text-[10px] font-medium text-slate-500 mb-1">Company</label>
-            <select
-              value={selectedCompanyId ?? ""}
-              onChange={(event) => setSelectedCompanyId(event.target.value ? Number(event.target.value) : null)}
-              className="h-9 px-3 rounded-lg border border-slate-200 text-xs bg-white focus:outline-none focus:ring-2 focus:ring-primary-500 min-w-[280px]"
-            >
-              {companies.length === 0 ? (
-                <option value="">No companies</option>
-              ) : (
-                companies.map((company) => (
-                  <option key={company.id} value={company.id}>
-                    {company.display_name || company.tally_company_name || `Company #${company.id}`}
-                  </option>
-                ))
-              )}
-            </select>
+            <SearchableSelect
+              value={selectedCompanyId}
+              options={companies.map((company) => ({
+                value: company.id,
+                label: company.display_name || company.tally_company_name || `Company #${company.id}`,
+                description:
+                  company.tally_company_name && company.tally_company_name !== company.display_name
+                    ? company.tally_company_name
+                    : undefined,
+                searchText: `${company.display_name || ""} ${company.tally_company_name || ""} ${company.id}`
+              }))}
+              onChange={setSelectedCompanyId}
+              emptyLabel="No companies"
+              placeholder="Select company"
+              searchPlaceholder="Search company"
+            />
           </div>
 
           <div>
-            <label className="block text-[10px] font-medium text-slate-500 mb-1">Book / Tally</label>
-            <select
-              value={selectedBookId ?? ""}
-              onChange={(event) => setSelectedBookId(event.target.value ? Number(event.target.value) : null)}
-              className="h-9 px-3 rounded-lg border border-slate-200 text-xs bg-white focus:outline-none focus:ring-2 focus:ring-primary-500 min-w-[280px]"
+            <label className="block text-[10px] font-medium text-slate-500 mb-1">
+              {isZohoSource ? "Book" : "Book / Tally"}
+            </label>
+            <SearchableSelect
+              value={selectedBookId}
+              options={sourceBooks.map((book) => ({
+                value: book.id,
+                label: book.book_name,
+                description:
+                  book.source_type === "zoho_books"
+                    ? book.zoho_organization_name || book.zoho_organization_id || "Zoho Books"
+                    : book.tally_company_name || "Tally",
+                searchText: `${book.book_name || ""} ${book.tally_company_name || ""} ${book.zoho_organization_name || ""} ${book.zoho_organization_id || ""} ${book.id}`
+              }))}
+              onChange={setSelectedBookId}
+              emptyLabel="No books"
+              placeholder="Select book"
+              searchPlaceholder="Search book"
               disabled={!selectedCompanyId}
-            >
-              {books.length === 0 ? (
-                <option value="">No books</option>
-              ) : (
-                books.map((book) => (
-                  <option key={book.id} value={book.id}>
-                    {book.book_name}
-                    {book.tally_company_name ? ` (${book.tally_company_name})` : ""}
-                  </option>
-                ))
-              )}
-            </select>
+            />
           </div>
 
-          <button
-            onClick={testConnection}
-            disabled={!selectedCompanyId}
-            className="h-9 px-4 rounded-lg border border-slate-200 text-xs font-medium hover:bg-slate-50 transition disabled:opacity-50"
-          >
-            Test Connection
-          </button>
+          <div>
+            <label className="block text-[10px] font-medium text-slate-500 mb-1">Source</label>
+            <div className="inline-flex h-9 rounded-lg border border-slate-200 bg-slate-50 p-0.5">
+              <button
+                type="button"
+                onClick={() => chooseSyncSource("tally")}
+                className={`px-3 rounded-md text-xs font-medium flex items-center gap-1.5 transition ${
+                  syncSource === "tally" ? "bg-white text-slate-900 shadow-sm" : "text-slate-600 hover:text-slate-900"
+                }`}
+              >
+                <Server className="w-3 h-3" />
+                Tally
+              </button>
+              <button
+                type="button"
+                onClick={() => chooseSyncSource("zoho_books")}
+                className={`px-3 rounded-md text-xs font-medium flex items-center gap-1.5 transition ${
+                  syncSource === "zoho_books" ? "bg-white text-slate-900 shadow-sm" : "text-slate-600 hover:text-slate-900"
+                }`}
+              >
+                <Cloud className="w-3 h-3" />
+                Zoho Books
+              </button>
+            </div>
+          </div>
 
           <div>
             <label className="block text-[10px] font-medium text-slate-500 mb-1">From</label>
             <input
               type="date"
               value={syncFromDate}
-              onChange={(event) => setSyncFromDate(event.target.value)}
-              className="h-9 px-3 rounded-lg border border-slate-200 text-xs bg-white focus:outline-none focus:ring-2 focus:ring-primary-500"
+              readOnly={!isZohoSource}
+              onChange={(event) => {
+                setSyncFromDate(event.target.value);
+                setZohoCounts(null);
+              }}
+              className={`h-9 px-3 rounded-lg border border-slate-200 text-xs text-slate-700 focus:outline-none ${
+                isZohoSource ? "bg-white focus:ring-2 focus:ring-primary-500" : "bg-slate-50 cursor-default"
+              }`}
             />
           </div>
 
@@ -747,195 +1012,231 @@ export default function SyncPage() {
             <input
               type="date"
               value={syncToDate}
-              onChange={(event) => setSyncToDate(event.target.value)}
-              className="h-9 px-3 rounded-lg border border-slate-200 text-xs bg-white focus:outline-none focus:ring-2 focus:ring-primary-500"
+              readOnly={!isZohoSource}
+              onChange={(event) => {
+                setSyncToDate(event.target.value);
+                setZohoCounts(null);
+              }}
+              className={`h-9 px-3 rounded-lg border border-slate-200 text-xs text-slate-700 focus:outline-none ${
+                isZohoSource ? "bg-white focus:ring-2 focus:ring-primary-500" : "bg-slate-50 cursor-default"
+              }`}
             />
           </div>
 
-          <div>
-            <label className="block text-[10px] font-medium text-slate-500 mb-1">Strategy</label>
-            <select
-              value={strategy}
-              onChange={(event) => setStrategy(event.target.value as SyncStrategy)}
-              className="h-9 px-3 rounded-lg border border-slate-200 text-xs bg-white focus:outline-none focus:ring-2 focus:ring-primary-500"
-            >
-              {strategyOptions.map((option) => (
-                <option key={option} value={option}>
-                  {option === "offline_only" ? "Collector" : option}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div className="flex items-end gap-2">
-            <div>
-              <label className="block text-[10px] font-medium text-slate-500 mb-1">Offline XML</label>
-              <input
-                type="file"
-                accept=".xml,text/xml,application/xml"
-                onChange={(event) => setOfflineFile(event.target.files?.[0] || null)}
-                className="h-9 text-xs"
-              />
-            </div>
-            <button
-              onClick={uploadOfflineSource}
-              disabled={!selectedCompanyId || !offlineFile || uploadingOffline}
-              className="h-9 px-3 rounded-lg border border-slate-200 text-xs font-medium hover:bg-slate-50 transition disabled:opacity-50"
-            >
-              {uploadingOffline ? "Uploading..." : "Upload XML"}
-            </button>
-          </div>
-          {offlineSource && (
-            <div className="text-[10px] text-emerald-700 bg-emerald-50 border border-emerald-200 rounded px-2 py-1">
-              offline_source_id #{offlineSource.id} - {offlineSource.filename}
-            </div>
-          )}
-          {strategy === "offline_only" && (
-            <div className="text-[10px] text-blue-700 bg-blue-50 border border-blue-200 rounded px-2 py-2 space-y-2">
-              <div className="flex items-center gap-2">
-                <span>Use Collector app for local Tally extraction. Pairing applies to your user in this license.</span>
-                <button
-                  type="button"
-                  onClick={() => downloadCollectorApp("legacy")}
-                  disabled={downloadingCollector !== null}
-                  className="underline font-medium disabled:opacity-50"
+          {!isZohoSource && (
+            <>
+              <div>
+                <label className="block text-[10px] font-medium text-slate-500 mb-1">Strategy</label>
+                <select
+                  value={strategy}
+                  onChange={(event) => setStrategy(event.target.value as SyncStrategy)}
+                  className="h-9 px-3 rounded-lg border border-slate-200 text-xs bg-white focus:outline-none focus:ring-2 focus:ring-primary-500"
                 >
-                  {downloadingCollector === "legacy" ? "Downloading..." : "Download Legacy Collector"}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => downloadCollectorApp("v2")}
-                  disabled={downloadingCollector !== null}
-                  className="underline font-medium disabled:opacity-50"
-                >
-                  {downloadingCollector === "v2" ? "Downloading..." : "Download Collector V2"}
-                </button>
+                  {strategyOptions.map((option) => (
+                    <option key={option} value={option}>
+                      {option === "offline_only" ? "Collector" : option}
+                    </option>
+                  ))}
+                </select>
               </div>
-              <div className="flex flex-wrap items-end gap-2">
+
+              <div className="flex items-end gap-2">
                 <div>
-                  <label className="block text-[10px] font-medium text-blue-700 mb-1">Collector Pair Code</label>
+                  <label className="block text-[10px] font-medium text-slate-500 mb-1">Offline XML</label>
                   <input
-                    type="text"
-                    value={pairCode}
-                    onChange={(event) => setPairCode(event.target.value)}
-                    placeholder="Enter 8-char code"
-                    className="h-8 px-2 rounded border border-blue-200 text-xs bg-white focus:outline-none focus:ring-2 focus:ring-blue-400 min-w-[180px]"
+                    type="file"
+                    accept=".xml,text/xml,application/xml"
+                    onChange={(event) => setOfflineFile(event.target.files?.[0] || null)}
+                    className="h-9 text-xs"
                   />
                 </div>
                 <button
-                  onClick={completeCollectorPairing}
-                  disabled={pairingBusy || !pairCode.trim()}
-                  className="h-8 px-3 rounded border border-blue-300 text-xs font-medium bg-white hover:bg-blue-100 transition disabled:opacity-50"
+                  onClick={uploadOfflineSource}
+                  disabled={!selectedCompanyId || !offlineFile || uploadingOffline}
+                  className="h-9 px-3 rounded-lg border border-slate-200 text-xs font-medium hover:bg-slate-50 transition disabled:opacity-50"
                 >
-                  {pairingBusy ? "Pairing..." : "Pair Collector"}
-                </button>
-                <button
-                  onClick={() => setShowResetConfirm(true)}
-                  disabled={pairResetBusy}
-                  className="h-8 px-3 rounded border border-amber-300 text-xs font-medium bg-white hover:bg-amber-100 transition disabled:opacity-50"
-                >
-                  {pairResetBusy ? "Resetting..." : "Reset My Pairing"}
+                  {uploadingOffline ? "Uploading..." : "Upload XML"}
                 </button>
               </div>
-              {pairingMessage && (
-                <div
-                  className={`text-[10px] rounded px-2 py-1 border ${
-                    pairingMessage.kind === "success"
-                      ? "text-emerald-700 bg-emerald-50 border-emerald-200"
-                      : "text-red-700 bg-red-50 border-red-200"
-                  }`}
-                >
-                  {pairingMessage.text}
+              {offlineSource && (
+                <div className="text-[10px] text-emerald-700 bg-emerald-50 border border-emerald-200 rounded px-2 py-1">
+                  offline_source_id #{offlineSource.id} - {offlineSource.filename}
                 </div>
               )}
+              {strategy === "offline_only" && (
+                <div className="text-[10px] text-blue-700 bg-blue-50 border border-blue-200 rounded px-2 py-2 space-y-2">
+                  <div className="flex items-center gap-2">
+                    <span>Use Collector app for local Tally extraction. Pairing applies to your user in this license.</span>
+                    <button
+                      type="button"
+                      onClick={() => downloadCollectorApp("legacy")}
+                      disabled={downloadingCollector !== null}
+                      className="underline font-medium disabled:opacity-50"
+                    >
+                      {downloadingCollector === "legacy" ? "Downloading..." : "Download Legacy Collector"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => downloadCollectorApp("v2")}
+                      disabled={downloadingCollector !== null}
+                      className="underline font-medium disabled:opacity-50"
+                    >
+                      {downloadingCollector === "v2" ? "Downloading..." : "Download Collector V2"}
+                    </button>
+                  </div>
+                  <div className="flex flex-wrap items-end gap-2">
+                    <div>
+                      <label className="block text-[10px] font-medium text-blue-700 mb-1">Collector Pair Code</label>
+                      <input
+                        type="text"
+                        value={pairCode}
+                        onChange={(event) => setPairCode(event.target.value)}
+                        placeholder="Enter 8-char code"
+                        className="h-8 px-2 rounded border border-blue-200 text-xs bg-white focus:outline-none focus:ring-2 focus:ring-blue-400 min-w-[180px]"
+                      />
+                    </div>
+                    <button
+                      onClick={completeCollectorPairing}
+                      disabled={pairingBusy || !pairCode.trim()}
+                      className="h-8 px-3 rounded border border-blue-300 text-xs font-medium bg-white hover:bg-blue-100 transition disabled:opacity-50"
+                    >
+                      {pairingBusy ? "Pairing..." : "Pair Collector"}
+                    </button>
+                    <button
+                      onClick={() => setShowResetConfirm(true)}
+                      disabled={pairResetBusy}
+                      className="h-8 px-3 rounded border border-amber-300 text-xs font-medium bg-white hover:bg-amber-100 transition disabled:opacity-50"
+                    >
+                      {pairResetBusy ? "Resetting..." : "Reset My Pairing"}
+                    </button>
+                  </div>
+                  {pairingMessage && (
+                    <div
+                      className={`text-[10px] rounded px-2 py-1 border ${
+                        pairingMessage.kind === "success"
+                          ? "text-emerald-700 bg-emerald-50 border-emerald-200"
+                          : "text-red-700 bg-red-50 border-red-200"
+                      }`}
+                    >
+                      {pairingMessage.text}
+                    </div>
+                  )}
+                </div>
+              )}
+            </>
+          )}
+
+          {isZohoSource && (
+            <div className="text-[10px] text-slate-700 bg-sky-50 border border-sky-200 rounded px-2 py-2 space-y-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={testZohoConnection}
+                  disabled={zohoBusy !== null}
+                  className="h-8 px-3 rounded border border-sky-300 text-xs font-medium bg-white hover:bg-sky-100 transition disabled:opacity-50 flex items-center gap-1.5"
+                >
+                  <RefreshCw className={`w-3 h-3 ${zohoBusy === "test" ? "animate-spin" : ""}`} />
+                  Test Zoho
+                </button>
+                <button
+                  type="button"
+                  onClick={loadZohoCounts}
+                  disabled={zohoBusy !== null || !isIsoDate(syncFromDate) || !isIsoDate(syncToDate)}
+                  className="h-8 px-3 rounded border border-sky-300 text-xs font-medium bg-white hover:bg-sky-100 transition disabled:opacity-50 flex items-center gap-1.5"
+                >
+                  <RefreshCw className={`w-3 h-3 ${zohoBusy === "counts" ? "animate-spin" : ""}`} />
+                  {zohoBusy === "counts" ? "Counting..." : "Check Counts"}
+                </button>
+                {zohoConnection?.connected && (
+                  <span className="font-medium text-emerald-700">
+                    {zohoConnection.organization_name || zohoConnection.organization_id || "Connected"}
+                  </span>
+                )}
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-medium text-slate-600">Masters</span>
+                {ZOHO_MASTER_OPTIONS.map((option) => {
+                  const checked = zohoMasterResources.includes(option.key);
+                  return (
+                    <label
+                      key={option.key}
+                      className={`h-7 px-2 rounded border text-[10px] font-medium flex items-center gap-1.5 cursor-pointer transition ${
+                        checked
+                          ? "border-sky-400 bg-white text-sky-800"
+                          : "border-sky-200 bg-sky-50 text-slate-500 hover:bg-white"
+                      }`}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() => toggleZohoMasterResource(option.key)}
+                        className="h-3 w-3"
+                      />
+                      {option.label}
+                    </label>
+                  );
+                })}
+                <button
+                  type="button"
+                  onClick={() => selectZohoMasterResources([...DEFAULT_ZOHO_MASTER_RESOURCES])}
+                  className="h-7 px-2 rounded border border-sky-200 bg-white text-[10px] font-medium text-slate-600 hover:bg-sky-100"
+                >
+                  Common
+                </button>
+                <button
+                  type="button"
+                  onClick={() => selectZohoMasterResources(ZOHO_MASTER_OPTIONS.map((option) => option.key))}
+                  className="h-7 px-2 rounded border border-sky-200 bg-white text-[10px] font-medium text-slate-600 hover:bg-sky-100"
+                >
+                  All
+                </button>
+              </div>
+              {zohoCounts && (
+                <div className="space-y-1">
+                  <div>Masters: {formatZohoCountSummary(selectedZohoMasterCounts, ZOHO_MASTER_LABELS)}</div>
+                  <div>Vouchers: {formatZohoCountSummary(zohoCounts.transactions_total || zohoCounts.transactions_first_page)}</div>
+                  {Object.keys(selectedZohoMasterErrors).length > 0 && (
+                    <div className="text-amber-700">Some selected Zoho master endpoints were skipped.</div>
+                  )}
+                </div>
+              )}
+              {!zohoCounts && <div className="text-slate-500">Counts not loaded yet. Fetch can start directly.</div>}
             </div>
           )}
 
+          {!isZohoSource && (
+            <button
+              onClick={() => triggerSync("dates")}
+              disabled={triggering || !selectedCompanyId}
+              className="h-9 px-4 rounded-lg border border-slate-300 bg-white text-slate-700 text-xs font-medium hover:bg-slate-50 transition disabled:opacity-50 flex items-center gap-1.5"
+            >
+              <RefreshCw className={`w-3 h-3 ${triggering ? "animate-spin" : ""}`} />
+              Fetch Dates
+            </button>
+          )}
+
           <button
-            onClick={() => triggerSync("masters")}
-            disabled={triggering || !selectedCompanyId}
+            onClick={() => (isZohoSource ? triggerZohoSync("masters") : triggerSync("masters"))}
+            disabled={triggering || !canSyncMasters}
             className="h-9 px-4 rounded-lg bg-emerald-600 text-white text-xs font-medium hover:bg-emerald-700 transition disabled:opacity-50 flex items-center gap-1.5"
           >
             <Play className="w-3 h-3" />
-            Sync Masters
+            {isZohoSource ? "Fetch Zoho Masters" : "Sync Masters"}
           </button>
 
           <button
-            onClick={() => triggerSync("vouchers")}
-            disabled={triggering || !selectedCompanyId}
+            onClick={() => (isZohoSource ? triggerZohoSync("vouchers") : triggerSync("vouchers"))}
+            disabled={triggering || !canSyncVouchers}
             className="h-9 px-4 rounded-lg bg-primary-600 text-white text-xs font-medium hover:bg-primary-700 transition disabled:opacity-50 flex items-center gap-1.5"
           >
             <Play className="w-3 h-3" />
-            Sync Vouchers
-          </button>
-
-          <button
-            onClick={() => triggerSync("all")}
-            disabled={triggering || !selectedCompanyId}
-            className="h-9 px-4 rounded-lg bg-violet-600 text-white text-xs font-medium hover:bg-violet-700 transition disabled:opacity-50 flex items-center gap-1.5"
-          >
-            <Play className="w-3 h-3" />
-            Full Sync
+            {isZohoSource ? "Fetch Zoho Vouchers" : "Sync Vouchers"}
           </button>
         </div>
 
-        {testResult && (
-          <div
-            className={`mt-3 p-3 rounded-lg text-xs ${
-              testResult.connected
-                ? testResult.company_loaded === false
-                  ? "bg-amber-50 text-amber-900 border border-amber-200"
-                  : "bg-emerald-50 text-emerald-800"
-                : "bg-red-50 text-red-800"
-            }`}
-          >
-            {!testResult.connected ? (
-              <>Connection failed: {testResult.error || "Unknown error"}</>
-            ) : testResult.company_loaded === false ? (
-              <>
-                Connected to Tally, but selected company/book is not loaded or returned no master records.
-                {typeof testResult.ledgers_found === "number" ? ` Ledgers found: ${testResult.ledgers_found}.` : ""}
-                {testResult.resolved_tally_company_name ? ` Tally company used: ${testResult.resolved_tally_company_name}.` : ""}
-              </>
-            ) : (
-              <>
-                Connection successful.
-                {typeof testResult.ledgers_found === "number" ? ` Ledgers found: ${testResult.ledgers_found}.` : ""}
-              </>
-            )}
-            {Array.isArray(testResult.companies_found) && testResult.companies_found.length > 0 && (
-              <div className="mt-2">
-                <div className="font-semibold">Companies detected on listener:</div>
-                <div className="mt-1 flex flex-wrap gap-1">
-                  {testResult.companies_found.slice(0, 10).map((companyName) => (
-                    <span
-                      key={companyName}
-                      className="inline-flex rounded border border-slate-300 bg-white/80 px-2 py-0.5 text-[10px]"
-                    >
-                      {companyName}
-                    </span>
-                  ))}
-                </div>
-              </div>
-            )}
-            {testResult.resolved_entity_book_id &&
-              testResult.resolved_entity_book_id !== selectedBookId &&
-              books.some((book) => book.id === testResult.resolved_entity_book_id) && (
-                <div className="mt-2">
-                  <button
-                    type="button"
-                    onClick={() => setSelectedBookId(testResult.resolved_entity_book_id || null)}
-                    className="h-7 px-2 rounded border border-slate-300 bg-white text-[10px] font-medium hover:bg-slate-50"
-                  >
-                    Switch to matched book #{testResult.resolved_entity_book_id}
-                  </button>
-                </div>
-              )}
-          </div>
-        )}
       </div>
 
-      {selectedCompanyId && agentStatus?.has_agent_job && agentStatus.job && (
+      {!isZohoSource && selectedCompanyId && agentStatus?.has_agent_job && agentStatus.job && (
         <div className="bg-white rounded-xl border border-slate-200 p-4">
           <h3 className="text-sm font-semibold text-slate-800 mb-2">Your Collector Job Status</h3>
           <div className="grid grid-cols-1 md:grid-cols-4 gap-2 text-xs">
@@ -1028,7 +1329,7 @@ export default function SyncPage() {
                 className="h-8 px-2 rounded border border-slate-200 text-xs bg-white"
               >
                 <option value="">All</option>
-                <option value="all">All</option>
+                <option value="dates">Dates</option>
                 <option value="masters">Masters</option>
                 <option value="vouchers">Vouchers</option>
               </select>
@@ -1172,6 +1473,146 @@ export default function SyncPage() {
   );
 }
 
+type SearchableSelectOption = {
+  value: number;
+  label: string;
+  description?: string;
+  searchText?: string;
+};
+
+function normalizeSearch(value: string): string {
+  return value.toLowerCase().replace(/\s+/g, " ").trim();
+}
+
+function SearchableSelect({
+  value,
+  options,
+  onChange,
+  emptyLabel,
+  placeholder,
+  searchPlaceholder,
+  disabled = false
+}: {
+  value: number | null;
+  options: SearchableSelectOption[];
+  onChange: (next: number | null) => void;
+  emptyLabel: string;
+  placeholder: string;
+  searchPlaceholder: string;
+  disabled?: boolean;
+}) {
+  const wrapperRef = useRef<HTMLDivElement | null>(null);
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const [activeIndex, setActiveIndex] = useState(0);
+  const selected = options.find((option) => option.value === value) || null;
+  const selectedLabel = selected?.label || "";
+  const filteredOptions = useMemo(() => {
+    const q = normalizeSearch(query);
+    if (!q) return options;
+    return options.filter((option) => {
+      const haystack = normalizeSearch(`${option.label} ${option.description || ""} ${option.searchText || ""}`);
+      return haystack.includes(q);
+    });
+  }, [options, query]);
+
+  useEffect(() => {
+    if (!open) return;
+    setActiveIndex(0);
+  }, [open, query, options.length]);
+
+  useEffect(() => {
+    function closeOnOutsideClick(event: MouseEvent) {
+      if (!wrapperRef.current?.contains(event.target as Node)) {
+        setOpen(false);
+        setQuery("");
+      }
+    }
+
+    document.addEventListener("mousedown", closeOnOutsideClick);
+    return () => document.removeEventListener("mousedown", closeOnOutsideClick);
+  }, []);
+
+  function choose(option: SearchableSelectOption) {
+    onChange(option.value);
+    setOpen(false);
+    setQuery("");
+    requestAnimationFrame(() => inputRef.current?.blur());
+  }
+
+  return (
+    <div ref={wrapperRef} className="relative min-w-[280px]">
+      <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-slate-400 pointer-events-none" />
+      <input
+        ref={inputRef}
+        type="text"
+        value={open ? query : selectedLabel}
+        onFocus={() => {
+          if (disabled) return;
+          setOpen(true);
+          setQuery("");
+        }}
+        onChange={(event) => {
+          setQuery(event.target.value);
+          setOpen(true);
+        }}
+        onKeyDown={(event) => {
+          if (disabled) return;
+          if (event.key === "ArrowDown") {
+            event.preventDefault();
+            setOpen(true);
+            setActiveIndex((current) => Math.min(current + 1, Math.max(0, filteredOptions.length - 1)));
+          } else if (event.key === "ArrowUp") {
+            event.preventDefault();
+            setActiveIndex((current) => Math.max(0, current - 1));
+          } else if (event.key === "Enter") {
+            event.preventDefault();
+            const active = filteredOptions[activeIndex];
+            if (active) choose(active);
+          } else if (event.key === "Escape") {
+            setOpen(false);
+            setQuery("");
+            inputRef.current?.blur();
+          }
+        }}
+        disabled={disabled}
+        placeholder={open ? searchPlaceholder : placeholder}
+        className="h-9 w-full rounded-lg border border-slate-200 bg-white pl-8 pr-8 text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-primary-500 disabled:bg-slate-50 disabled:text-slate-400"
+      />
+      <ChevronDown className="absolute right-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-slate-400 pointer-events-none" />
+      {open && !disabled && (
+        <div className="absolute z-30 mt-1 max-h-64 w-full overflow-auto rounded-lg border border-slate-200 bg-white shadow-lg">
+          {filteredOptions.length === 0 ? (
+            <div className="px-3 py-2 text-xs text-slate-400">{query.trim() ? "No matches" : emptyLabel}</div>
+          ) : (
+            filteredOptions.map((option, index) => {
+              const isSelected = option.value === value;
+              const isActive = index === activeIndex;
+              return (
+                <button
+                  key={option.value}
+                  type="button"
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => choose(option)}
+                  className={`w-full px-3 py-2 text-left text-xs transition ${
+                    isActive || isSelected ? "bg-primary-50 text-primary-800" : "text-slate-700 hover:bg-slate-50"
+                  }`}
+                >
+                  <span className="block truncate font-medium">{option.label}</span>
+                  {option.description && (
+                    <span className="block truncate text-[10px] text-slate-500">{option.description}</span>
+                  )}
+                </button>
+              );
+            })
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function FragmentRow({
   run,
   companyName,
@@ -1198,7 +1639,7 @@ function FragmentRow({
   actionBusy: "accept" | "resume" | null;
 }) {
   const isActive = run.status === "running" || run.status === "queued";
-  const canRecover = run.status === "failed" || run.status === "partial";
+  const canRecover = (run.module || "").toLowerCase() === "vouchers" && (run.status === "failed" || run.status === "partial");
   const [resumeFrom, setResumeFrom] = useState<string>(() => suggestedResumeFrom(run));
   const [resumeTo, setResumeTo] = useState<string>(() => (isIsoDate(run.date_to) ? run.date_to : ""));
   const canResumeSubmit = Boolean(isIsoDate(resumeFrom) && isIsoDate(resumeTo));

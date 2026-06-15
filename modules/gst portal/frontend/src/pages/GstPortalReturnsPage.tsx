@@ -360,18 +360,16 @@ function entityGstinValidationValue(companyId: number, gstinId: number) {
 function getSelectedEntityGstinId(companyId: number | null = getSelectedCompanyId()): number | null {
   if (!companyId) return null;
   const validationValue = String(localStorage.getItem(SELECTED_ENTITY_GSTIN_VALIDATION_KEY) || "").trim();
+  const scopedGstinId = parsePositiveStorageValue(localStorage.getItem(entityGstinScopedKey(companyId)));
+  if (scopedGstinId) return scopedGstinId;
   const selectedCompanyId = parsePositiveStorageValue(localStorage.getItem(SELECTED_ENTITY_GSTIN_COMPANY_KEY));
   const selectedGstinId = parsePositiveStorageValue(localStorage.getItem(SELECTED_ENTITY_GSTIN_KEY));
   if (
     selectedCompanyId === companyId &&
     selectedGstinId &&
-    validationValue === entityGstinValidationValue(companyId, selectedGstinId)
+    (!validationValue || validationValue === entityGstinValidationValue(companyId, selectedGstinId))
   ) {
     return selectedGstinId;
-  }
-  const scopedGstinId = parsePositiveStorageValue(localStorage.getItem(entityGstinScopedKey(companyId)));
-  if (scopedGstinId && validationValue === entityGstinValidationValue(companyId, scopedGstinId)) {
-    return scopedGstinId;
   }
   return null;
 }

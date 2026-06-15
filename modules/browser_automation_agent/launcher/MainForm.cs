@@ -351,11 +351,9 @@ internal sealed class MainForm : Form
 
     private bool ShouldAutoStart()
     {
-        var apiBase = (_apiBaseBox.Text ?? string.Empty).Trim().ToLowerInvariant();
-        var token = (_tokenBox.Text ?? string.Empty).Trim();
-        if (string.IsNullOrWhiteSpace(token) && (apiBase.Contains("127.0.0.1") || apiBase.Contains("localhost")))
+        if (AgentConfigStore.BlocksPairingStart(ReadConfigFromFields()))
         {
-            _messageValue.Text = "Enter the Edox backend /api URL, then click Start. Localhost only works on the backend machine.";
+            _messageValue.Text = AgentConfigStore.GetPairingSetupMessage();
             return false;
         }
         return true;

@@ -2,6 +2,8 @@ import { useEffect, useMemo, useState } from "react";
 
 type Primitive = string | number | boolean | null;
 export type GstTableRow = Record<string, Primitive>;
+type DataTableClassNameFn = (row: GstTableRow, rowIndex: number) => string;
+type DataTableCellClassNameFn = (row: GstTableRow, column: string, value: Primitive, rowIndex: number) => string;
 
 const PAGE_SIZE_OPTIONS = [10, 25, 50, 100];
 
@@ -90,11 +92,15 @@ export function DataTable({
   emptyMessage = "No records found.",
   maxColumns = 16,
   disablePagination = false,
+  rowClassName,
+  cellClassName,
 }: {
   rows: GstTableRow[];
   emptyMessage?: string;
   maxColumns?: number;
   disablePagination?: boolean;
+  rowClassName?: DataTableClassNameFn;
+  cellClassName?: DataTableCellClassNameFn;
 }) {
   const columns = useMemo(() => {
     const all = Array.from(
@@ -137,15 +143,28 @@ export function DataTable({
             </tr>
           </thead>
           <tbody>
-            {visibleRows.map((row, rowIndex) => (
-              <tr key={`row-${rowIndex}`} className="border-t border-slate-100">
-                {columns.map((column) => (
-                  <td key={`${rowIndex}-${column}`} className="px-3 py-2 align-top text-slate-700" title={formatCell(row[column] ?? null)}>
-                    {formatCell(row[column] ?? null)}
-                  </td>
-                ))}
-              </tr>
-            ))}
+            {visibleRows.map((row, rowIndex) => {
+              const absoluteRowIndex = disablePagination ? rowIndex : (safePage - 1) * pageSize + rowIndex;
+              const extraRowClassName = rowClassName?.(row, absoluteRowIndex) || "";
+              return (
+                <tr key={`row-${rowIndex}`} className={`border-t border-slate-100 ${extraRowClassName}`.trim()}>
+                  {columns.map((column) => {
+                    const value = row[column] ?? null;
+                    const negativeClassName = typeof value === "number" && value < 0 ? "text-rose-700 font-medium" : "text-slate-700";
+                    const extraCellClassName = cellClassName?.(row, column, value, absoluteRowIndex) || "";
+                    return (
+                      <td
+                        key={`${rowIndex}-${column}`}
+                        className={`px-3 py-2 align-top ${negativeClassName} ${extraCellClassName}`.trim()}
+                        title={formatCell(value)}
+                      >
+                        {formatCell(value)}
+                      </td>
+                    );
+                  })}
+                </tr>
+              );
+            })}
           </tbody>
         </table>
       </div>

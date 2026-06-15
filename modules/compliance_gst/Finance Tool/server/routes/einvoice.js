@@ -6,9 +6,15 @@ const fs = require('fs');
 const pool = require('../config/database');
 const authMiddleware = require('../middleware/auth');
 const { enforceClientAccess } = require('../middleware/clientAccess');
-const { safeUnlink } = require('../utils/importUtils');
+const { createFingerprint, safeUnlink } = require('../utils/importUtils');
 const { createUploadRecord, finalizeUpload, recordValidationErrors } = require('../utils/uploadTracking');
 const { loadFinancialYearById, isReturnPeriodInFinancialYear } = require('../utils/financialYearPeriod');
+const {
+  appendGstinIdScope,
+  hasRequestedGstinScope,
+  resolveGstinId,
+  resolveGstinScope,
+} = require('../utils/gstinScope');
 
 const router = express.Router();
 router.use(authMiddleware);
@@ -16,21 +22,19 @@ router.use(enforceClientAccess());
 
 // E-invoice schema guarantees are handled by centralized startup migrations.
 
-const resolveGstinId = async (clientId, gstin, requestedGstinId) => {
-  if (gstin) {
-    const lookup = await pool.query(
-      `SELECT id FROM client_gstins WHERE client_id = $1 AND gstin = $2`,
-      [clientId, gstin.toUpperCase()]
-    );
-    if (lookup.rows.length > 0) return lookup.rows[0].id;
-  }
-  if (requestedGstinId) return Number(requestedGstinId) || null;
-  const primary = await pool.query(
-    `SELECT id FROM client_gstins WHERE client_id = $1 ORDER BY is_primary DESC, created_at LIMIT 1`,
-    [clientId]
-  );
-  return primary.rows[0]?.id || null;
-};
+const buildEinvoiceFingerprint = (record, gstinId) => createFingerprint([
+  gstinId || '',
+  record.document_type || '',
+  record.receiver_gstin || '',
+  record.invoice_number || record.note_number || '',
+  record.invoice_date || record.note_date || '',
+  record.taxable_value || 0,
+  record.igst || 0,
+  record.cgst || 0,
+  record.sgst || 0,
+  record.cess || 0,
+  record.irn || '',
+]);
 
 const storage = multer.diskStorage({
   destination: (req, file, cb) => {
@@ -61,10 +65,47 @@ const upload = multer({
 
 const parseNumber = (value, fallback = 0) => {
   if (value === null || value === undefined || value === '') return fallback;
-  const cleaned = String(value).replace(/,/g, '').trim();
-  const n = parseFloat(cleaned);
-  return Number.isFinite(n) ? n : fallback;
+  if (typeof value === 'number') return Number.isFinite(value) ? value : fallback;
+  let text = String(value).trim();
+  if (!text) return fallback;
+  let negative = false;
+  if (/^\(.*\)$/.test(text)) {
+    negative = true;
+    text = text.slice(1, -1);
+  }
+  if (/-\s*$/.test(text)) {
+    negative = true;
+    text = text.replace(/-\s*$/, '');
+  }
+  if (/\b(CR|CREDIT)\b/i.test(text)) negative = true;
+  text = text.replace(/\b(CR|CREDIT|DR|DEBIT)\b/gi, '');
+  text = text.replace(/[,₹$€£\s]/g, '');
+  const n = parseFloat(text);
+  if (!Number.isFinite(n)) return fallback;
+  return negative ? -Math.abs(n) : n;
 };
+
+function einvoiceNoteSignalSql() {
+  return `LOWER(CONCAT_WS(' ', note_type, document_type, invoice_type, note_number, invoice_number))`;
+}
+
+function einvoiceCreditNoteSql() {
+  const signal = einvoiceNoteSignalSql();
+  return `(UPPER(COALESCE(note_type, '')) = 'C' OR ${signal} ~ '\\m(credit|cr[ ._-]?note|cn|crn)\\M' OR COALESCE(taxable_value, 0) < 0 OR COALESCE(invoice_value, 0) < 0)`;
+}
+
+function einvoiceDebitNoteSql() {
+  return `(UPPER(COALESCE(note_type, '')) = 'D' OR ${einvoiceNoteSignalSql()} ~ '\\m(debit|dr[ ._-]?note|dn|dbn)\\M')`;
+}
+
+function einvoiceSignedAmountSql(column) {
+  const value = `COALESCE(${column}, 0)`;
+  return `CASE
+      WHEN ${einvoiceDebitNoteSql()} THEN ABS(${value})
+      WHEN ${einvoiceCreditNoteSql()} THEN -ABS(${value})
+      ELSE ${value}
+    END`;
+}
 
 const parseDateValue = (value) => {
   if (value === null || value === undefined || value === '') return null;
@@ -446,6 +487,7 @@ router.get('/client/:clientId', async (req, res) => {
   try {
     const { clientId } = req.params;
     const { returnPeriod, financialYearId, start_date, end_date, document_type, section } = req.query;
+    const gstinScope = await resolveGstinScope(pool, clientId, req, { fallbackToPrimary: false });
     const page = Math.max(1, Number.parseInt(String(req.query.page || '1'), 10) || 1);
     const requestedLimit = Number.parseInt(String(req.query.limit || '0'), 10) || 0;
     const limit = requestedLimit > 0 ? Math.min(1000, requestedLimit) : 0;
@@ -475,6 +517,8 @@ router.get('/client/:clientId', async (req, res) => {
       query += ` AND (financial_year_id = $${params.length} OR financial_year_id IS NULL)`;
     }
 
+    query = appendGstinIdScope(query, params, gstinScope);
+
     if (document_type) {
       params.push(document_type);
       query += ` AND document_type = $${params.length}`;
@@ -497,11 +541,11 @@ router.get('/client/:clientId', async (req, res) => {
     let summaryQuery = `SELECT
         document_type,
         COUNT(*) AS count,
-        SUM(taxable_value) AS total_taxable,
-        SUM(igst) AS total_igst,
-        SUM(cgst) AS total_cgst,
-        SUM(sgst) AS total_sgst,
-        SUM(cess) AS total_cess
+        SUM(${einvoiceSignedAmountSql('taxable_value')}) AS total_taxable,
+        SUM(${einvoiceSignedAmountSql('igst')}) AS total_igst,
+        SUM(${einvoiceSignedAmountSql('cgst')}) AS total_cgst,
+        SUM(${einvoiceSignedAmountSql('sgst')}) AS total_sgst,
+        SUM(${einvoiceSignedAmountSql('cess')}) AS total_cess
       FROM e_invoice_data
       WHERE client_id = $1`;
     const summaryParams = [clientId];
@@ -521,6 +565,7 @@ router.get('/client/:clientId', async (req, res) => {
       summaryParams.push(financialYearId);
       summaryQuery += ` AND (financial_year_id = $${summaryParams.length} OR financial_year_id IS NULL)`;
     }
+    summaryQuery = appendGstinIdScope(summaryQuery, summaryParams, gstinScope);
     summaryQuery += ` GROUP BY document_type ORDER BY document_type`;
 
     let countQuery = `SELECT COUNT(*)::int AS total FROM e_invoice_data WHERE client_id = $1`;
@@ -541,6 +586,7 @@ router.get('/client/:clientId', async (req, res) => {
       countParams.push(financialYearId);
       countQuery += ` AND (financial_year_id = $${countParams.length} OR financial_year_id IS NULL)`;
     }
+    countQuery = appendGstinIdScope(countQuery, countParams, gstinScope);
     if (document_type) {
       countParams.push(document_type);
       countQuery += ` AND document_type = $${countParams.length}`;
@@ -614,7 +660,7 @@ router.post('/import', upload.single('file'), async (req, res) => {
     const filePath = req.file.path;
     const parsed = parseEinvoiceWorkbook(filePath);
     const detectedReturnPeriod = normalizeReturnPeriod(returnPeriod) || parsed.taxPeriod || null;
-    const resolvedGstinId = await resolveGstinId(clientId, parsed.gstin, requestedGstinId);
+    const resolvedGstinId = await resolveGstinId(pool, clientId, parsed.gstin, requestedGstinId, req);
 
     if (!detectedReturnPeriod) {
       if (uploadRecord?.id) {
@@ -649,7 +695,25 @@ router.post('/import', upload.single('file'), async (req, res) => {
       });
     }
 
+    if (hasRequestedGstinScope(req, requestedGstinId) && !resolvedGstinId) {
+      if (uploadRecord?.id) {
+        await finalizeUpload(uploadRecord.id, {
+          status: 'error',
+          processed: 0,
+          success: 0,
+          failed: 1,
+          errorMessage: 'Selected GSTIN does not belong to selected client.',
+          returnPeriod: detectedReturnPeriod || null,
+        });
+      }
+      return res.status(400).json({
+        success: false,
+        message: 'Selected GSTIN does not belong to selected client.',
+      });
+    }
+
     let importedCount = 0;
+    let duplicateCount = 0;
     const errors = [];
 
     for (let i = 0; i < parsed.records.length; i++) {
@@ -665,7 +729,8 @@ router.post('/import', upload.single('file'), async (req, res) => {
         continue;
       }
       try {
-        await pool.query(
+        const fingerprint = buildEinvoiceFingerprint(record, resolvedGstinId);
+        const insertResult = await pool.query(
           `INSERT INTO e_invoice_data (
             client_id, financial_year_id, return_period, document_type,
             receiver_gstin, receiver_name, invoice_number, invoice_date,
@@ -676,12 +741,16 @@ router.post('/import', upload.single('file'), async (req, res) => {
             port_code, shipping_bill_number, shipping_bill_date,
             irn, irn_date, einvoice_status,
             gstr1_autopop_date, gstr1_autopop_status, gstr1_autopop_error,
-            raw_data, gstin_id
+            raw_data, gstin_id, fingerprint
           ) VALUES (
             $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16,
             $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30,
-            $31, $32, $33, $34, $35, $36, $37
-          )`,
+            $31, $32, $33, $34, $35, $36, $37, $38
+          )
+          ON CONFLICT (client_id, financial_year_id, return_period, fingerprint)
+          WHERE fingerprint IS NOT NULL
+          DO NOTHING
+          RETURNING id`,
           [
             clientId, financialYearId, recordReturnPeriod, record.document_type,
             record.receiver_gstin || null, record.receiver_name || null, record.invoice_number || null, record.invoice_date || null,
@@ -695,9 +764,11 @@ router.post('/import', upload.single('file'), async (req, res) => {
             record.gstr1_autopop_date || null, record.gstr1_autopop_status || null, record.gstr1_autopop_error || null,
             JSON.stringify(record.raw_data || record),
             resolvedGstinId,
+            fingerprint,
           ]
         );
-        importedCount++;
+        if (insertResult.rowCount > 0) importedCount++;
+        else duplicateCount++;
       } catch (err) {
         errors.push({
           row_number: i + 5,
@@ -711,7 +782,7 @@ router.post('/import', upload.single('file'), async (req, res) => {
     if (uploadRecord?.id) {
       await recordValidationErrors(uploadRecord.id, errors);
       await finalizeUpload(uploadRecord.id, {
-        processed: importedCount + errors.length,
+        processed: importedCount + duplicateCount + errors.length,
         success: importedCount,
         failed: errors.length,
         errorMessage: errors[0]?.error || null,
@@ -721,9 +792,10 @@ router.post('/import', upload.single('file'), async (req, res) => {
 
     res.json({
       success: true,
-      message: `Imported ${importedCount} e-invoice records.`,
+      message: `Imported ${importedCount} e-invoice records${duplicateCount ? `, skipped ${duplicateCount} duplicate(s)` : ''}.`,
       data: {
         imported: importedCount,
+        duplicates: duplicateCount,
         errors: errors.length,
         errorDetails: errors.slice(0, 10),
         returnPeriod: detectedReturnPeriod,
@@ -754,7 +826,19 @@ router.post('/import', upload.single('file'), async (req, res) => {
 router.delete('/:id', async (req, res) => {
   try {
     const { id } = req.params;
-    await pool.query('DELETE FROM e_invoice_data WHERE id = $1', [id]);
+    const record = await pool.query(
+      `SELECT e.id, e.client_id
+       FROM e_invoice_data e
+       JOIN clients c ON c.id = e.client_id
+       JOIN workspace_members wm ON wm.workspace_id = c.workspace_id
+       WHERE e.id = $1 AND wm.user_id = $2
+       LIMIT 1`,
+      [id, req.user.id]
+    );
+    if (record.rows.length === 0) {
+      return res.status(404).json({ success: false, message: 'Record not found.' });
+    }
+    await pool.query('DELETE FROM e_invoice_data WHERE id = $1 AND client_id = $2', [id, record.rows[0].client_id]);
     res.json({ success: true, message: 'Record deleted.' });
   } catch (error) {
     console.error('Delete e-invoice record error:', error);
@@ -767,6 +851,7 @@ router.delete('/client/:clientId/period/:returnPeriod', async (req, res) => {
   try {
     const { clientId, returnPeriod } = req.params;
     const { financialYearId } = req.query;
+    const gstinScope = await resolveGstinScope(pool, clientId, req, { fallbackToPrimary: false });
 
     let query = 'DELETE FROM e_invoice_data WHERE client_id = $1 AND return_period = $2';
     const params = [clientId, returnPeriod];
@@ -775,6 +860,8 @@ router.delete('/client/:clientId/period/:returnPeriod', async (req, res) => {
       params.push(financialYearId);
       query += ` AND financial_year_id = $${params.length}`;
     }
+
+    query = appendGstinIdScope(query, params, gstinScope);
 
     const result = await pool.query(query, params);
     res.json({ success: true, message: `Deleted ${result.rowCount} e-invoice records.` });

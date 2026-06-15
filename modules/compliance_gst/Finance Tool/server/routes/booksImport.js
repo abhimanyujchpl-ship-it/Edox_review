@@ -676,9 +676,24 @@ const generateBatchCode = () => {
 
 const parseNumber = (value, fallback = 0) => {
   if (value === null || value === undefined || value === '') return fallback;
-  const cleaned = String(value).replace(/,/g, '').trim();
-  const n = parseFloat(cleaned);
-  return Number.isFinite(n) ? n : fallback;
+  if (typeof value === 'number') return Number.isFinite(value) ? value : fallback;
+  let text = String(value).trim();
+  if (!text) return fallback;
+  let negative = false;
+  if (/^\(.*\)$/.test(text)) {
+    negative = true;
+    text = text.slice(1, -1);
+  }
+  if (/-\s*$/.test(text)) {
+    negative = true;
+    text = text.replace(/-\s*$/, '');
+  }
+  if (/\b(CR|CREDIT)\b/i.test(text)) negative = true;
+  text = text.replace(/\b(CR|CREDIT|DR|DEBIT)\b/gi, '');
+  text = text.replace(/[,₹$€£\s]/g, '');
+  const n = parseFloat(text);
+  if (!Number.isFinite(n)) return fallback;
+  return negative ? -Math.abs(n) : n;
 };
 
 const parseDateValue = (value) => {
@@ -1397,7 +1412,7 @@ const runMatchingEngine = async (batchId, module, clientId, financialYearId, per
   const scopedGstinId = toPositiveInt(periodFilter.gstinId);
   if (scopedGstinId) {
     existingParams.push(scopedGstinId);
-    existingQuery += ` AND (gstin_id = $${existingParams.length} OR gstin_id IS NULL)`;
+    existingQuery += ` AND gstin_id = $${existingParams.length}`;
   }
   
   const existing = await pool.query(existingQuery, existingParams);
@@ -1608,27 +1623,55 @@ const SALES_IDENTITY_MAPPING = Object.fromEntries(Object.keys(SALES_COLUMN_ALIAS
 const PURCHASE_IDENTITY_MAPPING = Object.fromEntries(Object.keys(PURCHASE_COLUMN_ALIASES).map((field) => [field, field]));
 
 const resolveScopedGstinId = async ({ clientId, gstinId, gstinNumber }) => {
+  const parsedClientId = toPositiveInt(clientId);
+  if (!parsedClientId) return null;
+
   const parsedGstinId = toPositiveInt(gstinId);
   if (parsedGstinId) {
     const direct = await pool.query(
       `SELECT id FROM client_gstins WHERE id = $1 AND client_id = $2 LIMIT 1`,
-      [parsedGstinId, clientId]
+      [parsedGstinId, parsedClientId]
     );
     if (direct.rows.length) return parsedGstinId;
+
+    const error = new Error('Selected GSTIN is not valid for this client.');
+    error.status = 400;
+    throw error;
   }
 
   const normalizedGstin = normalizeGstin(gstinNumber);
-  if (!normalizedGstin) return null;
-  const byNumber = await pool.query(
+  if (normalizedGstin) {
+    const byNumber = await pool.query(
+      `SELECT id
+         FROM client_gstins
+        WHERE client_id = $1
+          AND UPPER(REGEXP_REPLACE(gstin, '[^A-Za-z0-9]', '', 'g')) = $2
+        ORDER BY is_primary DESC, id ASC
+        LIMIT 1`,
+      [parsedClientId, normalizedGstin]
+    );
+    if (byNumber.rows[0]?.id) return byNumber.rows[0].id;
+
+    const error = new Error('GSTIN from source data is not registered under this client.');
+    error.status = 400;
+    throw error;
+  }
+
+  const available = await pool.query(
     `SELECT id
        FROM client_gstins
       WHERE client_id = $1
-        AND UPPER(REGEXP_REPLACE(gstin, '[^A-Za-z0-9]', '', 'g')) = $2
-      ORDER BY is_primary DESC, id ASC
-      LIMIT 1`,
-    [clientId, normalizedGstin]
+        AND COALESCE(is_active, true) = true
+      ORDER BY COALESCE(is_primary, false) DESC, id ASC`,
+    [parsedClientId]
   );
-  return byNumber.rows[0]?.id || null;
+  if (available.rows.length === 1) return available.rows[0].id;
+  if (available.rows.length > 1) {
+    const error = new Error('Please select a GSTIN before importing Books data for this client.');
+    error.status = 400;
+    throw error;
+  }
+  return null;
 };
 
 const sourceWarningsFromRow = (row) => {
@@ -2193,6 +2236,8 @@ router.post('/upload', upload.single('file'), async (req, res) => {
       return res.status(400).json({ success: false, message: "Import mode must be 'strict' or 'flexible'" });
     }
 
+    const resolvedGstinId = await resolveScopedGstinId({ clientId, gstinId });
+
     try {
       uploadRecord = await createUploadRecord({
         clientId,
@@ -2222,7 +2267,7 @@ router.post('/upload', upload.single('file'), async (req, res) => {
       [
         clientId,
         financialYearId,
-        gstinId || null,
+        resolvedGstinId,
         req.user?.id,
         batchCode,
         module,
@@ -2484,7 +2529,7 @@ router.post('/upload', upload.single('file'), async (req, res) => {
       module,
       clientId,
       financialYearId,
-      { returnPeriod, startDate, endDate, gstinId }
+      { returnPeriod, startDate, endDate, gstinId: resolvedGstinId }
     );
     
     // Update batch with results
@@ -2592,7 +2637,11 @@ router.post('/upload', upload.single('file'), async (req, res) => {
         console.error('books-import upload tracking finalize failed:', trackingError);
       }
     }
-    res.status(500).json({ success: false, message: 'Failed to upload file', error: error.message });
+    res.status(error.status || 500).json({
+      success: false,
+      message: error.status ? error.message : 'Failed to upload file',
+      error: error.message,
+    });
   }
 });
 

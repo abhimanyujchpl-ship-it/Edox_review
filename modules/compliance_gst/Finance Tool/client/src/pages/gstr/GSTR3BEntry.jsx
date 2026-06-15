@@ -132,6 +132,7 @@ const StyledTableCell = memo((props) => (
 const GSTR3BEntry = () => {
   const {
     selectedClient,
+    selectedGstin,
     selectedFinancialYear,
     selectFinancialYear,
     selectedReturnPeriod,
@@ -312,19 +313,22 @@ const GSTR3BEntry = () => {
     if (selectedClient?.id && selectedFinancialYear?.id) {
       fetchSavedReturns();
     }
-  }, [selectedClient, selectedFinancialYear, selectedReturnPeriodRange?.from, selectedReturnPeriodRange?.to]);
+  }, [selectedClient, selectedGstin?.id, selectedFinancialYear, selectedReturnPeriodRange?.from, selectedReturnPeriodRange?.to]);
 
   useEffect(() => {
     if (selectedClient?.id && selectedFinancialYear?.id && selectedReturnPeriod) {
       fetchExistingData();
     }
-  }, [selectedClient, selectedFinancialYear, selectedReturnPeriod]);
+  }, [selectedClient, selectedGstin?.id, selectedFinancialYear, selectedReturnPeriod]);
 
   const fetchSavedReturns = async () => {
     try {
       const params = { financialYearId: selectedFinancialYear.id };
       if (rangeParams) {
         Object.assign(params, rangeParams);
+      }
+      if (selectedGstin?.id) {
+        params.gstin_id = selectedGstin.id;
       }
       const response = await gstr3bAPI.getByClient(selectedClient.id, params);
       setSavedReturns(response.data?.data?.records || response.data?.records || []);
@@ -339,6 +343,7 @@ const GSTR3BEntry = () => {
       const response = await gstr3bAPI.getByClient(selectedClient.id, {
         financialYearId: selectedFinancialYear.id,
         returnPeriod: selectedReturnPeriod,
+        gstin_id: selectedGstin?.id || undefined,
       });
       const records = response.data?.data?.records || response.data?.records || [];
       if (records.length > 0) {
@@ -377,6 +382,8 @@ const GSTR3BEntry = () => {
         clientId: selectedClient.id,
         financialYearId: selectedFinancialYear.id,
         returnPeriod: selectedReturnPeriod,
+        gstin_id: selectedGstin?.id || undefined,
+        gstin: selectedGstin?.gstin || undefined,
         ...data,
       };
 
@@ -403,7 +410,7 @@ const GSTR3BEntry = () => {
     
     try {
       const returnPeriod = existingData.return_period || selectedReturnPeriod;
-      await gstr3bAPI.delete(selectedClient.id, returnPeriod);
+      await gstr3bAPI.delete(selectedClient.id, returnPeriod, selectedGstin?.id);
       toast.success('GSTR-3B deleted successfully');
       setExistingData(null);
       setIsFrozen(false);
@@ -429,7 +436,8 @@ const GSTR3BEntry = () => {
         selectedClient.id,
         selectedFinancialYear.id,
         selectedReturnPeriod,
-        file
+        file,
+        selectedGstin?.id
       );
       toast.success('GSTR-3B imported successfully');
       fetchExistingData();
@@ -447,7 +455,7 @@ const GSTR3BEntry = () => {
     if (!existingData) return;
     
     try {
-      await gstr3bAPI.toggleFreeze(selectedClient.id, selectedReturnPeriod);
+      await gstr3bAPI.toggleFreeze(selectedClient.id, selectedReturnPeriod, selectedGstin?.id);
       setIsFrozen(!isFrozen);
       toast.success(isFrozen ? 'GSTR-3B unfrozen - editing enabled' : 'GSTR-3B frozen');
     } catch (error) {
@@ -483,7 +491,7 @@ const GSTR3BEntry = () => {
     if (viewMode === 'monthly' && selectedClient?.id && selectedFinancialYear?.id) {
       fetchMonthlyData();
     }
-  }, [viewMode, selectedClient?.id, selectedFinancialYear?.id, selectedReturnPeriodRange?.from, selectedReturnPeriodRange?.to]);
+  }, [viewMode, selectedClient?.id, selectedGstin?.id, selectedFinancialYear?.id, selectedReturnPeriodRange?.from, selectedReturnPeriodRange?.to]);
 
   const fetchMonthlyData = async () => {
     try {
@@ -493,6 +501,9 @@ const GSTR3BEntry = () => {
       // Add range parameters if available
       if (rangeParams) {
         Object.assign(params, rangeParams);
+      }
+      if (selectedGstin?.id) {
+        params.gstin_id = selectedGstin.id;
       }
       
       const response = await gstr3bAPI.getMonthlyConsolidated(selectedClient.id, params);
@@ -517,6 +528,7 @@ const GSTR3BEntry = () => {
       const response = await gstr3bAPI.exportSingleMonth(selectedClient.id, {
         financialYearId: selectedFinancialYear.id,
         returnPeriod: selectedReturnPeriod,
+        gstin_id: selectedGstin?.id || undefined,
       });
       const arrayBuffer = await response.data.arrayBuffer();
       const csvString = workbookToSectionedCsv(arrayBuffer);
@@ -541,6 +553,7 @@ const GSTR3BEntry = () => {
       setExporting(true);
       const response = await gstr3bAPI.exportMonthly(selectedClient.id, {
         financialYearId: selectedFinancialYear.id,
+        gstin_id: selectedGstin?.id || undefined,
       });
       const arrayBuffer = await response.data.arrayBuffer();
       const csvString = workbookToSectionedCsv(arrayBuffer);

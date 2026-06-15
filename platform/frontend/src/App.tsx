@@ -47,6 +47,7 @@ const AdminLicenseAccessPage = lazy(() => import("./modules/admin/pages/AdminLic
 const ConnectorsModuleLayout = lazy(() => import("./modules/connectors/layout/ConnectorsModuleLayout"));
 const TdsModulePage = lazy(() => import("./modules/compliance/pages/TdsModulePage"));
 const TaxLens26ASBridgePage = lazy(() => import("./modules/compliance/pages/TaxLens26ASBridgePage"));
+const GstApiSetupPage = lazy(() => import("./modules/compliance/pages/GstApiSetupPage"));
 const GstPortalModuleLayout = lazy(() => import("./modules/gst-portal/layout/GstPortalModuleLayout"));
 const GstPortalCompaniesBranchesPage = lazy(() => import("./modules/gst-portal/pages/GstPortalCompaniesBranchesPage"));
 const GstPortalFinancialYearsPage = lazy(() => import("./modules/gst-portal/pages/GstPortalFinancialYearsPage"));
@@ -434,6 +435,7 @@ function AppRoutes() {
         <Route path="master/*" element={<Navigate to="/module/compliance/master/vendor" replace />} />
         <Route path="gst/dashboard" element={<GstDashboardPage />} />
         <Route path="gst/clients" element={<GstClientsPage />} />
+        <Route path="gst/api-setup" element={<GstApiSetupPage />} />
         <Route path="gst/gstr1" element={<GstGstr1Page />} />
         <Route path="gst/gstr2b" element={<GstGstr2bPage />} />
         <Route path="gst/ims" element={<GstImsPage />} />

@@ -22,6 +22,7 @@ type EntityGstin = {
   gstin: string;
   state_code: string | null;
   state_name: string | null;
+  e_invoice_applicable: boolean;
   is_active: boolean;
 };
 
@@ -84,6 +85,7 @@ const SELECTED_COMPANY_EVENT = "selected-company-id-change";
 const SELECTED_ENTITY_GSTIN_KEY = "selected_entity_gstin_id";
 const SELECTED_ENTITY_GSTIN_COMPANY_KEY = "selected_entity_gstin_company_id";
 const SELECTED_ENTITY_GSTIN_VALIDATION_KEY = "selected_entity_gstin_validated";
+const SELECTED_ENTITY_GSTIN_META_KEY = "selected_entity_gstin_meta";
 const SELECTED_ENTITY_GSTIN_EVENT = "selected-entity-gstin-id-change";
 const SELECTED_COMPANY_NAME_KEY = "selected_company_name";
 const SELECTED_ENTITY_NAME_KEY = "selected_entity_name";
@@ -94,8 +96,8 @@ const SELECTED_BOOK_EVENT = "selected-book-id-change";
 const ENTITIES_UPDATED_EVENT = "entities-updated";
 const SECONDARY_NAV_MODE_PREFIX = "secondary-nav-mode";
 
-function parseStoredPositiveInt(raw: string | null): number | null {
-  if (!raw) return null;
+function parseStoredPositiveInt(raw: unknown): number | null {
+  if (raw === null || raw === undefined || raw === "") return null;
   const parsed = Number(raw);
   return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
 }
@@ -116,6 +118,7 @@ function clearCurrentEntityGstinStorage() {
   localStorage.removeItem(SELECTED_ENTITY_GSTIN_KEY);
   localStorage.removeItem(SELECTED_ENTITY_GSTIN_COMPANY_KEY);
   localStorage.removeItem(SELECTED_ENTITY_GSTIN_VALIDATION_KEY);
+  localStorage.removeItem(SELECTED_ENTITY_GSTIN_META_KEY);
 }
 
 function getStoredEntityGstinId(companyId: number | null): number | null {
@@ -443,7 +446,7 @@ export default function ModuleShell({
       const response = await api.get<EntityGstin[]>(`/companies/${entityId}/gstins`);
       const rows = Array.isArray(response.data) ? response.data : [];
       setEntityGstins(rows);
-      const activeRows = rows.filter((row) => row.is_active !== false && row.entity_id === entityId);
+      const activeRows = rows.filter((row) => row.is_active !== false && parseStoredPositiveInt(row.entity_id) === entityId);
       const storedGstinIsAvailable = Boolean(storedGstinId && activeRows.some((row) => row.id === storedGstinId));
       if (storedGstinId && !storedGstinIsAvailable) {
         localStorage.removeItem(entityGstinScopedKey(entityId));
@@ -563,19 +566,20 @@ export default function ModuleShell({
 
   useEffect(() => {
     if (!shouldShowGstinSelector) return;
-    const selectedGstinIsAvailable = Boolean(
-      selectedCompanyId &&
-        selectedEntityGstinId &&
-        activeEntityGstins.some((gstin) => gstin.id === selectedEntityGstinId && gstin.entity_id === selectedCompanyId)
+    const selectedEntityGstin = activeEntityGstins.find(
+      (gstin) =>
+        parseStoredPositiveInt(gstin.id) === selectedEntityGstinId &&
+        parseStoredPositiveInt(gstin.entity_id) === selectedCompanyId
     );
-    if (selectedCompanyId && selectedEntityGstinId && selectedGstinIsAvailable) {
+    if (selectedCompanyId && selectedEntityGstinId && selectedEntityGstin) {
       localStorage.setItem(SELECTED_ENTITY_GSTIN_KEY, String(selectedEntityGstinId));
       localStorage.setItem(SELECTED_ENTITY_GSTIN_COMPANY_KEY, String(selectedCompanyId));
       localStorage.setItem(entityGstinScopedKey(selectedCompanyId), String(selectedEntityGstinId));
       localStorage.setItem(SELECTED_ENTITY_GSTIN_VALIDATION_KEY, entityGstinValidationValue(selectedCompanyId, selectedEntityGstinId));
+      localStorage.setItem(SELECTED_ENTITY_GSTIN_META_KEY, JSON.stringify(selectedEntityGstin));
       window.dispatchEvent(
         new CustomEvent(SELECTED_ENTITY_GSTIN_EVENT, {
-          detail: { companyId: selectedCompanyId, entityGstinId: selectedEntityGstinId },
+          detail: { companyId: selectedCompanyId, entityGstinId: selectedEntityGstinId, entityGstin: selectedEntityGstin },
         })
       );
       return;
@@ -583,7 +587,7 @@ export default function ModuleShell({
     clearCurrentEntityGstinStorage();
     window.dispatchEvent(
       new CustomEvent(SELECTED_ENTITY_GSTIN_EVENT, {
-        detail: { companyId: selectedCompanyId, entityGstinId: null },
+        detail: { companyId: selectedCompanyId, entityGstinId: null, entityGstin: null },
       })
     );
   }, [activeEntityGstins, selectedCompanyId, selectedEntityGstinId, shouldShowGstinSelector]);
