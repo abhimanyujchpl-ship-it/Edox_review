@@ -2188,6 +2188,46 @@ def _is_valid_pan(value: str) -> bool:
     return bool(PAN_REGEX.match(value))
 
 
+PAN_VALUE_ALIASES = [
+    "party_pan",
+    "Party PAN",
+    "vendor_pan",
+    "Vendor PAN",
+    "deductee_pan",
+    "Deductee PAN",
+    "pan",
+    "PAN",
+    "pan_as_per_traces",
+    "PAN as per TRACES",
+    "coa_pan",
+    "COA PAN",
+]
+
+
+def _resolve_pan_value(source: Any) -> str:
+    if not isinstance(source, dict):
+        return ""
+
+    raw = _payload_find_value(source, PAN_VALUE_ALIASES, "")
+    normalized = _normalize_pan(raw)
+    if normalized and normalized not in {"UNKNOWN", "NA", "N/A", "-"}:
+        return normalized
+
+    for nested_key in ("payload", "source_data", "row_data", "raw_payload", "original_payload", "coa_payload"):
+        nested = source.get(nested_key)
+        if not isinstance(nested, dict):
+            continue
+        nested_pan = _resolve_pan_value(nested)
+        if nested_pan:
+            return nested_pan
+
+    for value in source.values():
+        text = _normalize_pan(value)
+        if _is_valid_pan(text):
+            return text
+    return ""
+
+
 def _has_value(value: Any) -> bool:
     if value is None:
         return False
@@ -19981,7 +20021,7 @@ def _reconciliation_pan_left_vs_traces(
             if quarter_filter and row_quarter != quarter_filter:
                 continue
             row_name = str(row.get("party_name") or row.get("deductee_name") or "").strip()
-            bucket_key, row_pan = _pan_bucket_key(row.get("party_pan") or row.get("pan"), row_name)
+            bucket_key, row_pan = _pan_bucket_key(_resolve_pan_value(row), row_name)
             if pan_filter and pan_filter not in _normalize_key(row_pan):
                 continue
             # TRACES deduction amount is taxable-base oriented; prefer taxable value
@@ -20049,7 +20089,7 @@ def _reconciliation_pan_left_vs_traces(
                 or row.get("vendor")
                 or ""
             ).strip()
-            bucket_key, row_pan = _pan_bucket_key(row.get("pan") or row.get("party_pan"), row_name)
+            bucket_key, row_pan = _pan_bucket_key(_resolve_pan_value(row), row_name)
             if pan_filter and pan_filter not in _normalize_key(row_pan):
                 continue
             row_amount = round(
@@ -20113,7 +20153,7 @@ def _reconciliation_pan_left_vs_traces(
                 or payload.get("vendor_code")
                 or ""
             ).strip()
-            row_pan_source = payload.get("party_pan") or payload.get("vendor_pan") or payload.get("pan") or payload.get("vendor_code")
+            row_pan_source = _resolve_pan_value(payload) or payload.get("vendor_code")
             bucket_key, row_pan = _pan_bucket_key(row_pan_source, row_name)
             if pan_filter and pan_filter not in _normalize_key(row_pan):
                 continue
@@ -20309,7 +20349,7 @@ def _reconciliation_pan_accounted_vs_computed(
         if quarter_filter and row_quarter != quarter_filter:
             continue
         row_name = str(row.get("party_name") or row.get("deductee_name") or "").strip()
-        bucket_key, row_pan = _pan_bucket_key(row.get("party_pan") or row.get("pan"), row_name)
+        bucket_key, row_pan = _pan_bucket_key(_resolve_pan_value(row), row_name)
         if pan_filter and pan_filter not in _normalize_key(row_pan):
             continue
         row_amount = round(
@@ -20375,7 +20415,7 @@ def _reconciliation_pan_accounted_vs_computed(
             or row.get("vendor")
             or ""
         ).strip()
-        bucket_key, row_pan = _pan_bucket_key(row.get("pan") or row.get("party_pan"), row_name)
+        bucket_key, row_pan = _pan_bucket_key(_resolve_pan_value(row), row_name)
         if pan_filter and pan_filter not in _normalize_key(row_pan):
             continue
         row_amount = round(

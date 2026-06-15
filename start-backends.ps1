@@ -269,8 +269,27 @@ function Invoke-StepWithRetry {
     }
 }
 
+function Add-RepoToolPath {
+    param([string]$RepoRoot)
+
+    $toolPaths = @(
+        (Join-Path $RepoRoot ".runtime\tools\node-v22.13.1-win-x64"),
+        (Join-Path $RepoRoot ".runtime\tools\Python312"),
+        (Join-Path $RepoRoot ".runtime\tools\Python312\Scripts")
+    )
+
+    $existingPaths = [Environment]::GetEnvironmentVariable("Path", "Process") -split ";"
+    foreach ($toolPath in $toolPaths) {
+        if ((Test-Path $toolPath) -and ($existingPaths -notcontains $toolPath)) {
+            $env:Path = "$toolPath;$env:Path"
+            $existingPaths = @($toolPath) + $existingPaths
+        }
+    }
+}
+
 
 $repoRoot = $PSScriptRoot
+Add-RepoToolPath -RepoRoot $repoRoot
 $runtimeDir = Join-Path $repoRoot ".runtime"
 $logsDir = Join-Path $runtimeDir "logs"
 $platformPidFile = Join-Path $runtimeDir "platform_backend.pid"
