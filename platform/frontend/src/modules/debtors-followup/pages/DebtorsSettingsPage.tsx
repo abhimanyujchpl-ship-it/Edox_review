@@ -1,6 +1,8 @@
 import { FormEvent, type ReactNode, useEffect, useMemo, useState } from "react";
-import { Plus, RefreshCw, Trash2, X } from "lucide-react";
+import { Pencil, Plus, RefreshCw, Trash2, X } from "lucide-react";
 
+import EdoxActionMenu from "../../../components/EdoxActionMenu";
+import EdoxConfirmDialog from "../../../components/EdoxConfirmDialog";
 import { debtorsFollowupApi } from "../api";
 
 type SettingsPayload = {
@@ -106,6 +108,12 @@ export default function DebtorsSettingsPage() {
   const [bucketForm, setBucketForm] = useState<BucketForm>(emptyBucket());
   const [categoryForm, setCategoryForm] = useState<CategoryForm>(emptyCategory());
   const [holidayForm, setHolidayForm] = useState<HolidayForm>(emptyHoliday());
+  const [deleteTarget, setDeleteTarget] = useState<
+    | { type: "bucket"; id: number; label: string }
+    | { type: "category"; id: number; label: string }
+    | { type: "holiday"; id: number; label: string }
+    | null
+  >(null);
 
   const sortedBuckets = useMemo(
     () => [...buckets].sort((a, b) => Number(a.display_order) - Number(b.display_order)),
@@ -225,36 +233,19 @@ export default function DebtorsSettingsPage() {
     }
   };
 
-  const deleteBucket = async (bucketId: number) => {
-    const ok = window.confirm("Delete this aging bucket?");
-    if (!ok) return;
+  const confirmDelete = async () => {
+    if (!deleteTarget) return;
+    setSaving(true);
     try {
-      await debtorsFollowupApi.deleteAgingBucket(bucketId);
+      if (deleteTarget.type === "bucket") await debtorsFollowupApi.deleteAgingBucket(deleteTarget.id);
+      if (deleteTarget.type === "category") await debtorsFollowupApi.deleteCategory(deleteTarget.id);
+      if (deleteTarget.type === "holiday") await debtorsFollowupApi.deleteHoliday(deleteTarget.id);
+      setDeleteTarget(null);
       await load();
     } catch (err: any) {
-      setError(err?.response?.data?.detail || "Unable to delete aging bucket.");
-    }
-  };
-
-  const deleteCategory = async (categoryId: number) => {
-    const ok = window.confirm("Delete this category?");
-    if (!ok) return;
-    try {
-      await debtorsFollowupApi.deleteCategory(categoryId);
-      await load();
-    } catch (err: any) {
-      setError(err?.response?.data?.detail || "Unable to delete category.");
-    }
-  };
-
-  const deleteHoliday = async (holidayId: number) => {
-    const ok = window.confirm("Delete this holiday?");
-    if (!ok) return;
-    try {
-      await debtorsFollowupApi.deleteHoliday(holidayId);
-      await load();
-    } catch (err: any) {
-      setError(err?.response?.data?.detail || "Unable to delete holiday.");
+      setError(err?.response?.data?.detail || `Unable to delete ${deleteTarget.type}.`);
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -348,7 +339,7 @@ export default function DebtorsSettingsPage() {
                     <th className="text-left px-3 py-2 font-semibold">Bucket</th>
                     <th className="text-left px-3 py-2 font-semibold">Range</th>
                     <th className="text-left px-3 py-2 font-semibold">Order</th>
-                    <th className="text-left px-3 py-2 font-semibold">Actions</th>
+                    <th className="text-right px-3 py-2 font-semibold w-24">Actions</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -359,31 +350,33 @@ export default function DebtorsSettingsPage() {
                         {bucket.min_days} - {bucket.max_days == null ? "Open" : bucket.max_days}
                       </td>
                       <td className="px-3 py-2 text-slate-600">{bucket.display_order}</td>
-                      <td className="px-3 py-2">
-                        <div className="flex items-center gap-1.5">
-                          <button
-                            onClick={() => {
-                              setBucketForm({
-                                id: bucket.id,
-                                bucket_name: bucket.bucket_name,
-                                min_days: String(bucket.min_days),
-                                max_days: bucket.max_days == null ? "" : String(bucket.max_days),
-                                display_order: String(bucket.display_order),
-                              });
-                              setShowBucketModal(true);
-                            }}
-                            className="h-7 px-2 rounded-md border border-slate-200 text-[11px] hover:bg-slate-50"
-                          >
-                            Edit
-                          </button>
-                          <button
-                            onClick={() => deleteBucket(bucket.id)}
-                            className="h-7 px-2 rounded-md border border-rose-200 text-rose-700 text-[11px] inline-flex items-center gap-1 hover:bg-rose-50"
-                          >
-                            <Trash2 className="w-3 h-3" />
-                            Delete
-                          </button>
-                        </div>
+                      <td className="px-3 py-2 text-right">
+                        <EdoxActionMenu
+                          actions={[
+                            {
+                              key: "edit",
+                              label: "Edit",
+                              icon: <Pencil className="h-4 w-4" />,
+                              onClick: () => {
+                                setBucketForm({
+                                  id: bucket.id,
+                                  bucket_name: bucket.bucket_name,
+                                  min_days: String(bucket.min_days),
+                                  max_days: bucket.max_days == null ? "" : String(bucket.max_days),
+                                  display_order: String(bucket.display_order),
+                                });
+                                setShowBucketModal(true);
+                              },
+                            },
+                            {
+                              key: "delete",
+                              label: "Delete",
+                              icon: <Trash2 className="h-4 w-4" />,
+                              variant: "danger",
+                              onClick: () => setDeleteTarget({ type: "bucket", id: bucket.id, label: bucket.bucket_name }),
+                            },
+                          ]}
+                        />
                       </td>
                     </tr>
                   ))}
@@ -419,7 +412,7 @@ export default function DebtorsSettingsPage() {
                     <th className="text-left px-3 py-2 font-semibold">Date</th>
                     <th className="text-left px-3 py-2 font-semibold">Holiday</th>
                     <th className="text-left px-3 py-2 font-semibold">Description</th>
-                    <th className="text-left px-3 py-2 font-semibold">Actions</th>
+                    <th className="text-right px-3 py-2 font-semibold w-24">Actions</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -428,30 +421,32 @@ export default function DebtorsSettingsPage() {
                       <td className="px-3 py-2 text-slate-700">{holiday.holiday_date}</td>
                       <td className="px-3 py-2 text-slate-700">{holiday.holiday_name}</td>
                       <td className="px-3 py-2 text-slate-600">{holiday.description || "-"}</td>
-                      <td className="px-3 py-2">
-                        <div className="flex items-center gap-1.5">
-                          <button
-                            onClick={() => {
-                              setHolidayForm({
-                                id: holiday.id,
-                                holiday_date: holiday.holiday_date,
-                                holiday_name: holiday.holiday_name,
-                                description: holiday.description || "",
-                              });
-                              setShowHolidayModal(true);
-                            }}
-                            className="h-7 px-2 rounded-md border border-slate-200 text-[11px] hover:bg-slate-50"
-                          >
-                            Edit
-                          </button>
-                          <button
-                            onClick={() => deleteHoliday(holiday.id)}
-                            className="h-7 px-2 rounded-md border border-rose-200 text-rose-700 text-[11px] inline-flex items-center gap-1 hover:bg-rose-50"
-                          >
-                            <Trash2 className="w-3 h-3" />
-                            Delete
-                          </button>
-                        </div>
+                      <td className="px-3 py-2 text-right">
+                        <EdoxActionMenu
+                          actions={[
+                            {
+                              key: "edit",
+                              label: "Edit",
+                              icon: <Pencil className="h-4 w-4" />,
+                              onClick: () => {
+                                setHolidayForm({
+                                  id: holiday.id,
+                                  holiday_date: holiday.holiday_date,
+                                  holiday_name: holiday.holiday_name,
+                                  description: holiday.description || "",
+                                });
+                                setShowHolidayModal(true);
+                              },
+                            },
+                            {
+                              key: "delete",
+                              label: "Delete",
+                              icon: <Trash2 className="h-4 w-4" />,
+                              variant: "danger",
+                              onClick: () => setDeleteTarget({ type: "holiday", id: holiday.id, label: holiday.holiday_name }),
+                            },
+                          ]}
+                        />
                       </td>
                     </tr>
                   ))}
@@ -489,7 +484,7 @@ export default function DebtorsSettingsPage() {
                   <th className="text-left px-3 py-2 font-semibold">Escalation</th>
                   <th className="text-left px-3 py-2 font-semibold">Color</th>
                   <th className="text-left px-3 py-2 font-semibold">Status</th>
-                  <th className="text-left px-3 py-2 font-semibold">Actions</th>
+                  <th className="text-right px-3 py-2 font-semibold w-24">Actions</th>
                 </tr>
               </thead>
               <tbody>
@@ -506,35 +501,37 @@ export default function DebtorsSettingsPage() {
                       </span>
                     </td>
                     <td className="px-3 py-2 text-slate-600">{category.status}</td>
-                    <td className="px-3 py-2">
-                      <div className="flex items-center gap-1.5">
-                        <button
-                          onClick={() => {
-                            setCategoryForm({
-                              id: category.id,
-                              category_key: category.category_key,
-                              category_name: category.category_name,
-                              description: category.description || "",
-                              default_next_followup_days:
-                                category.default_next_followup_days == null ? "" : String(category.default_next_followup_days),
-                              escalation_flag: Boolean(category.escalation_flag),
-                              color_code: category.color_code || "#64748b",
-                              status: category.status,
-                            });
-                            setShowCategoryModal(true);
-                          }}
-                          className="h-7 px-2 rounded-md border border-slate-200 text-[11px] hover:bg-slate-50"
-                        >
-                          Edit
-                        </button>
-                        <button
-                          onClick={() => deleteCategory(category.id)}
-                          className="h-7 px-2 rounded-md border border-rose-200 text-rose-700 text-[11px] inline-flex items-center gap-1 hover:bg-rose-50"
-                        >
-                          <Trash2 className="w-3 h-3" />
-                          Delete
-                        </button>
-                      </div>
+                    <td className="px-3 py-2 text-right">
+                      <EdoxActionMenu
+                        actions={[
+                          {
+                            key: "edit",
+                            label: "Edit",
+                            icon: <Pencil className="h-4 w-4" />,
+                            onClick: () => {
+                              setCategoryForm({
+                                id: category.id,
+                                category_key: category.category_key,
+                                category_name: category.category_name,
+                                description: category.description || "",
+                                default_next_followup_days:
+                                  category.default_next_followup_days == null ? "" : String(category.default_next_followup_days),
+                                escalation_flag: Boolean(category.escalation_flag),
+                                color_code: category.color_code || "#64748b",
+                                status: category.status,
+                              });
+                              setShowCategoryModal(true);
+                            },
+                          },
+                          {
+                            key: "delete",
+                            label: "Delete",
+                            icon: <Trash2 className="h-4 w-4" />,
+                            variant: "danger",
+                            onClick: () => setDeleteTarget({ type: "category", id: category.id, label: category.category_name }),
+                          },
+                        ]}
+                      />
                     </td>
                   </tr>
                 ))}
@@ -652,6 +649,22 @@ export default function DebtorsSettingsPage() {
           </form>
         </Modal>
       ) : null}
+      <EdoxConfirmDialog
+        open={Boolean(deleteTarget)}
+        title={
+          deleteTarget?.type === "bucket"
+            ? "Delete Aging Bucket"
+            : deleteTarget?.type === "category"
+              ? "Delete Follow-up Category"
+              : "Delete Holiday"
+        }
+        message={`Delete "${deleteTarget?.label || "this record"}"? This action cannot be undone.`}
+        confirmLabel="Delete"
+        variant="danger"
+        busy={saving}
+        onConfirm={() => void confirmDelete()}
+        onCancel={() => setDeleteTarget(null)}
+      />
     </div>
   );
 }

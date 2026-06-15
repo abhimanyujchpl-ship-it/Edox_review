@@ -114,7 +114,14 @@ export default function DebtorsAgingReportPage() {
     setExporting(true);
     setError("");
     try {
-      const response = await debtorsFollowupApi.exportAging();
+      const response = await debtorsFollowupApi.exportAging({
+        include_excluded: filters.include_excluded,
+        location: filters.location.trim() || undefined,
+        customer_type: filters.customer_type.trim() || undefined,
+        sales_rep_id: filters.sales_rep_id ? Number(filters.sales_rep_id) : undefined,
+        custom_tag_1: filters.custom_tag_1.trim() || undefined,
+        custom_tag_2: filters.custom_tag_2.trim() || undefined,
+      });
       downloadBlob(response.data as Blob, "debtors_aging_report.csv");
     } catch (err: any) {
       setError(err?.response?.data?.detail || "Unable to export aging report.");

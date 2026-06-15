@@ -2,6 +2,7 @@ import { useNavigate } from "react-router-dom";
 import { Grid3X3, LogOut } from "lucide-react";
 
 import LicenseStatusBanner from "../../components/LicenseStatusBanner";
+import NotificationBell from "../../components/NotificationBell";
 import { useAuth } from "../../contexts/AuthContext";
 import { canAccessModule } from "../../lib/permissions";
 import { MODULE_OPTIONS } from "./moduleOptions";
@@ -24,6 +25,7 @@ export default function ModuleHomePage() {
             </div>
           </div>
           <div className="flex items-center gap-2">
+            <NotificationBell />
             <div className="h-8 px-3 rounded-lg bg-slate-50 border border-slate-200 text-xs text-slate-600 flex items-center">
               {user?.full_name || user?.username || "User"}
             </div>

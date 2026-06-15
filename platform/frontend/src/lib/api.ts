@@ -7,6 +7,7 @@ const GST_AUTOMATION_TIMEOUT_MS = 25 * 60 * 1000;
 const DEFAULT_EDOX_API_BASE_URL = "/api";
 const MASTER_ADMIN_LOCAL_BASE_PATTERN = /^https?:\/\/(localhost|127\.0\.0\.1):8017(\/|$)/i;
 const SHARED_GET_CACHE_TTL_MS = 5000;
+const NOTIFICATIONS_CHANGED_EVENT = "edox-notifications-changed";
 
 function normalizeBaseUrl(rawValue: unknown): string {
   const raw = String(rawValue || "").trim();
@@ -138,6 +139,16 @@ function shouldInvalidateSharedGetCache(url: string): boolean {
     clean.startsWith("compliance/gst/automation") ||
     clean.startsWith("gst-portal/automation")
   );
+}
+
+function shouldRefreshNotifications(url: string): boolean {
+  const clean = stripApiPrefix(url);
+  return clean.startsWith("team/") && clean !== "team/notifications/unread-count";
+}
+
+function dispatchNotificationsChanged(url?: string) {
+  if (!url || typeof window === "undefined" || !shouldRefreshNotifications(url)) return;
+  window.dispatchEvent(new Event(NOTIFICATIONS_CHANGED_EVENT));
 }
 
 function paramsKey(params: unknown): string {
@@ -275,6 +286,7 @@ api.interceptors.response.use(
     const method = (response.config.method || "get").toLowerCase();
     if (method !== "get") {
       clearSharedGetCache(response.config.url || "");
+      dispatchNotificationsChanged(response.config.url || "");
     }
     return response;
   },

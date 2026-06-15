@@ -27,16 +27,21 @@ type SalesRep = {
 
 type Customer = {
   id: number;
+  customer_id?: number;
   customer_name: string;
   customer_code?: string | null;
   location?: string | null;
   customer_type?: string | null;
+  custom_tag_1?: string | null;
+  custom_tag_2?: string | null;
+  status?: string | null;
   primary_contact_name?: string | null;
   primary_mobile?: string | null;
   primary_email?: string | null;
   alternate_contact_details?: string | null;
   assigned_sales_rep_id?: number | null;
   assigned_sales_rep?: SalesRep | null;
+  assigned_sales_rep_name?: string | null;
 };
 
 type Summary = {
@@ -59,14 +64,18 @@ type FollowupState = {
 
 type Transaction = {
   id: number;
+  txn_id?: number;
   invoice_no?: string | null;
   invoice_date?: string | null;
   due_date?: string | null;
+  balance_as_on_date?: string | null;
+  pending_from?: string | null;
   original_amount?: number | null;
   outstanding_amount?: number | null;
   aging_days?: number | null;
   aging_bucket_id?: number | null;
   aging_bucket_name?: string | null;
+  aging_bucket?: string | null;
   last_followup_category?: string | null;
   last_followup_date?: string | null;
   status?: string | null;
@@ -80,13 +89,14 @@ type HistoryRow = {
   next_followup_date?: string | null;
   call_duration_seconds?: number | null;
   source?: string | null;
-  invoice_list?: number[] | null;
+  invoice_list?: unknown[] | null;
 };
 
 type Category = {
   id: number;
   category_key: string;
   category_name: string;
+  status?: string | null;
   default_next_followup_days?: number | null;
 };
 
@@ -181,7 +191,15 @@ function defaultNextDate(category: Category | undefined, disputeDays = 7): strin
 }
 
 function extractApiError(error: any, fallback: string): string {
-  return error?.response?.data?.detail || fallback;
+  const status = Number(error?.response?.status || 0);
+  const detail = error?.response?.data?.detail;
+  const message = typeof detail === "string" ? detail : typeof error?.message === "string" ? error.message : "";
+  if (status === 403) return "You do not have permission to view these follow-up details.";
+  if (status === 404) return "Customer not found or no longer available.";
+  if (status === 422) return message || fallback;
+  if (status >= 500) return `${fallback} Server error. Please try again.`;
+  if (!error?.response && message) return `${fallback} Please check the backend connection.`;
+  return message || fallback;
 }
 
 export default function DebtorsFollowupExecutionPage() {
@@ -288,7 +306,7 @@ export default function DebtorsFollowupExecutionPage() {
     ]);
     if (categoryRes.status === "fulfilled") {
       const rows = Array.isArray(categoryRes.value.data) ? (categoryRes.value.data as Category[]) : [];
-      setCategories(rows.filter((item) => (item.category_name || "").trim().length > 0));
+      setCategories(rows.filter((item) => (item.category_name || "").trim().length > 0 && item.status !== "inactive"));
     } else {
       setCategories([]);
     }
@@ -329,9 +347,19 @@ export default function DebtorsFollowupExecutionPage() {
     setMessage(null);
     try {
       const response = await debtorsFollowupApi.getFollowups(customerIdValue);
-      const payload = response.data || {};
+      const rawPayload = response.data || {};
+      const payload = rawPayload.data && typeof rawPayload.data === "object" ? rawPayload.data : rawPayload;
 
       const customerPayload = (payload.customer || null) as Customer | null;
+      if (!customerPayload?.id) {
+        setCustomer(null);
+        setSummary(EMPTY_SUMMARY);
+        setFollowupState(EMPTY_FOLLOWUP_STATE);
+        setTransactions([]);
+        setHistory([]);
+        setDetailsError("Customer not found or no longer available.");
+        return;
+      }
       const summaryPayload = (payload.summary || {}) as Summary;
       const followupStatePayload = (payload.followup_state || {}) as FollowupState;
 
@@ -346,6 +374,9 @@ export default function DebtorsFollowupExecutionPage() {
       });
       setTransactions((Array.isArray(payload.transactions) ? payload.transactions : []) as Transaction[]);
       setHistory((Array.isArray(payload.history) ? payload.history : []) as HistoryRow[]);
+      if (Array.isArray(payload.categories) && payload.categories.length > 0) {
+        setCategories(payload.categories as Category[]);
+      }
 
       setContactForm({
         primary_contact_name: customerPayload?.primary_contact_name || "",
@@ -760,7 +791,9 @@ export default function DebtorsFollowupExecutionPage() {
             </label>
           </div>
           {transactions.length === 0 ? (
-            <div className="py-8 text-center text-xs text-slate-400">No transactions available for this customer.</div>
+            <div className="py-8 text-center text-xs text-slate-400">
+              No open invoices found for this customer. You can still save a customer-level follow-up.
+            </div>
           ) : (
             <div className="overflow-x-auto max-h-[420px]">
               <table className="w-full text-xs">
@@ -789,14 +822,16 @@ export default function DebtorsFollowupExecutionPage() {
                           onChange={() => toggleInvoice(row.id)}
                         />
                       </td>
-                      <td className="px-3 py-2 text-slate-700">{row.invoice_no || "-"}</td>
-                      <td className="px-3 py-2 text-slate-600">{formatDate(row.invoice_date)}</td>
-                      <td className="px-3 py-2 text-slate-600">{formatDate(row.due_date)}</td>
+                      <td className="px-3 py-2 text-slate-700">{row.invoice_no || "Balance-wise"}</td>
+                      <td className="px-3 py-2 text-slate-600">{formatDate(row.invoice_date || row.balance_as_on_date)}</td>
+                      <td className="px-3 py-2 text-slate-600">{formatDate(row.due_date || row.pending_from)}</td>
                       <td className="px-3 py-2 text-slate-600">{asNumber(row.original_amount).toLocaleString()}</td>
                       <td className="px-3 py-2 text-slate-700 font-semibold">{asNumber(row.outstanding_amount).toLocaleString()}</td>
                       <td className="px-3 py-2 text-slate-600">{asNumber(row.aging_days)} days</td>
                       <td className="px-3 py-2 text-slate-600">
-                        {row.aging_bucket_name || (row.aging_bucket_id ? bucketNameById.get(row.aging_bucket_id) || "Unbucketed" : "Unbucketed")}
+                        {row.aging_bucket_name ||
+                          row.aging_bucket ||
+                          (row.aging_bucket_id ? bucketNameById.get(row.aging_bucket_id) || "Unbucketed" : "Unbucketed")}
                       </td>
                       <td className="px-3 py-2 text-slate-600">{row.last_followup_category || "-"}</td>
                       <td className="px-3 py-2 text-slate-600">{formatDate(row.last_followup_date)}</td>
@@ -885,6 +920,11 @@ export default function DebtorsFollowupExecutionPage() {
 
       <div className="bg-white border border-slate-200 rounded-2xl p-4 space-y-3">
         <p className="text-xs font-semibold text-slate-700">Follow-up Entry</p>
+        {categories.length === 0 ? (
+          <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+            No follow-up categories configured.
+          </div>
+        ) : null}
         <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
           <label className="text-[11px] font-semibold text-slate-600">
             Follow-up Category *
@@ -1008,7 +1048,7 @@ export default function DebtorsFollowupExecutionPage() {
       <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
         <div className="px-4 py-3 border-b border-slate-100 text-xs font-semibold text-slate-700">Follow-up History</div>
         {history.length === 0 ? (
-          <div className="py-8 text-center text-xs text-slate-400">No follow-up history available.</div>
+          <div className="py-8 text-center text-xs text-slate-400">No follow-up history yet.</div>
         ) : (
           <div className="overflow-x-auto max-h-[420px]">
             <table className="w-full text-xs">

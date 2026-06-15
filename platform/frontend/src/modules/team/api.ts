@@ -123,6 +123,11 @@ export type TeamApproval = {
   is_escalated?: boolean;
   require_rejection_reason?: boolean;
   can_decide?: boolean;
+  can_approve?: boolean;
+  can_reject?: boolean;
+  is_pending?: boolean;
+  is_approved?: boolean;
+  is_rejected?: boolean;
 };
 
 export type TeamApprovalAuditLog = {
@@ -500,6 +505,7 @@ export type TeamUserOption = {
   id: number;
   label: string;
   email: string | null;
+  role?: string | null;
 };
 
 export type TeamTaskCreatePayload = {
@@ -825,11 +831,35 @@ function rowsPayload<T>(payload: { rows?: T[] } | undefined): T[] {
   return Array.isArray(payload?.rows) ? payload.rows : [];
 }
 
+type TaskPayloadEnvelope<T> = {
+  task?: T;
+  data?: T | { task?: T };
+};
+
+function hasNumericId(value: unknown): value is { id: number } {
+  return typeof value === "object" && value !== null && Number.isInteger((value as { id?: unknown }).id);
+}
+
+function taskPayload<T extends { id: number }>(payload: TaskPayloadEnvelope<T> | T | undefined): T | undefined {
+  if (!payload) return undefined;
+  if (hasNumericId(payload)) return payload as T;
+  if (hasNumericId((payload as TaskPayloadEnvelope<T>).task)) return (payload as TaskPayloadEnvelope<T>).task;
+  const data = (payload as TaskPayloadEnvelope<T>).data;
+  if (hasNumericId(data)) return data as T;
+  if (data && hasNumericId((data as { task?: T }).task)) return (data as { task?: T }).task;
+  return undefined;
+}
+
 export function teamErrorMessage(error: unknown, fallback: string) {
   const response = (error as { response?: { status?: number; data?: { detail?: unknown; message?: unknown } } })?.response;
   const status = response?.status;
   if (status === 401 || status === 403) return "You do not have access to this TEAM feature. Please check your license or permissions.";
   if (status === 404) return "The requested TEAM record could not be found.";
+  if (status === 409) {
+    const detail = response?.data?.detail ?? response?.data?.message;
+    if (typeof detail === "string" && detail.trim()) return detail.trim();
+    return "This TEAM record cannot be edited in its current state.";
+  }
   if (status === 413) return "The selected file is too large for TEAM upload limits.";
 
   const clean = (value: unknown) => {
@@ -1071,13 +1101,13 @@ export async function createTeamTask(payload: TeamTaskCreatePayload) {
 }
 
 export async function getTeamTaskDetail(taskId: number) {
-  const response = await api.get<{ task: TeamTaskDetail }>(`/team/tasks/${taskId}`);
-  return response.data?.task;
+  const response = await api.get<TaskPayloadEnvelope<TeamTaskDetail> | TeamTaskDetail>(`/team/tasks/${taskId}`);
+  return taskPayload<TeamTaskDetail>(response.data);
 }
 
 export async function updateTeamTask(taskId: number, payload: TeamTaskUpdatePayload) {
-  const response = await api.put<{ task: TeamTask }>(`/team/tasks/${taskId}`, payload);
-  return response.data?.task;
+  const response = await api.put<TaskPayloadEnvelope<TeamTask> | TeamTask>(`/team/tasks/${taskId}`, payload);
+  return taskPayload<TeamTask>(response.data);
 }
 
 export async function deleteTeamTask(taskId: number) {
@@ -1163,18 +1193,18 @@ export async function getTeamApprovalDetail(approvalId: number) {
 }
 
 export async function approveTeamApproval(approvalId: number, reviewNotes?: string | null) {
-  const response = await api.patch<{ approval: TeamApproval }>(`/team/approvals/${approvalId}/approve`, {
+  const response = await api.patch<{ approval?: TeamApproval; data?: TeamApproval }>(`/team/approvals/${approvalId}/approve`, {
     review_notes: reviewNotes || null,
   });
-  return response.data?.approval;
+  return response.data?.data || response.data?.approval;
 }
 
 export async function rejectTeamApproval(approvalId: number, payload: { rejection_reason?: string | null; review_notes?: string | null }) {
-  const response = await api.patch<{ approval: TeamApproval }>(`/team/approvals/${approvalId}/reject`, {
+  const response = await api.patch<{ approval?: TeamApproval; data?: TeamApproval }>(`/team/approvals/${approvalId}/reject`, {
     rejection_reason: payload.rejection_reason || null,
     review_notes: payload.review_notes || null,
   });
-  return response.data?.approval;
+  return response.data?.data || response.data?.approval;
 }
 
 export async function addTeamApprovalComment(approvalId: number, comment: string) {
@@ -1445,12 +1475,12 @@ export async function getTeamChatThreads(search?: string | null) {
   return rowsPayload(response.data);
 }
 
-export async function createTeamDirectThread(payload: { user_ids: number[]; client_id?: number | null }) {
+export async function createTeamDirectThread(payload: { target_user_id: number; client_id?: number | null }) {
   const response = await api.post<{ thread: TeamChatThread }>("/team/chat/dm-thread", payload);
   return response.data?.thread;
 }
 
-export async function createTeamGroupThread(payload: { user_ids: number[]; client_id?: number | null; name?: string | null }) {
+export async function createTeamGroupThread(payload: { member_ids: number[]; client_id?: number | null; name: string }) {
   const response = await api.post<{ thread: TeamChatThread }>("/team/chat/group-thread", payload);
   return response.data?.thread;
 }

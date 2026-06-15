@@ -62,7 +62,7 @@ export const debtorsFollowupApi = {
   getDailyFollowups: (params?: JsonMap) => api.get<JsonMap>("/debtors-followup/reports/daily-followups", { params }),
   getManualFollowups: () => api.get<JsonMap>("/debtors-followup/reports/manual-followups"),
   getCalendar: (params?: JsonMap) => api.get<JsonMap>("/debtors-followup/calendar", { params }),
-  exportAging: () => api.get("/debtors-followup/export/aging", { responseType: "blob" }),
+  exportAging: (params?: JsonMap) => api.get("/debtors-followup/export/aging", { params, responseType: "blob" }),
   exportDailyFollowups: (params?: JsonMap) =>
     api.get("/debtors-followup/export/daily-followups", { params, responseType: "blob" }),
 

@@ -3,6 +3,7 @@ import { BrowserRouter, Navigate, Route, Routes, useLocation } from "react-route
 
 import { AuthProvider, useAuth } from "./contexts/AuthContext";
 import { MasterAdminAuthProvider, useMasterAdminAuth } from "./contexts/MasterAdminAuthContext";
+import { NotificationsProvider } from "./contexts/NotificationsContext";
 import { ToastProvider } from "./contexts/ToastContext";
 import ForgotPasswordPage from "./pages/ForgotPasswordPage";
 import LoginPage from "./pages/LoginPage";
@@ -22,6 +23,7 @@ function lazyNamed<TModule, TKey extends keyof TModule>(loader: () => Promise<TM
 const AdminModuleLayout = lazy(() => import("./pages/module/AdminModuleLayout"));
 const ModuleComingSoonPage = lazy(() => import("./pages/module/ModuleComingSoonPage"));
 const ModuleHomePage = lazy(() => import("./pages/module/ModuleHomePage"));
+const NotificationsPage = lazy(() => import("./pages/NotificationsPage"));
 const PlaceholderModuleLayout = lazy(() => import("./pages/module/PlaceholderModuleLayout"));
 const TrackerModuleLayout = lazy(() => import("./pages/module/TrackerModuleLayout"));
 const TrackerRentPage = lazy(() => import("./modules/tracker/TrackerRentPage"));
@@ -417,6 +419,14 @@ function AppRoutes() {
           </ProtectedRoute>
         }
       />
+      <Route
+        path="/notifications"
+        element={
+          <ProtectedRoute>
+            <NotificationsPage />
+          </ProtectedRoute>
+        }
+      />
 
       <Route
         path="/module/admin"
@@ -658,8 +668,8 @@ function AppRoutes() {
         <Route path="projects/:projectId" element={<TeamEntityRoute entityKey="projects"><TeamProjectsPage /></TeamEntityRoute>} />
         <Route path="projects/share-links" element={<TeamEntityRoute entityKey="share_links"><Navigate to="/team/share-links" replace /></TeamEntityRoute>} />
         <Route path="tasks" element={<TeamEntityRoute entityKey="tasks"><TeamTasksPage /></TeamEntityRoute>} />
-        <Route path="tasks/:taskId" element={<TeamEntityRoute entityKey="tasks"><TeamTasksPage /></TeamEntityRoute>} />
         <Route path="tasks/attachments" element={<TeamEntityRoute entityKey="attachments"><TeamAttachmentsPage /></TeamEntityRoute>} />
+        <Route path="tasks/:taskId" element={<TeamEntityRoute entityKey="tasks"><TeamTasksPage /></TeamEntityRoute>} />
         <Route path="attachments" element={<TeamEntityRoute entityKey="attachments"><TeamAttachmentsPage /></TeamEntityRoute>} />
         <Route path="calendar" element={<TeamEntityRoute entityKey="task_calendar"><TeamCalendarPage /></TeamEntityRoute>} />
         <Route path="approvals" element={<TeamEntityRoute entityKey="approvals"><TeamApprovalsPage /></TeamEntityRoute>} />
@@ -933,9 +943,11 @@ export default function App() {
       <AuthProvider>
         <MasterAdminAuthProvider>
           <ToastProvider>
-            <Suspense fallback={<RouteLoading />}>
-              <AppRoutes />
-            </Suspense>
+            <NotificationsProvider>
+              <Suspense fallback={<RouteLoading />}>
+                <AppRoutes />
+              </Suspense>
+            </NotificationsProvider>
           </ToastProvider>
         </MasterAdminAuthProvider>
       </AuthProvider>

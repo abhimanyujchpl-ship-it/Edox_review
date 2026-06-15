@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
-import { FilterX, Pin, PinOff, RefreshCw } from "lucide-react";
+import { FilterX, PlayCircle, Pin, PinOff, RefreshCw, ShieldOff, X } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 
+import EdoxActionMenu from "../../../components/EdoxActionMenu";
 import { debtorsFollowupApi } from "../api";
 
 type QueueRow = {
@@ -71,6 +72,8 @@ export default function DebtorsFollowupQueuePage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [filters, setFilters] = useState<Filters>(initialFilters);
+  const [excludeTarget, setExcludeTarget] = useState<QueueRow | null>(null);
+  const [excludeReason, setExcludeReason] = useState("Manual exclusion from follow-up queue");
 
   const uniqueLocations = useMemo(() => {
     const values = new Set<string>();
@@ -168,15 +171,21 @@ export default function DebtorsFollowupQueuePage() {
     }
   };
 
-  const addExclusionFromQueue = async (row: QueueRow) => {
-    const reason = window.prompt("Reason for exclusion", "Manual exclusion from follow-up queue") || "";
+  const openExcludeModal = (row: QueueRow) => {
+    setExcludeTarget(row);
+    setExcludeReason("Manual exclusion from follow-up queue");
+  };
+
+  const addExclusionFromQueue = async () => {
+    if (!excludeTarget) return;
     try {
       await debtorsFollowupApi.createExclusionRule({
-        rule_name: `MANUAL_EXCLUSION_${row.customer_name}_${new Date().toISOString().slice(0, 10)}`,
-        customer_id: row.customer_id,
-        reason: reason.trim() || null,
+        rule_name: `MANUAL_EXCLUSION_${excludeTarget.customer_name}_${new Date().toISOString().slice(0, 10)}`,
+        customer_id: excludeTarget.customer_id,
+        reason: excludeReason.trim() || null,
         is_active: true,
       });
+      setExcludeTarget(null);
       await load();
     } catch (err: any) {
       setError(err?.response?.data?.detail || "Unable to add exclusion rule for customer.");
@@ -308,7 +317,7 @@ export default function DebtorsFollowupQueuePage() {
                   <th className="text-left px-3 py-2 font-semibold">Aging</th>
                   <th className="text-left px-3 py-2 font-semibold">Sales Rep</th>
                   <th className="text-left px-3 py-2 font-semibold">Follow-up</th>
-                  <th className="text-left px-3 py-2 font-semibold">Actions</th>
+                  <th className="text-right px-3 py-2 font-semibold w-24">Actions</th>
                 </tr>
               </thead>
               <tbody>
@@ -333,22 +342,30 @@ export default function DebtorsFollowupQueuePage() {
                         {row.due_status || "UNSCHEDULED"}
                       </span>
                     </td>
-                    <td className="px-3 py-2">
-                      <div className="flex items-center gap-1.5 flex-wrap">
-                        <button onClick={() => togglePin(row)} className="h-7 px-2 rounded-md border border-slate-200 text-[11px] hover:bg-slate-50 inline-flex items-center gap-1">
-                          {row.pinned_flag ? <PinOff className="w-3 h-3" /> : <Pin className="w-3 h-3" />}
-                          {row.pinned_flag ? "Unpin" : "Pin"}
-                        </button>
-                        <button
-                          onClick={() => addExclusionFromQueue(row)}
-                          className="h-7 px-2 rounded-md border border-amber-200 text-amber-800 text-[11px] hover:bg-amber-50"
-                        >
-                          Exclude
-                        </button>
-                        <button onClick={() => navigate(`/debtors-followup/execution/${row.customer_id}`)} className="h-7 px-2 rounded-md bg-slate-900 text-white text-[11px] hover:bg-slate-800">
-                          Execute
-                        </button>
-                      </div>
+                    <td className="px-3 py-2 text-right">
+                      <EdoxActionMenu
+                        actions={[
+                          {
+                            key: "execute",
+                            label: "Start Follow-up",
+                            icon: <PlayCircle className="h-4 w-4" />,
+                            onClick: () => navigate(`/debtors-followup/execution/${row.customer_id}`),
+                          },
+                          {
+                            key: "pin",
+                            label: row.pinned_flag ? "Unpin" : "Pin to Top",
+                            icon: row.pinned_flag ? <PinOff className="h-4 w-4" /> : <Pin className="h-4 w-4" />,
+                            onClick: () => void togglePin(row),
+                          },
+                          {
+                            key: "exclude",
+                            label: "Exclude",
+                            icon: <ShieldOff className="h-4 w-4" />,
+                            variant: "warning",
+                            onClick: () => openExcludeModal(row),
+                          },
+                        ]}
+                      />
                     </td>
                   </tr>
                 ))}
@@ -389,6 +406,34 @@ export default function DebtorsFollowupQueuePage() {
           </div>
         )}
       </div>
+
+      {excludeTarget ? (
+        <div className="fixed inset-0 z-[170] flex items-center justify-center bg-slate-900/45 p-4">
+          <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-semibold text-slate-900">Exclude Customer?</h3>
+                <p className="mt-1 text-sm text-slate-600">This will exclude "{excludeTarget.customer_name}" from the active follow-up queue.</p>
+              </div>
+              <button type="button" onClick={() => setExcludeTarget(null)} className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100">
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <label className="mt-4 block text-[11px] font-semibold text-slate-600">
+              Reason
+              <textarea value={excludeReason} onChange={(event) => setExcludeReason(event.target.value)} className={`${inputClass} mt-1 h-24 py-2`} />
+            </label>
+            <div className="mt-5 flex justify-end gap-2">
+              <button type="button" onClick={() => setExcludeTarget(null)} className="h-9 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50">
+                Cancel
+              </button>
+              <button type="button" onClick={() => void addExclusionFromQueue()} className="h-9 rounded-lg bg-amber-600 px-3 text-xs font-semibold text-white hover:bg-amber-700">
+                Exclude
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }

@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { Download, Plus, RefreshCw, Trash2 } from "lucide-react";
+import { Download, Pencil, Plus, RefreshCw, Trash2 } from "lucide-react";
 
 import { useToast } from "../../../contexts/ToastContext";
 import ExportButtons from "../../../components/ExportButtons";
+import EdoxActionMenu from "../../../components/EdoxActionMenu";
 import { exportExcel, type ExportColumn } from "../../../lib/export";
 import { formatDate, formatNumber } from "../../../lib/utils";
 import {
@@ -552,8 +553,8 @@ export default function TeamChecklistPage() {
           {items.length ? (
             <div className="overflow-x-auto">
               <table className="min-w-full text-left text-sm">
-                <thead className="text-xs uppercase text-slate-500"><tr><th className="px-3 py-2">Client</th><th className="px-3 py-2">Title</th><th className="px-3 py-2">Frequency</th><th className="px-3 py-2">Rule</th><th className="px-3 py-2">Effective</th><th className="px-3 py-2">Status</th><th className="px-3 py-2">Actions</th></tr></thead>
-                <tbody>{items.map((item) => <tr key={item.id} className="border-t border-slate-100"><td className="px-3 py-2">{item.client_name || "-"}</td><td className="px-3 py-2 font-semibold text-slate-800">{item.title}</td><td className="px-3 py-2">{labelize(item.frequency)}</td><td className="px-3 py-2">{labelize(item.completion_rule)}</td><td className="px-3 py-2">{formatDate(item.effective_from)}</td><td className="px-3 py-2"><TeamStatusChip value={item.status} /></td><td className="px-3 py-2"><button onClick={() => openItemModal(item)} className={teamSecondaryButtonClass}>Edit</button><button onClick={() => setConfirmAction({ type: "deleteItem", id: item.id, title: item.title })} className={`${teamSecondaryButtonClass} ml-2`}>Delete</button></td></tr>)}</tbody>
+                <thead className="text-xs uppercase text-slate-500"><tr><th className="px-3 py-2">Client</th><th className="px-3 py-2">Title</th><th className="px-3 py-2">Frequency</th><th className="px-3 py-2">Rule</th><th className="px-3 py-2">Effective</th><th className="px-3 py-2">Status</th><th className="px-3 py-2 text-right">Actions</th></tr></thead>
+                <tbody>{items.map((item) => <tr key={item.id} className="border-t border-slate-100"><td className="px-3 py-2">{item.client_name || "-"}</td><td className="px-3 py-2 font-semibold text-slate-800">{item.title}</td><td className="px-3 py-2">{labelize(item.frequency)}</td><td className="px-3 py-2">{labelize(item.completion_rule)}</td><td className="px-3 py-2">{formatDate(item.effective_from)}</td><td className="px-3 py-2"><TeamStatusChip value={item.status} /></td><td className="px-3 py-2 text-right"><EdoxActionMenu actions={[{ key: "edit", label: "Edit Item", icon: <Pencil className="h-4 w-4" />, onClick: () => openItemModal(item) }, { key: "delete", label: "Delete Item", icon: <Trash2 className="h-4 w-4" />, variant: "danger", onClick: () => setConfirmAction({ type: "deleteItem", id: item.id, title: item.title }) }]} /></td></tr>)}</tbody>
               </table>
             </div>
           ) : <TeamEmptyState message="No checklist items configured for the selected client." />}

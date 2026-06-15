@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { Archive, Eye, LayoutGrid, List, Pencil, Plus, RefreshCw, Table2, Trash2 } from "lucide-react";
+import { Archive, CheckCircle2, Eye, LayoutGrid, List, Pencil, Plus, RefreshCw, Table2, Trash2, XCircle } from "lucide-react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 
 import { useToast } from "../../../contexts/ToastContext";
+import EdoxActionMenu from "../../../components/EdoxActionMenu";
 import ExportButtons from "../../../components/ExportButtons";
 import SearchableSelect from "../../../components/SearchableSelect";
 import { exportCsv, exportExcel, type ExportColumn } from "../../../lib/export";
@@ -10,6 +11,7 @@ import { cn, formatDate, formatDateTime, formatNumber } from "../../../lib/utils
 import {
   addTeamTaskCollaborator,
   archiveTeamTask,
+  approveTeamApproval,
   bulkUpdateTeamTasks,
   createTeamTask,
   deleteTeamTask,
@@ -21,6 +23,7 @@ import {
   getTeamTasks,
   linkTeamTaskProject,
   removeTeamTaskCollaborator,
+  rejectTeamApproval,
   teamErrorMessage,
   unlinkTeamTaskProject,
   updateTeamTask,
@@ -92,6 +95,7 @@ type DetailTab = (typeof DETAIL_TABS)[number];
 type ConfirmAction =
   | { type: "archive" | "delete"; task: TeamTask }
   | null;
+type ApprovalDecisionAction = { type: "approve" | "reject"; approval: TeamApproval } | null;
 type TaskFormState = {
   client_id: number | "";
   project_id: number | "";
@@ -156,6 +160,24 @@ function formatKeyLabel(value: string | null | undefined) {
     .filter(Boolean)
     .map((item) => item.charAt(0).toUpperCase() + item.slice(1))
     .join(" ") || "-";
+}
+
+const PENDING_APPROVAL_STATUSES = new Set(["pending", "pending_approval", "awaiting_approval", "escalated"]);
+
+function approvalStatusKey(value: string | null | undefined) {
+  return String(value || "").trim().toLowerCase().replace(/[\s-]+/g, "_");
+}
+
+function isApprovalPending(row: TeamApproval) {
+  return Boolean(row.is_pending || row.is_escalated || PENDING_APPROVAL_STATUSES.has(approvalStatusKey(row.status)));
+}
+
+function canApproveApproval(row: TeamApproval) {
+  return Boolean(isApprovalPending(row) && (row.can_approve ?? row.can_decide));
+}
+
+function canRejectApproval(row: TeamApproval) {
+  return Boolean(isApprovalPending(row) && (row.can_reject ?? row.can_decide));
 }
 
 function parseListInput(value: string) {
@@ -239,6 +261,19 @@ function buildTaskForm(detail: TeamTaskDetail): TaskFormState {
   };
 }
 
+function taskLoadErrorMessage(error: unknown, fallback = "Task details are temporarily unavailable. Please try again.") {
+  const response = (error as { response?: { status?: number; data?: { detail?: unknown; message?: unknown } } })?.response;
+  const status = response?.status;
+  if (status === 400 || status === 422) return "The selected task id is invalid.";
+  if (status === 401 || status === 403) return "You do not have permission to view or edit this task.";
+  if (status === 404) return "Task not found or no longer available.";
+  if (status === 409 || status === 410) {
+    const detail = response?.data?.detail ?? response?.data?.message;
+    return typeof detail === "string" && detail.trim() ? detail.trim() : "This task cannot be edited in its current state.";
+  }
+  return teamErrorMessage(error, fallback);
+}
+
 function groupValue(task: TeamTask, groupBy: GroupBy) {
   if (!groupBy) return "";
   if (groupBy === "status") return task.status || "unassigned";
@@ -303,43 +338,42 @@ function TaskMiniMeta({ label, value }: { label: string; value: ReactNode }) {
 }
 
 function TaskRowActions({
-  task,
   onView,
   onEdit,
   onArchive,
   onDelete,
+  editLoading = false,
 }: {
-  task: TeamTask;
   onView: () => void;
   onEdit: () => void;
   onArchive: () => void;
   onDelete: () => void;
+  editLoading?: boolean;
 }) {
+  const { canPerformAction } = useTeamContext();
   return (
-    <div className="flex flex-wrap gap-2">
-      <button type="button" onClick={onView} className={teamSecondaryButtonClass}>
-        <Eye className="mr-1 h-3.5 w-3.5" />
-        View
-      </button>
-      <TeamPermissionGate action="tasks.edit">
-      <button type="button" onClick={onEdit} className={teamSecondaryButtonClass}>
-        <Pencil className="mr-1 h-3.5 w-3.5" />
-        Edit
-      </button>
-      </TeamPermissionGate>
-      <TeamPermissionGate action="tasks.archive">
-      <button type="button" onClick={onArchive} className={teamSecondaryButtonClass}>
-        <Archive className="mr-1 h-3.5 w-3.5" />
-        Archive
-      </button>
-      </TeamPermissionGate>
-      <TeamPermissionGate action="tasks.delete">
-      <button type="button" onClick={onDelete} className={teamSecondaryButtonClass}>
-        <Trash2 className="mr-1 h-3.5 w-3.5" />
-        Delete
-      </button>
-      </TeamPermissionGate>
-    </div>
+    <EdoxActionMenu
+      actions={[
+        { key: "view", label: "View", icon: <Eye className="h-4 w-4" />, onClick: onView },
+        { key: "edit", label: editLoading ? "Loading..." : "Edit", icon: <Pencil className="h-4 w-4" />, hidden: !canPerformAction("tasks.edit"), disabled: editLoading, onClick: onEdit },
+        {
+          key: "archive",
+          label: "Archive",
+          icon: <Archive className="h-4 w-4" />,
+          variant: "warning",
+          hidden: !canPerformAction("tasks.archive"),
+          onClick: onArchive,
+        },
+        {
+          key: "delete",
+          label: "Delete",
+          icon: <Trash2 className="h-4 w-4" />,
+          variant: "danger",
+          hidden: !canPerformAction("tasks.delete"),
+          onClick: onDelete,
+        },
+      ]}
+    />
   );
 }
 
@@ -351,6 +385,7 @@ function TaskListCards({
   onEdit,
   onArchive,
   onDelete,
+  editLoadingTaskId,
 }: {
   rows: TeamTask[];
   selectedTaskIds: number[];
@@ -359,6 +394,7 @@ function TaskListCards({
   onEdit: (taskId: number) => void;
   onArchive: (task: TeamTask) => void;
   onDelete: (task: TeamTask) => void;
+  editLoadingTaskId?: number | null;
 }) {
   if (!rows.length) {
     return <TeamEmptyState message="No tasks match the selected filters." />;
@@ -388,11 +424,11 @@ function TaskListCards({
               </div>
             </div>
             <TaskRowActions
-              task={task}
               onView={() => onView(task.id)}
               onEdit={() => onEdit(task.id)}
               onArchive={() => onArchive(task)}
               onDelete={() => onDelete(task)}
+              editLoading={editLoadingTaskId === task.id}
             />
           </div>
           <div className="mt-4 grid gap-3 md:grid-cols-2 xl:grid-cols-4">
@@ -417,12 +453,18 @@ function TaskBoardView({
   onToggleTask,
   onView,
   onEdit,
+  onArchive,
+  onDelete,
+  editLoadingTaskId,
 }: {
   groups: Array<{ key: string; label: string; rows: TeamTask[] }>;
   selectedTaskIds: number[];
   onToggleTask: (taskId: number, checked: boolean) => void;
   onView: (taskId: number) => void;
   onEdit: (taskId: number) => void;
+  onArchive: (task: TeamTask) => void;
+  onDelete: (task: TeamTask) => void;
+  editLoadingTaskId?: number | null;
 }) {
   if (!groups.some((group) => group.rows.length)) {
     return <TeamEmptyState message="No tasks match the selected filters." />;
@@ -459,14 +501,13 @@ function TaskBoardView({
                             <div>Due: {formatDate(task.due_date)}</div>
                           </div>
                         </div>
-                      </div>
-                      <div className="mt-3 flex gap-2">
-                        <button type="button" onClick={() => onView(task.id)} className={teamSecondaryButtonClass}>
-                          View
-                        </button>
-                        <button type="button" onClick={() => onEdit(task.id)} className={teamSecondaryButtonClass}>
-                          Edit
-                        </button>
+                        <TaskRowActions
+                          onView={() => onView(task.id)}
+                          onEdit={() => onEdit(task.id)}
+                          onArchive={() => onArchive(task)}
+                          onDelete={() => onDelete(task)}
+                          editLoading={editLoadingTaskId === task.id}
+                        />
                       </div>
                     </div>
                   ))
@@ -768,6 +809,7 @@ function TaskListView() {
   const [bulkForm, setBulkForm] = useState<BulkFormState>(emptyBulkForm());
   const [confirmAction, setConfirmAction] = useState<ConfirmAction>(null);
   const [actionBusy, setActionBusy] = useState(false);
+  const [editLoadingTaskId, setEditLoadingTaskId] = useState<number | null>(null);
   const taskIdFilter = searchParams.get("task_id");
 
   const groupedRows = useMemo(() => orderedGroupLabels(rows, groupBy, viewMode), [groupBy, rows, viewMode]);
@@ -911,20 +953,39 @@ function TaskListView() {
   }
 
   async function openEditModal(taskId: number) {
-    setSaving(true);
+    const resolvedTaskId = Number(taskId);
+    if (!Number.isInteger(resolvedTaskId) || resolvedTaskId <= 0) {
+      toast.error("The selected task id is invalid.");
+      return;
+    }
+    setEditLoadingTaskId(resolvedTaskId);
     try {
-      const detail = await getTeamTaskDetail(taskId);
+      const [detail, projects, clients, mentionables] = await Promise.all([
+        getTeamTaskDetail(resolvedTaskId),
+        getTeamProjects(undefined, { includeArchived: true }),
+        clientOptions.length ? Promise.resolve(clientOptions) : getTeamClientDropdown(),
+        memberOptions.length ? Promise.resolve(memberOptions) : getTeamMentionables(),
+      ]);
       if (!detail) {
-        toast.error("Task details are unavailable.");
+        toast.error("Task not found or no longer available.");
         return;
       }
+      if (detail.archived_at) {
+        toast.error("Archived tasks cannot be edited. Restore the task before editing.");
+        return;
+      }
+      const projectDetail = detail.project_id ? await getTeamProjectDetail(detail.project_id).catch(() => null) : null;
+      setProjectOptions(projects);
+      setClientOptions(clients);
+      setMemberOptions(mentionables);
+      setSelectedProjectDetail(projectDetail || null);
       setEditingTask(detail);
       setForm(buildTaskForm(detail));
       setIsFormOpen(true);
     } catch (loadError) {
-      toast.error(teamErrorMessage(loadError, "Could not load the task."));
+      toast.error(taskLoadErrorMessage(loadError));
     } finally {
-      setSaving(false);
+      setEditLoadingTaskId(null);
     }
   }
 
@@ -1194,14 +1255,14 @@ function TaskListView() {
     {
       key: "actions",
       header: "Actions",
-      className: "min-w-[220px]",
+      className: "w-[96px] min-w-[96px] text-right",
       render: (task: TeamTask) => (
         <TaskRowActions
-          task={task}
           onView={() => navigate(`/team/tasks/${task.id}`)}
           onEdit={() => void openEditModal(task.id)}
           onArchive={() => setConfirmAction({ type: "archive", task })}
           onDelete={() => setConfirmAction({ type: "delete", task })}
+          editLoading={editLoadingTaskId === task.id}
         />
       ),
     },
@@ -1408,6 +1469,9 @@ function TaskListView() {
             onToggleTask={toggleTaskSelection}
             onView={(taskId) => navigate(`/team/tasks/${taskId}`)}
             onEdit={(taskId) => void openEditModal(taskId)}
+            onArchive={(task) => setConfirmAction({ type: "archive", task })}
+            onDelete={(task) => setConfirmAction({ type: "delete", task })}
+            editLoadingTaskId={editLoadingTaskId}
           />
         ) : groupBy ? (
           <div className="space-y-4">
@@ -1424,6 +1488,7 @@ function TaskListView() {
                     onEdit={(taskId) => void openEditModal(taskId)}
                     onArchive={(task) => setConfirmAction({ type: "archive", task })}
                     onDelete={(task) => setConfirmAction({ type: "delete", task })}
+                    editLoadingTaskId={editLoadingTaskId}
                   />
                 )}
               </TeamPanel>
@@ -1440,6 +1505,7 @@ function TaskListView() {
             onEdit={(taskId) => void openEditModal(taskId)}
             onArchive={(task) => setConfirmAction({ type: "archive", task })}
             onDelete={(task) => setConfirmAction({ type: "delete", task })}
+            editLoadingTaskId={editLoadingTaskId}
           />
         )}
       </TeamPanel>
@@ -1562,20 +1628,21 @@ function TaskListView() {
 
       <TeamConfirmDialog
         open={Boolean(confirmAction)}
-        title={confirmAction?.type === "archive" ? "Archive Task" : "Delete Task"}
+        title={confirmAction?.type === "archive" ? "Archive Task?" : "Delete Task?"}
         message={
           confirmAction
             ? confirmAction.type === "archive"
-              ? `Archive "${confirmAction.task.title}"?`
-              : `Soft delete "${confirmAction.task.title}"?`
+              ? "This task will be moved to archived tasks. You can restore it later if allowed."
+              : `Delete "${confirmAction.task.title}"? This task will be hidden from active TEAM views.`
             : ""
         }
-        confirmLabel={confirmAction?.type === "archive" ? "Archive" : "Delete"}
+        confirmLabel={confirmAction?.type === "archive" ? "Archive Task" : "Delete Task"}
         destructive={confirmAction?.type === "delete"}
         busy={actionBusy}
         onConfirm={() => void handleConfirmAction()}
         onCancel={() => setConfirmAction(null)}
       />
+
     </div>
   );
 }
@@ -1597,6 +1664,9 @@ function TaskDetailView({ taskId }: { taskId: number }) {
   const [isEditOpen, setIsEditOpen] = useState(false);
   const [form, setForm] = useState<TaskFormState>(emptyTaskForm(selectedClientId));
   const [confirmAction, setConfirmAction] = useState<ConfirmAction>(null);
+  const [approvalDecision, setApprovalDecision] = useState<ApprovalDecisionAction>(null);
+  const [approvalReviewNotes, setApprovalReviewNotes] = useState("");
+  const [approvalRejectionReason, setApprovalRejectionReason] = useState("");
   const [actionBusy, setActionBusy] = useState(false);
 
   async function loadTask() {
@@ -1605,7 +1675,7 @@ function TaskDetailView({ taskId }: { taskId: number }) {
     try {
       const detail = await getTeamTaskDetail(taskId);
       if (!detail) {
-        setError("Task details were not found.");
+        setError("Task not found or no longer available.");
         return;
       }
       const [projects, clients, mentionables, projectDetail] = await Promise.all([
@@ -1621,7 +1691,7 @@ function TaskDetailView({ taskId }: { taskId: number }) {
       setSelectedProjectDetail(projectDetail || null);
       setForm(buildTaskForm(detail));
     } catch (loadError) {
-      setError(teamErrorMessage(loadError, "Could not load the task."));
+      setError(taskLoadErrorMessage(loadError));
     } finally {
       setLoading(false);
     }
@@ -1733,6 +1803,37 @@ function TaskDetailView({ taskId }: { taskId: number }) {
     }
   }
 
+  async function handleApprovalDecision() {
+    if (!approvalDecision) return;
+    const requiresReason = Boolean(approvalDecision.approval.require_rejection_reason || task?.project_settings?.require_rejection_reason);
+    if (approvalDecision.type === "reject" && requiresReason && !approvalRejectionReason.trim()) {
+      toast.error("Rejection reason is required for this project.");
+      return;
+    }
+    setActionBusy(true);
+    try {
+      if (approvalDecision.type === "approve") {
+        await approveTeamApproval(approvalDecision.approval.id, approvalReviewNotes.trim() || null);
+        toast.success("Approval approved.");
+      } else {
+        await rejectTeamApproval(approvalDecision.approval.id, {
+          rejection_reason: approvalRejectionReason.trim() || null,
+          review_notes: approvalReviewNotes.trim() || null,
+        });
+        toast.success("Approval rejected.");
+      }
+      setApprovalDecision(null);
+      setApprovalReviewNotes("");
+      setApprovalRejectionReason("");
+      bumpReloadCounter("tasks");
+      await loadTask();
+    } catch (decisionError) {
+      toast.error(teamErrorMessage(decisionError, "Could not update the approval."));
+    } finally {
+      setActionBusy(false);
+    }
+  }
+
   if (loading) {
     return loadingMessage("task");
   }
@@ -1755,24 +1856,18 @@ function TaskDetailView({ taskId }: { taskId: number }) {
             <button type="button" onClick={() => navigate("/team/tasks")} className={teamSecondaryButtonClass}>
               Back to Tasks
             </button>
-            <TeamPermissionGate action="tasks.edit">
-            <button type="button" onClick={() => setIsEditOpen(true)} className={teamSecondaryButtonClass}>
-              <Pencil className="mr-1 h-3.5 w-3.5" />
-              Edit
-            </button>
-            </TeamPermissionGate>
-            <TeamPermissionGate action="tasks.archive">
-            <button type="button" onClick={() => setConfirmAction({ type: "archive", task })} className={teamSecondaryButtonClass}>
-              <Archive className="mr-1 h-3.5 w-3.5" />
-              Archive
-            </button>
-            </TeamPermissionGate>
-            <TeamPermissionGate action="tasks.delete">
-            <button type="button" onClick={() => setConfirmAction({ type: "delete", task })} className={teamSecondaryButtonClass}>
-              <Trash2 className="mr-1 h-3.5 w-3.5" />
-              Delete
-            </button>
-            </TeamPermissionGate>
+            <TaskRowActions
+              onView={() => navigate(`/team/tasks/${task.id}`)}
+              onEdit={() => {
+                if (task.archived_at) {
+                  toast.error("Archived tasks cannot be edited. Restore the task before editing.");
+                  return;
+                }
+                setIsEditOpen(true);
+              }}
+              onArchive={() => setConfirmAction({ type: "archive", task })}
+              onDelete={() => setConfirmAction({ type: "delete", task })}
+            />
           </>
         }
       />
@@ -1850,6 +1945,34 @@ function TaskDetailView({ taskId }: { taskId: number }) {
                 { key: "reason", header: "Reason", render: (row: TeamApproval) => row.reason || "-" },
                 { key: "review", header: "Review Notes", render: (row: TeamApproval) => row.review_notes || row.rejection_reason || "-" },
                 { key: "date", header: "Updated At", render: (row: TeamApproval) => formatDateTime(row.updated_at) },
+                {
+                  key: "actions",
+                  header: "Actions",
+                  className: "w-[96px] min-w-[96px] text-right",
+                  render: (row: TeamApproval) => (
+                    <EdoxActionMenu
+                      actions={[
+                        { key: "view", label: "View", icon: <Eye className="h-4 w-4" />, onClick: () => navigate(`/team/approvals?approval_id=${row.id}`) },
+                        {
+                          key: "approve",
+                          label: "Approve",
+                          icon: <CheckCircle2 className="h-4 w-4" />,
+                          variant: "success",
+                          hidden: !canApproveApproval(row),
+                          onClick: () => setApprovalDecision({ type: "approve", approval: row }),
+                        },
+                        {
+                          key: "reject",
+                          label: "Reject",
+                          icon: <XCircle className="h-4 w-4" />,
+                          variant: "danger",
+                          hidden: !canRejectApproval(row),
+                          onClick: () => setApprovalDecision({ type: "reject", approval: row }),
+                        },
+                      ]}
+                    />
+                  ),
+                },
               ]}
             />
           ) : (
@@ -1919,20 +2042,60 @@ function TaskDetailView({ taskId }: { taskId: number }) {
 
       <TeamConfirmDialog
         open={Boolean(confirmAction)}
-        title={confirmAction?.type === "archive" ? "Archive Task" : "Delete Task"}
+        title={confirmAction?.type === "archive" ? "Archive Task?" : "Delete Task?"}
         message={
           confirmAction
             ? confirmAction.type === "archive"
-              ? `Archive "${confirmAction.task.title}"?`
-              : `Soft delete "${confirmAction.task.title}"?`
+              ? "This task will be moved to archived tasks. You can restore it later if allowed."
+              : `Delete "${confirmAction.task.title}"? This task will be hidden from active TEAM views.`
             : ""
         }
-        confirmLabel={confirmAction?.type === "archive" ? "Archive" : "Delete"}
+        confirmLabel={confirmAction?.type === "archive" ? "Archive Task" : "Delete Task"}
         destructive={confirmAction?.type === "delete"}
         busy={actionBusy}
         onConfirm={() => void handleConfirmAction()}
         onCancel={() => setConfirmAction(null)}
       />
+
+      <TeamFormModal
+        open={Boolean(approvalDecision)}
+        title={approvalDecision?.type === "approve" ? "Approve Request?" : "Reject Request"}
+        description={approvalDecision ? `${approvalDecision.approval.approval_id || `APR-${approvalDecision.approval.id}`} | ${approvalDecision.approval.task_name || task.title || "Approval request"}` : ""}
+        onClose={() => {
+          setApprovalDecision(null);
+          setApprovalReviewNotes("");
+          setApprovalRejectionReason("");
+        }}
+        footer={
+          <div className="flex flex-wrap justify-end gap-2">
+            <button type="button" className={teamSecondaryButtonClass} onClick={() => setApprovalDecision(null)}>Cancel</button>
+            <button
+              type="button"
+              className={approvalDecision?.type === "reject" ? "inline-flex h-9 items-center justify-center rounded-lg bg-rose-600 px-3 text-xs font-semibold text-white transition hover:bg-rose-700 disabled:cursor-not-allowed disabled:opacity-50" : teamPrimaryButtonClass}
+              onClick={() => void handleApprovalDecision()}
+              disabled={actionBusy}
+            >
+              {approvalDecision?.type === "approve" ? "Approve" : "Reject"}
+            </button>
+          </div>
+        }
+      >
+        <div className="space-y-3">
+          {approvalDecision?.type === "approve" ? (
+            <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">
+              This will approve the request and update the related record.
+            </div>
+          ) : null}
+          {approvalDecision?.type === "reject" ? (
+            <Field label={(approvalDecision.approval.require_rejection_reason || task.project_settings?.require_rejection_reason) ? "Rejection Reason *" : "Rejection Reason"}>
+              <textarea value={approvalRejectionReason} onChange={(event) => setApprovalRejectionReason(event.target.value)} className={teamTextareaClass} />
+            </Field>
+          ) : null}
+          <Field label="Review Notes">
+            <textarea value={approvalReviewNotes} onChange={(event) => setApprovalReviewNotes(event.target.value)} className={teamTextareaClass} />
+          </Field>
+        </div>
+      </TeamFormModal>
     </div>
   );
 }

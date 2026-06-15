@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
-import { RefreshCw, Star, Trash2 } from "lucide-react";
+import { Pencil, RefreshCw, Star, Trash2 } from "lucide-react";
 
 import { useToast } from "../../../contexts/ToastContext";
 import { useAuth } from "../../../contexts/AuthContext";
+import EdoxActionMenu from "../../../components/EdoxActionMenu";
 import { formatDateTime } from "../../../lib/utils";
 import {
   createTeamSavedView,
@@ -31,6 +32,7 @@ import {
   teamTextareaClass,
 } from "../components/TeamScaffold";
 import { useTeamSelectedClientId } from "../teamSelection";
+import { useTeamContext } from "../TeamContext";
 
 const MODULES = ["tasks", "projects", "approvals", "checklist_reports", "activity"];
 
@@ -43,6 +45,7 @@ function parseJsonObject(value: string, label: string) {
 export default function TeamSavedViewsPage() {
   const toast = useToast();
   const { user } = useAuth();
+  const { canPerformAction } = useTeamContext();
   const { selectedClientId } = useTeamSelectedClientId();
   const [rows, setRows] = useState<TeamSavedView[]>([]);
   const [loading, setLoading] = useState(true);
@@ -208,15 +211,34 @@ export default function TeamSavedViewsPage() {
               {
                 key: "actions",
                 header: "Actions",
+                className: "w-24 text-right",
                 render: (row) => (
-                  <div className="flex flex-wrap gap-2">
-                    <TeamPermissionGate action="saved_views.default.set" context={{ isOwnRecord: row.user_id === user?.id }}>
-                      <button onClick={() => void makeDefault(row)} className={teamSecondaryButtonClass}><Star className="mr-2 h-4 w-4" /> Default</button>
-                    </TeamPermissionGate>
-                    <TeamPermissionGate action="saved_views.delete_own" context={{ isOwnRecord: row.user_id === user?.id }}>
-                      <button onClick={() => setDeleteTarget(row)} className={teamSecondaryButtonClass}><Trash2 className="mr-2 h-4 w-4" /> Delete</button>
-                    </TeamPermissionGate>
-                  </div>
+                  <EdoxActionMenu
+                    actions={[
+                      {
+                        key: "edit",
+                        label: "Edit",
+                        icon: <Pencil className="h-4 w-4" />,
+                        hidden: !canPerformAction("saved_views.edit_own", { isOwnRecord: row.user_id === user?.id }),
+                        onClick: () => edit(row),
+                      },
+                      {
+                        key: "default",
+                        label: "Set Default",
+                        icon: <Star className="h-4 w-4" />,
+                        hidden: !canPerformAction("saved_views.default.set", { isOwnRecord: row.user_id === user?.id }),
+                        onClick: () => void makeDefault(row),
+                      },
+                      {
+                        key: "delete",
+                        label: "Delete",
+                        icon: <Trash2 className="h-4 w-4" />,
+                        variant: "danger",
+                        hidden: !canPerformAction("saved_views.delete_own", { isOwnRecord: row.user_id === user?.id }),
+                        onClick: () => setDeleteTarget(row),
+                      },
+                    ]}
+                  />
                 ),
               },
             ]}

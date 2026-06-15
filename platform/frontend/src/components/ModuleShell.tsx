@@ -11,6 +11,7 @@ import SearchableSelect from "./SearchableSelect";
 import { type AccessibleLicense, useAuth } from "../contexts/AuthContext";
 import { canAccessModule } from "../lib/permissions";
 import { cn } from "../lib/utils";
+import NotificationBell from "./NotificationBell";
 
 type Company = {
   id: number;
@@ -790,6 +791,8 @@ export default function ModuleShell({
                 triggerClassName="h-8"
               />
             )}
+
+            <NotificationBell />
 
             <div className="relative" ref={moduleMenuRef}>
               <button

@@ -13,6 +13,7 @@ from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, Upl
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import func
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
@@ -137,6 +138,9 @@ DEFAULT_SETTINGS = {
     "default_dispute_next_days": 7,
 }
 EMAIL_PATTERN = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+GSTIN_PATTERN = re.compile(r"^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$", re.IGNORECASE)
+PAN_PATTERN = re.compile(r"^[A-Z]{5}[0-9]{4}[A-Z]$", re.IGNORECASE)
+PINCODE_PATTERN = re.compile(r"^[0-9]{6}$")
 
 
 @dataclass
@@ -146,48 +150,98 @@ class AccessContext:
 
 
 class SalesRepCreate(BaseModel):
-    name: str
+    name: str | None = None
+    rep_name: str | None = None
     email: str | None = None
     mobile: str | None = None
+    phone: str | None = None
+    employee_code: str | None = None
     location: str | None = None
+    branch: str | None = None
+    designation: str | None = None
+    notes: str | None = None
     status: Literal["active", "inactive"] = "active"
 
 
 class SalesRepUpdate(BaseModel):
     name: str | None = None
+    rep_name: str | None = None
     email: str | None = None
     mobile: str | None = None
+    phone: str | None = None
+    employee_code: str | None = None
     location: str | None = None
+    branch: str | None = None
+    designation: str | None = None
+    notes: str | None = None
     status: Literal["active", "inactive"] | None = None
 
 
 class CustomerCreate(BaseModel):
-    customer_name: str
+    customer_name: str | None = None
+    debtor_name: str | None = None
+    name: str | None = None
     customer_code: str | None = None
+    legal_name: str | None = None
+    gstin: str | None = None
+    pan: str | None = None
     location: str | None = None
+    branch: str | None = None
     customer_type: str | None = None
     custom_tag_1: str | None = None
     custom_tag_2: str | None = None
+    tags: list[str] | str | None = None
     primary_contact_name: str | None = None
+    contact_person: str | None = None
     primary_mobile: str | None = None
+    phone: str | None = None
     primary_email: str | None = None
+    email: str | None = None
+    alternate_phone: str | None = None
     alternate_contact_details: str | None = None
+    address: str | None = None
+    city: str | None = None
+    state: str | None = None
+    pincode: str | None = None
     assigned_sales_rep_id: int | None = None
+    credit_limit: Any = None
+    payment_terms: str | None = None
+    opening_outstanding: Any = None
+    notes: str | None = None
     status: Literal["active", "inactive"] = "active"
 
 
 class CustomerUpdate(BaseModel):
     customer_name: str | None = None
+    debtor_name: str | None = None
+    name: str | None = None
     customer_code: str | None = None
+    legal_name: str | None = None
+    gstin: str | None = None
+    pan: str | None = None
     location: str | None = None
+    branch: str | None = None
     customer_type: str | None = None
     custom_tag_1: str | None = None
     custom_tag_2: str | None = None
+    tags: list[str] | str | None = None
     primary_contact_name: str | None = None
+    contact_person: str | None = None
     primary_mobile: str | None = None
+    phone: str | None = None
     primary_email: str | None = None
+    email: str | None = None
+    alternate_phone: str | None = None
     alternate_contact_details: str | None = None
+    address: str | None = None
+    city: str | None = None
+    state: str | None = None
+    pincode: str | None = None
     assigned_sales_rep_id: int | None = None
+    credit_limit: Any = None
+    payment_terms: str | None = None
+    opening_outstanding: Any = None
+    notes: str | None = None
     status: Literal["active", "inactive"] | None = None
 
 
@@ -318,6 +372,195 @@ def _clean_or_none(value: Any) -> str | None:
     return text or None
 
 
+def _validate_optional_email(value: Any) -> str | None:
+    email = _clean_or_none(value)
+    if email and not EMAIL_PATTERN.match(email):
+        raise HTTPException(status_code=422, detail="Enter a valid email address.")
+    return email
+
+
+def _validate_optional_phone(value: Any) -> str | None:
+    phone = _clean_or_none(value)
+    if phone and not re.fullmatch(r"\+?[0-9][0-9\s().-]{6,24}", phone):
+        raise HTTPException(status_code=422, detail="Enter a valid phone number.")
+    return phone
+
+
+def _validate_optional_gstin(value: Any) -> str | None:
+    gstin = _clean_or_none(value)
+    if gstin and not GSTIN_PATTERN.match(gstin):
+        raise HTTPException(status_code=422, detail="Enter a valid GSTIN.")
+    return gstin.upper() if gstin else None
+
+
+def _validate_optional_pan(value: Any) -> str | None:
+    pan = _clean_or_none(value)
+    if pan and not PAN_PATTERN.match(pan):
+        raise HTTPException(status_code=422, detail="Enter a valid PAN.")
+    return pan.upper() if pan else None
+
+
+def _validate_optional_pincode(value: Any) -> str | None:
+    pincode = _clean_or_none(value)
+    if pincode and not PINCODE_PATTERN.match(pincode):
+        raise HTTPException(status_code=422, detail="Enter a valid pincode.")
+    return pincode
+
+
+def _optional_decimal(value: Any, field_name: str) -> Decimal | None:
+    if value is None or _clean(value) == "":
+        return None
+    try:
+        return Decimal(str(value).replace(",", "")).quantize(Decimal("0.01"))
+    except (InvalidOperation, ValueError):
+        raise HTTPException(status_code=422, detail=f"{field_name} must be numeric.")
+
+
+def _clean_tags(value: Any) -> list[str] | None:
+    if value is None:
+        return None
+    if isinstance(value, str):
+        parts = value.split(",")
+    elif isinstance(value, list):
+        parts = value
+    else:
+        raise HTTPException(status_code=422, detail="Tags must be a list or comma-separated text.")
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    for raw in parts:
+        tag = _clean(raw)
+        key = tag.lower()
+        if tag and key not in seen:
+            seen.add(key)
+            cleaned.append(tag)
+    return cleaned or None
+
+
+def _sales_rep_name(payload: SalesRepCreate | SalesRepUpdate, *, required: bool) -> str | None:
+    value = _clean(getattr(payload, "name", None) or getattr(payload, "rep_name", None))
+    if required and not value:
+        raise HTTPException(status_code=422, detail="Sales Rep Name is required.")
+    return value or None
+
+
+def _sales_rep_location(payload: SalesRepCreate | SalesRepUpdate) -> str | None:
+    return _clean_or_none(getattr(payload, "location", None) or getattr(payload, "branch", None))
+
+
+def _sales_rep_mobile(payload: SalesRepCreate | SalesRepUpdate) -> str | None:
+    return _validate_optional_phone(getattr(payload, "mobile", None) or getattr(payload, "phone", None))
+
+
+def _ensure_unique_sales_rep_fields(
+    db: Session,
+    workspace_id: int,
+    *,
+    email: str | None,
+    employee_code: str | None,
+    exclude_id: int | None = None,
+) -> None:
+    if email:
+        query = (
+            db.query(models.DebtorSalesRep.id)
+            .filter(models.DebtorSalesRep.workspace_id == workspace_id)
+            .filter(func.lower(models.DebtorSalesRep.email) == email.lower())
+        )
+        if exclude_id:
+            query = query.filter(models.DebtorSalesRep.id != exclude_id)
+        if query.first():
+            raise HTTPException(status_code=409, detail="A sales representative with this email already exists.")
+    if employee_code:
+        query = (
+            db.query(models.DebtorSalesRep.id)
+            .filter(models.DebtorSalesRep.workspace_id == workspace_id)
+            .filter(func.lower(models.DebtorSalesRep.employee_code) == employee_code.lower())
+        )
+        if exclude_id:
+            query = query.filter(models.DebtorSalesRep.id != exclude_id)
+        if query.first():
+            raise HTTPException(status_code=409, detail="A sales representative with this employee code already exists.")
+
+
+def _customer_name(payload: CustomerCreate | CustomerUpdate, *, required: bool) -> str | None:
+    value = _clean(
+        getattr(payload, "customer_name", None)
+        or getattr(payload, "debtor_name", None)
+        or getattr(payload, "name", None)
+    )
+    if required and not value:
+        raise HTTPException(status_code=422, detail="Customer/Debtor Name is required.")
+    return value or None
+
+
+def _customer_location(payload: CustomerCreate | CustomerUpdate) -> str | None:
+    return _clean_or_none(getattr(payload, "location", None) or getattr(payload, "branch", None))
+
+
+def _customer_contact_name(payload: CustomerCreate | CustomerUpdate) -> str | None:
+    return _clean_or_none(getattr(payload, "primary_contact_name", None) or getattr(payload, "contact_person", None))
+
+
+def _customer_phone(payload: CustomerCreate | CustomerUpdate) -> str | None:
+    return _validate_optional_phone(getattr(payload, "primary_mobile", None) or getattr(payload, "phone", None))
+
+
+def _customer_email(payload: CustomerCreate | CustomerUpdate) -> str | None:
+    return _validate_optional_email(getattr(payload, "primary_email", None) or getattr(payload, "email", None))
+
+
+def _ensure_sales_rep_in_workspace(db: Session, workspace_id: int, sales_rep_id: int | None) -> None:
+    if not sales_rep_id:
+        return
+    exists = (
+        db.query(models.DebtorSalesRep.id)
+        .filter(models.DebtorSalesRep.workspace_id == workspace_id)
+        .filter(models.DebtorSalesRep.id == sales_rep_id)
+        .first()
+    )
+    if not exists:
+        raise HTTPException(status_code=422, detail="Assigned Sales Representative is not valid for this workspace.")
+
+
+def _get_customer_in_workspace(
+    db: Session,
+    workspace_id: int,
+    customer_id: int | None,
+    *,
+    detail: str = "Customer is not valid for this workspace.",
+) -> models.DebtorCustomer | None:
+    if not customer_id:
+        return None
+    row = (
+        db.query(models.DebtorCustomer)
+        .filter(models.DebtorCustomer.workspace_id == workspace_id)
+        .filter(models.DebtorCustomer.id == customer_id)
+        .first()
+    )
+    if not row:
+        raise HTTPException(status_code=422, detail=detail)
+    return row
+
+
+def _ensure_unique_customer_code(
+    db: Session,
+    workspace_id: int,
+    customer_code: str | None,
+    *,
+    exclude_id: int | None = None,
+) -> None:
+    if not customer_code:
+        return
+    query = (
+        db.query(models.DebtorCustomer.id)
+        .filter(models.DebtorCustomer.workspace_id == workspace_id)
+        .filter(func.lower(models.DebtorCustomer.customer_code) == customer_code.lower())
+    )
+    if exclude_id:
+        query = query.filter(models.DebtorCustomer.id != exclude_id)
+    if query.first():
+        raise HTTPException(status_code=409, detail="A debtor/customer with this customer code already exists.")
+
+
 def _collect_customer_emails(customer: models.DebtorCustomer) -> set[str]:
     emails: set[str] = set()
     primary = _clean(customer.primary_email).lower()
@@ -344,7 +587,7 @@ def _to_decimal(value: Any, field_name: str) -> Decimal:
     if value is None or _clean(value) == "":
         raise HTTPException(status_code=422, detail=f"{field_name} is required.")
     try:
-        dec = Decimal(str(value)).quantize(Decimal("0.01"))
+        dec = Decimal(str(value).replace(",", "")).quantize(Decimal("0.01"))
     except (InvalidOperation, ValueError):
         raise HTTPException(status_code=422, detail=f"{field_name} must be numeric.")
     return dec
@@ -544,9 +787,15 @@ def _serialize_sales_rep(item: models.DebtorSalesRep) -> dict[str, Any]:
     return {
         "id": item.id,
         "name": item.name,
+        "rep_name": item.name,
         "email": item.email,
         "mobile": item.mobile,
+        "phone": item.mobile,
+        "employee_code": item.employee_code,
         "location": item.location,
+        "branch": item.location,
+        "designation": item.designation,
+        "notes": item.notes,
         "status": item.status,
         "created_at": item.created_at,
         "updated_at": item.updated_at,
@@ -557,16 +806,34 @@ def _serialize_customer(item: models.DebtorCustomer) -> dict[str, Any]:
     return {
         "id": item.id,
         "customer_name": item.customer_name,
+        "debtor_name": item.customer_name,
         "customer_code": item.customer_code,
+        "legal_name": item.legal_name,
+        "gstin": item.gstin,
+        "pan": item.pan,
         "location": item.location,
+        "branch": item.location,
         "customer_type": item.customer_type,
         "custom_tag_1": item.custom_tag_1,
         "custom_tag_2": item.custom_tag_2,
+        "tags": item.tags or [],
         "primary_contact_name": item.primary_contact_name,
+        "contact_person": item.primary_contact_name,
         "primary_mobile": item.primary_mobile,
+        "phone": item.primary_mobile,
         "primary_email": item.primary_email,
+        "email": item.primary_email,
+        "alternate_phone": item.alternate_phone,
         "alternate_contact_details": item.alternate_contact_details,
+        "address": item.address,
+        "city": item.city,
+        "state": item.state,
+        "pincode": item.pincode,
         "assigned_sales_rep_id": item.assigned_sales_rep_id,
+        "credit_limit": _decimal_to_float(item.credit_limit),
+        "payment_terms": item.payment_terms,
+        "opening_outstanding": _decimal_to_float(item.opening_outstanding),
+        "notes": item.notes,
         "status": item.status,
         "created_at": item.created_at,
         "updated_at": item.updated_at,
@@ -864,6 +1131,7 @@ def _read_upload_data(upload: UploadFile) -> pd.DataFrame:
 def _serialize_transaction(item: models.DebtorTransaction) -> dict[str, Any]:
     return {
         "id": item.id,
+        "txn_id": item.id,
         "customer_id": item.customer_id,
         "invoice_no": item.invoice_no,
         "invoice_date": item.invoice_date,
@@ -882,6 +1150,35 @@ def _serialize_transaction(item: models.DebtorTransaction) -> dict[str, Any]:
         "created_at": item.created_at,
         "updated_at": item.updated_at,
     }
+
+
+def _normalize_invoice_id_list(value: Any) -> list[int]:
+    if not isinstance(value, list):
+        return []
+    invoice_ids: list[int] = []
+    for item in value:
+        raw_value = item
+        if isinstance(item, dict):
+            raw_value = (
+                item.get("transaction_id")
+                or item.get("txn_id")
+                or item.get("invoice_id")
+                or item.get("id")
+            )
+        try:
+            invoice_id = int(raw_value or 0)
+        except (TypeError, ValueError):
+            continue
+        if invoice_id > 0:
+            invoice_ids.append(invoice_id)
+    return invoice_ids
+
+
+def _is_open_debtor_transaction(item: models.DebtorTransaction) -> bool:
+    status_value = _clean(item.status).lower()
+    if status_value in {"closed", "cancelled", "canceled", "void", "rejected"}:
+        return False
+    return _decimal_to_float(item.outstanding_amount) > 0
 
 
 def _due_status(next_followup_date: date | None) -> str:
@@ -951,7 +1248,16 @@ def _build_followup_queue(
     )
     customer_map = {row.id: row for row in customers}
 
-    rep_ids = sorted({tx.assigned_sales_rep_id for tx in tx_rows if tx.assigned_sales_rep_id})
+    rep_ids = sorted(
+        {
+            rep_id
+            for rep_id in [
+                *[tx.assigned_sales_rep_id for tx in tx_rows],
+                *[customer.assigned_sales_rep_id for customer in customers],
+            ]
+            if rep_id
+        }
+    )
     reps = (
         db.query(models.DebtorSalesRep)
         .filter(models.DebtorSalesRep.workspace_id == workspace_id)
@@ -991,6 +1297,8 @@ def _build_followup_queue(
     for tx in tx_rows:
         customer = customer_map.get(tx.customer_id)
         if not customer:
+            continue
+        if _clean(customer.status).lower() != "active":
             continue
         matched_rules = [rule for rule in rules if _build_exclusion_evaluator(rule, tx)]
         is_excluded = len(matched_rules) > 0
@@ -1280,18 +1588,28 @@ def create_sales_rep(
     db: Session = Depends(get_db),
     ctx: AccessContext = Depends(_require_access("sales_rep_mapping", "create")),
 ):
-    if not _clean(payload.name):
-        raise HTTPException(status_code=422, detail="name is required.")
+    name = _sales_rep_name(payload, required=True)
+    email = _validate_optional_email(payload.email)
+    mobile = _sales_rep_mobile(payload)
+    employee_code = _clean_or_none(payload.employee_code)
+    _ensure_unique_sales_rep_fields(db, ctx.workspace.id, email=email, employee_code=employee_code)
     item = models.DebtorSalesRep(
         workspace_id=ctx.workspace.id,
-        name=_clean(payload.name),
-        email=_clean_or_none(payload.email),
-        mobile=_clean_or_none(payload.mobile),
-        location=_clean_or_none(payload.location),
+        name=name,
+        email=email,
+        mobile=mobile,
+        employee_code=employee_code,
+        location=_sales_rep_location(payload),
+        designation=_clean_or_none(payload.designation),
+        notes=_clean_or_none(payload.notes),
         status=_clean(payload.status).lower(),
     )
     db.add(item)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="Sales representative already exists for this workspace.")
     db.refresh(item)
     return _serialize_sales_rep(item)
 
@@ -1329,18 +1647,32 @@ def update_sales_rep(
     if not row:
         raise HTTPException(status_code=404, detail="Sales representative not found.")
     data = payload.model_dump(exclude_unset=True)
-    if "name" in data:
-        row.name = _clean(data["name"])
+    next_name = _sales_rep_name(payload, required=False)
+    if "name" in data or "rep_name" in data:
+        if not next_name:
+            raise HTTPException(status_code=422, detail="Sales Rep Name is required.")
+        row.name = next_name
     if "email" in data:
-        row.email = _clean_or_none(data["email"])
-    if "mobile" in data:
-        row.mobile = _clean_or_none(data["mobile"])
-    if "location" in data:
-        row.location = _clean_or_none(data["location"])
+        row.email = _validate_optional_email(data["email"])
+    if "mobile" in data or "phone" in data:
+        row.mobile = _sales_rep_mobile(payload)
+    if "employee_code" in data:
+        row.employee_code = _clean_or_none(data["employee_code"])
+    if "location" in data or "branch" in data:
+        row.location = _sales_rep_location(payload)
+    if "designation" in data:
+        row.designation = _clean_or_none(data["designation"])
+    if "notes" in data:
+        row.notes = _clean_or_none(data["notes"])
     if "status" in data:
         row.status = _clean(data["status"]).lower()
+    _ensure_unique_sales_rep_fields(db, ctx.workspace.id, email=row.email, employee_code=row.employee_code, exclude_id=row.id)
     db.add(row)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="Sales representative already exists for this workspace.")
     db.refresh(row)
     return _serialize_sales_rep(row)
 
@@ -1393,25 +1725,44 @@ def create_customer(
     db: Session = Depends(get_db),
     ctx: AccessContext = Depends(_require_access("debtors_master", "create")),
 ):
-    if not _clean(payload.customer_name):
-        raise HTTPException(status_code=422, detail="customer_name is required.")
+    customer_name = _customer_name(payload, required=True)
+    customer_code = _clean_or_none(payload.customer_code)
+    _ensure_unique_customer_code(db, ctx.workspace.id, customer_code)
+    _ensure_sales_rep_in_workspace(db, ctx.workspace.id, payload.assigned_sales_rep_id)
     item = models.DebtorCustomer(
         workspace_id=ctx.workspace.id,
-        customer_name=_clean(payload.customer_name),
-        customer_code=_clean_or_none(payload.customer_code),
-        location=_clean_or_none(payload.location),
+        customer_name=customer_name,
+        customer_code=customer_code,
+        legal_name=_clean_or_none(payload.legal_name),
+        gstin=_validate_optional_gstin(payload.gstin),
+        pan=_validate_optional_pan(payload.pan),
+        location=_customer_location(payload),
         customer_type=_clean_or_none(payload.customer_type),
         custom_tag_1=_clean_or_none(payload.custom_tag_1),
         custom_tag_2=_clean_or_none(payload.custom_tag_2),
-        primary_contact_name=_clean_or_none(payload.primary_contact_name),
-        primary_mobile=_clean_or_none(payload.primary_mobile),
-        primary_email=_clean_or_none(payload.primary_email),
+        tags=_clean_tags(payload.tags),
+        primary_contact_name=_customer_contact_name(payload),
+        primary_mobile=_customer_phone(payload),
+        primary_email=_customer_email(payload),
+        alternate_phone=_validate_optional_phone(payload.alternate_phone),
         alternate_contact_details=_clean_or_none(payload.alternate_contact_details),
+        address=_clean_or_none(payload.address),
+        city=_clean_or_none(payload.city),
+        state=_clean_or_none(payload.state),
+        pincode=_validate_optional_pincode(payload.pincode),
         assigned_sales_rep_id=payload.assigned_sales_rep_id,
+        credit_limit=_optional_decimal(payload.credit_limit, "Credit limit"),
+        payment_terms=_clean_or_none(payload.payment_terms),
+        opening_outstanding=_optional_decimal(payload.opening_outstanding, "Opening outstanding"),
+        notes=_clean_or_none(payload.notes),
         status=_clean(payload.status).lower(),
     )
     db.add(item)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="Debtor/customer already exists for this workspace.")
     db.refresh(item)
     return _serialize_customer(item)
 
@@ -1456,26 +1807,67 @@ def update_customer(
     if not row:
         raise HTTPException(status_code=404, detail="Customer not found.")
     data = payload.model_dump(exclude_unset=True)
-    for key, value in data.items():
-        if key in {
-            "customer_name",
-            "customer_code",
-            "location",
-            "customer_type",
-            "custom_tag_1",
-            "custom_tag_2",
-            "primary_contact_name",
-            "primary_mobile",
-            "primary_email",
-            "alternate_contact_details",
-        }:
-            setattr(row, key, _clean_or_none(value))
-        elif key == "assigned_sales_rep_id":
-            row.assigned_sales_rep_id = value
-        elif key == "status":
-            row.status = _clean(value).lower()
+    next_name = _customer_name(payload, required=False)
+    if "customer_name" in data or "debtor_name" in data or "name" in data:
+        if not next_name:
+            raise HTTPException(status_code=422, detail="Customer/Debtor Name is required.")
+        row.customer_name = next_name
+    if "customer_code" in data:
+        row.customer_code = _clean_or_none(data["customer_code"])
+    if "legal_name" in data:
+        row.legal_name = _clean_or_none(data["legal_name"])
+    if "gstin" in data:
+        row.gstin = _validate_optional_gstin(data["gstin"])
+    if "pan" in data:
+        row.pan = _validate_optional_pan(data["pan"])
+    if "location" in data or "branch" in data:
+        row.location = _customer_location(payload)
+    if "customer_type" in data:
+        row.customer_type = _clean_or_none(data["customer_type"])
+    if "custom_tag_1" in data:
+        row.custom_tag_1 = _clean_or_none(data["custom_tag_1"])
+    if "custom_tag_2" in data:
+        row.custom_tag_2 = _clean_or_none(data["custom_tag_2"])
+    if "tags" in data:
+        row.tags = _clean_tags(data["tags"])
+    if "primary_contact_name" in data or "contact_person" in data:
+        row.primary_contact_name = _customer_contact_name(payload)
+    if "primary_mobile" in data or "phone" in data:
+        row.primary_mobile = _customer_phone(payload)
+    if "primary_email" in data or "email" in data:
+        row.primary_email = _customer_email(payload)
+    if "alternate_phone" in data:
+        row.alternate_phone = _validate_optional_phone(data["alternate_phone"])
+    if "alternate_contact_details" in data:
+        row.alternate_contact_details = _clean_or_none(data["alternate_contact_details"])
+    if "address" in data:
+        row.address = _clean_or_none(data["address"])
+    if "city" in data:
+        row.city = _clean_or_none(data["city"])
+    if "state" in data:
+        row.state = _clean_or_none(data["state"])
+    if "pincode" in data:
+        row.pincode = _validate_optional_pincode(data["pincode"])
+    if "assigned_sales_rep_id" in data:
+        _ensure_sales_rep_in_workspace(db, ctx.workspace.id, payload.assigned_sales_rep_id)
+        row.assigned_sales_rep_id = payload.assigned_sales_rep_id
+    if "credit_limit" in data:
+        row.credit_limit = _optional_decimal(data["credit_limit"], "Credit limit")
+    if "payment_terms" in data:
+        row.payment_terms = _clean_or_none(data["payment_terms"])
+    if "opening_outstanding" in data:
+        row.opening_outstanding = _optional_decimal(data["opening_outstanding"], "Opening outstanding")
+    if "notes" in data:
+        row.notes = _clean_or_none(data["notes"])
+    if "status" in data:
+        row.status = _clean(data["status"]).lower()
+    _ensure_unique_customer_code(db, ctx.workspace.id, row.customer_code, exclude_id=row.id)
     db.add(row)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="Debtor/customer already exists for this workspace.")
     db.refresh(row)
     return _serialize_customer(row)
 
@@ -1496,9 +1888,14 @@ def update_customer_contact(
     if not row:
         raise HTTPException(status_code=404, detail="Customer not found.")
     data = payload.model_dump(exclude_unset=True)
-    for key in {"primary_contact_name", "primary_mobile", "primary_email", "alternate_contact_details"}:
-        if key in data:
-            setattr(row, key, _clean_or_none(data.get(key)))
+    if "primary_contact_name" in data:
+        row.primary_contact_name = _clean_or_none(data.get("primary_contact_name"))
+    if "primary_mobile" in data:
+        row.primary_mobile = _validate_optional_phone(data.get("primary_mobile"))
+    if "primary_email" in data:
+        row.primary_email = _validate_optional_email(data.get("primary_email"))
+    if "alternate_contact_details" in data:
+        row.alternate_contact_details = _clean_or_none(data.get("alternate_contact_details"))
     db.add(row)
     db.commit()
     db.refresh(row)
@@ -1853,6 +2250,7 @@ def create_exclusion_rule(
     db: Session = Depends(get_db),
     ctx: AccessContext = Depends(_require_access("exclusion_rules", "create")),
 ):
+    _get_customer_in_workspace(db, ctx.workspace.id, payload.customer_id)
     item = models.DebtorExclusionRule(
         workspace_id=ctx.workspace.id,
         rule_name=_clean(payload.rule_name),
@@ -1886,6 +2284,8 @@ def update_exclusion_rule(
     if not row:
         raise HTTPException(status_code=404, detail="Exclusion rule not found.")
     data = payload.model_dump(exclude_unset=True)
+    if "customer_id" in data:
+        _get_customer_in_workspace(db, ctx.workspace.id, data.get("customer_id"))
     for key, value in data.items():
         if key in {"rule_name", "reason"}:
             setattr(row, key, _clean_or_none(value))
@@ -2003,6 +2403,11 @@ def upload_transactions(
                 sales_rep_id = int(row.get(sales_rep_col))
             except (TypeError, ValueError):
                 errors.append({"row_number": row_number, "message": "sales_rep_id must be numeric."})
+                continue
+            try:
+                _ensure_sales_rep_in_workspace(db, ctx.workspace.id, sales_rep_id)
+            except HTTPException as exc:
+                errors.append({"row_number": row_number, "message": exc.detail})
                 continue
         if not customer_name:
             errors.append({"row_number": row_number, "message": "customer_name is required."})
@@ -2208,15 +2613,18 @@ def accept_upload(
     )
     if not row:
         raise HTTPException(status_code=404, detail="Upload batch not found.")
-    if row.status == "accepted":
-        return {"detail": "Upload already accepted.", "batch": _serialize_upload_batch(row)}
-    if row.status == "rejected":
+    status_key = _clean(row.status).lower().replace(" ", "_").replace("-", "_")
+    if status_key == "accepted":
+        batch_payload = _serialize_upload_batch(row)
+        return {"success": True, "message": "Upload already accepted.", "detail": "Upload already accepted.", "data": batch_payload, "batch": batch_payload}
+    if status_key == "rejected":
         raise HTTPException(status_code=400, detail="Rejected upload cannot be accepted.")
     row.status = "accepted"
     db.add(row)
     db.commit()
     db.refresh(row)
-    return {"detail": "Upload accepted.", "batch": _serialize_upload_batch(row)}
+    batch_payload = _serialize_upload_batch(row)
+    return {"success": True, "message": "Upload accepted.", "detail": "Upload accepted.", "data": batch_payload, "batch": batch_payload}
 
 
 @router.post("/uploads/{batch_id}/reject")
@@ -2233,13 +2641,22 @@ def reject_upload(
     )
     if not row:
         raise HTTPException(status_code=404, detail="Upload batch not found.")
-    if row.status == "accepted":
+    status_key = _clean(row.status).lower().replace(" ", "_").replace("-", "_")
+    if status_key == "accepted":
         raise HTTPException(status_code=400, detail="Accepted upload cannot be rejected.")
+    if status_key == "rejected":
+        batch_payload = _serialize_upload_batch(row)
+        return {"success": True, "message": "Upload already rejected.", "detail": "Upload already rejected.", "data": batch_payload, "batch": batch_payload}
+    db.query(models.DebtorTransaction).filter(
+        models.DebtorTransaction.workspace_id == ctx.workspace.id,
+        models.DebtorTransaction.source_upload_id == row.id,
+    ).delete(synchronize_session=False)
     row.status = "rejected"
     db.add(row)
     db.commit()
     db.refresh(row)
-    return {"detail": "Upload rejected.", "batch": _serialize_upload_batch(row)}
+    batch_payload = _serialize_upload_batch(row)
+    return {"success": True, "message": "Upload rejected.", "detail": "Upload rejected.", "data": batch_payload, "batch": batch_payload}
 
 
 @router.get("/transactions")
@@ -2257,6 +2674,8 @@ def list_transactions(
         )
         if not batch:
             raise HTTPException(status_code=404, detail="Upload batch not found.")
+        if batch.status != "accepted":
+            return []
     else:
         batch = _get_latest_accepted_batch(db, ctx.workspace.id)
         if not batch:
@@ -2337,6 +2756,7 @@ def pin_customer(
     db: Session = Depends(get_db),
     ctx: AccessContext = Depends(_require_access("followup_queue", "edit")),
 ):
+    _get_customer_in_workspace(db, ctx.workspace.id, payload.customer_id)
     state = (
         db.query(models.DebtorCustomerFollowupState)
         .filter(models.DebtorCustomerFollowupState.workspace_id == ctx.workspace.id)
@@ -2362,6 +2782,7 @@ def unpin_customer(
     db: Session = Depends(get_db),
     ctx: AccessContext = Depends(_require_access("followup_queue", "edit")),
 ):
+    _get_customer_in_workspace(db, ctx.workspace.id, payload.customer_id)
     state = (
         db.query(models.DebtorCustomerFollowupState)
         .filter(models.DebtorCustomerFollowupState.workspace_id == ctx.workspace.id)
@@ -2397,17 +2818,13 @@ def get_customer_followups(
             .filter(models.DebtorSalesRep.id == customer.assigned_sales_rep_id)
             .first()
         )
-    latest_batch = _get_latest_accepted_batch(db, ctx.workspace.id)
-    tx_rows = []
-    if latest_batch:
-        tx_rows = (
-            db.query(models.DebtorTransaction)
-            .filter(models.DebtorTransaction.workspace_id == ctx.workspace.id)
-            .filter(models.DebtorTransaction.source_upload_id == latest_batch.id)
-            .filter(models.DebtorTransaction.customer_id == customer_id)
-            .order_by(models.DebtorTransaction.id.asc())
-            .all()
-        )
+    tx_rows = (
+        db.query(models.DebtorTransaction)
+        .filter(models.DebtorTransaction.workspace_id == ctx.workspace.id)
+        .filter(models.DebtorTransaction.customer_id == customer_id)
+        .order_by(models.DebtorTransaction.id.asc())
+        .all()
+    )
     history_rows = (
         db.query(models.DebtorFollowupHistory)
         .filter(models.DebtorFollowupHistory.workspace_id == ctx.workspace.id)
@@ -2416,22 +2833,17 @@ def get_customer_followups(
         .limit(200)
         .all()
     )
-    category_ids = sorted({row.followup_category_id for row in history_rows if row.followup_category_id})
     state = (
         db.query(models.DebtorCustomerFollowupState)
         .filter(models.DebtorCustomerFollowupState.workspace_id == ctx.workspace.id)
         .filter(models.DebtorCustomerFollowupState.customer_id == customer_id)
         .first()
     )
-    if state and state.last_followup_category_id:
-        category_ids = sorted({*category_ids, state.last_followup_category_id})
     categories = (
         db.query(models.DebtorFollowupCategory)
         .filter(models.DebtorFollowupCategory.workspace_id == ctx.workspace.id)
-        .filter(models.DebtorFollowupCategory.id.in_(category_ids))
+        .order_by(models.DebtorFollowupCategory.category_name.asc())
         .all()
-        if category_ids
-        else []
     )
     category_map = {row.id: row.category_name for row in categories}
 
@@ -2446,22 +2858,20 @@ def get_customer_followups(
     )
     bucket_name_map = {row.id: row.bucket_name for row in bucket_rows}
 
-    total_outstanding = sum(_decimal_to_float(row.outstanding_amount) for row in tx_rows if row.status != "closed")
-    open_rows = [row for row in tx_rows if row.status != "closed"]
+    open_rows = [row for row in tx_rows if _is_open_debtor_transaction(row)]
+    total_outstanding = sum(_decimal_to_float(row.outstanding_amount) for row in open_rows)
     max_aging = max([int(row.aging_days or 0) for row in open_rows], default=0)
     avg_aging = round(
         sum(int(row.aging_days or 0) for row in open_rows) / len(open_rows),
         2,
     ) if open_rows else 0
+    highest_bucket_row = max(open_rows, key=lambda row: int(row.aging_days or 0), default=None)
     last_history = history_rows[0] if history_rows else None
 
     invoice_last_followup: dict[int, dict[str, Any]] = {}
     for row in history_rows:
-        if not row.invoice_list:
-            continue
-        for invoice_id in row.invoice_list:
-            invoice_key = int(invoice_id or 0)
-            if invoice_key <= 0 or invoice_key in invoice_last_followup:
+        for invoice_key in _normalize_invoice_id_list(row.invoice_list):
+            if invoice_key in invoice_last_followup:
                 continue
             invoice_last_followup[invoice_key] = {
                 "last_followup_category": category_map.get(row.followup_category_id),
@@ -2472,19 +2882,25 @@ def get_customer_followups(
     for row in tx_rows:
         tx_payload = _serialize_transaction(row)
         tx_payload["aging_bucket_name"] = bucket_name_map.get(row.aging_bucket_id) if row.aging_bucket_id else None
+        tx_payload["aging_bucket"] = tx_payload["aging_bucket_name"]
         tx_payload["last_followup_category"] = invoice_last_followup.get(row.id, {}).get("last_followup_category")
         tx_payload["last_followup_date"] = invoice_last_followup.get(row.id, {}).get("last_followup_date")
         serialized_transactions.append(tx_payload)
 
     customer_payload = _serialize_customer(customer)
+    customer_payload["customer_id"] = customer.id
     customer_payload["assigned_sales_rep"] = _serialize_sales_rep(assigned_sales_rep) if assigned_sales_rep else None
+    customer_payload["assigned_sales_rep_name"] = assigned_sales_rep.name if assigned_sales_rep else None
     followup_state = {
         "next_followup_date": state.next_followup_date if state else None,
         "escalation_flag": bool(state.escalation_flag) if state else False,
         "pinned_flag": bool(state.pinned_flag) if state else False,
     }
+    last_category_id = state.last_followup_category_id if state else (last_history.followup_category_id if last_history else None)
+    due_status = _due_status(followup_state["next_followup_date"])
 
     return {
+        "success": True,
         "customer": customer_payload,
         "summary": {
             "total_outstanding": round(total_outstanding, 2),
@@ -2494,23 +2910,27 @@ def get_customer_followups(
             "max_aging": max_aging,
             "average_aging": avg_aging,
             "last_followup_date": state.last_followup_date if state else (last_history.followup_date_time.date() if last_history else None),
-            "last_followup_category": category_map.get(state.last_followup_category_id) if state else category_map.get(last_history.followup_category_id if last_history else None),
+            "last_followup_category": category_map.get(last_category_id),
             "next_followup_date": followup_state["next_followup_date"],
             "pinned_flag": followup_state["pinned_flag"],
             "escalation_flag": followup_state["escalation_flag"],
+            "highest_aging_bucket": bucket_name_map.get(highest_bucket_row.aging_bucket_id) if highest_bucket_row and highest_bucket_row.aging_bucket_id else None,
         },
         "transactions": serialized_transactions,
         "history": [
             {
                 "id": row.id,
-                "invoice_list": row.invoice_list or [],
+                "followup_id": row.id,
+                "invoice_list": _normalize_invoice_id_list(row.invoice_list),
                 "followup_date_time": row.followup_date_time,
                 "followup_category_id": row.followup_category_id,
                 "followup_category_name": category_map.get(row.followup_category_id),
+                "followup_category": category_map.get(row.followup_category_id),
                 "remark": row.remark,
                 "call_start_time": row.call_start_time,
                 "call_end_time": row.call_end_time,
                 "call_duration_seconds": row.call_duration_seconds,
+                "call_duration": row.call_duration_seconds,
                 "created_by": row.created_by,
                 "next_followup_date": row.next_followup_date,
                 "source": row.source,
@@ -2518,6 +2938,18 @@ def get_customer_followups(
             for row in history_rows
         ],
         "followup_state": followup_state,
+        "queue_item": {
+            "customer_id": customer.id,
+            "customer_name": customer.customer_name,
+            "total_outstanding": round(total_outstanding, 2),
+            "bill_count": len(open_rows),
+            "due_status": due_status,
+            "next_followup_date": followup_state["next_followup_date"],
+            "last_followup_category": category_map.get(last_category_id),
+            "pinned_flag": followup_state["pinned_flag"],
+            "escalation_flag": followup_state["escalation_flag"],
+        },
+        "categories": [_serialize_category(row) for row in categories],
     }
 
 
@@ -2555,30 +2987,21 @@ def save_followup(
     if next_followup_date is None and _clean(category.category_key).upper() not in CLOSING_CATEGORY_KEYS:
         raise HTTPException(status_code=422, detail="next_followup_date is required for non-closing categories.")
 
-    selected_invoice_ids = sorted(
-        {
-            int(item)
-            for item in [*payload.invoice_ids, *payload.invoice_list]
-            if int(item or 0) > 0
-        }
-    )
+    selected_invoice_ids = sorted(set(_normalize_invoice_id_list([*payload.invoice_ids, *payload.invoice_list])))
     if not payload.apply_to_all_outstanding and not selected_invoice_ids:
         raise HTTPException(status_code=422, detail="At least one invoice must be selected when apply scope is invoice-specific.")
 
-    latest_batch = _get_latest_accepted_batch(db, ctx.workspace.id)
-    selected_transactions: list[models.DebtorTransaction] = []
-    if latest_batch:
-        tx_query = (
-            db.query(models.DebtorTransaction)
-            .filter(models.DebtorTransaction.workspace_id == ctx.workspace.id)
-            .filter(models.DebtorTransaction.source_upload_id == latest_batch.id)
-            .filter(models.DebtorTransaction.customer_id == payload.customer_id)
-        )
-        if payload.apply_to_all_outstanding:
-            tx_query = tx_query.filter(models.DebtorTransaction.status.in_(["open", "partially_collected"]))
-        else:
-            tx_query = tx_query.filter(models.DebtorTransaction.id.in_(selected_invoice_ids))
-        selected_transactions = tx_query.all()
+    tx_query = (
+        db.query(models.DebtorTransaction)
+        .filter(models.DebtorTransaction.workspace_id == ctx.workspace.id)
+        .filter(models.DebtorTransaction.customer_id == payload.customer_id)
+    )
+    if not payload.apply_to_all_outstanding:
+        tx_query = tx_query.filter(models.DebtorTransaction.id.in_(selected_invoice_ids))
+    selected_transactions = tx_query.all()
+    if payload.apply_to_all_outstanding:
+        selected_transactions = [row for row in selected_transactions if _is_open_debtor_transaction(row)]
+
     if not payload.apply_to_all_outstanding:
         matched_invoice_ids = {row.id for row in selected_transactions}
         missing = [invoice_id for invoice_id in selected_invoice_ids if invoice_id not in matched_invoice_ids]
@@ -3089,16 +3512,22 @@ def calendar_view(
 
 @router.get("/export/aging")
 def export_aging(
+    include_excluded: bool = Query(default=False),
+    location: str | None = Query(default=None),
+    customer_type: str | None = Query(default=None),
+    sales_rep_id: int | None = Query(default=None),
+    custom_tag_1: str | None = Query(default=None),
+    custom_tag_2: str | None = Query(default=None),
     db: Session = Depends(get_db),
     ctx: AccessContext = Depends(_require_access("aging_report", "export")),
 ):
     report = aging_report(
-        include_excluded=False,
-        location=None,
-        customer_type=None,
-        sales_rep_id=None,
-        custom_tag_1=None,
-        custom_tag_2=None,
+        include_excluded=include_excluded,
+        location=location,
+        customer_type=customer_type,
+        sales_rep_id=sales_rep_id,
+        custom_tag_1=custom_tag_1,
+        custom_tag_2=custom_tag_2,
         db=db,
         ctx=ctx,
     )
@@ -3108,10 +3537,26 @@ def export_aging(
 @router.get("/export/daily-followups")
 def export_daily_followups(
     report_date: date | None = Query(default=None),
+    include_excluded: bool = Query(default=False),
+    sales_rep_id: int | None = Query(default=None),
+    location: str | None = Query(default=None),
+    customer_type: str | None = Query(default=None),
+    custom_tag_1: str | None = Query(default=None),
+    custom_tag_2: str | None = Query(default=None),
     db: Session = Depends(get_db),
     ctx: AccessContext = Depends(_require_access("followup_queue", "export")),
 ):
-    report = daily_followups_report(report_date=report_date, db=db, ctx=ctx)
+    report = daily_followups_report(
+        report_date=report_date,
+        include_excluded=include_excluded,
+        sales_rep_id=sales_rep_id,
+        location=location,
+        customer_type=customer_type,
+        custom_tag_1=custom_tag_1,
+        custom_tag_2=custom_tag_2,
+        db=db,
+        ctx=ctx,
+    )
     return _csv_response("debtors_daily_followups.csv", report["rows"])
 
 

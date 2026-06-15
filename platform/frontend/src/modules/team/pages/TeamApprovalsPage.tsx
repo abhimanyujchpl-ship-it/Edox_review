@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { useNavigate } from "react-router-dom";
-import { CheckCircle2, Eye, MessageSquarePlus, RefreshCw, ShieldCheck, Trash2, XCircle } from "lucide-react";
+import { useNavigate, useSearchParams } from "react-router-dom";
+import { CheckCircle2, Eye, History, MessageSquarePlus, RefreshCw, ShieldCheck, Trash2, XCircle } from "lucide-react";
 
 import { useToast } from "../../../contexts/ToastContext";
+import EdoxActionMenu from "../../../components/EdoxActionMenu";
 import ExportButtons from "../../../components/ExportButtons";
 import { exportCsv, exportExcel, type ExportColumn } from "../../../lib/export";
 import { formatDateTime, formatNumber } from "../../../lib/utils";
@@ -56,6 +57,9 @@ type ApprovalFilters = {
 };
 
 const APPROVAL_TABS: ApprovalTab[] = ["pending", "approved", "rejected", "escalated", "all"];
+const PENDING_APPROVAL_STATUSES = new Set(["pending", "pending_approval", "awaiting_approval", "escalated"]);
+const APPROVED_APPROVAL_STATUSES = new Set(["approved", "closed"]);
+const REJECTED_APPROVAL_STATUSES = new Set(["rejected", "cancelled", "canceled"]);
 
 function isApprovalRow(row: TeamApproval | unknown): row is TeamApproval {
   return Boolean(row && typeof row === "object" && "approval_type" in row && "requester_id" in row);
@@ -68,6 +72,30 @@ function formatKeyLabel(value: string | null | undefined) {
     .filter(Boolean)
     .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
     .join(" ") || "-";
+}
+
+function approvalStatusKey(value: string | null | undefined) {
+  return String(value || "").trim().toLowerCase().replace(/[\s-]+/g, "_");
+}
+
+function isApprovalPending(row: TeamApproval) {
+  return Boolean(row.is_pending || row.is_escalated || PENDING_APPROVAL_STATUSES.has(approvalStatusKey(row.status)));
+}
+
+function isApprovalApproved(row: TeamApproval) {
+  return Boolean(row.is_approved || APPROVED_APPROVAL_STATUSES.has(approvalStatusKey(row.status)));
+}
+
+function isApprovalRejected(row: TeamApproval) {
+  return Boolean(row.is_rejected || REJECTED_APPROVAL_STATUSES.has(approvalStatusKey(row.status)));
+}
+
+function canApproveApproval(row: TeamApproval) {
+  return Boolean(isApprovalPending(row) && (row.can_approve ?? row.can_decide));
+}
+
+function canRejectApproval(row: TeamApproval) {
+  return Boolean(isApprovalPending(row) && (row.can_reject ?? row.can_decide));
 }
 
 function Field({ label, children }: { label: string; children: ReactNode }) {
@@ -102,9 +130,11 @@ const approvalExportColumns: ExportColumn<TeamApproval>[] = [
 
 export default function TeamApprovalsPage() {
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
   const toast = useToast();
   const { selectedClientId } = useTeamSelectedClientId();
-  const [tab, setTab] = useState<ApprovalTab>("pending");
+  const approvalIdParam = searchParams.get("approval_id");
+  const [tab, setTab] = useState<ApprovalTab>(approvalIdParam ? "all" : "pending");
   const [filters, setFilters] = useState<ApprovalFilters>({
     clientId: selectedClientId ?? "",
     projectId: "",
@@ -175,9 +205,9 @@ export default function TeamApprovalsPage() {
   const stats = useMemo(
     () => ({
       total: rows.length,
-      pending: rows.filter((row) => row.status === "pending").length,
-      approved: rows.filter((row) => row.status === "approved").length,
-      rejected: rows.filter((row) => row.status === "rejected").length,
+      pending: rows.filter(isApprovalPending).length,
+      approved: rows.filter(isApprovalApproved).length,
+      rejected: rows.filter(isApprovalRejected).length,
       escalated: rows.filter((row) => row.is_escalated).length,
     }),
     [rows],
@@ -200,6 +230,13 @@ export default function TeamApprovalsPage() {
       setBusy(false);
     }
   }
+
+  useEffect(() => {
+    const approvalId = Number(approvalIdParam || 0);
+    if (!approvalId || detail?.id === approvalId) return;
+    const row = rows.find((item) => item.id === approvalId);
+    if (row) void openDetail(row);
+  }, [approvalIdParam, rows, detail?.id]);
 
   async function refreshDetail() {
     if (!detail) return;
@@ -405,7 +442,7 @@ export default function TeamApprovalsPage() {
               <thead className="bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
                 <tr>
                   {["Approval ID", "Task Code", "Task Name", "Project", "Client", "Requested By", "Approver", "Status", "Reason", "Requested Date", "Escalation Deadline", "Reviewed By", "Reviewed At", "Actions"].map((header) => (
-                    <th key={header} className="px-3 py-3 font-semibold">{header}</th>
+                    <th key={header} className={`px-3 py-3 font-semibold ${header === "Actions" ? "w-24 text-right" : ""}`}>{header}</th>
                   ))}
                 </tr>
               </thead>
@@ -430,18 +467,30 @@ export default function TeamApprovalsPage() {
                     <td className="px-3 py-3 text-slate-600">{formatDateTime(row.escalation_deadline)}</td>
                     <td className="px-3 py-3 text-slate-600">{row.reviewed_by_name || "-"}</td>
                     <td className="px-3 py-3 text-slate-600">{formatDateTime(row.reviewed_at)}</td>
-                    <td className="px-3 py-3">
-                      <div className="flex flex-wrap gap-2">
-                        <button type="button" onClick={() => void openDetail(row)} className={teamSecondaryButtonClass}>
-                          <Eye className="mr-1 h-4 w-4" /> View
-                        </button>
-                        <button type="button" onClick={() => setDecision({ type: "approve", approval: row })} disabled={!row.can_decide} className={teamSecondaryButtonClass}>
-                          <CheckCircle2 className="mr-1 h-4 w-4" /> Approve
-                        </button>
-                        <button type="button" onClick={() => setDecision({ type: "reject", approval: row })} disabled={!row.can_decide} className={teamSecondaryButtonClass}>
-                          <XCircle className="mr-1 h-4 w-4" /> Reject
-                        </button>
-                      </div>
+                    <td className="px-3 py-3 text-right">
+                      <EdoxActionMenu
+                        actions={[
+                          { key: "view", label: "View", icon: <Eye className="h-4 w-4" />, onClick: () => void openDetail(row) },
+                          {
+                            key: "approve",
+                            label: "Approve",
+                            icon: <CheckCircle2 className="h-4 w-4" />,
+                            variant: "success",
+                            hidden: !canApproveApproval(row),
+                            onClick: () => setDecision({ type: "approve", approval: row }),
+                          },
+                          {
+                            key: "reject",
+                            label: "Reject",
+                            icon: <XCircle className="h-4 w-4" />,
+                            variant: "danger",
+                            hidden: !canRejectApproval(row),
+                            onClick: () => setDecision({ type: "reject", approval: row }),
+                          },
+                          { key: "audit", label: "Audit Log", icon: <History className="h-4 w-4" />, onClick: () => void openDetail(row) },
+                          { key: "comment", label: "Add Note", icon: <MessageSquarePlus className="h-4 w-4" />, onClick: () => void openDetail(row) },
+                        ]}
+                      />
                     </td>
                   </tr>
                 ))}
@@ -467,8 +516,12 @@ export default function TeamApprovalsPage() {
               Open Task Detail
             </button>
             <div className="flex flex-wrap gap-2">
-              <button type="button" className={teamSecondaryButtonClass} onClick={() => detail && setDecision({ type: "reject", approval: detail })} disabled={!detail?.can_decide}>Reject</button>
-              <button type="button" className={teamPrimaryButtonClass} onClick={() => detail && setDecision({ type: "approve", approval: detail })} disabled={!detail?.can_decide}>Approve</button>
+              {detail && canRejectApproval(detail) ? (
+                <button type="button" className={teamSecondaryButtonClass} onClick={() => setDecision({ type: "reject", approval: detail })}>Reject</button>
+              ) : null}
+              {detail && canApproveApproval(detail) ? (
+                <button type="button" className={teamPrimaryButtonClass} onClick={() => setDecision({ type: "approve", approval: detail })}>Approve</button>
+              ) : null}
             </div>
           </div>
         }
@@ -590,7 +643,7 @@ export default function TeamApprovalsPage() {
 
       <TeamFormModal
         open={decision !== null}
-        title={decision?.type === "approve" ? "Approve Request" : "Reject Request"}
+        title={decision?.type === "approve" ? "Approve Request?" : "Reject Request"}
         description={decision ? `${decision.approval.approval_id || `APR-${decision.approval.id}`} | ${decision.approval.task_name || "Approval request"}` : ""}
         onClose={() => {
           setDecision(null);
@@ -600,13 +653,23 @@ export default function TeamApprovalsPage() {
         footer={
           <div className="flex flex-wrap justify-end gap-2">
             <button type="button" className={teamSecondaryButtonClass} onClick={() => setDecision(null)}>Cancel</button>
-            <button type="button" className={decision?.type === "reject" ? teamSecondaryButtonClass : teamPrimaryButtonClass} onClick={() => void handleDecision()} disabled={busy}>
+            <button
+              type="button"
+              className={decision?.type === "reject" ? "inline-flex h-9 items-center justify-center rounded-lg bg-rose-600 px-3 text-xs font-semibold text-white transition hover:bg-rose-700 disabled:cursor-not-allowed disabled:opacity-50" : teamPrimaryButtonClass}
+              onClick={() => void handleDecision()}
+              disabled={busy}
+            >
               {decision?.type === "approve" ? "Approve" : "Reject"}
             </button>
           </div>
         }
       >
         <div className="space-y-3">
+          {decision?.type === "approve" ? (
+            <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">
+              This will approve the request and update the related task/workflow.
+            </div>
+          ) : null}
           {decision?.type === "reject" ? (
             <Field label={(detail?.require_rejection_reason || decision.approval.require_rejection_reason) ? "Rejection Reason *" : "Rejection Reason"}>
               <textarea value={rejectionReason} onChange={(event) => setRejectionReason(event.target.value)} className={teamTextareaClass} />

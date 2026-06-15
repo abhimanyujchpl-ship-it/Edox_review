@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { Paperclip, Plus, RefreshCw, Search, Send, Users } from "lucide-react";
+import { Paperclip, Plus, RefreshCw, Search, Send, Users, X } from "lucide-react";
 
 import { useAuth } from "../../../contexts/AuthContext";
 import { useToast } from "../../../contexts/ToastContext";
@@ -47,6 +47,8 @@ export default function TeamChatPage() {
   const [groupName, setGroupName] = useState("");
   const [threadType, setThreadType] = useState<"dm" | "group">("dm");
   const [selectedUsers, setSelectedUsers] = useState<number[]>([]);
+  const [memberSearch, setMemberSearch] = useState("");
+  const [createError, setCreateError] = useState("");
   const [renameOpen, setRenameOpen] = useState(false);
   const [renameValue, setRenameValue] = useState("");
   const [loading, setLoading] = useState(true);
@@ -104,20 +106,62 @@ export default function TeamChatPage() {
     }
   }
 
+  function resetCreateForm() {
+    setCreateOpen(false);
+    setThreadType("dm");
+    setGroupName("");
+    setSelectedUsers([]);
+    setMemberSearch("");
+    setCreateError("");
+  }
+
+  function normalizeUserId(value: unknown) {
+    const next = Number(value);
+    return Number.isInteger(next) && next > 0 ? next : null;
+  }
+
+  function toggleSelectedUser(rawUserId: number, checked?: boolean) {
+    const userId = normalizeUserId(rawUserId);
+    if (!userId || userId === user?.id) return;
+    setCreateError("");
+    setSelectedUsers((current) => {
+      const existing = current.map(Number).filter((id) => Number.isInteger(id) && id > 0 && id !== user?.id);
+      const hasUser = existing.includes(userId);
+      if (threadType === "dm") {
+        return checked === false ? [] : [userId];
+      }
+      if (checked === false || hasUser) {
+        return existing.filter((id) => id !== userId);
+      }
+      return [...existing, userId];
+    });
+  }
+
   async function createThread() {
-    if (!selectedUsers.length) {
-      toast.error("Select at least one member.");
+    const memberIds = Array.from(new Set(selectedUsers.map(Number).filter((id) => Number.isInteger(id) && id > 0 && id !== user?.id)));
+    if (threadType === "dm" && memberIds.length !== 1) {
+      setCreateError("Please select a member to start chat.");
+      toast.error("Please select a member to start chat.");
       return;
     }
+    if (threadType === "group" && !groupName.trim()) {
+      setCreateError("Please enter group name.");
+      toast.error("Please enter group name.");
+      return;
+    }
+    if (threadType === "group" && memberIds.length < 1) {
+      setCreateError("Please select at least one member.");
+      toast.error("Please select at least one member.");
+      return;
+    }
+    setCreateError("");
     setBusy(true);
     try {
       const thread = threadType === "dm"
-        ? await createTeamDirectThread({ user_ids: selectedUsers })
-        : await createTeamGroupThread({ user_ids: selectedUsers, name: groupName || "New Group" });
+        ? await createTeamDirectThread({ target_user_id: memberIds[0] })
+        : await createTeamGroupThread({ member_ids: memberIds, name: groupName.trim() });
       toast.success(threadType === "dm" ? "Direct message opened." : "Group created.");
-      setCreateOpen(false);
-      setSelectedUsers([]);
-      setGroupName("");
+      resetCreateForm();
       await loadThreads(thread?.id);
     } catch (createError) {
       toast.error(teamErrorMessage(createError, "Could not create chat thread."));
@@ -135,13 +179,29 @@ export default function TeamChatPage() {
   }
 
   const userMentionables = useMemo(() => mentionables.filter((item) => item.type === "user"), [mentionables]);
+  const availableUsers = useMemo(() => {
+    const query = memberSearch.trim().toLowerCase();
+    return users
+      .filter((item) => Number(item.id) !== user?.id)
+      .filter((item) => {
+        if (!query) return true;
+        return [item.label, item.email, item.role].filter(Boolean).join(" ").toLowerCase().includes(query);
+      });
+  }, [memberSearch, user?.id, users]);
+  const selectedUserDetails = useMemo(() => {
+    const selected = new Set(selectedUsers.map(Number));
+    return users.filter((item) => selected.has(Number(item.id)) && Number(item.id) !== user?.id);
+  }, [selectedUsers, user?.id, users]);
+  const canCreateThread = threadType === "dm"
+    ? selectedUserDetails.length === 1
+    : Boolean(groupName.trim()) && selectedUserDetails.length > 0;
 
   return (
     <div className="space-y-5">
       <TeamPageHeader
         title="Chat"
         description="Direct and group conversations for TEAM work. Client filter is hidden unless a thread is explicitly linked to a client."
-        actions={<><button onClick={() => loadThreads()} className={teamSecondaryButtonClass}><RefreshCw className="mr-2 h-4 w-4" />Refresh</button><button onClick={() => setCreateOpen(true)} className={teamPrimaryButtonClass}><Plus className="mr-2 h-4 w-4" />New Chat</button></>}
+        actions={<><button onClick={() => loadThreads()} className={teamSecondaryButtonClass}><RefreshCw className="mr-2 h-4 w-4" />Refresh</button><button onClick={() => { setCreateError(""); setCreateOpen(true); }} className={teamPrimaryButtonClass}><Plus className="mr-2 h-4 w-4" />New Chat</button></>}
       />
       <TeamErrorState message={error} />
       <div className="grid gap-5 xl:grid-cols-[360px_1fr]">
@@ -189,11 +249,66 @@ export default function TeamChatPage() {
         </TeamPanel>
       </div>
 
-      <TeamFormModal open={createOpen} title="Create Chat" onClose={() => setCreateOpen(false)} footer={<div className="flex justify-end gap-2"><button onClick={() => setCreateOpen(false)} className={teamSecondaryButtonClass}>Cancel</button><button onClick={createThread} disabled={busy} className={teamPrimaryButtonClass}>Create</button></div>}>
+      <TeamFormModal open={createOpen} title="Create Chat" onClose={resetCreateForm} footer={<div className="flex justify-end gap-2"><button onClick={resetCreateForm} className={teamSecondaryButtonClass}>Cancel</button><button onClick={createThread} disabled={busy || !canCreateThread} className={teamPrimaryButtonClass}>{threadType === "dm" ? "Create DM" : "Create Group"}</button></div>}>
         <div className="space-y-4">
-          <select value={threadType} onChange={(event) => setThreadType(event.target.value as "dm" | "group")} className={teamInputClass}><option value="dm">Direct Message</option><option value="group">Group Chat</option></select>
-          {threadType === "group" ? <input value={groupName} onChange={(event) => setGroupName(event.target.value)} className={teamInputClass} placeholder="Group name" /> : null}
-          <div className="max-h-72 overflow-auto rounded-xl border border-slate-200 p-3">{users.filter((item) => item.id !== user?.id).map((item) => <label key={item.id} className="flex items-center gap-2 py-1 text-sm text-slate-600"><input type="checkbox" checked={selectedUsers.includes(item.id)} onChange={(event) => setSelectedUsers((current) => event.target.checked ? [...current, item.id] : current.filter((id) => id !== item.id))} />{item.label}</label>)}</div>
+          <div className="grid grid-cols-2 gap-2">
+            {(["dm", "group"] as const).map((item) => (
+              <button
+                key={item}
+                type="button"
+                onClick={() => {
+                  setThreadType(item);
+                  setSelectedUsers([]);
+                  setCreateError("");
+                }}
+                className={threadType === item ? teamPrimaryButtonClass : teamSecondaryButtonClass}
+              >
+                {item === "dm" ? "Direct Message" : "Group Chat"}
+              </button>
+            ))}
+          </div>
+          {threadType === "group" ? (
+            <div>
+              <input value={groupName} onChange={(event) => { setGroupName(event.target.value); setCreateError(""); }} className={teamInputClass} placeholder="Group name" />
+            </div>
+          ) : null}
+          <div className="space-y-3">
+            <input value={memberSearch} onChange={(event) => setMemberSearch(event.target.value)} className={teamInputClass} placeholder="Search members by name or email" />
+            {selectedUserDetails.length ? (
+              <div className="flex flex-wrap gap-2">
+                {selectedUserDetails.map((item) => (
+                  <span key={item.id} className="inline-flex items-center gap-2 rounded-full border border-slate-200 bg-slate-50 px-3 py-1 text-xs font-medium text-slate-700">
+                    {item.label}
+                    <button type="button" onClick={() => toggleSelectedUser(item.id, false)} className="text-slate-400 hover:text-slate-700" aria-label={`Remove ${item.label}`}>
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </span>
+                ))}
+              </div>
+            ) : null}
+            <div className="max-h-72 overflow-auto rounded-xl border border-slate-200">
+              {availableUsers.length ? availableUsers.map((item) => {
+                const itemId = Number(item.id);
+                const checked = selectedUsers.map(Number).includes(itemId);
+                return (
+                  <label key={item.id} className="flex cursor-pointer items-start gap-3 border-b border-slate-100 px-3 py-2 text-sm text-slate-700 last:border-b-0 hover:bg-slate-50">
+                    <input
+                      type={threadType === "dm" ? "radio" : "checkbox"}
+                      name="team-chat-member"
+                      className="mt-1"
+                      checked={checked}
+                      onChange={(event) => toggleSelectedUser(itemId, event.target.checked)}
+                    />
+                    <span className="min-w-0">
+                      <span className="block font-medium text-slate-800">{item.label || item.email || `User ${item.id}`}</span>
+                      <span className="block truncate text-xs text-slate-500">{[item.email, item.role].filter(Boolean).join(" · ") || "TEAM member"}</span>
+                    </span>
+                  </label>
+                );
+              }) : <div className="px-4 py-8 text-center text-sm text-slate-500">No members available. Add users to this entity/workspace first.</div>}
+            </div>
+            {createError ? <p className="text-sm font-medium text-rose-600">{createError}</p> : null}
+          </div>
         </div>
       </TeamFormModal>
 

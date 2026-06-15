@@ -14,7 +14,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile, status
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import String, func, or_, true
+from sqlalchemy import String, func, or_, text, true
 from sqlalchemy.orm import Session
 
 from app.core.auth_utils import hash_password, verify_password
@@ -530,7 +530,10 @@ class RecurringExceptionPayload(BaseModel):
 
 
 class ChatThreadCreatePayload(BaseModel):
-    user_ids: list[int] = Field(min_length=1)
+    target_user_id: int | None = None
+    member_id: int | None = None
+    member_ids: list[int] = Field(default_factory=list)
+    user_ids: list[int] = Field(default_factory=list)
     client_id: int | None = None
     name: str | None = None
 
@@ -1031,17 +1034,21 @@ def _resolve_project(db: Session, ctx: AccessContext, project_id: int) -> TeamPr
 
 
 def _resolve_task(db: Session, ctx: AccessContext, task_id: int) -> TeamTask:
+    try:
+        normalized_task_id = int(task_id)
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="Invalid task id.")
     row = (
         db.query(TeamTask)
         .filter(TeamTask.workspace_id == ctx.workspace.id)
-        .filter(TeamTask.id == int(task_id))
+        .filter(TeamTask.id == normalized_task_id)
         .filter(TeamTask.deleted_at.is_(None))
         .first()
     )
     if not row:
         raise HTTPException(status_code=404, detail="Task not found.")
     if row.client_id and not can_access_entity_id(ctx.user, row.client_id):
-        raise HTTPException(status_code=404, detail="Task not found.")
+        raise HTTPException(status_code=403, detail="You do not have access to this task.")
     return row
 
 
@@ -1118,6 +1125,33 @@ def _resolve_thread(db: Session, ctx: AccessContext, thread_id: int) -> TeamChat
     if not membership and not _is_workspace_admin(ctx.user):
         raise HTTPException(status_code=404, detail="Chat thread not found.")
     return row
+
+
+def _unique_positive_ids(values: list[int] | None) -> list[int]:
+    normalized: list[int] = []
+    for value in values or []:
+        try:
+            user_id = int(value)
+        except (TypeError, ValueError):
+            continue
+        if user_id > 0 and user_id not in normalized:
+            normalized.append(user_id)
+    return normalized
+
+
+def _chat_payload_member_ids(payload: ChatThreadCreatePayload) -> list[int]:
+    return _unique_positive_ids(payload.member_ids or payload.user_ids)
+
+
+def _chat_target_user_id(payload: ChatThreadCreatePayload) -> int | None:
+    try:
+        target_id = int(payload.target_user_id or payload.member_id or 0)
+    except (TypeError, ValueError):
+        target_id = 0
+    if target_id > 0:
+        return target_id
+    fallback_ids = _unique_positive_ids(payload.user_ids)
+    return fallback_ids[0] if len(fallback_ids) == 1 else None
 
 
 def _resolve_share_link(db: Session, ctx: AccessContext, share_link_id: int) -> TeamShareLink:
@@ -1223,6 +1257,44 @@ def _can_decide_project_approval(db: Session, ctx: AccessContext, row: TeamAppro
     return False
 
 
+def _approval_status_key(value: Any) -> str:
+    return _feature_key(str(value or "").replace(" ", "_").replace("-", "_"))
+
+
+def _is_approval_pending_status(value: Any, *, is_escalated: bool = False) -> bool:
+    status_key = _approval_status_key(value)
+    return status_key in {"pending", "pending_approval", "awaiting_approval", "escalated"} or bool(is_escalated)
+
+
+def _is_approval_approved_status(value: Any) -> bool:
+    return _approval_status_key(value) in {"approved", "closed"}
+
+
+def _is_approval_rejected_status(value: Any) -> bool:
+    return _approval_status_key(value) in {"rejected", "cancelled", "canceled"}
+
+
+def _approval_decision_flags(
+    db: Session,
+    ctx: AccessContext,
+    row: TeamApproval,
+    project: TeamProject | None,
+    task: TeamTask | None,
+) -> dict[str, bool]:
+    pending = _is_approval_pending_status(row.status, is_escalated=_approval_is_escalated(row))
+    has_project_permission = _can_decide_project_approval(db, ctx, row, project)
+    can_decide_own_task = _can_decide_own_task(db, ctx, row, project, task)
+    allowed = bool(pending and has_project_permission and can_decide_own_task)
+    return {
+        "is_pending": pending,
+        "is_approved": _is_approval_approved_status(row.status),
+        "is_rejected": _is_approval_rejected_status(row.status),
+        "can_approve": allowed,
+        "can_reject": allowed,
+        "can_decide": allowed,
+    }
+
+
 def _serialize_team_client(item: TeamClient, *, company: Company | None = None, owner: GlobalUser | None = None) -> dict[str, Any]:
     return {
         "id": item.id,
@@ -1245,7 +1317,7 @@ def _serialize_team_client(item: TeamClient, *, company: Company | None = None, 
         "tags": _safe_list(item.tags),
         "owner_user_id": item.owner_user_id,
         "owner_name": owner.full_name if owner else None,
-        "status": _share_link_status(item),
+        "status": item.status,
         "is_active": item.status == "active" and item.deleted_at is None,
         "notes": item.notes,
         "created_at": item.created_at,
@@ -1376,6 +1448,7 @@ def _serialize_approval_enriched(
     project = projects.get(item.project_id or -1)
     company = companies.get(item.company_id or -1)
     settings = _ensure_project_settings(db, project.id) if project else None
+    decision_flags = _approval_decision_flags(db, ctx, item, project, task)
     base = {
         **_serialize_approval(item),
         "approval_id": f"APR-{item.id}",
@@ -1390,9 +1463,7 @@ def _serialize_approval_enriched(
         "reviewed_by_name": user_names.get(item.reviewed_by or -1),
         "is_escalated": _approval_is_escalated(item),
         "require_rejection_reason": bool(settings.require_rejection_reason) if settings else False,
-        "can_decide": item.status == "pending"
-        and _can_decide_project_approval(db, ctx, item, project)
-        and _can_decide_own_task(db, ctx, item, project, task),
+        **decision_flags,
     }
     if include_detail:
         audits = (
@@ -2139,6 +2210,19 @@ def _task_query(db: Session, workspace_id: int, client_id: int | None = None):
     return query
 
 
+def _apply_task_access_filter(query: Any, ctx: AccessContext):
+    if _is_admin_like(ctx.user) or not bool(getattr(ctx.user, "is_assigned_user", False)):
+        return query
+    allowed_entity_ids = [
+        int(value)
+        for value in (getattr(ctx.user, "assigned_entity_ids", None) or [])
+        if str(value).isdigit()
+    ]
+    if not allowed_entity_ids:
+        return query.filter(TeamTask.client_id.is_(None))
+    return query.filter(or_(TeamTask.client_id.is_(None), TeamTask.client_id.in_(allowed_entity_ids)))
+
+
 def _project_name_map(db: Session, workspace_id: int) -> dict[int, str]:
     return {
         row.id: row.name
@@ -2611,7 +2695,7 @@ def _upsert_project_approval_request(
         title="Approval requested",
         message=f"Task '{task.title}' is awaiting approval.",
         category="approvals",
-        action_url="/team/approvals",
+        action_url=f"/team/approvals?approval_id={approval.id}",
         metadata={"approval_id": approval.id, "task_id": task.id},
     )
     return approval
@@ -2776,7 +2860,7 @@ def dashboard(
 ) -> dict[str, Any]:
     client = _resolve_client(db, ctx, client_id)
     project_query = _project_query(db, ctx.workspace.id, client.id if client else None)
-    task_query = _task_query(db, ctx.workspace.id, client.id if client else None)
+    task_query = _apply_task_access_filter(_task_query(db, ctx.workspace.id, client.id if client else None), ctx)
     notification_query = db.query(TeamNotification).filter(TeamNotification.workspace_id == ctx.workspace.id)
     activity_query = db.query(TeamActivityLog).filter(TeamActivityLog.workspace_id == ctx.workspace.id)
     if client:
@@ -2972,7 +3056,7 @@ def list_projects(
         for row in db.query(TeamClient).filter(TeamClient.id.in_(primary_team_client_ids or [-1])).all()
     }
     tasks = (
-        _task_query(db, ctx.workspace.id)
+        _apply_task_access_filter(_task_query(db, ctx.workspace.id), ctx)
         .filter(TeamTask.project_id.in_(project_ids or [-1]))
         .all()
     )
@@ -3129,7 +3213,7 @@ def list_tasks(
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     client = _resolve_client(db, ctx, client_id)
-    query = _task_query(db, ctx.workspace.id, client.id if client else None)
+    query = _apply_task_access_filter(_task_query(db, ctx.workspace.id, client.id if client else None), ctx)
     if task_id is not None:
         query = query.filter(TeamTask.id == task_id)
     if not include_archived:
@@ -3361,7 +3445,7 @@ def task_calendar(
 ) -> dict[str, Any]:
     client = _resolve_client(db, ctx, client_id)
     date_column = TeamTask.target_date if mode == "target" else TeamTask.due_date
-    query = _task_query(db, ctx.workspace.id, client.id if client else None).filter(date_column.isnot(None))
+    query = _apply_task_access_filter(_task_query(db, ctx.workspace.id, client.id if client else None), ctx).filter(date_column.isnot(None))
     if project_id is not None:
         _resolve_project(db, ctx, project_id)
         query = query.filter(TeamTask.project_id == project_id)
@@ -3436,7 +3520,7 @@ def approvals(
         maps = _approval_display_maps(db, ctx, approval_rows)
         return {"rows": [_serialize_approval_enriched(db, ctx, item, maps=maps) for item in approval_rows], "pagination": pagination}
     fallback_query = (
-        _task_query(db, ctx.workspace.id, client.id if client else None)
+        _apply_task_access_filter(_task_query(db, ctx.workspace.id, client.id if client else None), ctx)
         .filter(TeamTask.approval_status != "not_required")
         .filter(TeamTask.project_id == project_id if project_id is not None else true())
         .order_by(TeamTask.updated_at.desc(), TeamTask.id.desc())
@@ -3465,7 +3549,7 @@ def checklist(
 ) -> dict[str, Any]:
     client = _resolve_client(db, ctx, client_id)
     rows = (
-        _task_query(db, ctx.workspace.id, client.id if client else None)
+        _apply_task_access_filter(_task_query(db, ctx.workspace.id, client.id if client else None), ctx)
         .filter(TeamTask.task_type == "checklist")
         .order_by(TeamTask.updated_at.desc(), TeamTask.id.desc())
         .all()
@@ -3492,7 +3576,7 @@ def recurring(
 ) -> dict[str, Any]:
     client = _resolve_client(db, ctx, client_id)
     rows = (
-        _task_query(db, ctx.workspace.id, client.id if client else None)
+        _apply_task_access_filter(_task_query(db, ctx.workspace.id, client.id if client else None), ctx)
         .filter(TeamTask.recurrence_rule.isnot(None))
         .order_by(TeamTask.updated_at.desc(), TeamTask.id.desc())
         .all()
@@ -3592,7 +3676,7 @@ def attachments(
         accessible_company_ids = [row.id for row in _team_clients(db, ctx)]
         upload_query = upload_query.filter(or_(TeamAttachment.company_id.is_(None), TeamAttachment.company_id.in_(accessible_company_ids or [-1])))
     project_rows = _project_query(db, ctx.workspace.id, client.id if client else None)
-    task_rows = _task_query(db, ctx.workspace.id, client.id if client else None)
+    task_rows = _apply_task_access_filter(_task_query(db, ctx.workspace.id, client.id if client else None), ctx)
     if project_id is not None:
         _resolve_project(db, ctx, project_id)
         upload_query = upload_query.filter(
@@ -3604,7 +3688,7 @@ def attachments(
         project_rows = project_rows.filter(TeamProject.id == project_id)
         task_rows = task_rows.filter(TeamTask.project_id == project_id)
         task_ids = [row.id for row in task_rows.all()]
-        task_rows = _task_query(db, ctx.workspace.id, client.id if client else None).filter(TeamTask.project_id == project_id)
+        task_rows = _apply_task_access_filter(_task_query(db, ctx.workspace.id, client.id if client else None), ctx).filter(TeamTask.project_id == project_id)
         upload_query = db.query(TeamAttachment).filter(TeamAttachment.workspace_id == ctx.workspace.id, TeamAttachment.deleted_at.is_(None)).filter(
             or_(
                 (TeamAttachment.entity_type == "project") & (TeamAttachment.entity_id == project_id),
@@ -3826,7 +3910,7 @@ def _analytics_filtered_tasks(
     date_from: date | None,
     date_to: date | None,
 ) -> list[TeamTask]:
-    query = _task_query(db, ctx.workspace.id, client_id)
+    query = _apply_task_access_filter(_task_query(db, ctx.workspace.id, client_id), ctx)
     if project_id:
         query = query.filter(TeamTask.project_id == project_id)
     if user_id:
@@ -4363,7 +4447,7 @@ def search(
     project_query = _project_query(db, ctx.workspace.id, client.id if client else None).filter(
         or_(TeamProject.name.ilike(term), TeamProject.description.ilike(term))
     )
-    task_query = _task_query(db, ctx.workspace.id, client.id if client else None).filter(
+    task_query = _apply_task_access_filter(_task_query(db, ctx.workspace.id, client.id if client else None), ctx).filter(
         or_(TeamTask.title.ilike(term), TeamTask.description.ilike(term), TeamTask.task_code.ilike(term))
     )
     client_query = db.query(TeamClient).filter(TeamClient.workspace_id == ctx.workspace.id, TeamClient.deleted_at.is_(None)).filter(
@@ -4735,7 +4819,12 @@ def project_detail(
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     project = _resolve_project(db, ctx, project_id)
-    task_rows = _task_query(db, ctx.workspace.id).filter(TeamTask.project_id == project.id).order_by(TeamTask.updated_at.desc(), TeamTask.id.desc()).all()
+    task_rows = (
+        _apply_task_access_filter(_task_query(db, ctx.workspace.id), ctx)
+        .filter(TeamTask.project_id == project.id)
+        .order_by(TeamTask.updated_at.desc(), TeamTask.id.desc())
+        .all()
+    )
     task_count = len(task_rows)
     members = db.query(TeamProjectMember).filter(TeamProjectMember.project_id == project.id).order_by(TeamProjectMember.id.asc()).all()
     links = db.query(TeamProjectClient).filter(TeamProjectClient.project_id == project.id).order_by(TeamProjectClient.id.asc()).all()
@@ -5307,50 +5396,53 @@ def task_detail(
     client_row = db.query(Company).filter(Company.id == row.client_id).first() if row.client_id else None
     project_row = db.query(TeamProject).filter(TeamProject.id == row.project_id).first() if row.project_id else None
     project_settings = _serialize_project_settings(_ensure_project_settings(db, row.project_id)) if row.project_id else None
-    return {
-        "task": {
-            **_serialize_task(
-                row,
-                client_name=client_row.display_name if client_row else None,
-                project_name=project_row.name if project_row else None,
-                assignee_name=collaborator_user_names.get(row.assignee_id or -1),
-                created_by_name=collaborator_user_names.get(row.created_by or -1),
-            ),
-            "collaborators": [
-                {
-                    "id": item.id,
-                    "user_id": item.user_id,
-                    "user_name": collaborator_user_names.get(item.user_id),
-                    "created_at": item.created_at,
-                }
-                for item in collaborators
-            ],
-            "linked_projects": [
-                {
-                    "id": item.id,
-                    "project_id": item.project_id,
-                    "project_name": next((project.name for project in project_rows if project.id == item.project_id), None),
-                    "created_at": item.created_at,
-                }
-                for item in project_links
-            ],
-            "activity": [_serialize_activity(item, client_name=client_row.display_name if client_row else None) for item in activity_rows],
-            "approvals": [_serialize_approval(item) for item in approval_rows],
-            "attachments": [
-                {
-                    "source_type": "task",
-                    "source_id": row.id,
-                    "source_name": row.title,
-                    "client_id": row.client_id,
-                    "client_name": client_row.display_name if client_row else None,
-                    "file_name": file_name,
-                    "created_at": row.updated_at or row.created_at,
-                }
-                for file_name in row.attachments_json or []
-            ],
-            "project_settings": project_settings,
-        }
+    approval_maps = _approval_display_maps(db, ctx, approval_rows) if approval_rows else None
+    task_payload = {
+        **_serialize_task(
+            row,
+            client_name=client_row.display_name if client_row else None,
+            project_name=project_row.name if project_row else None,
+            assignee_name=collaborator_user_names.get(row.assignee_id or -1),
+            created_by_name=collaborator_user_names.get(row.created_by or -1),
+        ),
+        "collaborators": [
+            {
+                "id": item.id,
+                "user_id": item.user_id,
+                "user_name": collaborator_user_names.get(item.user_id),
+                "created_at": item.created_at,
+            }
+            for item in collaborators
+        ],
+        "linked_projects": [
+            {
+                "id": item.id,
+                "project_id": item.project_id,
+                "project_name": next((project.name for project in project_rows if project.id == item.project_id), None),
+                "created_at": item.created_at,
+            }
+            for item in project_links
+        ],
+        "activity": [_serialize_activity(item, client_name=client_row.display_name if client_row else None) for item in activity_rows],
+        "approvals": [
+            _serialize_approval_enriched(db, ctx, item, maps=approval_maps)
+            for item in approval_rows
+        ],
+        "attachments": [
+            {
+                "source_type": "task",
+                "source_id": row.id,
+                "source_name": row.title,
+                "client_id": row.client_id,
+                "client_name": client_row.display_name if client_row else None,
+                "file_name": file_name,
+                "created_at": row.updated_at or row.created_at,
+            }
+            for file_name in row.attachments_json or []
+        ],
+        "project_settings": project_settings,
     }
+    return {"success": True, "data": task_payload, "task": task_payload}
 
 
 @router.put("/tasks/{task_id}")
@@ -5361,6 +5453,8 @@ def update_task(
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     row = _resolve_task(db, ctx, task_id)
+    if row.archived_at is not None:
+        raise HTTPException(status_code=409, detail="Archived tasks cannot be edited. Restore the task before editing.")
     original_assignee_id = row.assignee_id
     project = _resolve_project(db, ctx, payload.project_id) if payload.project_id else (db.query(TeamProject).filter(TeamProject.id == row.project_id).first() if row.project_id else None)
     if payload.project_id is not None:
@@ -5478,7 +5572,14 @@ def update_task(
     db.commit()
     creator_names = _user_name_map(db, [row.created_by] if row.created_by else [])
     assignee_names = _user_name_map(db, [row.assignee_id] if row.assignee_id else [])
-    return {"task": _serialize_task(row, client_name=None, project_name=project.name if project else None, assignee_name=assignee_names.get(row.assignee_id or -1), created_by_name=creator_names.get(row.created_by or -1))}
+    task_payload = _serialize_task(
+        row,
+        client_name=None,
+        project_name=project.name if project else None,
+        assignee_name=assignee_names.get(row.assignee_id or -1),
+        created_by_name=creator_names.get(row.created_by or -1),
+    )
+    return {"success": True, "data": task_payload, "task": task_payload}
 
 
 @router.delete("/tasks/{task_id}")
@@ -5787,7 +5888,7 @@ def create_approval_request(
         title="Approval requested",
         message=f"{ctx.user.full_name} requested approval for task '{task.title}'.",
         category="approvals",
-        action_url=f"/team/approvals",
+        action_url=f"/team/approvals?approval_id={row.id}",
         metadata={"approval_id": row.id, "task_id": task.id, "project_id": task.project_id},
     )
     db.commit()
@@ -5808,10 +5909,12 @@ def approval_detail(
 def approve_request(
     approval_id: int,
     payload: ApprovalDecisionPayload,
-    ctx: AccessContext = Depends(_require_access("approvals", "approve")),
+    ctx: AccessContext = Depends(_require_access("approvals", "view")),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     row = _resolve_approval(db, ctx, approval_id)
+    if not _is_approval_pending_status(row.status, is_escalated=_approval_is_escalated(row)):
+        raise HTTPException(status_code=409, detail="Only pending approval requests can be approved.")
     project = _resolve_project(db, ctx, row.project_id) if row.project_id else None
     if not _can_decide_project_approval(db, ctx, row, project):
         raise HTTPException(status_code=403, detail="You do not have permission to approve this request for the selected project.")
@@ -5856,22 +5959,30 @@ def approve_request(
             title="Approval approved",
             message=f"Approval #{row.id} was approved by {ctx.user.full_name}.",
             category="approvals",
-            action_url=f"/team/approvals",
+            action_url=f"/team/approvals?approval_id={row.id}",
             metadata={"approval_id": row.id, "task_id": row.task_id, "project_id": row.project_id},
         )
     db.commit()
     db.refresh(row)
-    return {"approval": _serialize_approval_enriched(db, ctx, row)}
+    approval_payload = _serialize_approval_enriched(db, ctx, row)
+    return {
+        "success": True,
+        "message": "Approved successfully",
+        "data": approval_payload,
+        "approval": approval_payload,
+    }
 
 
 @router.patch("/approvals/{approval_id}/reject")
 def reject_request(
     approval_id: int,
     payload: ApprovalDecisionPayload,
-    ctx: AccessContext = Depends(_require_access("approvals", "reject")),
+    ctx: AccessContext = Depends(_require_access("approvals", "view")),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     row = _resolve_approval(db, ctx, approval_id)
+    if not _is_approval_pending_status(row.status, is_escalated=_approval_is_escalated(row)):
+        raise HTTPException(status_code=409, detail="Only pending approval requests can be rejected.")
     project = _resolve_project(db, ctx, row.project_id) if row.project_id else None
     if not _can_decide_project_approval(db, ctx, row, project):
         raise HTTPException(status_code=403, detail="You do not have permission to reject this request for the selected project.")
@@ -5920,12 +6031,18 @@ def reject_request(
             title="Approval rejected",
             message=f"Approval #{row.id} was rejected by {ctx.user.full_name}.",
             category="approvals",
-            action_url=f"/team/approvals",
+            action_url=f"/team/approvals?approval_id={row.id}",
             metadata={"approval_id": row.id, "task_id": row.task_id, "project_id": row.project_id},
         )
     db.commit()
     db.refresh(row)
-    return {"approval": _serialize_approval_enriched(db, ctx, row)}
+    approval_payload = _serialize_approval_enriched(db, ctx, row)
+    return {
+        "success": True,
+        "message": "Rejected successfully",
+        "data": approval_payload,
+        "approval": approval_payload,
+    }
 
 
 @router.get("/approvals/{approval_id}/audit-logs")
@@ -7196,6 +7313,7 @@ def chat_threads(
     return {"rows": [_serialize_thread_enriched(db, ctx, row, members=members.get(row.id, [])) for row in rows]}
 
 
+@router.post("/chat/threads/dm", status_code=status.HTTP_201_CREATED)
 @router.post("/chat/dm-thread", status_code=status.HTTP_201_CREATED)
 def create_dm_thread(
     payload: ChatThreadCreatePayload,
@@ -7203,28 +7321,38 @@ def create_dm_thread(
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     client = _resolve_client(db, ctx, payload.client_id) if payload.client_id else None
-    user_ids = sorted(set([ctx.user.id, *payload.user_ids]))
-    existing = (
-        db.query(TeamChatThread)
-        .filter(TeamChatThread.workspace_id == ctx.workspace.id, TeamChatThread.thread_type == "dm")
-        .join(TeamChatThreadMember, TeamChatThreadMember.thread_id == TeamChatThread.id)
-        .filter(TeamChatThreadMember.user_id.in_(user_ids))
-        .group_by(TeamChatThread.id)
-        .having(func.count(TeamChatThreadMember.id) == len(user_ids))
-        .first()
+    target_user_id = _chat_target_user_id(payload)
+    if not target_user_id:
+        raise HTTPException(status_code=422, detail="Please select a member to start chat.")
+    if int(target_user_id) == int(ctx.user.id):
+        raise HTTPException(status_code=422, detail="Select another member to start a direct message.")
+    _resolve_user(db, target_user_id, ctx)
+    user_ids = sorted({int(ctx.user.id), int(target_user_id)})
+    query = db.query(TeamChatThread).filter(
+        TeamChatThread.workspace_id == ctx.workspace.id,
+        TeamChatThread.thread_type == "dm",
     )
-    if existing:
-        return {"thread": _serialize_thread_enriched(db, ctx, existing)}
+    if client:
+        query = query.filter(TeamChatThread.company_id == client.id)
+    else:
+        query = query.filter(TeamChatThread.company_id.is_(None))
+    for candidate in query.all():
+        candidate_member_ids = sorted(
+            int(row.user_id)
+            for row in db.query(TeamChatThreadMember.user_id).filter(TeamChatThreadMember.thread_id == candidate.id).all()
+        )
+        if candidate_member_ids == user_ids:
+            return {"thread": _serialize_thread_enriched(db, ctx, candidate)}
     thread = TeamChatThread(workspace_id=ctx.workspace.id, company_id=client.id if client else None, thread_type="dm", name=None, created_by=ctx.user.id)
     db.add(thread)
     db.flush()
     for user_id in user_ids:
-        _resolve_user(db, user_id, ctx)
         db.add(TeamChatThreadMember(thread_id=thread.id, user_id=user_id, role="member"))
     db.commit()
     return {"thread": _serialize_thread_enriched(db, ctx, thread)}
 
 
+@router.post("/chat/threads/group", status_code=status.HTTP_201_CREATED)
 @router.post("/chat/group-thread", status_code=status.HTTP_201_CREATED)
 def create_group_thread(
     payload: ChatThreadCreatePayload,
@@ -7232,12 +7360,19 @@ def create_group_thread(
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     client = _resolve_client(db, ctx, payload.client_id) if payload.client_id else None
-    thread = TeamChatThread(workspace_id=ctx.workspace.id, company_id=client.id if client else None, thread_type="group", name=_clean(payload.name) or "New Group", created_by=ctx.user.id)
+    group_name = _clean(payload.name)
+    if not group_name:
+        raise HTTPException(status_code=422, detail="Please enter group name.")
+    selected_member_ids = [user_id for user_id in _chat_payload_member_ids(payload) if int(user_id) != int(ctx.user.id)]
+    if not selected_member_ids:
+        raise HTTPException(status_code=422, detail="Please select at least one member.")
+    for user_id in selected_member_ids:
+        _resolve_user(db, user_id, ctx)
+    thread = TeamChatThread(workspace_id=ctx.workspace.id, company_id=client.id if client else None, thread_type="group", name=group_name, created_by=ctx.user.id)
     db.add(thread)
     db.flush()
-    user_ids = sorted(set([ctx.user.id, *payload.user_ids]))
+    user_ids = [int(ctx.user.id), *selected_member_ids]
     for user_id in user_ids:
-        _resolve_user(db, user_id, ctx)
         db.add(TeamChatThreadMember(thread_id=thread.id, user_id=user_id, role="admin" if user_id == ctx.user.id else "member"))
     db.commit()
     return {"thread": _serialize_thread_enriched(db, ctx, thread)}
@@ -7269,12 +7404,15 @@ def add_thread_member(
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     thread = _resolve_thread(db, ctx, thread_id)
+    if thread.thread_type != "group":
+        raise HTTPException(status_code=422, detail="Members can only be managed for group chats.")
     if not _can_manage_thread(db, ctx, thread):
         raise HTTPException(status_code=403, detail="Only group admins can add members.")
     _resolve_user(db, payload.user_id, ctx)
     existing = db.query(TeamChatThreadMember).filter(TeamChatThreadMember.thread_id == thread_id, TeamChatThreadMember.user_id == payload.user_id).first()
     if existing:
-        return {"member": _thread_member_payloads(db, [thread_id]).get(thread_id, [])[-1]}
+        member_payload = next((item for item in _thread_member_payloads(db, [thread_id]).get(thread_id, []) if item.get("id") == existing.id), None)
+        return {"member": member_payload or {"id": existing.id, "user_id": existing.user_id, "role": existing.role}}
     row = TeamChatThreadMember(thread_id=thread_id, user_id=payload.user_id, role=_feature_key(payload.role) or "member")
     db.add(row)
     db.commit()
@@ -7290,6 +7428,8 @@ def remove_thread_member(
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     thread = _resolve_thread(db, ctx, thread_id)
+    if thread.thread_type != "group":
+        raise HTTPException(status_code=422, detail="Members can only be managed for group chats.")
     if not _can_manage_thread(db, ctx, thread):
         raise HTTPException(status_code=403, detail="Only group admins can remove members.")
     row = db.query(TeamChatThreadMember).filter(TeamChatThreadMember.thread_id == thread_id, TeamChatThreadMember.id == member_id).first()
@@ -7326,6 +7466,9 @@ def post_chat_message(
     membership = db.query(TeamChatThreadMember).filter(TeamChatThreadMember.thread_id == thread.id, TeamChatThreadMember.user_id == ctx.user.id).first()
     if not membership:
         raise HTTPException(status_code=403, detail="You are not a member of this chat thread.")
+    message_text = _clean(payload.message)
+    if not message_text:
+        raise HTTPException(status_code=422, detail="Message cannot be empty.")
     author_name = _clean(ctx.user.full_name or ctx.user.username or ctx.user.email) or "EDOX User"
     row = TeamChatMessage(
         workspace_id=ctx.workspace.id,
@@ -7334,8 +7477,8 @@ def post_chat_message(
         thread_id=thread.id,
         sender_id=ctx.user.id,
         author_name=author_name,
-        message=_clean(payload.message),
-        content=_clean(payload.message),
+        message=message_text,
+        content=message_text,
         mentions=_safe_list(payload.mentions),
     )
     db.add(row)
@@ -7352,7 +7495,7 @@ def post_chat_message(
             client_id=thread.company_id,
             user_id=member.user_id,
             title=f"New message in {thread.name or 'TEAM chat'}",
-            message=f"{author_name}: {_clean(payload.message)[:120]}",
+            message=f"{author_name}: {message_text[:120]}",
             category="chat",
             action_url="/team/chat",
             metadata={"thread_id": thread.id, "chat_message_id": row.id},
@@ -7378,7 +7521,7 @@ def post_chat_message(
 @router.patch("/chat/mark-read")
 def mark_chat_read(
     payload: ChatReadPayload,
-    ctx: AccessContext = Depends(_require_access("chat", "edit")),
+    ctx: AccessContext = Depends(_require_access("chat", "view")),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     row = db.query(TeamChatThreadMember).filter(TeamChatThreadMember.thread_id == payload.thread_id, TeamChatThreadMember.user_id == ctx.user.id).first()
@@ -7423,6 +7566,18 @@ def chat_mentionables(
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     workspace_user_ids = _workspace_user_ids(db, ctx.workspace.id)
+    role_rows = db.execute(
+        text(
+            """
+            SELECT user_id, role
+            FROM workspace_user_links
+            WHERE workspace_id = :workspace_id
+            """
+        ),
+        {"workspace_id": ctx.workspace.id},
+    ).fetchall()
+    workspace_user_id_set = set(workspace_user_ids)
+    roles_by_user_id = {int(row.user_id): row.role for row in role_rows if row.user_id is not None and int(row.user_id) in workspace_user_id_set}
     rows = (
         db.query(GlobalUser)
         .filter(GlobalUser.id.in_(workspace_user_ids or [-1]))
@@ -7430,7 +7585,17 @@ def chat_mentionables(
         .order_by(GlobalUser.full_name.asc())
         .all()
     )
-    return {"rows": [{"id": row.id, "label": row.full_name, "email": row.email} for row in rows]}
+    return {
+        "rows": [
+            {
+                "id": row.id,
+                "label": _clean(row.full_name or row.username or row.email) or f"User {row.id}",
+                "email": row.email,
+                "role": roles_by_user_id.get(int(row.id)),
+            }
+            for row in rows
+        ]
+    }
 
 
 @router.get("/chat/mentionables/all")

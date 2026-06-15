@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Download, RefreshCw, Trash2 } from "lucide-react";
 
 import { useToast } from "../../../contexts/ToastContext";
+import EdoxActionMenu from "../../../components/EdoxActionMenu";
 import { formatDateTime } from "../../../lib/utils";
 import {
   deleteTeamAttachment,
@@ -130,12 +131,18 @@ export default function TeamAttachmentsPage() {
               {
                 key: "actions",
                 header: "Actions",
-                render: (row) => row.id ? (
-                  <div className="flex flex-wrap gap-2">
-                    <a href={teamAttachmentDownloadUrl(row.id)} target="_blank" rel="noreferrer" className={teamSecondaryButtonClass}><Download className="mr-2 h-4 w-4" /> Download</a>
-                    <button onClick={() => setDeleteTarget(row)} className={teamSecondaryButtonClass}><Trash2 className="mr-2 h-4 w-4" /> Delete</button>
-                  </div>
-                ) : <TeamBadge label="Read-only" tone="slate" />,
+                className: "w-24 text-right",
+                render: (row) => {
+                  const attachmentId = row.id;
+                  return attachmentId ? (
+                    <EdoxActionMenu
+                      actions={[
+                        { key: "download", label: "Download", icon: <Download className="h-4 w-4" />, onClick: () => window.open(teamAttachmentDownloadUrl(attachmentId), "_blank", "noopener,noreferrer") },
+                        { key: "delete", label: "Delete", icon: <Trash2 className="h-4 w-4" />, variant: "danger", onClick: () => setDeleteTarget(row) },
+                      ]}
+                    />
+                  ) : <TeamBadge label="Read-only" tone="slate" />;
+                },
               },
             ]}
           />

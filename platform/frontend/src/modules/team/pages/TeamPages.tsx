@@ -1,8 +1,10 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { Eye, Pencil, Power, Trash2 } from "lucide-react";
 
 import { useAuth } from "../../../contexts/AuthContext";
 import { useToast } from "../../../contexts/ToastContext";
+import EdoxActionMenu from "../../../components/EdoxActionMenu";
 import ExportButtons from "../../../components/ExportButtons";
 import SearchableSelect from "../../../components/SearchableSelect";
 import { exportCsv, exportExcel, type ExportColumn } from "../../../lib/export";
@@ -2294,7 +2296,7 @@ export function TeamClientsPage() {
                   <th className="px-3 py-2 font-semibold">Status</th>
                   <th className="px-3 py-2 font-semibold">Tags</th>
                   <th className="px-3 py-2 font-semibold">Created At</th>
-                  <th className="px-3 py-2 font-semibold">Actions</th>
+                  <th className="px-3 py-2 font-semibold text-right">Actions</th>
                 </tr>
               </thead>
               <tbody>
@@ -2317,25 +2319,27 @@ export function TeamClientsPage() {
                     <td className="px-3 py-2"><TeamStatusChip value={row.status || (row.is_active ? "active" : "inactive")} /></td>
                     <td className="px-3 py-2 text-slate-600">{(row.tags || []).join(", ") || "-"}</td>
                     <td className="px-3 py-2 text-slate-600">{formatDateTime(row.created_at)}</td>
-                    <td className="px-3 py-2">
-                      <div className="flex flex-wrap gap-2">
-                        <button type="button" onClick={() => openViewClient(row)} className={teamSecondaryButtonClass}>View</button>
-                        <button type="button" onClick={() => openEditClient(row)} className={teamSecondaryButtonClass}>Edit</button>
-                        <button
-                          type="button"
-                          onClick={() => setConfirmAction({ type: "toggle", client: row })}
-                          className={teamSecondaryButtonClass}
-                        >
-                          {row.is_active ? "Deactivate" : "Activate"}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setConfirmAction({ type: "delete", client: row })}
-                          className="inline-flex h-9 items-center justify-center rounded-lg border border-rose-200 bg-white px-3 text-xs font-medium text-rose-700 transition hover:bg-rose-50"
-                        >
-                          Delete
-                        </button>
-                      </div>
+                    <td className="px-3 py-2 text-right">
+                      <EdoxActionMenu
+                        actions={[
+                          { key: "view", label: "View", icon: <Eye className="h-4 w-4" />, onClick: () => openViewClient(row) },
+                          { key: "edit", label: "Edit", icon: <Pencil className="h-4 w-4" />, onClick: () => openEditClient(row) },
+                          {
+                            key: "toggle",
+                            label: row.is_active ? "Deactivate" : "Activate",
+                            icon: <Power className="h-4 w-4" />,
+                            variant: row.is_active ? "warning" : "success",
+                            onClick: () => setConfirmAction({ type: "toggle", client: row }),
+                          },
+                          {
+                            key: "delete",
+                            label: "Delete",
+                            icon: <Trash2 className="h-4 w-4" />,
+                            variant: "danger",
+                            onClick: () => setConfirmAction({ type: "delete", client: row }),
+                          },
+                        ]}
+                      />
                     </td>
                   </tr>
                 ))}

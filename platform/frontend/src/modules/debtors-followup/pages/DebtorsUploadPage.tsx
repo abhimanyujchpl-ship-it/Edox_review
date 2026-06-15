@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { CheckCircle2, FileSpreadsheet, RefreshCw, UploadCloud, XCircle } from "lucide-react";
 
+import EdoxConfirmDialog from "../../../components/EdoxConfirmDialog";
 import { debtorsFollowupApi } from "../api";
 
 type UploadBatch = {
@@ -20,6 +21,14 @@ type UploadBatch = {
   };
 };
 
+function uploadStatusKey(value?: string | null) {
+  return String(value || "").trim().toLowerCase().replace(/[\s-]+/g, "_");
+}
+
+function isUploadPendingReview(value?: string | null) {
+  return ["pending", "pending_review", "pending_approval", "awaiting_approval"].includes(uploadStatusKey(value));
+}
+
 export default function DebtorsUploadPage() {
   const fileRef = useRef<HTMLInputElement | null>(null);
   const [loading, setLoading] = useState(true);
@@ -28,6 +37,7 @@ export default function DebtorsUploadPage() {
   const [summary, setSummary] = useState<Record<string, any> | null>(null);
   const [rows, setRows] = useState<UploadBatch[]>([]);
   const [selectedBatch, setSelectedBatch] = useState<UploadBatch | null>(null);
+  const [confirmAction, setConfirmAction] = useState<{ type: "accept" | "reject"; batch: UploadBatch } | null>(null);
 
   const load = async () => {
     setLoading(true);
@@ -99,6 +109,13 @@ export default function DebtorsUploadPage() {
     } catch (err: any) {
       setError(err?.response?.data?.detail || "Unable to reject batch.");
     }
+  };
+
+  const runConfirmedAction = async () => {
+    if (!confirmAction) return;
+    if (confirmAction.type === "accept") await onAccept(confirmAction.batch.id);
+    else await onReject(confirmAction.batch.id);
+    setConfirmAction(null);
   };
 
   const previewRows = selectedBatch?.preview_payload?.rows || [];
@@ -184,13 +201,13 @@ export default function DebtorsUploadPage() {
               <FileSpreadsheet className="w-4 h-4 text-slate-500" />
               <p className="text-xs font-semibold text-slate-700">Batch Preview</p>
             </div>
-            {selectedBatch?.status === "pending_review" ? (
+            {selectedBatch && isUploadPendingReview(selectedBatch.status) ? (
               <div className="flex items-center gap-2">
-                <button onClick={() => onAccept(selectedBatch.id)} className="h-8 px-3 rounded-lg bg-emerald-600 text-white text-xs hover:bg-emerald-700 inline-flex items-center gap-1.5">
+                <button onClick={() => setConfirmAction({ type: "accept", batch: selectedBatch })} className="h-8 px-3 rounded-lg bg-emerald-600 text-white text-xs hover:bg-emerald-700 inline-flex items-center gap-1.5">
                   <CheckCircle2 className="w-3.5 h-3.5" />
                   Proceed / Accept
                 </button>
-                <button onClick={() => onReject(selectedBatch.id)} className="h-8 px-3 rounded-lg bg-rose-600 text-white text-xs hover:bg-rose-700 inline-flex items-center gap-1.5">
+                <button onClick={() => setConfirmAction({ type: "reject", batch: selectedBatch })} className="h-8 px-3 rounded-lg bg-rose-600 text-white text-xs hover:bg-rose-700 inline-flex items-center gap-1.5">
                   <XCircle className="w-3.5 h-3.5" />
                   Reject
                 </button>
@@ -224,6 +241,19 @@ export default function DebtorsUploadPage() {
           )}
         </div>
       </div>
+      <EdoxConfirmDialog
+        open={Boolean(confirmAction)}
+        title={confirmAction?.type === "accept" ? "Proceed With Upload?" : "Reject Upload?"}
+        message={
+          confirmAction?.type === "accept"
+            ? `This will accept "${confirmAction.batch.file_name}" and update debtor receivables from the previewed records.`
+            : `This will reject "${confirmAction?.batch.file_name || "this upload"}" and leave debtor receivables unchanged.`
+        }
+        confirmLabel={confirmAction?.type === "accept" ? "Proceed" : "Reject"}
+        variant={confirmAction?.type === "accept" ? "success" : "danger"}
+        onConfirm={() => void runConfirmedAction()}
+        onCancel={() => setConfirmAction(null)}
+      />
     </div>
   );
 }

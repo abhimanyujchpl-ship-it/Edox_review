@@ -19,6 +19,7 @@ import {
 import api from "../lib/api";
 import { useAuth } from "../contexts/AuthContext";
 import { cn } from "../lib/utils";
+import NotificationBell from "./NotificationBell";
 import SearchableSelect from "./SearchableSelect";
 
 type Company = {
@@ -204,6 +205,8 @@ export default function Layout() {
             >
               <RefreshCw className="w-3.5 h-3.5" />
             </button>
+
+            <NotificationBell />
 
             <div className="h-8 px-3 rounded-lg bg-slate-50 border border-slate-200 text-xs text-slate-600 flex items-center">
               {user?.full_name || user?.username || "User"}

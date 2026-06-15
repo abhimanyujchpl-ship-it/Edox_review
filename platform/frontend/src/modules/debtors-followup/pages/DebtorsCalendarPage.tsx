@@ -141,7 +141,15 @@ export default function DebtorsCalendarPage() {
     if (!selectedDate) return;
     setExporting(true);
     try {
-      const response = await debtorsFollowupApi.exportDailyFollowups({ report_date: selectedDate });
+      const response = await debtorsFollowupApi.exportDailyFollowups({
+        report_date: selectedDate,
+        sales_rep_id: filters.sales_rep_id ? Number(filters.sales_rep_id) : undefined,
+        location: filters.location.trim() || undefined,
+        customer_type: filters.customer_type.trim() || undefined,
+        custom_tag_1: filters.custom_tag_1.trim() || undefined,
+        custom_tag_2: filters.custom_tag_2.trim() || undefined,
+        include_excluded: filters.include_excluded,
+      });
       downloadBlob(response.data as Blob, `debtors_daily_followups_${selectedDate}.csv`);
     } catch (err: any) {
       setError(err?.response?.data?.detail || "Unable to export daily follow-ups.");

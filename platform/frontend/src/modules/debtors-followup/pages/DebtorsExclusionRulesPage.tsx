@@ -1,6 +1,8 @@
 import { FormEvent, useEffect, useState } from "react";
-import { Plus, RefreshCw, Trash2, X } from "lucide-react";
+import { Pencil, Plus, RefreshCw, Trash2, X } from "lucide-react";
 
+import EdoxActionMenu from "../../../components/EdoxActionMenu";
+import EdoxConfirmDialog from "../../../components/EdoxConfirmDialog";
 import { debtorsFollowupApi } from "../api";
 
 type Customer = { id: number; customer_name: string };
@@ -63,6 +65,7 @@ export default function DebtorsExclusionRulesPage() {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [showModal, setShowModal] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<ExclusionRule | null>(null);
   const [form, setForm] = useState<RuleForm>(emptyForm());
 
   const load = async () => {
@@ -150,13 +153,20 @@ export default function DebtorsExclusionRulesPage() {
   };
 
   const onDelete = async (rule: ExclusionRule) => {
-    const ok = window.confirm(`Delete exclusion rule "${rule.rule_name}"?`);
-    if (!ok) return;
+    setDeleteTarget(rule);
+  };
+
+  const confirmDelete = async () => {
+    if (!deleteTarget) return;
+    setSaving(true);
     try {
-      await debtorsFollowupApi.deleteExclusionRule(rule.id);
+      await debtorsFollowupApi.deleteExclusionRule(deleteTarget.id);
+      setDeleteTarget(null);
       await load();
     } catch (err: any) {
       setError(err?.response?.data?.detail || "Unable to delete exclusion rule.");
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -198,7 +208,7 @@ export default function DebtorsExclusionRulesPage() {
                   <th className="text-left px-3 py-2 font-semibold">Invoice Date Range</th>
                   <th className="text-left px-3 py-2 font-semibold">Reason</th>
                   <th className="text-left px-3 py-2 font-semibold">Status</th>
-                  <th className="text-left px-3 py-2 font-semibold">Actions</th>
+                  <th className="text-right px-3 py-2 font-semibold w-24">Actions</th>
                 </tr>
               </thead>
               <tbody>
@@ -220,19 +230,13 @@ export default function DebtorsExclusionRulesPage() {
                         {rule.is_active ? "Active" : "Inactive"}
                       </span>
                     </td>
-                    <td className="px-3 py-2">
-                      <div className="flex items-center gap-1.5">
-                        <button onClick={() => openEdit(rule)} className="h-7 px-2 rounded-md border border-slate-200 text-[11px] hover:bg-slate-50">
-                          Edit
-                        </button>
-                        <button
-                          onClick={() => onDelete(rule)}
-                          className="h-7 px-2 rounded-md border border-rose-200 text-rose-700 text-[11px] hover:bg-rose-50 inline-flex items-center gap-1"
-                        >
-                          <Trash2 className="w-3 h-3" />
-                          Delete
-                        </button>
-                      </div>
+                    <td className="px-3 py-2 text-right">
+                      <EdoxActionMenu
+                        actions={[
+                          { key: "edit", label: "Edit", icon: <Pencil className="h-4 w-4" />, onClick: () => openEdit(rule) },
+                          { key: "delete", label: "Delete", icon: <Trash2 className="h-4 w-4" />, variant: "danger", onClick: () => void onDelete(rule) },
+                        ]}
+                      />
                     </td>
                   </tr>
                 ))}
@@ -378,6 +382,16 @@ export default function DebtorsExclusionRulesPage() {
           </div>
         </div>
       ) : null}
+      <EdoxConfirmDialog
+        open={Boolean(deleteTarget)}
+        title="Delete Exclusion Rule"
+        message={`Delete exclusion rule "${deleteTarget?.rule_name || "this rule"}"? Excluded queue items may reappear if no other rule matches.`}
+        confirmLabel="Delete"
+        variant="danger"
+        busy={saving}
+        onConfirm={() => void confirmDelete()}
+        onCancel={() => setDeleteTarget(null)}
+      />
     </div>
   );
 }

@@ -345,7 +345,7 @@ def run_approval_escalation_job(db: Session) -> dict[str, Any]:
                 title="Approval escalated",
                 message=f"Approval #{approval.id} has passed its escalation deadline.",
                 category="approvals",
-                action_url="/team/approvals",
+                action_url=f"/team/approvals?approval_id={approval.id}",
                 job_key=f"{job_key}:u:{user_id}",
                 metadata={"approval_id": approval.id},
             ):
