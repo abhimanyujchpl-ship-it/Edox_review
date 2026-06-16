@@ -36,10 +36,22 @@ class ApprovalDefinition:
     amount_field: str | None = None
     operation_date_field: str | None = None
     operation_key_field: str | None = None
+    payroll_month_required: bool = False
 
 
 APPROVAL_STATUSES = ("draft", "pending", "approved", "rejected", "send_back", "cancelled")
-SELF_SERVICE_APPROVAL_DEFINITIONS: dict[str, ApprovalDefinition] = {
+APPROVAL_OPERATION_DEFINITIONS: dict[str, ApprovalDefinition] = {
+    "vouchers": ApprovalDefinition(
+        route="vouchers",
+        table_name="payroll_vouchers",
+        label="Voucher",
+        default_status="pending",
+        allowed_statuses=APPROVAL_STATUSES,
+        amount_field="amount",
+        operation_key_field="voucher_code",
+        required_fields=("employee_name", "voucher_type", "head", "amount", "payroll_month", "status"),
+        payroll_month_required=True,
+    ),
     "reimbursements": ApprovalDefinition(
         route="reimbursements",
         table_name="payroll_reimbursements",
@@ -82,7 +94,8 @@ SELF_SERVICE_APPROVAL_DEFINITIONS: dict[str, ApprovalDefinition] = {
         required_fields=("employee_name", "from_date", "to_date", "reason", "status"),
     ),
 }
-SELF_SERVICE_APPROVAL_ROUTES = tuple(SELF_SERVICE_APPROVAL_DEFINITIONS)
+SELF_SERVICE_APPROVAL_ROUTES = ("reimbursements", "missed-punch", "comp-off-request", "wfh-approval")
+NATIVE_APPROVAL_ROUTES = tuple(APPROVAL_OPERATION_DEFINITIONS)
 
 
 def _rows(result: Any) -> list[dict[str, Any]]:
@@ -213,7 +226,7 @@ def _serialize_row(row: dict[str, Any] | None) -> dict[str, Any] | None:
 
 
 def _definition(operation_route: str) -> ApprovalDefinition:
-    definition = SELF_SERVICE_APPROVAL_DEFINITIONS.get(operation_route)
+    definition = APPROVAL_OPERATION_DEFINITIONS.get(operation_route)
     if not definition:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Approval route not found.")
     return definition
@@ -221,6 +234,17 @@ def _definition(operation_route: str) -> ApprovalDefinition:
 
 def _is_admin_context(context: dict[str, Any]) -> bool:
     return context.get("role_category") == "admin"
+
+
+def _is_self_service_definition(definition: ApprovalDefinition) -> bool:
+    return definition.route in SELF_SERVICE_APPROVAL_ROUTES
+
+
+def _require_approval_access(definition: ApprovalDefinition, context: dict[str, Any]) -> None:
+    if _is_self_service_definition(definition):
+        return
+    if not _is_admin_context(context):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=PAYROLL_APPROVAL_FORBIDDEN_MESSAGE)
 
 
 def _employee_from_context(context: dict[str, Any]) -> dict[str, Any] | None:
@@ -331,6 +355,8 @@ def _validate_payload(definition: ApprovalDefinition, payload: dict[str, Any], s
     if not _resolve_employee_id(payload) and not _resolve_employee_code(payload) and not _resolve_employee_name(payload):
         errors["employee_name"] = "Employee is required."
     payroll_month = _resolve_payroll_month(payload)
+    if definition.payroll_month_required and not payroll_month:
+        errors["payroll_month"] = "Payroll month is required."
     if payroll_month and not YYYY_MM_RE.match(payroll_month):
         errors["payroll_month"] = "Payroll month must be in YYYY-MM format."
     current_date = _current_india_date()
@@ -723,6 +749,7 @@ def list_approval_operations(
 ) -> dict[str, Any]:
     definition = _definition(operation_route)
     normalized_entity_id, context = require_payroll_access_context(db, user, entity_id)
+    _require_approval_access(definition, context)
     _assert_entity_exists(db, normalized_entity_id)
     params: dict[str, Any] = {"entity_id": normalized_entity_id}
     where = ["entity_id = :entity_id", "deleted_at IS NULL"]
@@ -761,6 +788,7 @@ def get_approval_operation(
 ) -> dict[str, Any]:
     definition = _definition(operation_route)
     normalized_entity_id, context = require_payroll_access_context(db, user, entity_id)
+    _require_approval_access(definition, context)
     row = _load_operation_row(db, definition, normalized_entity_id, record_id)
     scoped = _scope_rows([row], context) if row else []
     if not scoped:
@@ -778,6 +806,7 @@ def save_approval_operation(
 ) -> dict[str, Any]:
     definition = _definition(operation_route)
     entity_id, context = require_payroll_access_context(db, user, _parse_positive_int(payload.get("entity_id")))
+    _require_approval_access(definition, context)
     _assert_entity_exists(db, entity_id)
     current = _load_operation_row(db, definition, entity_id, record_id) if record_id else None
     if record_id and not current:
@@ -825,6 +854,7 @@ def update_approval_operation_status(
 ) -> dict[str, Any]:
     definition = _definition(operation_route)
     normalized_entity_id, context = require_payroll_access_context(db, user, entity_id)
+    _require_approval_access(definition, context)
     current = _load_operation_row(db, definition, normalized_entity_id, record_id)
     if not current or not _scope_rows([current], context):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"{definition.label} record not found.")
@@ -881,6 +911,7 @@ def delete_approval_operation(
 ) -> dict[str, Any]:
     definition = _definition(operation_route)
     normalized_entity_id, context = require_payroll_access_context(db, user, entity_id)
+    _require_approval_access(definition, context)
     if not _is_admin_context(context):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=PAYROLL_APPROVAL_FORBIDDEN_MESSAGE)
     current = _load_operation_row(db, definition, normalized_entity_id, record_id)

@@ -830,6 +830,116 @@ class PayrollNativeRoutesTests(unittest.TestCase):
         self.assertEqual(response.json(), {"detail": "You do not have permission to access this payroll approval resource."})
         self.assertEqual(db.commits, 0)
 
+    def test_voucher_approval_list_runs_natively_for_admin(self):
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row()]
+            if "SELECT 1 FROM companies" in sql:
+                self.assertEqual(params, {"entity_id": 42})
+                return [{"exists": 1}]
+            if "FROM payroll_vouchers" in sql and "ORDER BY updated_at DESC" in sql:
+                self.assertEqual(params, {"entity_id": 42, "month": "2026-01"})
+                return [self.approval_operation_row(table="payroll_vouchers", record_id=1010)]
+            return None
+
+        response = self.make_client(db=FakeDb(handler)).get("/api/payroll/approvals/vouchers?entity_id=42&month=2026-01")
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertTrue(payload["success"])
+        self.assertEqual(payload["data"][0]["operation_key"], "VCH-1010")
+        self.assertEqual(payload["data"][0]["payload"]["voucher_type"], "credit")
+
+    def test_voucher_approval_create_runs_natively_for_admin(self):
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row()]
+            if "SELECT 1 FROM companies" in sql:
+                return [{"exists": 1}]
+            if "INSERT INTO payroll_vouchers" in sql:
+                saved_payload = json.loads(params["payload"])
+                self.assertEqual(params["entity_id"], 42)
+                self.assertEqual(params["employee_id"], 21)
+                self.assertEqual(params["employee_code"], "EMP-21")
+                self.assertEqual(params["employee_name"], "Payroll Employee")
+                self.assertEqual(params["operation_key"], "VCH-2026-01-001")
+                self.assertEqual(params["payroll_month"], "2026-01")
+                self.assertEqual(params["amount"], 5000.0)
+                self.assertEqual(params["status"], "approved")
+                self.assertEqual(saved_payload["status"], "approved")
+                self.assertEqual(saved_payload["taxable"], True)
+                return [
+                    self.approval_operation_row(
+                        table="payroll_vouchers",
+                        record_id=1010,
+                        status="approved",
+                        payload=saved_payload,
+                    )
+                ]
+            return None
+
+        db = FakeDb(handler)
+        response = self.make_client(db=db).post(
+            "/api/payroll/approvals/vouchers",
+            json={
+                "entity_id": 42,
+                "employee_id": 21,
+                "employee_code": "EMP-21",
+                "employee_name": "Payroll Employee",
+                "voucher_code": "vch-2026-01-001",
+                "voucher_type": "credit",
+                "head": "Bonus",
+                "amount": 5000,
+                "payroll_month": "2026-01",
+                "taxable": True,
+                "status": "approved",
+            },
+        )
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertEqual(payload["message"], "Voucher saved successfully.")
+        self.assertEqual(payload["data"]["status"], "approved")
+        self.assertEqual(db.commits, 1)
+
+    def test_voucher_approval_requires_payroll_month(self):
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row()]
+            if "SELECT 1 FROM companies" in sql:
+                return [{"exists": 1}]
+            return None
+
+        db = FakeDb(handler)
+        response = self.make_client(db=db).post(
+            "/api/payroll/approvals/vouchers",
+            json={
+                "entity_id": 42,
+                "employee_name": "Payroll Employee",
+                "voucher_type": "credit",
+                "head": "Bonus",
+                "amount": 5000,
+                "status": "pending",
+            },
+        )
+
+        self.assertEqual(response.status_code, 422)
+        self.assertEqual(response.json()["detail"]["errors"], {"payroll_month": "Payroll month is required."})
+        self.assertEqual(db.commits, 0)
+
+    def test_voucher_approval_rejects_payroll_user(self):
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row(role="Payroll User")]
+            return None
+
+        db = FakeDb(handler)
+        response = self.make_client(db=db).get("/api/payroll/approvals/vouchers?entity_id=42")
+
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(response.json(), {"detail": "You do not have permission to access this payroll approval resource."})
+        self.assertEqual(db.commits, 0)
+
     def payroll_user_row(self, *, role: str = "Payroll Admin") -> dict:
         return {
             "id": 11,
@@ -1077,7 +1187,12 @@ class PayrollNativeRoutesTests(unittest.TestCase):
         operation_key = f"APR-{record_id}"
         operation_date = "2026-01-05"
         amount = None
-        if table == "payroll_reimbursements":
+        if table == "payroll_vouchers":
+            base_payload.update({"voucher_type": "credit", "head": "Bonus", "amount": 5000, "payroll_month": "2026-01", "taxable": True})
+            operation_key = f"VCH-{record_id}"
+            operation_date = None
+            amount = base_payload["amount"]
+        elif table == "payroll_reimbursements":
             base_payload.update({"expense_type": "Travel", "claim_date": "2026-01-05", "amount": 1250})
             operation_key = f"REIM-{record_id}"
             amount = base_payload["amount"]

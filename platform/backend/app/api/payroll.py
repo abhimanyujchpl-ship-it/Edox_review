@@ -23,7 +23,7 @@ from app.modules.payroll.access import (
     serialize_payroll_access_context,
 )
 from app.modules.payroll.approval_operations import (
-    SELF_SERVICE_APPROVAL_ROUTES,
+    NATIVE_APPROVAL_ROUTES,
     delete_approval_operation,
     get_approval_operation,
     list_approval_operations,
@@ -2435,7 +2435,7 @@ def payroll_attendance_delete(
     )
 
 
-for _approval_operation_route in SELF_SERVICE_APPROVAL_ROUTES:
+for _approval_operation_route in NATIVE_APPROVAL_ROUTES:
     _approval_operation_path = f"/approvals/{_approval_operation_route}"
     router.add_api_route(
         _approval_operation_path,
