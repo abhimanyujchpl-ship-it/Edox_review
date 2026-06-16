@@ -2240,6 +2240,252 @@ class PayrollNativeRoutesTests(unittest.TestCase):
         self.assertEqual(payload["data"]["id"], 930)
         self.assertEqual(db.commits, 1)
 
+    def test_attendance_record_create_runs_natively_and_syncs_columns(self):
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row()]
+            if "SELECT 1 FROM companies" in sql:
+                self.assertEqual(params, {"entity_id": 42})
+                return [{"exists": 1}]
+            if "FROM payroll_attendance_records" in sql and "ORDER BY updated_at DESC" in sql:
+                self.assertEqual(params["entity_id"], 42)
+                self.assertEqual(params["attendance_date"], "2026-01-05")
+                self.assertEqual(params["employee_code"], "EMP-21")
+                return []
+            if "INSERT INTO payroll_attendance_records" in sql:
+                saved_payload = json.loads(params["payload"])
+                self.assertEqual(params["entity_id"], 42)
+                self.assertEqual(params["employee_id"], 21)
+                self.assertEqual(params["employee_code"], "EMP-21")
+                self.assertEqual(params["employee_name"], "Payroll Employee")
+                self.assertEqual(params["operation_key"], "ATT-1")
+                self.assertEqual(params["payroll_month"], "2026-01")
+                self.assertEqual(params["operation_date"], "2026-01-05")
+                self.assertEqual(params["status"], "present")
+                self.assertEqual(saved_payload["status"], "present")
+                return [
+                    self.attendance_operation_row(
+                        record_id=840,
+                        employee_id=params["employee_id"],
+                        employee_code=params["employee_code"],
+                        employee_name=params["employee_name"],
+                        status=params["status"],
+                        attendance_date=params["operation_date"],
+                        operation_key=params["operation_key"],
+                        payload=saved_payload,
+                    )
+                ]
+            if "UPDATE payroll_attendance_records" in sql and "department_id = :department_id" in sql:
+                self.assertEqual(params["record_id"], 840)
+                self.assertEqual(params["entity_id"], 42)
+                self.assertEqual(params["attendance_date"], "2026-01-05")
+                self.assertEqual(params["check_in_time"], "09:10")
+                self.assertEqual(params["check_out_time"], "18:20")
+                self.assertEqual(params["work_hours"], "09:10")
+                self.assertEqual(params["attendance_status"], "present")
+                return []
+            return None
+
+        db = FakeDb(handler)
+        response = self.make_client(db=db).post(
+            "/api/payroll/attendance",
+            json={
+                "entity_id": 42,
+                "employee_id": 21,
+                "employee_code": "emp-21",
+                "employee_name": "Payroll Employee",
+                "attendance_key": "att-1",
+                "payroll_month": "2026-01",
+                "attendance_date": "2026-01-05",
+                "status": "present",
+                "in_time": "09:10",
+                "out_time": "18:20",
+            },
+        )
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertEqual(payload["message"], "Attendance saved successfully.")
+        self.assertEqual(payload["data"]["id"], 840)
+        self.assertEqual(payload["data"]["check_in_time"], "09:10")
+        self.assertEqual(db.commits, 1)
+
+    def test_attendance_record_create_overwrites_duplicate_for_admin(self):
+        duplicate_row = self.attendance_operation_row(
+            record_id=841,
+            employee_id=21,
+            employee_code="EMP-21",
+            employee_name="Payroll Employee",
+            status="absent",
+            payload={
+                "employee_id": 21,
+                "employee_code": "EMP-21",
+                "employee_name": "Payroll Employee",
+                "attendance_date": "2026-01-05",
+                "status": "absent",
+                "source": "auto_absent",
+            },
+            operation_key="AUTO-ABSENT-EMP-21-2026-01-05",
+        )
+
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row()]
+            if "SELECT 1 FROM companies" in sql:
+                return [{"exists": 1}]
+            if "FROM payroll_attendance_records" in sql and "ORDER BY updated_at DESC" in sql:
+                return [duplicate_row]
+            if "UPDATE payroll_attendance_records" in sql and "employee_id = :employee_id" in sql:
+                saved_payload = json.loads(params["payload"])
+                self.assertEqual(params["record_id"], 841)
+                self.assertEqual(params["status"], "present")
+                self.assertEqual(saved_payload["source"], "manual_attendance")
+                self.assertNotIn("attendance_key", saved_payload)
+                return [
+                    self.attendance_operation_row(
+                        record_id=841,
+                        employee_id=params["employee_id"],
+                        employee_code=params["employee_code"],
+                        employee_name=params["employee_name"],
+                        status=params["status"],
+                        attendance_date=params["operation_date"],
+                        payload=saved_payload,
+                    )
+                ]
+            if "UPDATE payroll_attendance_records" in sql and "department_id = :department_id" in sql:
+                self.assertEqual(params["record_id"], 841)
+                return []
+            return None
+
+        db = FakeDb(handler)
+        response = self.make_client(db=db).post(
+            "/api/payroll/attendance",
+            json={
+                "entity_id": 42,
+                "employee_id": 21,
+                "employee_code": "EMP-21",
+                "employee_name": "Payroll Employee",
+                "payroll_month": "2026-01",
+                "attendance_date": "2026-01-05",
+                "status": "present",
+            },
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["message"], "Attendance updated successfully.")
+        self.assertEqual(db.commits, 1)
+
+    def test_daily_attendance_update_rejects_duplicate_natively(self):
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row()]
+            if "SELECT 1 FROM companies" in sql:
+                return [{"exists": 1}]
+            if "FROM payroll_attendance_records" in sql and "WHERE id = :record_id" in sql:
+                return [self.attendance_operation_row(record_id=842, employee_id=21)]
+            if "FROM payroll_attendance_records" in sql and "ORDER BY updated_at DESC" in sql:
+                self.assertEqual(params["exclude_record_id"], 842)
+                return [
+                    self.attendance_operation_row(
+                        record_id=843,
+                        employee_id=22,
+                        employee_code="EMP-22",
+                        employee_name="Second Employee",
+                    )
+                ]
+            return None
+
+        db = FakeDb(handler)
+        response = self.make_client(db=db).put(
+            "/api/payroll/attendance/daily/842",
+            json={
+                "entity_id": 42,
+                "employee_id": 22,
+                "employee_code": "EMP-22",
+                "employee_name": "Second Employee",
+                "attendance_date": "2026-01-05",
+                "status": "present",
+            },
+        )
+
+        self.assertEqual(response.status_code, 422)
+        self.assertIn("Attendance already exists for Second Employee on 2026-01-05", response.json()["detail"])
+        self.assertEqual(db.commits, 0)
+
+    def test_checkin_status_update_runs_natively_and_syncs_columns(self):
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row()]
+            if "SELECT * FROM payroll_attendance_records" in sql:
+                self.assertEqual(params, {"record_id": 850, "entity_id": 42})
+                return [
+                    self.attendance_operation_row(
+                        record_id=850,
+                        status="checked_in",
+                        payload={
+                            "employee_id": 21,
+                            "employee_code": "EMP-21",
+                            "employee_name": "Payroll Employee",
+                            "check_date": "2026-01-05",
+                            "check_in_time": "09:00",
+                            "status": "checked_in",
+                        },
+                    )
+                ]
+            if "UPDATE payroll_attendance_records" in sql and "SET status = :status" in sql:
+                saved_payload = json.loads(params["payload"])
+                self.assertEqual(params["status"], "checked_out")
+                self.assertEqual(saved_payload["approver_remarks"], "Closed")
+                return [self.attendance_operation_row(record_id=850, status="checked_out", payload=saved_payload)]
+            if "UPDATE payroll_attendance_records" in sql and "department_id = :department_id" in sql:
+                self.assertEqual(params["record_id"], 850)
+                self.assertEqual(params["attendance_status"], "checked_in")
+                self.assertEqual(params["activity_status"], "checked_in")
+                return []
+            return None
+
+        db = FakeDb(handler)
+        response = self.make_client(db=db).patch(
+            "/api/payroll/attendance/checkins/850/status",
+            json={"entity_id": 42, "status": "checked_out", "remarks": "Closed"},
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["message"], "Checkin status updated successfully.")
+        self.assertEqual(db.commits, 1)
+
+    def test_attendance_record_delete_runs_natively(self):
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row()]
+            if "UPDATE payroll_attendance_records" in sql and "SET deleted_at = NOW()" in sql:
+                self.assertEqual(params, {"record_id": 840, "entity_id": 42, "user_id": 7})
+                return [self.attendance_operation_row(record_id=840)]
+            return None
+
+        db = FakeDb(handler)
+        response = self.make_client(db=db).delete("/api/payroll/attendance/840?entity_id=42")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["message"], "Attendance deleted successfully.")
+        self.assertEqual(db.commits, 1)
+
+    def test_attendance_record_write_requires_payroll_admin(self):
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row(role="Payroll User")]
+            return None
+
+        db = FakeDb(handler)
+        response = self.make_client(db=db).post(
+            "/api/payroll/attendance/daily",
+            json={"entity_id": 42, "employee_name": "Payroll Employee", "attendance_date": "2026-01-05", "status": "present"},
+        )
+
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(response.json(), {"detail": "You do not have permission to access this payroll resource."})
+        self.assertEqual(db.commits, 0)
+
     def test_salary_structures_list_returns_native_rows(self):
         def handler(sql, params):
             if "lower(payload->>'email')" in sql:

@@ -459,6 +459,13 @@ def _approval_operation_definition(route: str) -> OperationDefinition:
     return definition
 
 
+def _attendance_record_definition(route: str) -> OperationDefinition:
+    definition = _definition(route)
+    if not _is_attendance_record_definition(definition):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Payroll attendance record operation route not found.")
+    return definition
+
+
 def list_attendance_operation_records(
     db: Session,
     user: LocalAuthUser,
@@ -688,6 +695,236 @@ def _load_operation_row(db: Session, definition: OperationDefinition, entity_id:
         )
     )
     return rows[0] if rows else None
+
+
+def _attendance_operation_date(payload: dict[str, Any], row: dict[str, Any] | None = None) -> str | None:
+    row = row or {}
+    return _date_text(
+        payload.get("attendance_date")
+        or payload.get("check_date")
+        or payload.get("date")
+        or payload.get("operation_date")
+        or row.get("attendance_date")
+        or row.get("operation_date")
+    )
+
+
+def _find_duplicate_attendance_record(
+    db: Session,
+    entity_id: int,
+    payload: dict[str, Any],
+    *,
+    exclude_record_id: int | None = None,
+    row: dict[str, Any] | None = None,
+) -> dict[str, Any] | None:
+    attendance_date = _attendance_operation_date(payload, row)
+    if not attendance_date:
+        return None
+
+    params: dict[str, Any] = {"entity_id": entity_id, "attendance_date": attendance_date}
+    where = [
+        "entity_id = :entity_id",
+        "deleted_at IS NULL",
+        f"{_attendance_date_expression()} = :attendance_date",
+    ]
+    identity_clauses: list[str] = []
+    employee_id = _resolve_employee_id(payload) or _parse_positive_int((row or {}).get("employee_id"))
+    employee_code = _resolve_employee_code(payload) or _normalize_upper((row or {}).get("employee_code")) or None
+    employee_name = _resolve_employee_name(payload) or _nullable_string((row or {}).get("employee_name"))
+    if employee_id:
+        params["employee_id"] = employee_id
+        identity_clauses.append("employee_id = :employee_id")
+    if employee_code:
+        params["employee_code"] = employee_code
+        identity_clauses.append("upper(coalesce(employee_code, payload->>'employee_code', '')) = upper(:employee_code)")
+    if employee_name:
+        params["employee_name"] = employee_name
+        identity_clauses.append("lower(coalesce(employee_name, payload->>'employee_name', payload->>'display_name', '')) = lower(:employee_name)")
+    if not identity_clauses:
+        return None
+    where.append(f"({' OR '.join(identity_clauses)})")
+    if exclude_record_id:
+        params["exclude_record_id"] = exclude_record_id
+        where.append("id <> :exclude_record_id")
+
+    rows = _rows(
+        db.execute(
+            text(
+                f"""
+                SELECT *
+                FROM payroll_attendance_records
+                WHERE {" AND ".join(where)}
+                ORDER BY updated_at DESC, id DESC
+                LIMIT 1
+                """
+            ),
+            params,
+        )
+    )
+    return rows[0] if rows else None
+
+
+def _duplicate_attendance_message(payload: dict[str, Any], row: dict[str, Any] | None = None) -> str:
+    row = row or {}
+    employee_name = _resolve_employee_name(payload) or _nullable_string(row.get("employee_name")) or _nullable_string(payload.get("display_name")) or "this employee"
+    attendance_date = _attendance_operation_date(payload, row) or "this date"
+    return f"Attendance already exists for {employee_name} on {attendance_date}. Please edit the existing row instead of creating a duplicate."
+
+
+def _merge_manual_attendance_payload(definition: OperationDefinition, payload: dict[str, Any], duplicate: dict[str, Any]) -> dict[str, Any]:
+    duplicate_payload = _json_dict(duplicate.get("payload"))
+    merged = {**duplicate_payload, **payload, "source": payload.get("source") or "manual_attendance"}
+    if definition.operation_key_field:
+        existing_key = (
+            _nullable_string(payload.get(definition.operation_key_field))
+            or _nullable_string(duplicate_payload.get(definition.operation_key_field))
+            or _nullable_string(duplicate.get("operation_key"))
+        )
+        if existing_key and not existing_key.upper().startswith("AUTO-ABSENT-"):
+            merged[definition.operation_key_field] = existing_key
+        else:
+            merged.pop(definition.operation_key_field, None)
+    if not merged.get("payroll_month"):
+        merged["payroll_month"] = _nullable_string(duplicate.get("payroll_month") or duplicate_payload.get("payroll_month"))
+    return merged
+
+
+def _parse_time_to_minutes(value: Any) -> int | None:
+    text_value = str(value or "").strip()
+    if not text_value or text_value == "-":
+        return None
+    match = re.match(r"^(\d{1,2}):(\d{2})(?::\d{2})?\s*(AM|PM)?$", text_value, re.IGNORECASE)
+    if not match:
+        return None
+    hour = int(match.group(1))
+    minute = int(match.group(2))
+    meridiem = (match.group(3) or "").upper()
+    if meridiem == "PM" and hour < 12:
+        hour += 12
+    if meridiem == "AM" and hour == 12:
+        hour = 0
+    if hour < 0 or hour > 23 or minute < 0 or minute > 59:
+        return None
+    return hour * 60 + minute
+
+
+def _minutes_between(start_time: Any, end_time: Any) -> int | None:
+    start = _parse_time_to_minutes(start_time)
+    end = _parse_time_to_minutes(end_time)
+    if start is None or end is None:
+        return None
+    return end - start if end >= start else end + 24 * 60 - start
+
+
+def _format_nullable_duration(minutes: int | None) -> str | None:
+    if minutes is None:
+        return None
+    return _format_duration(minutes)
+
+
+def _attendance_column_patch(payload: dict[str, Any], status_value: str, row: dict[str, Any] | None = None) -> dict[str, Any]:
+    row = row or {}
+    attendance_date = _attendance_operation_date(payload, row)
+    action_type = _normalize_token(payload.get("action_type"))
+    check_in_time = _nullable_string(
+        payload.get("check_in_time")
+        or payload.get("in_time")
+        or (payload.get("check_time") if action_type == "check_in" else None)
+        or row.get("check_in_time")
+    )
+    check_out_time = _nullable_string(
+        payload.get("check_out_time")
+        or payload.get("out_time")
+        or (payload.get("check_time") if action_type == "check_out" else None)
+        or row.get("check_out_time")
+    )
+    computed_work_minutes = _minutes_between(check_in_time, check_out_time)
+    work_minutes = computed_work_minutes
+    if work_minutes is None:
+        work_minutes = _duration_to_minutes(payload.get("work_minutes") or payload.get("work_hours") or payload.get("total_hours") or row.get("work_hours"))
+    explicit_ot = _duration_to_minutes(payload.get("ot_minutes") or payload.get("ot_hours") or row.get("ot_hours"))
+    ot_minutes = explicit_ot if explicit_ot > 0 else max((work_minutes or 0) - 9 * 60, 0)
+    shift_start = _nullable_string(payload.get("shift_start_time")) or "09:00"
+    shift_end = _nullable_string(payload.get("shift_end_time")) or "18:00"
+    start_minutes = _parse_time_to_minutes(shift_start)
+    end_minutes = _parse_time_to_minutes(shift_end)
+    in_minutes = _parse_time_to_minutes(check_in_time)
+    out_minutes = _parse_time_to_minutes(check_out_time)
+    late_by_minutes = _safe_int(payload.get("late_by_minutes") or payload.get("late_by"))
+    if not late_by_minutes and start_minutes is not None and in_minutes is not None and in_minutes > start_minutes:
+        late_by_minutes = in_minutes - start_minutes
+    early_exit_minutes = _safe_int(payload.get("early_exit_minutes") or payload.get("early_exit"))
+    if not early_exit_minutes and end_minutes is not None and out_minutes is not None and out_minutes < end_minutes:
+        early_exit_minutes = end_minutes - out_minutes
+    activity_status = None
+    if check_in_time and check_out_time:
+        activity_status = "checked_out"
+    elif check_in_time:
+        activity_status = "checked_in"
+    elif check_out_time:
+        activity_status = "checked_out"
+    elif status_value in {"checked_in", "checked_out"}:
+        activity_status = status_value
+    final_status = status_value
+    if status_value in {"checked_in", "checked_out"}:
+        final_status = activity_status or status_value
+    return {
+        "department_id": _parse_positive_int(payload.get("department_id") or row.get("department_id")),
+        "shift_id": _parse_positive_int(payload.get("shift_id") or row.get("shift_id")),
+        "attendance_date": attendance_date,
+        "check_in_time": check_in_time,
+        "check_out_time": check_out_time,
+        "work_hours": _format_nullable_duration(work_minutes),
+        "ot_hours": _format_duration(ot_minutes),
+        "late_by_minutes": late_by_minutes,
+        "early_exit_minutes": early_exit_minutes,
+        "location_name": _nullable_string(payload.get("location_name") or payload.get("location_address") or payload.get("location_placeholder") or payload.get("location") or row.get("location_name")),
+        "latitude": _normalize_decimal(payload.get("latitude") or row.get("latitude")),
+        "longitude": _normalize_decimal(payload.get("longitude") or row.get("longitude")),
+        "attendance_status": final_status,
+        "activity_status": activity_status,
+        "final_attendance_status": final_status,
+    }
+
+
+def _sync_attendance_record_columns(
+    db: Session,
+    *,
+    entity_id: int,
+    record_id: int,
+    payload: dict[str, Any],
+    status_value: str,
+    row: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    patch = _attendance_column_patch(payload, status_value, row)
+    db.execute(
+        text(
+            """
+            UPDATE payroll_attendance_records
+            SET department_id = :department_id,
+                shift_id = :shift_id,
+                attendance_date = :attendance_date,
+                check_in_time = :check_in_time,
+                check_out_time = :check_out_time,
+                work_hours = :work_hours,
+                ot_hours = :ot_hours,
+                late_by_minutes = :late_by_minutes,
+                early_exit_minutes = :early_exit_minutes,
+                location_name = :location_name,
+                latitude = :latitude,
+                longitude = :longitude,
+                attendance_status = :attendance_status,
+                activity_status = :activity_status,
+                final_attendance_status = :final_attendance_status,
+                status = :attendance_status,
+                updated_at = NOW()
+            WHERE id = :record_id
+              AND entity_id = :entity_id
+            """
+        ),
+        {**patch, "record_id": record_id, "entity_id": entity_id},
+    )
+    return patch
 
 
 def list_attendance_import_batches(
@@ -1008,6 +1245,221 @@ def delete_attendance_approval_operation(
             text(
                 f"""
                 UPDATE {definition.table_name}
+                SET deleted_at = NOW(),
+                    updated_by = :user_id,
+                    updated_at = NOW()
+                WHERE id = :record_id
+                  AND entity_id = :entity_id
+                  AND deleted_at IS NULL
+                RETURNING *
+                """
+            ),
+            {
+                "record_id": record_id,
+                "entity_id": normalized_entity_id,
+                "user_id": _parse_positive_int(getattr(user, "id", None)),
+            },
+        )
+    )
+    if not rows:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"{definition.label} record not found.")
+    db.commit()
+    return {"success": True, "data": _serialize_row(rows[0]), "message": f"{definition.label} deleted successfully."}
+
+
+def save_attendance_record_operation(
+    db: Session,
+    user: LocalAuthUser,
+    *,
+    operation_route: str,
+    payload: dict[str, Any],
+    record_id: int | None = None,
+) -> dict[str, Any]:
+    definition = _attendance_record_definition(operation_route)
+    entity_id = _require_payroll_admin(db, user, _parse_positive_int(payload.get("entity_id")))
+    _assert_entity_exists(db, entity_id)
+    current = _load_operation_row(db, definition, entity_id, record_id) if record_id else None
+    if record_id and not current:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"{definition.label} record not found.")
+
+    operation_payload = _sanitize_operation_payload(payload)
+    status_value = _normalize_status(definition, operation_payload.get("status") or (current or {}).get("status"))
+    operation_payload["status"] = status_value
+    _validate_operation_payload(definition, operation_payload, status_value)
+
+    duplicate = _find_duplicate_attendance_record(
+        db,
+        entity_id,
+        operation_payload,
+        exclude_record_id=record_id,
+        row=current,
+    )
+    if duplicate and record_id:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=_duplicate_attendance_message(operation_payload, current))
+    target_record_id = record_id
+    if duplicate and not record_id:
+        target_record_id = _parse_positive_int(duplicate.get("id"))
+        operation_payload = _merge_manual_attendance_payload(definition, operation_payload, duplicate)
+
+    params = {
+        "entity_id": entity_id,
+        "employee_id": _resolve_employee_id(operation_payload),
+        "employee_code": _resolve_employee_code(operation_payload),
+        "employee_name": _resolve_employee_name(operation_payload),
+        "operation_key": _resolve_operation_key(definition, operation_payload),
+        "payroll_month": _resolve_payroll_month(operation_payload),
+        "operation_date": _resolve_operation_date(definition, operation_payload),
+        "amount": None,
+        "status": status_value,
+        "payload": json.dumps(operation_payload),
+        "user_id": _parse_positive_int(getattr(user, "id", None)),
+    }
+
+    if target_record_id:
+        params["record_id"] = target_record_id
+        rows = _rows(
+            db.execute(
+                text(
+                    """
+                    UPDATE payroll_attendance_records
+                    SET employee_id = :employee_id,
+                        employee_code = :employee_code,
+                        employee_name = :employee_name,
+                        operation_key = :operation_key,
+                        payroll_month = :payroll_month,
+                        operation_date = :operation_date,
+                        amount = :amount,
+                        status = :status,
+                        payload = CAST(:payload AS jsonb),
+                        updated_by = :user_id,
+                        updated_at = NOW()
+                    WHERE id = :record_id
+                      AND entity_id = :entity_id
+                      AND deleted_at IS NULL
+                    RETURNING *
+                    """
+                ),
+                params,
+            )
+        )
+        message = f"{definition.label} updated successfully."
+    else:
+        rows = _rows(
+            db.execute(
+                text(
+                    """
+                    INSERT INTO payroll_attendance_records (
+                      entity_id, employee_id, employee_code, employee_name, operation_key,
+                      payroll_month, operation_date, amount, status, payload, created_by, updated_by
+                    )
+                    VALUES (
+                      :entity_id, :employee_id, :employee_code, :employee_name, :operation_key,
+                      :payroll_month, :operation_date, :amount, :status, CAST(:payload AS jsonb), :user_id, :user_id
+                    )
+                    RETURNING *
+                    """
+                ),
+                params,
+            )
+        )
+        message = f"{definition.label} saved successfully."
+
+    if not rows:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"{definition.label} record not found.")
+    saved_row = rows[0]
+    synced_columns = _sync_attendance_record_columns(
+        db,
+        entity_id=entity_id,
+        record_id=int(saved_row["id"]),
+        payload=operation_payload,
+        status_value=status_value,
+        row=saved_row,
+    )
+    db.commit()
+    return {"success": True, "data": _serialize_row({**saved_row, **synced_columns, "status": synced_columns.get("attendance_status") or status_value}), "message": message}
+
+
+def update_attendance_record_operation_status(
+    db: Session,
+    user: LocalAuthUser,
+    *,
+    operation_route: str,
+    entity_id: int | None,
+    record_id: int,
+    status_value: str | None,
+    remarks: str | None = None,
+) -> dict[str, Any]:
+    definition = _attendance_record_definition(operation_route)
+    normalized_entity_id = _require_payroll_admin(db, user, entity_id)
+    current = _load_operation_row(db, definition, normalized_entity_id, record_id)
+    if not current:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"{definition.label} record not found.")
+    normalized_status = _normalize_status(definition, status_value)
+    if definition.allowed_statuses and normalized_status not in definition.allowed_statuses:
+        _raise_validation({"status": "Select a valid status."})
+
+    payload = _json_dict(current.get("payload"))
+    if _nullable_string(remarks):
+        payload["approver_remarks"] = str(remarks)
+    payload["status"] = normalized_status
+    rows = _rows(
+        db.execute(
+            text(
+                """
+                UPDATE payroll_attendance_records
+                SET status = :status,
+                    payload = CAST(:payload AS jsonb),
+                    updated_by = :user_id,
+                    updated_at = NOW()
+                WHERE id = :record_id
+                  AND entity_id = :entity_id
+                  AND deleted_at IS NULL
+                RETURNING *
+                """
+            ),
+            {
+                "status": normalized_status,
+                "payload": json.dumps(payload),
+                "user_id": _parse_positive_int(getattr(user, "id", None)),
+                "record_id": record_id,
+                "entity_id": normalized_entity_id,
+            },
+        )
+    )
+    if not rows:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"{definition.label} record not found.")
+    saved_row = rows[0]
+    synced_columns = _sync_attendance_record_columns(
+        db,
+        entity_id=normalized_entity_id,
+        record_id=record_id,
+        payload=payload,
+        status_value=normalized_status,
+        row=saved_row,
+    )
+    db.commit()
+    return {
+        "success": True,
+        "data": _serialize_row({**saved_row, **synced_columns, "status": synced_columns.get("attendance_status") or normalized_status}),
+        "message": f"{definition.label} status updated successfully.",
+    }
+
+
+def delete_attendance_record_operation(
+    db: Session,
+    user: LocalAuthUser,
+    *,
+    operation_route: str,
+    entity_id: int | None,
+    record_id: int,
+) -> dict[str, Any]:
+    definition = _attendance_record_definition(operation_route)
+    normalized_entity_id = _require_payroll_admin(db, user, entity_id)
+    rows = _rows(
+        db.execute(
+            text(
+                """
+                UPDATE payroll_attendance_records
                 SET deleted_at = NOW(),
                     updated_by = :user_id,
                     updated_at = NOW()
