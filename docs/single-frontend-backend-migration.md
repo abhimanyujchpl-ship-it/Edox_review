@@ -46,3 +46,4 @@
 - Added a Playwright single-surface smoke test to catch direct browser calls to sidecar ports.
 - Platform Master Admin API helper now normalizes local standalone `8117` configuration back to the platform backend `/api`.
 - Added a static Playwright guard for canonical frontend source trees to prevent hardcoded sidecar ports and legacy `/tracker-api` usage from coming back.
+- Tracker sidecar now requires the platform gateway token for all non-health API routes.

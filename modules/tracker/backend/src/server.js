@@ -38,15 +38,7 @@ app.get("/api/health", (_req, res) => {
 });
 
 app.use("/api", (req, res, next) => {
-  if (
-    req.path === "/health" ||
-    req.path === "/ping" ||
-    req.path.startsWith("/dashboard") ||
-    req.path.startsWith("/validation") ||
-    req.path.startsWith("/entities") ||
-    req.path.startsWith("/fixed-assets") ||
-    MODULES.some((moduleItem) => req.path.startsWith(`/${moduleItem.key}`))
-  ) {
+  if (req.path === "/health" || req.path === "/ping") {
     return next();
   }
   const token = req.header("x-platform-gateway-token");

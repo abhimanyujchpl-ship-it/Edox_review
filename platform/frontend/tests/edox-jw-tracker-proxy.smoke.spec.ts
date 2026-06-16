@@ -8,6 +8,12 @@ test("Tracker is reachable through the platform backend API", async ({ request }
     throw new Error("Set PLAYWRIGHT_USERNAME and PLAYWRIGHT_PASSWORD before running this smoke test.");
   }
 
+  const directSidecarResponse = await request.get("http://127.0.0.1:5201/api/entities");
+  expect(directSidecarResponse.status()).toBe(401);
+  await expect(await directSidecarResponse.json()).toMatchObject({
+    detail: "Unauthorized gateway token",
+  });
+
   const loginResponse = await request.post("/api/auth/login", {
     data: {
       username: LOGIN_USERNAME,
@@ -33,4 +39,14 @@ test("Tracker is reachable through the platform backend API", async ({ request }
     status: "ok",
     module: "tracker",
   });
+
+  const entitiesResponse = await request.get("/api/tracker/entities", {
+    headers: {
+      Authorization: `Bearer ${token}`,
+      ...(firstLicense?.id ? { "x-license-id": String(firstLicense.id) } : {}),
+    },
+  });
+
+  await expect(entitiesResponse).toBeOK();
+  expect(Array.isArray(await entitiesResponse.json())).toBeTruthy();
 });
