@@ -3,7 +3,7 @@ from __future__ import annotations
 from urllib.parse import urlparse
 
 import httpx
-from fastapi import APIRouter, Depends, Query, Request, Response, status
+from fastapi import APIRouter, Body, Depends, Query, Request, Response, status
 from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 
@@ -11,6 +11,16 @@ from app.core.database import get_db
 from app.core.config import get_settings
 from app.core.security import LocalAuthUser, get_current_user
 from app.modules.tracker.fixed_assets import (
+    FixedAssetServiceError,
+    add_fixed_asset_cost_centre,
+    add_fixed_asset_group,
+    add_fixed_asset_item,
+    add_fixed_asset_location,
+    add_fixed_asset_useful_life,
+    add_fixed_asset_vendor,
+    delete_fixed_asset_group,
+    delete_fixed_asset_item,
+    delete_fixed_asset_useful_life,
     get_fixed_asset_cost_centres,
     get_fixed_asset_depreciation,
     get_fixed_asset_depreciation_schedule,
@@ -27,6 +37,9 @@ from app.modules.tracker.fixed_assets import (
     get_fixed_asset_vendors,
     get_fixed_assets,
     get_fixed_assets_export,
+    update_fixed_asset_group,
+    update_fixed_asset_item,
+    update_fixed_asset_useful_life,
 )
 from app.modules.tracker.service import (
     can_manage_tracker_entities,
@@ -87,6 +100,13 @@ def _get_upstream_base_urls() -> list[str]:
         if value and value not in deduped:
             deduped.append(value)
     return deduped
+
+
+def _fixed_asset_service_error_response(error: FixedAssetServiceError) -> JSONResponse:
+    return JSONResponse(
+        status_code=error.status_code,
+        content={"success": False, "message": error.message},
+    )
 
 
 def _build_forward_headers(request: Request) -> dict[str, str]:
@@ -354,6 +374,56 @@ def tracker_fixed_asset_useful_lives(
     return get_fixed_asset_useful_lives(db, current_user, entity_id=entity_id)
 
 
+@router.post("/fixed-assets/masters/useful-life")
+def tracker_add_fixed_asset_useful_life(
+    entity_id: str | None = None,
+    payload: dict | None = Body(default=None),
+    db: Session = Depends(get_db),
+    current_user: LocalAuthUser = Depends(get_current_user),
+) -> Response:
+    try:
+        saved = add_fixed_asset_useful_life(db, current_user, entity_id=entity_id, payload=payload)
+    except FixedAssetServiceError as exc:
+        return _fixed_asset_service_error_response(exc)
+    return JSONResponse(status_code=status.HTTP_201_CREATED, content={"message": "Useful life added successfully", "data": saved})
+
+
+@router.put("/fixed-assets/masters/useful-life/{useful_life_id}")
+def tracker_update_fixed_asset_useful_life(
+    useful_life_id: str,
+    entity_id: str | None = None,
+    payload: dict | None = Body(default=None),
+    db: Session = Depends(get_db),
+    current_user: LocalAuthUser = Depends(get_current_user),
+) -> Response:
+    try:
+        updated = update_fixed_asset_useful_life(
+            db,
+            current_user,
+            entity_id=entity_id,
+            useful_life_id=useful_life_id,
+            payload=payload,
+        )
+    except FixedAssetServiceError as exc:
+        return _fixed_asset_service_error_response(exc)
+    if not updated:
+        return JSONResponse(status_code=status.HTTP_404_NOT_FOUND, content={"success": False, "message": "Useful life not found"})
+    return JSONResponse(content={"success": True, "data": updated})
+
+
+@router.delete("/fixed-assets/masters/useful-life/{useful_life_id}")
+def tracker_delete_fixed_asset_useful_life(
+    useful_life_id: str,
+    entity_id: str | None = None,
+    db: Session = Depends(get_db),
+    current_user: LocalAuthUser = Depends(get_current_user),
+) -> Response:
+    deleted = delete_fixed_asset_useful_life(db, current_user, entity_id=entity_id, useful_life_id=useful_life_id)
+    if not deleted:
+        return JSONResponse(status_code=status.HTTP_404_NOT_FOUND, content={"success": False, "message": "Useful life not found"})
+    return JSONResponse(content={"success": True})
+
+
 @router.get("/fixed-assets/masters/groups")
 def tracker_fixed_asset_groups(
     entity_id: str | None = None,
@@ -361,6 +431,50 @@ def tracker_fixed_asset_groups(
     current_user: LocalAuthUser = Depends(get_current_user),
 ) -> list[dict]:
     return get_fixed_asset_groups(db, current_user, entity_id=entity_id)
+
+
+@router.post("/fixed-assets/masters/groups")
+def tracker_add_fixed_asset_group(
+    entity_id: str | None = None,
+    payload: dict | None = Body(default=None),
+    db: Session = Depends(get_db),
+    current_user: LocalAuthUser = Depends(get_current_user),
+) -> Response:
+    try:
+        saved = add_fixed_asset_group(db, current_user, entity_id=entity_id, payload=payload)
+    except FixedAssetServiceError as exc:
+        return _fixed_asset_service_error_response(exc)
+    return JSONResponse(status_code=status.HTTP_201_CREATED, content={"message": "Group added successfully", "data": saved})
+
+
+@router.put("/fixed-assets/masters/groups/{group_id}")
+def tracker_update_fixed_asset_group(
+    group_id: str,
+    entity_id: str | None = None,
+    payload: dict | None = Body(default=None),
+    db: Session = Depends(get_db),
+    current_user: LocalAuthUser = Depends(get_current_user),
+) -> Response:
+    try:
+        updated = update_fixed_asset_group(db, current_user, entity_id=entity_id, group_id=group_id, payload=payload)
+    except FixedAssetServiceError as exc:
+        return _fixed_asset_service_error_response(exc)
+    if not updated:
+        return JSONResponse(status_code=status.HTTP_404_NOT_FOUND, content={"success": False, "message": "Class of assets not found"})
+    return JSONResponse(content={"success": True, "data": updated})
+
+
+@router.delete("/fixed-assets/masters/groups/{group_id}")
+def tracker_delete_fixed_asset_group(
+    group_id: str,
+    entity_id: str | None = None,
+    db: Session = Depends(get_db),
+    current_user: LocalAuthUser = Depends(get_current_user),
+) -> Response:
+    deleted = delete_fixed_asset_group(db, current_user, entity_id=entity_id, group_id=group_id)
+    if not deleted:
+        return JSONResponse(status_code=status.HTTP_404_NOT_FOUND, content={"success": False, "message": "Class of assets not found"})
+    return JSONResponse(content={"success": True})
 
 
 @router.get("/fixed-assets/masters/items")
@@ -372,6 +486,47 @@ def tracker_fixed_asset_items(
     return get_fixed_asset_items(db, current_user, entity_id=entity_id)
 
 
+@router.post("/fixed-assets/masters/items")
+def tracker_add_fixed_asset_item(
+    entity_id: str | None = None,
+    payload: dict | None = Body(default=None),
+    db: Session = Depends(get_db),
+    current_user: LocalAuthUser = Depends(get_current_user),
+) -> Response:
+    try:
+        saved = add_fixed_asset_item(db, current_user, entity_id=entity_id, payload=payload)
+    except FixedAssetServiceError as exc:
+        return _fixed_asset_service_error_response(exc)
+    return JSONResponse(status_code=status.HTTP_201_CREATED, content={"message": "Item added successfully", "data": saved})
+
+
+@router.put("/fixed-assets/masters/items/{item_id}")
+def tracker_update_fixed_asset_item(
+    item_id: str,
+    entity_id: str | None = None,
+    payload: dict | None = Body(default=None),
+    db: Session = Depends(get_db),
+    current_user: LocalAuthUser = Depends(get_current_user),
+) -> Response:
+    updated = update_fixed_asset_item(db, current_user, entity_id=entity_id, item_id=item_id, payload=payload)
+    if not updated:
+        return JSONResponse(status_code=status.HTTP_404_NOT_FOUND, content={"success": False, "message": "Group of assets not found"})
+    return JSONResponse(content={"success": True, "data": updated})
+
+
+@router.delete("/fixed-assets/masters/items/{item_id}")
+def tracker_delete_fixed_asset_item(
+    item_id: str,
+    entity_id: str | None = None,
+    db: Session = Depends(get_db),
+    current_user: LocalAuthUser = Depends(get_current_user),
+) -> Response:
+    deleted = delete_fixed_asset_item(db, current_user, entity_id=entity_id, item_id=item_id)
+    if not deleted:
+        return JSONResponse(status_code=status.HTTP_404_NOT_FOUND, content={"success": False, "message": "Group of assets not found"})
+    return JSONResponse(content={"success": True})
+
+
 @router.get("/fixed-assets/masters/vendors")
 def tracker_fixed_asset_vendors(
     entity_id: str | None = None,
@@ -379,6 +534,20 @@ def tracker_fixed_asset_vendors(
     current_user: LocalAuthUser = Depends(get_current_user),
 ) -> list[dict]:
     return get_fixed_asset_vendors(db, current_user, entity_id=entity_id)
+
+
+@router.post("/fixed-assets/masters/vendors")
+def tracker_add_fixed_asset_vendor(
+    entity_id: str | None = None,
+    payload: dict | None = Body(default=None),
+    db: Session = Depends(get_db),
+    current_user: LocalAuthUser = Depends(get_current_user),
+) -> Response:
+    try:
+        saved = add_fixed_asset_vendor(db, current_user, entity_id=entity_id, payload=payload)
+    except FixedAssetServiceError as exc:
+        return _fixed_asset_service_error_response(exc)
+    return JSONResponse(status_code=status.HTTP_201_CREATED, content={"message": "Vendor added successfully", "data": saved})
 
 
 @router.get("/fixed-assets/masters/locations")
@@ -390,6 +559,20 @@ def tracker_fixed_asset_locations(
     return get_fixed_asset_locations(db, current_user, entity_id=entity_id)
 
 
+@router.post("/fixed-assets/masters/locations")
+def tracker_add_fixed_asset_location(
+    entity_id: str | None = None,
+    payload: dict | None = Body(default=None),
+    db: Session = Depends(get_db),
+    current_user: LocalAuthUser = Depends(get_current_user),
+) -> Response:
+    try:
+        saved = add_fixed_asset_location(db, current_user, entity_id=entity_id, payload=payload)
+    except FixedAssetServiceError as exc:
+        return _fixed_asset_service_error_response(exc)
+    return JSONResponse(status_code=status.HTTP_201_CREATED, content={"message": "Location added successfully", "data": saved})
+
+
 @router.get("/fixed-assets/masters/cost-centres")
 def tracker_fixed_asset_cost_centres(
     entity_id: str | None = None,
@@ -397,6 +580,20 @@ def tracker_fixed_asset_cost_centres(
     current_user: LocalAuthUser = Depends(get_current_user),
 ) -> list[dict]:
     return get_fixed_asset_cost_centres(db, current_user, entity_id=entity_id)
+
+
+@router.post("/fixed-assets/masters/cost-centres")
+def tracker_add_fixed_asset_cost_centre(
+    entity_id: str | None = None,
+    payload: dict | None = Body(default=None),
+    db: Session = Depends(get_db),
+    current_user: LocalAuthUser = Depends(get_current_user),
+) -> Response:
+    try:
+        saved = add_fixed_asset_cost_centre(db, current_user, entity_id=entity_id, payload=payload)
+    except FixedAssetServiceError as exc:
+        return _fixed_asset_service_error_response(exc)
+    return JSONResponse(status_code=status.HTTP_201_CREATED, content={"message": "Cost centre added successfully", "data": saved})
 
 
 @router.api_route(

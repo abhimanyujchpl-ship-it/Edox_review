@@ -5,12 +5,20 @@ from decimal import Decimal
 import math
 import re
 from typing import Any
+from uuid import uuid4
 
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.core.security import LocalAuthUser
 from app.modules.tracker.service import _require_entity_id, assert_tracker_entity_access
+
+
+class FixedAssetServiceError(Exception):
+    def __init__(self, message: str, status_code: int = 400) -> None:
+        super().__init__(message)
+        self.message = message
+        self.status_code = status_code
 
 
 FIXED_ASSET_COLUMNS = [
@@ -48,8 +56,23 @@ def _rows(result: Any) -> list[dict[str, Any]]:
     return [dict(row) for row in mappings]
 
 
+def _rowcount(result: Any) -> int:
+    value = getattr(result, "rowcount", None)
+    return int(value or 0)
+
+
+def _commit(db: Session) -> None:
+    commit = getattr(db, "commit", None)
+    if callable(commit):
+        commit()
+
+
 def _normalize_text(value: Any) -> str:
     return str(value or "").strip()
+
+
+def _string_id(value: Any) -> str:
+    return "" if value is None else str(value)
 
 
 def _normalize_code(value: Any) -> str:
@@ -65,6 +88,19 @@ def _coalesce(*values: Any) -> Any:
         if value is not None:
             return value
     return None
+
+
+def _payload_value(payload: dict[str, Any] | None, *keys: str) -> Any:
+    source = payload if isinstance(payload, dict) else {}
+    for key in keys:
+        value = source.get(key)
+        if value is not None and str(value).strip() != "":
+            return value
+    return ""
+
+
+def _new_uuid() -> str:
+    return str(uuid4())
 
 
 def _to_float(value: Any, fallback: float = 0) -> float:
@@ -844,3 +880,541 @@ def get_fixed_asset_cost_centres(db: Session, user: LocalAuthUser, *, entity_id:
         )
     )
     return [{"id": row.get("id"), "costCentreName": _normalize_text(row.get("cost_centre_name"))} for row in rows]
+
+
+def add_fixed_asset_useful_life(
+    db: Session,
+    user: LocalAuthUser,
+    *,
+    entity_id: str | None,
+    payload: dict[str, Any] | None,
+) -> dict[str, Any]:
+    normalized_entity_id = _require_asset_entity_access(db, user, entity_id)
+    name = _normalize_text(_payload_value(payload, "name"))
+    useful_life = _to_float(_payload_value(payload, "usefulLife", "useful_life_years"), 0)
+    depreciation_rate = _to_float(_payload_value(payload, "depreciationRate", "depreciation_rate"), 0)
+    if not name or useful_life <= 0:
+        raise FixedAssetServiceError("Useful life name and useful life years are required.")
+
+    rows = _rows(
+        db.execute(
+            text(
+                """
+                INSERT INTO fixed_asset_useful_life_master (id, entity_id, name, useful_life_years, depreciation_rate)
+                VALUES (:id, :entity_id, :name, :useful_life, :depreciation_rate)
+                ON CONFLICT (entity_id, name)
+                DO UPDATE SET useful_life_years = EXCLUDED.useful_life_years,
+                              depreciation_rate = EXCLUDED.depreciation_rate,
+                              updated_at = NOW()
+                RETURNING id, name, useful_life_years, depreciation_rate
+                """
+            ),
+            {
+                "id": _new_uuid(),
+                "entity_id": normalized_entity_id,
+                "name": name,
+                "useful_life": useful_life,
+                "depreciation_rate": depreciation_rate,
+            },
+        )
+    )
+    _commit(db)
+    row = rows[0] if rows else {}
+    return {
+        "id": _string_id(row.get("id")),
+        "name": row.get("name"),
+        "usefulLife": _to_number(row.get("useful_life_years")),
+        "depreciationRate": _to_number(row.get("depreciation_rate")),
+    }
+
+
+def update_fixed_asset_useful_life(
+    db: Session,
+    user: LocalAuthUser,
+    *,
+    entity_id: str | None,
+    useful_life_id: str,
+    payload: dict[str, Any] | None,
+) -> dict[str, Any] | None:
+    normalized_entity_id = _require_asset_entity_access(db, user, entity_id)
+    name = _normalize_text(_payload_value(payload, "name"))
+    useful_life = _to_float(_payload_value(payload, "usefulLife", "useful_life_years"), 0)
+    depreciation_rate = _to_float(_payload_value(payload, "depreciationRate", "depreciation_rate"), 0)
+    if not name or useful_life <= 0:
+        raise FixedAssetServiceError("Useful life name and useful life years are required.")
+
+    rows = _rows(
+        db.execute(
+            text(
+                """
+                UPDATE fixed_asset_useful_life_master
+                SET name = :name,
+                    useful_life_years = :useful_life,
+                    depreciation_rate = :depreciation_rate,
+                    updated_at = NOW()
+                WHERE entity_id = :entity_id
+                  AND id = :id
+                RETURNING id, name, useful_life_years, depreciation_rate
+                """
+            ),
+            {
+                "entity_id": normalized_entity_id,
+                "id": useful_life_id,
+                "name": name,
+                "useful_life": useful_life,
+                "depreciation_rate": depreciation_rate,
+            },
+        )
+    )
+    _commit(db)
+    if not rows:
+        return None
+    row = rows[0]
+    return {
+        "id": _string_id(row.get("id")),
+        "name": row.get("name"),
+        "usefulLife": _to_number(row.get("useful_life_years")),
+        "depreciationRate": _to_number(row.get("depreciation_rate")),
+    }
+
+
+def delete_fixed_asset_useful_life(db: Session, user: LocalAuthUser, *, entity_id: str | None, useful_life_id: str) -> bool:
+    normalized_entity_id = _require_asset_entity_access(db, user, entity_id)
+    result = db.execute(
+        text(
+            """
+            DELETE FROM fixed_asset_useful_life_master
+            WHERE entity_id = :entity_id
+              AND id = :id
+            """
+        ),
+        {"entity_id": normalized_entity_id, "id": useful_life_id},
+    )
+    _commit(db)
+    return _rowcount(result) > 0
+
+
+def add_fixed_asset_group(
+    db: Session,
+    user: LocalAuthUser,
+    *,
+    entity_id: str | None,
+    payload: dict[str, Any] | None,
+) -> dict[str, Any]:
+    normalized_entity_id = _require_asset_entity_access(db, user, entity_id)
+    class_name = _normalize_text(_payload_value(payload, "groupName", "className"))
+    if not class_name:
+        raise FixedAssetServiceError("Class name is required.")
+
+    rows = _rows(
+        db.execute(
+            text(
+                """
+                INSERT INTO fixed_asset_class_master (id, entity_id, class_name)
+                VALUES (:id, :entity_id, :class_name)
+                ON CONFLICT (entity_id, class_name)
+                DO UPDATE SET updated_at = NOW()
+                RETURNING id, class_name
+                """
+            ),
+            {"id": _new_uuid(), "entity_id": normalized_entity_id, "class_name": class_name},
+        )
+    )
+    _commit(db)
+    row = rows[0] if rows else {}
+    return {"id": _string_id(row.get("id")), "groupName": row.get("class_name")}
+
+
+def update_fixed_asset_group(
+    db: Session,
+    user: LocalAuthUser,
+    *,
+    entity_id: str | None,
+    group_id: str,
+    payload: dict[str, Any] | None,
+) -> dict[str, Any] | None:
+    normalized_entity_id = _require_asset_entity_access(db, user, entity_id)
+    class_name = _normalize_text(_payload_value(payload, "groupName", "className"))
+    if not class_name:
+        raise FixedAssetServiceError("Class name is required.")
+
+    rows = _rows(
+        db.execute(
+            text(
+                """
+                UPDATE fixed_asset_class_master
+                SET class_name = :class_name,
+                    updated_at = NOW()
+                WHERE entity_id = :entity_id
+                  AND id = :id
+                RETURNING id, class_name
+                """
+            ),
+            {"entity_id": normalized_entity_id, "id": group_id, "class_name": class_name},
+        )
+    )
+    _commit(db)
+    return {"id": _string_id(rows[0].get("id")), "groupName": rows[0].get("class_name")} if rows else None
+
+
+def delete_fixed_asset_group(db: Session, user: LocalAuthUser, *, entity_id: str | None, group_id: str) -> bool:
+    normalized_entity_id = _require_asset_entity_access(db, user, entity_id)
+    result = db.execute(
+        text(
+            """
+            DELETE FROM fixed_asset_class_master
+            WHERE entity_id = :entity_id
+              AND id = :id
+            """
+        ),
+        {"entity_id": normalized_entity_id, "id": group_id},
+    )
+    _commit(db)
+    return _rowcount(result) > 0
+
+
+def add_fixed_asset_item(
+    db: Session,
+    user: LocalAuthUser,
+    *,
+    entity_id: str | None,
+    payload: dict[str, Any] | None,
+) -> dict[str, Any]:
+    normalized_entity_id = _require_asset_entity_access(db, user, entity_id)
+    class_id = _normalize_text(_payload_value(payload, "groupId"))
+    group_name = _normalize_text(_payload_value(payload, "itemName"))
+    status_value = _normalize_text(_payload_value(payload, "status")) or "Active"
+    if not class_id or not group_name:
+        raise FixedAssetServiceError("Class and group name are required.")
+
+    rows = _rows(
+        db.execute(
+            text(
+                """
+                INSERT INTO fixed_asset_group_master (id, entity_id, class_id, group_name, status)
+                VALUES (:id, :entity_id, :class_id, :group_name, :status)
+                ON CONFLICT (entity_id, class_id, group_name)
+                DO UPDATE SET status = EXCLUDED.status,
+                              updated_at = NOW()
+                RETURNING id, class_id, group_name, status
+                """
+            ),
+            {
+                "id": _new_uuid(),
+                "entity_id": normalized_entity_id,
+                "class_id": class_id,
+                "group_name": group_name,
+                "status": status_value,
+            },
+        )
+    )
+    class_rows = _rows(
+        db.execute(
+            text(
+                """
+                SELECT class_name
+                FROM fixed_asset_class_master
+                WHERE entity_id = :entity_id
+                  AND id = :class_id
+                LIMIT 1
+                """
+            ),
+            {"entity_id": normalized_entity_id, "class_id": class_id},
+        )
+    )
+    _commit(db)
+    row = rows[0] if rows else {}
+    return {
+        "id": _string_id(row.get("id")),
+        "itemName": row.get("group_name"),
+        "groupId": _string_id(row.get("class_id")),
+        "groupName": class_rows[0].get("class_name") if class_rows else _normalize_text(_payload_value(payload, "groupName")),
+        "status": row.get("status") or "Active",
+    }
+
+
+def update_fixed_asset_item(
+    db: Session,
+    user: LocalAuthUser,
+    *,
+    entity_id: str | None,
+    item_id: str,
+    payload: dict[str, Any] | None,
+) -> dict[str, Any] | None:
+    normalized_entity_id = _require_asset_entity_access(db, user, entity_id)
+    status_value = _normalize_text(_payload_value(payload, "status")) or "Active"
+    rows = _rows(
+        db.execute(
+            text(
+                """
+                UPDATE fixed_asset_group_master
+                SET status = :status,
+                    updated_at = NOW()
+                WHERE entity_id = :entity_id
+                  AND id = :id
+                RETURNING id, class_id, group_name, status
+                """
+            ),
+            {"entity_id": normalized_entity_id, "id": item_id, "status": status_value},
+        )
+    )
+    _commit(db)
+    if not rows:
+        return None
+    row = rows[0]
+    return {
+        "id": _string_id(row.get("id")),
+        "groupId": _string_id(row.get("class_id")),
+        "itemName": row.get("group_name"),
+        "status": row.get("status"),
+    }
+
+
+def delete_fixed_asset_item(db: Session, user: LocalAuthUser, *, entity_id: str | None, item_id: str) -> bool:
+    normalized_entity_id = _require_asset_entity_access(db, user, entity_id)
+    result = db.execute(
+        text(
+            """
+            DELETE FROM fixed_asset_group_master
+            WHERE entity_id = :entity_id
+              AND id = :id
+            """
+        ),
+        {"entity_id": normalized_entity_id, "id": item_id},
+    )
+    _commit(db)
+    return _rowcount(result) > 0
+
+
+def _next_vendor_code(db: Session, entity_id: str) -> str:
+    rows = _rows(
+        db.execute(
+            text(
+                """
+                SELECT vendor_code
+                FROM fixed_asset_vendor_master
+                WHERE entity_id = :entity_id
+                ORDER BY updated_at DESC, created_at DESC
+                LIMIT 500
+                """
+            ),
+            {"entity_id": entity_id},
+        )
+    )
+    max_serial = 0
+    for row in rows:
+        match = re.match(r"^VEND-(\d+)$", _normalize_text(row.get("vendor_code")), re.IGNORECASE)
+        if match:
+            max_serial = max(max_serial, int(match.group(1)))
+    return f"VEND-{str(max_serial + 1).zfill(4)}"
+
+
+def add_fixed_asset_vendor(
+    db: Session,
+    user: LocalAuthUser,
+    *,
+    entity_id: str | None,
+    payload: dict[str, Any] | None,
+) -> dict[str, Any]:
+    normalized_entity_id = _require_asset_entity_access(db, user, entity_id)
+    vendor_name = _normalize_text(_payload_value(payload, "vendorName", "vendor_name"))
+    vendor_code = _normalize_code(_payload_value(payload, "vendorCode", "vendor_code"))
+    vendor_code_mode = _normalize_text(_payload_value(payload, "vendorCodeMode", "vendor_code_mode")).upper()
+    if not vendor_name and not vendor_code:
+        raise FixedAssetServiceError("Vendor name or vendor code is required.")
+
+    if vendor_code:
+        rows = _rows(
+            db.execute(
+                text(
+                    """
+                    SELECT id, vendor_code, vendor_name
+                    FROM fixed_asset_vendor_master
+                    WHERE entity_id = :entity_id
+                      AND LOWER(vendor_code) = LOWER(:vendor_code)
+                    LIMIT 1
+                    """
+                ),
+                {"entity_id": normalized_entity_id, "vendor_code": vendor_code},
+            )
+        )
+        if rows:
+            row = rows[0]
+            if vendor_name and _normalize_text(row.get("vendor_name")).lower() != vendor_name.lower():
+                row = _rows(
+                    db.execute(
+                        text(
+                            """
+                            UPDATE fixed_asset_vendor_master
+                            SET vendor_name = :vendor_name,
+                                updated_at = NOW()
+                            WHERE entity_id = :entity_id
+                              AND id = :id
+                            RETURNING id, vendor_code, vendor_name
+                            """
+                        ),
+                        {"entity_id": normalized_entity_id, "id": row.get("id"), "vendor_name": vendor_name},
+                    )
+                )[0]
+                _commit(db)
+            return {
+                "id": _string_id(row.get("id")),
+                "vendorCode": _normalize_code(row.get("vendor_code")),
+                "vendorName": _normalize_text(row.get("vendor_name")),
+            }
+
+    if vendor_name:
+        rows = _rows(
+            db.execute(
+                text(
+                    """
+                    SELECT id, vendor_code, vendor_name
+                    FROM fixed_asset_vendor_master
+                    WHERE entity_id = :entity_id
+                      AND LOWER(vendor_name) = LOWER(:vendor_name)
+                    LIMIT 1
+                    """
+                ),
+                {"entity_id": normalized_entity_id, "vendor_name": vendor_name},
+            )
+        )
+        if rows:
+            row = rows[0]
+            if vendor_code and _normalize_text(row.get("vendor_code")).lower() != vendor_code.lower():
+                row = _rows(
+                    db.execute(
+                        text(
+                            """
+                            UPDATE fixed_asset_vendor_master
+                            SET vendor_code = :vendor_code,
+                                updated_at = NOW()
+                            WHERE entity_id = :entity_id
+                              AND id = :id
+                            RETURNING id, vendor_code, vendor_name
+                            """
+                        ),
+                        {"entity_id": normalized_entity_id, "id": row.get("id"), "vendor_code": vendor_code},
+                    )
+                )[0]
+                _commit(db)
+            return {
+                "id": _string_id(row.get("id")),
+                "vendorCode": _normalize_code(row.get("vendor_code")),
+                "vendorName": _normalize_text(row.get("vendor_name")),
+            }
+
+    if not vendor_code or vendor_code_mode != "MANUAL":
+        vendor_code = _next_vendor_code(db, normalized_entity_id)
+
+    rows = _rows(
+        db.execute(
+            text(
+                """
+                INSERT INTO fixed_asset_vendor_master (id, entity_id, vendor_code, vendor_name)
+                VALUES (:id, :entity_id, :vendor_code, :vendor_name)
+                RETURNING id, vendor_code, vendor_name
+                """
+            ),
+            {
+                "id": _new_uuid(),
+                "entity_id": normalized_entity_id,
+                "vendor_code": vendor_code,
+                "vendor_name": vendor_name or vendor_code,
+            },
+        )
+    )
+    _commit(db)
+    row = rows[0] if rows else {}
+    return {
+        "id": _string_id(row.get("id")),
+        "vendorCode": _normalize_code(row.get("vendor_code")),
+        "vendorName": _normalize_text(row.get("vendor_name")),
+    }
+
+
+def add_fixed_asset_location(
+    db: Session,
+    user: LocalAuthUser,
+    *,
+    entity_id: str | None,
+    payload: dict[str, Any] | None,
+) -> dict[str, Any]:
+    normalized_entity_id = _require_asset_entity_access(db, user, entity_id)
+    location_name = _normalize_text(_payload_value(payload, "locationName", "location_name", "location"))
+    if not location_name:
+        raise FixedAssetServiceError("Location name is required.")
+
+    rows = _rows(
+        db.execute(
+            text(
+                """
+                SELECT id, location_name
+                FROM fixed_asset_location_master
+                WHERE entity_id = :entity_id
+                  AND LOWER(location_name) = LOWER(:location_name)
+                LIMIT 1
+                """
+            ),
+            {"entity_id": normalized_entity_id, "location_name": location_name},
+        )
+    )
+    if not rows:
+        rows = _rows(
+            db.execute(
+                text(
+                    """
+                    INSERT INTO fixed_asset_location_master (id, entity_id, location_name)
+                    VALUES (:id, :entity_id, :location_name)
+                    RETURNING id, location_name
+                    """
+                ),
+                {"id": _new_uuid(), "entity_id": normalized_entity_id, "location_name": location_name},
+            )
+        )
+        _commit(db)
+    row = rows[0] if rows else {}
+    return {"id": _string_id(row.get("id")), "locationName": _normalize_text(row.get("location_name"))}
+
+
+def add_fixed_asset_cost_centre(
+    db: Session,
+    user: LocalAuthUser,
+    *,
+    entity_id: str | None,
+    payload: dict[str, Any] | None,
+) -> dict[str, Any]:
+    normalized_entity_id = _require_asset_entity_access(db, user, entity_id)
+    cost_centre_name = _normalize_text(_payload_value(payload, "costCentreName", "cost_centre_name"))
+    if not cost_centre_name:
+        raise FixedAssetServiceError("Cost centre name is required.")
+
+    rows = _rows(
+        db.execute(
+            text(
+                """
+                SELECT id, cost_centre_name
+                FROM fixed_asset_cost_centre_master
+                WHERE entity_id = :entity_id
+                  AND LOWER(cost_centre_name) = LOWER(:cost_centre_name)
+                LIMIT 1
+                """
+            ),
+            {"entity_id": normalized_entity_id, "cost_centre_name": cost_centre_name},
+        )
+    )
+    if not rows:
+        rows = _rows(
+            db.execute(
+                text(
+                    """
+                    INSERT INTO fixed_asset_cost_centre_master (id, entity_id, cost_centre_name)
+                    VALUES (:id, :entity_id, :cost_centre_name)
+                    RETURNING id, cost_centre_name
+                    """
+                ),
+                {"id": _new_uuid(), "entity_id": normalized_entity_id, "cost_centre_name": cost_centre_name},
+            )
+        )
+        _commit(db)
+    row = rows[0] if rows else {}
+    return {"id": _string_id(row.get("id")), "costCentreName": _normalize_text(row.get("cost_centre_name"))}

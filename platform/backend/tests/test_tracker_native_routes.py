@@ -28,8 +28,9 @@ class FakeMappings:
 
 
 class FakeResult:
-    def __init__(self, rows):
+    def __init__(self, rows, rowcount=None):
         self._rows = rows
+        self.rowcount = len(rows) if rowcount is None else rowcount
 
     def mappings(self):
         return FakeMappings(self._rows)
@@ -39,6 +40,7 @@ class FakeDb:
     def __init__(self, handler):
         self.handler = handler
         self.calls = []
+        self.commits = 0
 
     def execute(self, statement, params=None):
         text = compact_sql(statement)
@@ -47,7 +49,14 @@ class FakeDb:
         rows = self.handler(text, params)
         if rows is None:
             raise AssertionError(f"Unexpected SQL in tracker native route test: {text}")
+        if isinstance(rows, FakeResult):
+            return rows
+        if isinstance(rows, tuple):
+            return FakeResult(rows[0], rowcount=rows[1])
         return FakeResult(rows)
+
+    def commit(self):
+        self.commits += 1
 
 
 class FakeAsyncClient:
@@ -385,7 +394,135 @@ class TrackerNativeRoutesTests(unittest.TestCase):
         self.assertEqual(locations.json()[0]["locationName"], "Bengaluru")
         self.assertEqual(cost_centres.json()[0]["costCentreName"], "Factory")
 
-    def test_fixed_asset_write_routes_still_fall_back_to_sidecar_proxy(self):
+    def test_fixed_asset_master_mutations_are_served_natively(self):
+        def handler(sql, params):
+            if "FROM tracker_entities" in sql and "LIMIT 1" in sql:
+                self.assertEqual(params, {"entity_id": ENTITY_ID, "license_id": 101})
+                return [{"exists": 1}]
+            if "INSERT INTO fixed_asset_useful_life_master" in sql:
+                self.assertEqual(params["entity_id"], ENTITY_ID)
+                self.assertEqual(params["name"], "Plant - Machinery")
+                self.assertEqual(params["useful_life"], 5)
+                return [{"id": "life-1", "name": "Plant - Machinery", "useful_life_years": "5", "depreciation_rate": "19"}]
+            if "UPDATE fixed_asset_useful_life_master" in sql:
+                self.assertEqual(params["id"], "life-1")
+                return [{"id": "life-1", "name": "Plant - Machinery Updated", "useful_life_years": "6", "depreciation_rate": "16"}]
+            if "DELETE FROM fixed_asset_useful_life_master" in sql:
+                self.assertEqual(params["id"], "life-1")
+                return ([], 1)
+            if "INSERT INTO fixed_asset_class_master" in sql:
+                self.assertEqual(params["class_name"], "Plant")
+                return [{"id": "class-1", "class_name": "Plant"}]
+            if "UPDATE fixed_asset_class_master" in sql:
+                self.assertEqual(params["id"], "class-1")
+                return [{"id": "class-1", "class_name": "Plant Updated"}]
+            if "DELETE FROM fixed_asset_class_master" in sql:
+                self.assertEqual(params["id"], "class-1")
+                return ([], 1)
+            if "INSERT INTO fixed_asset_group_master" in sql:
+                self.assertEqual(params["class_id"], "class-1")
+                self.assertEqual(params["group_name"], "Machinery")
+                return [{"id": "item-1", "class_id": "class-1", "group_name": "Machinery", "status": "Active"}]
+            if "SELECT class_name FROM fixed_asset_class_master" in sql:
+                return [{"class_name": "Plant"}]
+            if "UPDATE fixed_asset_group_master" in sql:
+                self.assertEqual(params["id"], "item-1")
+                return [{"id": "item-1", "class_id": "class-1", "group_name": "Machinery", "status": "Inactive"}]
+            if "DELETE FROM fixed_asset_group_master" in sql:
+                self.assertEqual(params["id"], "item-1")
+                return ([], 1)
+            if "FROM fixed_asset_vendor_master" in sql and "LOWER(vendor_code)" in sql:
+                return []
+            if "FROM fixed_asset_vendor_master" in sql and "LOWER(vendor_name)" in sql:
+                return []
+            if "INSERT INTO fixed_asset_vendor_master" in sql:
+                self.assertEqual(params["vendor_code"], "VEND-001")
+                return [{"id": "vendor-1", "vendor_code": "VEND-001", "vendor_name": "Vendor One"}]
+            if "FROM fixed_asset_location_master" in sql and "LOWER(location_name)" in sql:
+                return []
+            if "INSERT INTO fixed_asset_location_master" in sql:
+                return [{"id": "loc-1", "location_name": "Bengaluru"}]
+            if "FROM fixed_asset_cost_centre_master" in sql and "LOWER(cost_centre_name)" in sql:
+                return []
+            if "INSERT INTO fixed_asset_cost_centre_master" in sql:
+                return [{"id": "cc-1", "cost_centre_name": "Factory"}]
+            return None
+
+        db = FakeDb(handler)
+        client = self.make_client(db)
+
+        useful_create = client.post(
+            f"/api/tracker/fixed-assets/masters/useful-life?entity_id={ENTITY_ID}",
+            json={"name": "Plant - Machinery", "usefulLife": 5, "depreciationRate": 19},
+        )
+        useful_update = client.put(
+            f"/api/tracker/fixed-assets/masters/useful-life/life-1?entity_id={ENTITY_ID}",
+            json={"name": "Plant - Machinery Updated", "usefulLife": 6, "depreciationRate": 16},
+        )
+        useful_delete = client.delete(f"/api/tracker/fixed-assets/masters/useful-life/life-1?entity_id={ENTITY_ID}")
+
+        group_create = client.post(
+            f"/api/tracker/fixed-assets/masters/groups?entity_id={ENTITY_ID}",
+            json={"groupName": "Plant"},
+        )
+        group_update = client.put(
+            f"/api/tracker/fixed-assets/masters/groups/class-1?entity_id={ENTITY_ID}",
+            json={"groupName": "Plant Updated"},
+        )
+        group_delete = client.delete(f"/api/tracker/fixed-assets/masters/groups/class-1?entity_id={ENTITY_ID}")
+
+        item_create = client.post(
+            f"/api/tracker/fixed-assets/masters/items?entity_id={ENTITY_ID}",
+            json={"groupId": "class-1", "itemName": "Machinery", "status": "Active"},
+        )
+        item_update = client.put(
+            f"/api/tracker/fixed-assets/masters/items/item-1?entity_id={ENTITY_ID}",
+            json={"status": "Inactive"},
+        )
+        item_delete = client.delete(f"/api/tracker/fixed-assets/masters/items/item-1?entity_id={ENTITY_ID}")
+
+        vendor_create = client.post(
+            f"/api/tracker/fixed-assets/masters/vendors?entity_id={ENTITY_ID}",
+            json={"vendorCode": "VEND-001", "vendorName": "Vendor One", "vendorCodeMode": "MANUAL"},
+        )
+        location_create = client.post(
+            f"/api/tracker/fixed-assets/masters/locations?entity_id={ENTITY_ID}",
+            json={"locationName": "Bengaluru"},
+        )
+        cost_centre_create = client.post(
+            f"/api/tracker/fixed-assets/masters/cost-centres?entity_id={ENTITY_ID}",
+            json={"costCentreName": "Factory"},
+        )
+
+        self.assertEqual(useful_create.status_code, 201, useful_create.text)
+        self.assertEqual(useful_create.json()["message"], "Useful life added successfully")
+        self.assertEqual(useful_create.json()["data"]["usefulLife"], 5)
+        self.assertEqual(useful_update.status_code, 200, useful_update.text)
+        self.assertEqual(useful_update.json()["data"]["usefulLife"], 6)
+        self.assertEqual(useful_delete.status_code, 200, useful_delete.text)
+        self.assertTrue(useful_delete.json()["success"])
+
+        self.assertEqual(group_create.status_code, 201, group_create.text)
+        self.assertEqual(group_create.json()["data"]["groupName"], "Plant")
+        self.assertEqual(group_update.status_code, 200, group_update.text)
+        self.assertEqual(group_update.json()["data"]["groupName"], "Plant Updated")
+        self.assertEqual(group_delete.status_code, 200, group_delete.text)
+
+        self.assertEqual(item_create.status_code, 201, item_create.text)
+        self.assertEqual(item_create.json()["data"]["groupName"], "Plant")
+        self.assertEqual(item_update.status_code, 200, item_update.text)
+        self.assertEqual(item_update.json()["data"]["status"], "Inactive")
+        self.assertEqual(item_delete.status_code, 200, item_delete.text)
+
+        self.assertEqual(vendor_create.status_code, 201, vendor_create.text)
+        self.assertEqual(vendor_create.json()["data"]["vendorCode"], "VEND-001")
+        self.assertEqual(location_create.status_code, 201, location_create.text)
+        self.assertEqual(location_create.json()["data"]["locationName"], "Bengaluru")
+        self.assertEqual(cost_centre_create.status_code, 201, cost_centre_create.text)
+        self.assertEqual(cost_centre_create.json()["data"]["costCentreName"], "Factory")
+        self.assertGreaterEqual(db.commits, 12)
+
+    def test_fixed_asset_asset_and_import_write_routes_still_fall_back_to_sidecar_proxy(self):
         FakeAsyncClient.instances = []
         client = self.make_client()
         settings = SimpleNamespace(
@@ -398,19 +535,30 @@ class TrackerNativeRoutesTests(unittest.TestCase):
             patch.object(tracker_proxy, "get_settings", return_value=settings),
             patch.object(tracker_proxy.httpx, "AsyncClient", FakeAsyncClient),
         ):
-            response = client.post(
+            asset_response = client.post(
                 f"/api/tracker/fixed-assets/assets?entity_id={ENTITY_ID}",
                 headers={"x-platform-gateway-token": "client-token", "authorization": "Bearer user-token"},
                 json={"assetCode": "FA-002"},
             )
+            import_response = client.post(
+                f"/api/tracker/fixed-assets/import?entity_id={ENTITY_ID}",
+                headers={"x-platform-gateway-token": "client-token", "authorization": "Bearer user-token"},
+                json={"rows": [{"assetCode": "FA-003"}]},
+            )
 
-        self.assertEqual(response.status_code, 202)
-        self.assertEqual(response.json(), {"proxied": True})
+        self.assertEqual(asset_response.status_code, 202)
+        self.assertEqual(asset_response.json(), {"proxied": True})
+        self.assertEqual(import_response.status_code, 202)
+        self.assertEqual(import_response.json(), {"proxied": True})
+        self.assertEqual(len(FakeAsyncClient.instances), 2)
         call = FakeAsyncClient.instances[0].calls[0]
         self.assertEqual(call["method"], "POST")
         self.assertEqual(call["url"], "http://127.0.0.1:5201/api/fixed-assets/assets")
         self.assertEqual(call["params"], [("entity_id", ENTITY_ID)])
         self.assertEqual(call["headers"]["x-platform-gateway-token"], "server-token")
+        import_call = FakeAsyncClient.instances[1].calls[0]
+        self.assertEqual(import_call["method"], "POST")
+        self.assertEqual(import_call["url"], "http://127.0.0.1:5201/api/fixed-assets/import")
 
     def test_write_routes_still_fall_back_to_sidecar_proxy(self):
         FakeAsyncClient.instances = []

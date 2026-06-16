@@ -496,3 +496,92 @@ test("fixed-assets read routes return asset, report, and status payloads", async
   assert.equal(trackerStatus.status, 200, JSON.stringify(trackerStatus.json));
   assert.equal(trackerStatus.json.data[0].assetCondition, "Good");
 });
+
+test("fixed-assets master mutation routes return expected payload shapes", async (t) => {
+  installPoolQueryMock(t, (text, params) => {
+    if (text.includes("CREATE TABLE IF NOT EXISTS fixed_asset_useful_life_master")) {
+      return { rows: [] };
+    }
+    if (text.includes("INSERT INTO fixed_asset_useful_life_master")) {
+      assert.equal(params[1], ENTITY_ID);
+      assert.equal(params[2], "Plant - Machinery");
+      return {
+        rows: [{
+          id: "life-1",
+          name: "Plant - Machinery",
+          useful_life_years: "5",
+          depreciation_rate: "19"
+        }]
+      };
+    }
+    if (text.includes("FROM fixed_asset_class_master") && text.includes("LOWER(class_name)")) {
+      return { rows: [] };
+    }
+    if (text.includes("INSERT INTO fixed_asset_class_master")) {
+      assert.equal(params[1], ENTITY_ID);
+      assert.equal(params[2], "Plant");
+      return {
+        rows: [{
+          id: "class-1",
+          class_name: "Plant"
+        }]
+      };
+    }
+    if (text.includes("INSERT INTO fixed_asset_group_master")) {
+      assert.equal(params[1], ENTITY_ID);
+      assert.equal(params[2], "class-1");
+      assert.equal(params[3], "Machinery");
+      return {
+        rows: [{
+          id: "item-1",
+          class_id: "class-1",
+          group_name: "Machinery",
+          status: "Active"
+        }]
+      };
+    }
+    if (text.includes("SELECT class_name FROM fixed_asset_class_master")) {
+      return { rows: [{ class_name: "Plant" }] };
+    }
+    return null;
+  });
+
+  const usefulLife = await requestJson(trackerApp(), `/api/fixed-assets/masters/useful-life?entity_id=${ENTITY_ID}`, {
+    method: "POST",
+    headers: AUTH_HEADERS,
+    body: {
+      name: "Plant - Machinery",
+      usefulLife: 5,
+      depreciationRate: 19
+    }
+  });
+  const group = await requestJson(trackerApp(), `/api/fixed-assets/masters/groups?entity_id=${ENTITY_ID}`, {
+    method: "POST",
+    headers: AUTH_HEADERS,
+    body: {
+      groupName: "Plant"
+    }
+  });
+  const item = await requestJson(trackerApp(), `/api/fixed-assets/masters/items?entity_id=${ENTITY_ID}`, {
+    method: "POST",
+    headers: AUTH_HEADERS,
+    body: {
+      groupId: "class-1",
+      itemName: "Machinery",
+      status: "Active"
+    }
+  });
+
+  assert.equal(usefulLife.status, 201, JSON.stringify(usefulLife.json));
+  assert.equal(usefulLife.json.message, "Useful life added successfully");
+  assert.equal(usefulLife.json.data.usefulLife, 5);
+
+  assert.equal(group.status, 201, JSON.stringify(group.json));
+  assert.equal(group.json.message, "Group added successfully");
+  assert.equal(group.json.data.groupName, "Plant");
+
+  assert.equal(item.status, 201, JSON.stringify(item.json));
+  assert.equal(item.json.message, "Item added successfully");
+  assert.equal(item.json.data.itemName, "Machinery");
+  assert.equal(item.json.data.groupName, "Plant");
+});
