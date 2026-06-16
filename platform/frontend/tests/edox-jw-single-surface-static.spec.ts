@@ -3,6 +3,8 @@ import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 
 const REPO_ROOT = path.resolve(process.cwd(), "../..");
+const CANONICAL_PLATFORM_SOURCE_ROOT = path.join(REPO_ROOT, "platform/frontend/src");
+const STANDALONE_MASTER_ADMIN_ROOT = path.join(REPO_ROOT, "master_admin");
 const SOURCE_ROOTS = [
   "platform/frontend/src",
   "modules/tracker/frontend/src",
@@ -12,6 +14,8 @@ const SOURCE_ROOTS = [
 ].map((relativePath) => path.join(REPO_ROOT, relativePath));
 
 const SCANNED_EXTENSIONS = new Set([".ts", ".tsx", ".js", ".jsx"]);
+const IMPORT_SPECIFIER_PATTERN =
+  /\b(?:import|export)\s+(?:type\s+)?(?:[^'"]*?\s+from\s+)?["']([^"']+)["']|import\s*\(\s*["']([^"']+)["']\s*\)/g;
 const BANNED_PATTERNS: Array<{ label: string; pattern: RegExp }> = [
   {
     label: "direct sidecar loopback port",
@@ -51,6 +55,27 @@ test("canonical frontend sources do not hardcode sidecar entry points", async ()
       if (match) {
         const line = content.slice(0, match.index).split(/\r?\n/).length;
         failures.push(`${path.relative(REPO_ROOT, filePath)}:${line} uses ${banned.label}: ${match[0]}`);
+      }
+    }
+  }
+
+  expect(failures).toEqual([]);
+});
+
+test("platform frontend does not import standalone Master Admin app sources", async () => {
+  const sourceFiles = await collectSourceFiles(CANONICAL_PLATFORM_SOURCE_ROOT);
+  const failures: string[] = [];
+
+  for (const filePath of sourceFiles) {
+    const content = await readFile(filePath, "utf8");
+    for (const match of content.matchAll(IMPORT_SPECIFIER_PATTERN)) {
+      const specifier = match[1] || match[2] || "";
+      const resolvedPath = specifier.startsWith(".")
+        ? path.resolve(path.dirname(filePath), specifier)
+        : specifier;
+      if (specifier.includes("master_admin") || resolvedPath.startsWith(STANDALONE_MASTER_ADMIN_ROOT)) {
+        const line = content.slice(0, match.index).split(/\r?\n/).length;
+        failures.push(`${path.relative(REPO_ROOT, filePath)}:${line} imports standalone Master Admin source: ${specifier}`);
       }
     }
   }

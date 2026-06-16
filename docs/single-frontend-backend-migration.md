@@ -16,10 +16,10 @@
 | Area | Current state | Target |
 | --- | --- | --- |
 | Platform app | Main React shell | Keep as only browser entry point |
-| Master Admin | Already available at `/master-admin/*` in platform frontend; standalone frontend remains legacy | Canonical URL is `5513/master-admin/login` |
-| Tracker | UI source is re-exported through `platform/frontend/src/modules/tracker/*` | Keep inside platform frontend |
-| GST Portal | UI source is re-exported through `platform/frontend/src/modules/gst-portal/*` | Keep inside platform frontend |
-| 26AS | UI source is bridged through `TaxLens26ASBridgePage` | Keep inside platform frontend |
+| Master Admin | Available at `/master-admin/*` in platform frontend; standalone `master_admin/frontend` is legacy-only | Canonical URL is `5513/master-admin/login` |
+| Tracker | Platform frontend re-exports the legacy Tracker source during migration | Keep inside platform route tree and route API calls through `/api/tracker` |
+| GST Portal | Platform frontend re-exports the legacy GST Portal source during migration | Keep inside platform route tree and route API calls through `/api/gst-portal` or `/api/compliance/gst` |
+| 26AS | Platform frontend bridges the legacy 26AS source through `TaxLens26ASBridgePage` | Keep inside platform route tree and route API calls through `/api/compliance_26as` |
 | Payroll | UI source is mounted under `platform/frontend/src/modules/PayRoll/*` | Keep inside platform frontend |
 | GST Finance Tool client | Separate legacy Vite app under `modules/compliance_gst/Finance Tool/client` | Migrate screens or retire after parity check |
 
@@ -34,10 +34,22 @@
 | 26AS backend | Node service on `3310`, platform backend proxies `/api/compliance_26as/*` | Keep internal, then migrate |
 | Master Admin backend | Legacy standalone backend exists | Prefer platform backend Master Admin routes |
 
+## Legacy Standalone Surfaces
+
+These folders are retained for reference or bridge parity while the app is consolidated. They should not be used as browser entry points for Edox_JW.
+
+| Folder | Legacy surface | Canonical replacement |
+| --- | --- | --- |
+| `master_admin/frontend` | Standalone Master Admin UI on `5514` | `platform/frontend` route `/master-admin/*` |
+| `master_admin/backend` | Standalone Master Admin API on `8117` | `platform/backend` routes under `/api/master-admin/*` and `/api/auth/master-admin/login` |
+| `modules/compliance_gst/Finance Tool/client` | Standalone Compliance GST Vite app on `5574` | `platform/frontend` route `/module/compliance/gst/*` |
+| `modules/tracker/frontend` | Legacy Tracker source app | Re-exported through `platform/frontend/src/modules/tracker/*` |
+| `module/compliance_26AS/frontend` | Legacy 26AS source app | Bridged through `platform/frontend/src/modules/compliance/pages/TaxLens26ASBridgePage.tsx` |
+
 ## Next Slices
 
-1. Make Master Admin platform route the canonical URL everywhere.
-2. Remove direct frontend dependency on standalone module API ports where possible.
+1. Keep tightening guards around legacy standalone folders without deleting them prematurely.
+2. Build the backend consolidation map for each internal sidecar before starting Java Spring Boot.
 3. Create Spring Boot/Flyway foundation only after the single public frontend/backend surface is stable.
 
 ## Completed Slices
@@ -53,3 +65,4 @@
 - 26AS sidecar now requires the platform gateway token for all non-health API routes.
 - Compliance GST has separate platform-surface smoke coverage from top-level GST Portal.
 - Payroll `5106` is included in static and browser single-surface guards; the platform boundary smoke accepts either an authorized proxy success or the expected platform permission denial.
+- Platform frontend static tests now prevent imports from the standalone Master Admin app.

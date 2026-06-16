@@ -1,19 +1,23 @@
-# Edox Master Admin (Independent)
+# Edox Master Admin (Legacy Standalone)
 
-Master Admin uses the same database as Edox and is intentionally isolated on separate ports.
+This folder is retained as the legacy standalone Master Admin app. For Edox_JW single frontend/backend work, the canonical Master Admin entry point is the platform frontend route:
+
+`http://127.0.0.1:5513/master-admin/login`
+
+The canonical API surface is `platform/backend` under `/api/master-admin/*` and `/api/auth/master-admin/login`. Do not use this standalone app as the normal Edox_JW browser entry point unless you are intentionally debugging the legacy implementation.
 
 ## Ports
-- Edox backend: `8016`
-- Master Admin backend: `8017`
-- Master Admin frontend: `5014`
+- Edox platform backend: `8116`
+- Legacy Master Admin backend: `8117`
+- Legacy Master Admin frontend: `5514`
 
 ## Required env (backend)
 From `master_admin/backend/.env`:
 - `DATABASE_URL`
 - `MASTER_ADMIN_EMAIL` or `MASTER_ADMIN_USERNAME`
 - `MASTER_ADMIN_PASSWORD` (or `MASTER_ADMIN_PASSWORD_HASH`)
-- `MASTER_ADMIN_BACKEND_PORT` (default `8017`)
-- `MASTER_ADMIN_FRONTEND_PORT` (default `5014`)
+- `MASTER_ADMIN_BACKEND_PORT` (default `8117`)
+- `MASTER_ADMIN_FRONTEND_PORT` (default `5514`)
 
 ## Backend start
 ```powershell
@@ -73,13 +77,14 @@ npm run master-admin:dev
 ```
 
 ## Health checks
-- Master Admin backend: `http://127.0.0.1:8017/health`
-- Edox backend: `http://127.0.0.1:8016/health`
-- Master Admin frontend root: `http://127.0.0.1:5014/`
+- Legacy Master Admin backend: `http://127.0.0.1:8117/health`
+- Edox platform backend: `http://127.0.0.1:8116/health`
+- Legacy Master Admin frontend root: `http://127.0.0.1:5514/`
+- Canonical Master Admin route: `http://127.0.0.1:5513/master-admin/login`
 
 ## Verification checklist
-1. Backend up on `8017`, `/health` returns OK.
-2. Frontend up on `5014`.
+1. Legacy backend up on `8117`, `/health` returns OK.
+2. Legacy frontend up on `5514`.
 3. Deep links return app shell:
    - `/master-admin/login`
    - `/master-admin/forgot-password`
