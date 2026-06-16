@@ -37,11 +37,19 @@ from app.modules.payroll.master_records import (
     update_master_record_status,
 )
 from app.modules.payroll.salary_structures import (
+    add_salary_component,
     delete_salary_structure,
+    delete_salary_component,
+    duplicate_salary_component,
+    duplicate_salary_structure,
+    export_salary_structures,
     get_salary_structure,
+    import_salary_structures,
     list_salary_structures,
+    preview_salary_structure,
     save_salary_structure,
     set_default_salary_structure,
+    update_salary_component,
     update_salary_structure_status,
 )
 
@@ -523,30 +531,36 @@ def payroll_save_salary_structure(
 
 
 @router.get("/business-settings/salary-structures/export")
-async def proxy_payroll_salary_structure_export(
+def payroll_salary_structure_export(
     request: Request,
-    user: LocalAuthUser = Depends(get_current_user),
     db: Session = Depends(get_db),
-) -> Response:
-    return await _forward_request(request, "business-settings/salary-structures/export", user=user, _db=db)
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return export_salary_structures(
+        db,
+        user,
+        entity_id=_parse_positive_int(request.query_params.get("entity_id")),
+        scope=request.query_params.get("scope"),
+        structure_id=_parse_positive_int(request.query_params.get("structure_id")),
+    )
 
 
 @router.post("/business-settings/salary-structures/preview")
-async def proxy_payroll_salary_structure_preview(
-    request: Request,
-    user: LocalAuthUser = Depends(get_current_user),
+def payroll_salary_structure_preview(
+    payload: dict[str, Any] = Body(default_factory=dict),
     db: Session = Depends(get_db),
-) -> Response:
-    return await _forward_request(request, "business-settings/salary-structures/preview", user=user, _db=db)
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return preview_salary_structure(db, user, payload=payload)
 
 
 @router.post("/business-settings/salary-structures/import")
-async def proxy_payroll_salary_structure_import(
-    request: Request,
-    user: LocalAuthUser = Depends(get_current_user),
+def payroll_salary_structure_import(
+    payload: dict[str, Any] = Body(default_factory=dict),
     db: Session = Depends(get_db),
-) -> Response:
-    return await _forward_request(request, "business-settings/salary-structures/import", user=user, _db=db)
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return import_salary_structures(db, user, payload=payload)
 
 
 @router.get("/business-settings/salary-structures/{record_id}")
@@ -578,6 +592,93 @@ def payroll_update_salary_structure(
     if not parsed_record_id:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Valid record id is required.")
     return save_salary_structure(db, user, payload=payload, record_id=parsed_record_id)
+
+
+@router.post("/business-settings/salary-structures/{record_id}/components")
+def payroll_add_salary_component(
+    record_id: str,
+    request: Request,
+    payload: dict[str, Any] = Body(default_factory=dict),
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    parsed_record_id = _parse_positive_int(record_id)
+    if not parsed_record_id:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Valid record id is required.")
+    return add_salary_component(
+        db,
+        user,
+        entity_id=_parse_positive_int(payload.get("entity_id")) or _parse_positive_int(request.query_params.get("entity_id")),
+        record_id=parsed_record_id,
+        payload=payload,
+    )
+
+
+@router.put("/business-settings/salary-structures/{record_id}/components/{component_id}")
+def payroll_update_salary_component(
+    record_id: str,
+    component_id: str,
+    request: Request,
+    payload: dict[str, Any] = Body(default_factory=dict),
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    parsed_record_id = _parse_positive_int(record_id)
+    parsed_component_id = _parse_positive_int(component_id)
+    if not parsed_record_id or not parsed_component_id:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Valid salary structure and component ids are required.")
+    return update_salary_component(
+        db,
+        user,
+        entity_id=_parse_positive_int(payload.get("entity_id")) or _parse_positive_int(request.query_params.get("entity_id")),
+        record_id=parsed_record_id,
+        component_id=parsed_component_id,
+        payload=payload,
+    )
+
+
+@router.delete("/business-settings/salary-structures/{record_id}/components/{component_id}")
+def payroll_delete_salary_component(
+    record_id: str,
+    component_id: str,
+    request: Request,
+    payload: dict[str, Any] = Body(default_factory=dict),
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    parsed_record_id = _parse_positive_int(record_id)
+    parsed_component_id = _parse_positive_int(component_id)
+    if not parsed_record_id or not parsed_component_id:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Valid salary structure and component ids are required.")
+    return delete_salary_component(
+        db,
+        user,
+        entity_id=_parse_positive_int(request.query_params.get("entity_id")) or _parse_positive_int(payload.get("entity_id")),
+        record_id=parsed_record_id,
+        component_id=parsed_component_id,
+    )
+
+
+@router.post("/business-settings/salary-structures/{record_id}/components/{component_id}/duplicate")
+def payroll_duplicate_salary_component(
+    record_id: str,
+    component_id: str,
+    request: Request,
+    payload: dict[str, Any] = Body(default_factory=dict),
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    parsed_record_id = _parse_positive_int(record_id)
+    parsed_component_id = _parse_positive_int(component_id)
+    if not parsed_record_id or not parsed_component_id:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Valid salary structure and component ids are required.")
+    return duplicate_salary_component(
+        db,
+        user,
+        entity_id=_parse_positive_int(payload.get("entity_id")) or _parse_positive_int(request.query_params.get("entity_id")),
+        record_id=parsed_record_id,
+        component_id=parsed_component_id,
+    )
 
 
 @router.post("/business-settings/salary-structures/{record_id}/save-draft")
@@ -617,6 +718,25 @@ def payroll_salary_structure_mark_completed(
         record_id=parsed_record_id,
         forced_save_mode="completed",
         success_message="Salary structure setup completed successfully.",
+    )
+
+
+@router.post("/business-settings/salary-structures/{record_id}/duplicate")
+def payroll_duplicate_salary_structure(
+    record_id: str,
+    request: Request,
+    payload: dict[str, Any] = Body(default_factory=dict),
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    parsed_record_id = _parse_positive_int(record_id)
+    if not parsed_record_id:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Valid record id is required.")
+    return duplicate_salary_structure(
+        db,
+        user,
+        entity_id=_parse_positive_int(payload.get("entity_id")) or _parse_positive_int(request.query_params.get("entity_id")),
+        record_id=parsed_record_id,
     )
 
 

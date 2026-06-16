@@ -1096,6 +1096,217 @@ class PayrollNativeRoutesTests(unittest.TestCase):
         self.assertFalse(payload["data"]["is_default"])
         self.assertEqual(db.commits, 1)
 
+    def test_salary_structure_preview_calculates_native_estimate(self):
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row()]
+            if "SELECT 1 FROM companies" in sql:
+                self.assertEqual(params, {"entity_id": 42})
+                return [{"exists": 1}]
+            return None
+
+        response = self.make_client(db=FakeDb(handler)).post(
+            "/api/payroll/business-settings/salary-structures/preview",
+            json={
+                "entity_id": 42,
+                "fixed_monthly_salary": 50000,
+                "annual_ctc_reference": 600000,
+                "round_off_rule": "nearest_rupee",
+                "decimal_precision": 0,
+                "components": [
+                    {
+                        "component_name": "Basic",
+                        "component_code": "BASIC",
+                        "component_type": "earning",
+                        "calculation_method": "percentage_of_fixed_monthly_salary",
+                        "calculation_value": 100,
+                        "affect_pf_wages": True,
+                    },
+                    {
+                        "component_name": "PF Employee",
+                        "component_code": "PF_EMP",
+                        "component_type": "deduction",
+                        "calculation_method": "statutory_rule",
+                        "statutory_mapping": "pf_employee",
+                    },
+                ],
+                "statutory_rules": {"pf_applicable": True, "pf_deduct_on": "wage_ceiling"},
+            },
+        )
+
+        self.assertEqual(response.status_code, 200)
+        data = response.json()["data"]
+        self.assertEqual(data["gross_salary"], 50000)
+        self.assertEqual(data["statutory_preview"]["pf_employee"], 1800)
+        self.assertEqual(data["net_pay_estimate"], 48200)
+
+    def test_salary_structure_export_components_runs_natively(self):
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row()]
+            if "SELECT 1 FROM companies" in sql:
+                return [{"exists": 1}]
+            if "FROM payroll_salary_structures" in sql and "ORDER BY is_default DESC" in sql:
+                return [self.salary_structure_row()]
+            if "FROM payroll_salary_structures" in sql and "WHERE id = :record_id" in sql:
+                self.assertEqual(params["record_id"], 300)
+                return [self.salary_structure_row()]
+            if "FROM payroll_salary_components" in sql:
+                return [self.salary_component_row()]
+            if "FROM payroll_salary_statutory_rules" in sql:
+                return [self.salary_statutory_rules_row()]
+            return None
+
+        response = self.make_client(db=FakeDb(handler)).get(
+            "/api/payroll/business-settings/salary-structures/export?entity_id=42&scope=components"
+        )
+
+        self.assertEqual(response.status_code, 200)
+        data = response.json()["data"]
+        self.assertEqual(data["scope"], "components")
+        self.assertIn("Component Code", data["columns"])
+        self.assertEqual(data["rows"][0]["Structure Code"], "PERM")
+        self.assertEqual(data["rows"][0]["Component Code"], "BASIC")
+
+    def test_salary_structure_import_preview_logs_validation_result(self):
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row()]
+            if "SELECT 1 FROM companies" in sql:
+                return [{"exists": 1}]
+            if "INSERT INTO payroll_salary_import_logs" in sql:
+                self.assertEqual(params["total_rows"], 2)
+                self.assertEqual(params["valid_rows"], 1)
+                self.assertEqual(params["error_rows"], 1)
+                self.assertEqual(params["status"], "preview")
+                return [
+                    {
+                        "id": 600,
+                        **params,
+                        "errors": json.loads(params["errors"]),
+                        "payload": json.loads(params["payload"]),
+                        "created_at": "2026-01-01T00:00:00Z",
+                        "updated_at": "2026-01-01T00:00:00Z",
+                    }
+                ]
+            return None
+
+        db = FakeDb(handler)
+        response = self.make_client(db=db).post(
+            "/api/payroll/business-settings/salary-structures/import",
+            json={
+                "entity_id": 42,
+                "file_name": "salary-import.xlsx",
+                "rows": [
+                    {
+                        "Structure Name": "Permanent Staff",
+                        "Structure Code": "PERM",
+                        "Component Type": "Earning",
+                        "Component Name": "Basic",
+                        "Component Code": "BASIC",
+                        "Calculation Method": "Percentage of Monthly Salary",
+                        "Value": 50,
+                    },
+                    {
+                        "Structure Name": "",
+                        "Structure Code": "BAD",
+                        "Component Type": "Earning",
+                        "Component Name": "Basic",
+                        "Component Code": "BASIC",
+                        "Calculation Method": "Fixed Amount",
+                    },
+                ],
+                "commit": False,
+            },
+        )
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertEqual(payload["message"], "Salary structure import preview completed.")
+        self.assertEqual(payload["data"]["valid_rows"], 1)
+        self.assertEqual(payload["data"]["error_rows"], 1)
+        self.assertEqual(payload["data"]["row_errors"][0]["row_number"], 3)
+        self.assertEqual(db.commits, 1)
+
+    def test_salary_component_duplicate_replaces_components_natively(self):
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row()]
+            if "SELECT 1 FROM companies" in sql:
+                return [{"exists": 1}]
+            if "lower(structure_code) = lower(:structure_code)" in sql:
+                return []
+            if "FROM payroll_salary_structures" in sql and "WHERE id = :record_id" in sql:
+                return [self.salary_structure_row()]
+            if "FROM payroll_salary_components" in sql:
+                return [self.salary_component_row()]
+            if "FROM payroll_salary_statutory_rules" in sql:
+                return [self.salary_statutory_rules_row()]
+            if "UPDATE payroll_salary_structures SET" in sql:
+                return [self.salary_structure_row()]
+            if "DELETE FROM payroll_salary_components" in sql:
+                return []
+            if "INSERT INTO payroll_salary_components" in sql:
+                component_id = 402 if params["component_code"] == "BASIC_COPY" else 401
+                return [self.salary_component_row(component_id=component_id, **params)]
+            if "INSERT INTO payroll_salary_statutory_rules" in sql:
+                return [self.salary_statutory_rules_row(**params)]
+            return None
+
+        db = FakeDb(handler)
+        response = self.make_client(db=db).post(
+            "/api/payroll/business-settings/salary-structures/300/components/401/duplicate",
+            json={"entity_id": 42},
+        )
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertEqual(payload["message"], "Salary component duplicated successfully.")
+        self.assertEqual([component["component_code"] for component in payload["data"]["components"]], ["BASIC", "BASIC_COPY"])
+        self.assertEqual(db.commits, 1)
+
+    def test_salary_structure_duplicate_generates_new_code_natively(self):
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row()]
+            if "SELECT 1 FROM companies" in sql:
+                return [{"exists": 1}]
+            if "FROM payroll_salary_structures" in sql and "WHERE id = :record_id" in sql:
+                return [self.salary_structure_row()]
+            if "FROM payroll_salary_components" in sql:
+                return [self.salary_component_row()]
+            if "FROM payroll_salary_statutory_rules" in sql:
+                return [self.salary_statutory_rules_row()]
+            if "lower(structure_code) = lower(:structure_code)" in sql:
+                self.assertEqual(params["structure_code"], "PERM_COPY")
+                return []
+            if "INSERT INTO payroll_salary_structures" in sql:
+                self.assertEqual(params["structure_code"], "PERM_COPY")
+                self.assertEqual(params["structure_name"], "Copy of Permanent Staff")
+                self.assertFalse(params["is_default"])
+                return [self.salary_structure_row(record_id=301, **params)]
+            if "DELETE FROM payroll_salary_components" in sql:
+                return []
+            if "INSERT INTO payroll_salary_components" in sql:
+                return [self.salary_component_row(**params)]
+            if "INSERT INTO payroll_salary_statutory_rules" in sql:
+                return [self.salary_statutory_rules_row(**params)]
+            return None
+
+        db = FakeDb(handler)
+        response = self.make_client(db=db).post(
+            "/api/payroll/business-settings/salary-structures/300/duplicate",
+            json={"entity_id": 42},
+        )
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertEqual(payload["message"], "Salary structure duplicated successfully.")
+        self.assertEqual(payload["data"]["id"], 301)
+        self.assertEqual(payload["data"]["structure_code"], "PERM_COPY")
+        self.assertFalse(payload["data"]["is_default"])
+        self.assertEqual(db.commits, 1)
+
 
 if __name__ == "__main__":
     unittest.main()
