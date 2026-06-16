@@ -43,10 +43,13 @@ from app.modules.payroll.master_records import (
     update_master_record_status,
 )
 from app.modules.payroll.operation_records import (
+    delete_attendance_approval_operation,
     get_attendance_operation_record,
     list_attendance_import_batches,
     list_attendance_operation_records,
     save_attendance_import_batch,
+    save_attendance_approval_operation,
+    update_attendance_approval_operation_status,
     update_attendance_import_batch_status,
 )
 from app.modules.payroll.salary_assignments import (
@@ -1672,6 +1675,15 @@ def payroll_attendance_reprocess_records(
     )
 
 
+@router.post("/attendance/reprocess")
+def payroll_attendance_reprocess_save(
+    payload: dict[str, Any] = Body(default_factory=dict),
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return save_attendance_approval_operation(db, user, operation_route="reprocess", payload=payload)
+
+
 @router.get("/attendance/advanced-shifts")
 def payroll_advanced_shift_records(
     request: Request,
@@ -1687,6 +1699,15 @@ def payroll_advanced_shift_records(
         date_value=request.query_params.get("date"),
         status_value=request.query_params.get("status"),
     )
+
+
+@router.post("/attendance/advanced-shifts")
+def payroll_advanced_shift_save(
+    payload: dict[str, Any] = Body(default_factory=dict),
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return save_attendance_approval_operation(db, user, operation_route="advanced-shifts", payload=payload)
 
 
 @router.get("/attendance")
@@ -1763,6 +1784,67 @@ def payroll_attendance_reprocess_record(
     )
 
 
+@router.put("/attendance/reprocess/{record_id}")
+def payroll_attendance_reprocess_update(
+    record_id: str,
+    payload: dict[str, Any] = Body(default_factory=dict),
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    parsed_record_id = _parse_positive_int(record_id)
+    if not parsed_record_id:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Valid record id is required.")
+    return save_attendance_approval_operation(
+        db,
+        user,
+        operation_route="reprocess",
+        payload=payload,
+        record_id=parsed_record_id,
+    )
+
+
+@router.patch("/attendance/reprocess/{record_id}/status")
+def payroll_attendance_reprocess_status(
+    record_id: str,
+    request: Request,
+    payload: dict[str, Any] = Body(default_factory=dict),
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    parsed_record_id = _parse_positive_int(record_id)
+    if not parsed_record_id:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Valid record id is required.")
+    return update_attendance_approval_operation_status(
+        db,
+        user,
+        operation_route="reprocess",
+        entity_id=_parse_positive_int(payload.get("entity_id")) or _parse_positive_int(request.query_params.get("entity_id")),
+        record_id=parsed_record_id,
+        status_value=payload.get("status"),
+        remarks=payload.get("remarks"),
+    )
+
+
+@router.delete("/attendance/reprocess/{record_id}")
+def payroll_attendance_reprocess_delete(
+    record_id: str,
+    request: Request,
+    payload: dict[str, Any] = Body(default_factory=dict),
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    parsed_record_id = _parse_positive_int(record_id)
+    if not parsed_record_id:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Valid record id is required.")
+    return delete_attendance_approval_operation(
+        db,
+        user,
+        operation_route="reprocess",
+        entity_id=_parse_positive_int(payload.get("entity_id")) or _parse_positive_int(request.query_params.get("entity_id")),
+        record_id=parsed_record_id,
+    )
+
+
 @router.get("/attendance/advanced-shifts/{record_id}")
 def payroll_advanced_shift_record(
     record_id: str,
@@ -1778,6 +1860,67 @@ def payroll_advanced_shift_record(
         user,
         operation_route="advanced-shifts",
         entity_id=_parse_positive_int(request.query_params.get("entity_id")),
+        record_id=parsed_record_id,
+    )
+
+
+@router.put("/attendance/advanced-shifts/{record_id}")
+def payroll_advanced_shift_update(
+    record_id: str,
+    payload: dict[str, Any] = Body(default_factory=dict),
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    parsed_record_id = _parse_positive_int(record_id)
+    if not parsed_record_id:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Valid record id is required.")
+    return save_attendance_approval_operation(
+        db,
+        user,
+        operation_route="advanced-shifts",
+        payload=payload,
+        record_id=parsed_record_id,
+    )
+
+
+@router.patch("/attendance/advanced-shifts/{record_id}/status")
+def payroll_advanced_shift_status(
+    record_id: str,
+    request: Request,
+    payload: dict[str, Any] = Body(default_factory=dict),
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    parsed_record_id = _parse_positive_int(record_id)
+    if not parsed_record_id:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Valid record id is required.")
+    return update_attendance_approval_operation_status(
+        db,
+        user,
+        operation_route="advanced-shifts",
+        entity_id=_parse_positive_int(payload.get("entity_id")) or _parse_positive_int(request.query_params.get("entity_id")),
+        record_id=parsed_record_id,
+        status_value=payload.get("status"),
+        remarks=payload.get("remarks"),
+    )
+
+
+@router.delete("/attendance/advanced-shifts/{record_id}")
+def payroll_advanced_shift_delete(
+    record_id: str,
+    request: Request,
+    payload: dict[str, Any] = Body(default_factory=dict),
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    parsed_record_id = _parse_positive_int(record_id)
+    if not parsed_record_id:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Valid record id is required.")
+    return delete_attendance_approval_operation(
+        db,
+        user,
+        operation_route="advanced-shifts",
+        entity_id=_parse_positive_int(payload.get("entity_id")) or _parse_positive_int(request.query_params.get("entity_id")),
         record_id=parsed_record_id,
     )
 

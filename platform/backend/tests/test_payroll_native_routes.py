@@ -2038,6 +2038,208 @@ class PayrollNativeRoutesTests(unittest.TestCase):
         self.assertEqual(payload["data"][0]["id"], 920)
         self.assertNotIn("summary", payload)
 
+    def test_attendance_reprocess_create_runs_natively(self):
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row()]
+            if "SELECT 1 FROM companies" in sql:
+                self.assertEqual(params, {"entity_id": 42})
+                return [{"exists": 1}]
+            if "INSERT INTO payroll_approval_requests" in sql:
+                saved_payload = json.loads(params["payload"])
+                self.assertEqual(params["entity_id"], 42)
+                self.assertIsNone(params["employee_id"])
+                self.assertEqual(params["operation_key"], "REPROC-001")
+                self.assertIsNone(params["payroll_month"])
+                self.assertEqual(params["operation_date"], "2026-01-01")
+                self.assertIsNone(params["amount"])
+                self.assertEqual(params["status"], "draft")
+                self.assertNotIn("entity_id", saved_payload)
+                self.assertEqual(saved_payload["status"], "draft")
+                return [
+                    self.attendance_approval_request_row(
+                        id=921,
+                        operation_key=params["operation_key"],
+                        operation_date=params["operation_date"],
+                        status=params["status"],
+                        payload=saved_payload,
+                    )
+                ]
+            return None
+
+        db = FakeDb(handler)
+        response = self.make_client(db=db).post(
+            "/api/payroll/attendance/reprocess",
+            json={
+                "entity_id": 42,
+                "reprocess_code": "reproc-001",
+                "from_date": "2026-01-01",
+                "to_date": "2026-01-31",
+                "old_status": "draft",
+                "new_status": "processed",
+                "status": "draft",
+            },
+        )
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertEqual(payload["message"], "Attendance Re-process saved successfully.")
+        self.assertEqual(payload["data"]["operation_key"], "REPROC-001")
+        self.assertEqual(db.commits, 1)
+
+    def test_attendance_reprocess_create_validates_status_and_dates(self):
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row()]
+            if "SELECT 1 FROM companies" in sql:
+                return [{"exists": 1}]
+            return None
+
+        response = self.make_client(db=FakeDb(handler)).post(
+            "/api/payroll/attendance/reprocess",
+            json={"entity_id": 42, "from_date": "2026-01-31", "to_date": "2026-01-01", "status": "bad"},
+        )
+
+        self.assertEqual(response.status_code, 422)
+        detail = response.json()["detail"]
+        self.assertEqual(detail["message"], "Please fix the validation errors.")
+        self.assertEqual(detail["errors"]["status"], "Select a valid status.")
+        self.assertEqual(detail["errors"]["to_date"], "End date cannot be before start date.")
+
+    def test_attendance_reprocess_status_runs_natively(self):
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row()]
+            if "SELECT * FROM payroll_approval_requests" in sql:
+                self.assertEqual(params, {"record_id": 920, "entity_id": 42})
+                return [self.attendance_approval_request_row()]
+            if "UPDATE payroll_approval_requests" in sql and "SET status = :status" in sql:
+                saved_payload = json.loads(params["payload"])
+                self.assertEqual(params["status"], "processed")
+                self.assertEqual(saved_payload["status"], "processed")
+                self.assertEqual(saved_payload["approver_remarks"], "Recalculated")
+                return [self.attendance_approval_request_row(status="processed", payload=saved_payload)]
+            return None
+
+        db = FakeDb(handler)
+        response = self.make_client(db=db).patch(
+            "/api/payroll/attendance/reprocess/920/status",
+            json={"entity_id": 42, "status": "processed", "remarks": "Recalculated"},
+        )
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertEqual(payload["message"], "Attendance Re-process status updated successfully.")
+        self.assertEqual(payload["data"]["status"], "processed")
+        self.assertEqual(db.commits, 1)
+
+    def test_advanced_shift_update_runs_natively(self):
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row()]
+            if "SELECT 1 FROM companies" in sql:
+                return [{"exists": 1}]
+            if "SELECT * FROM payroll_approval_requests" in sql:
+                self.assertEqual(params, {"record_id": 930, "entity_id": 42})
+                return [
+                    self.attendance_approval_request_row(
+                        id=930,
+                        status="pending",
+                        payload={
+                            "employee_name": "Payroll Employee",
+                            "request_type": "shift_change",
+                            "effective_from": "2026-01-10",
+                            "status": "pending",
+                        },
+                    )
+                ]
+            if "UPDATE payroll_approval_requests" in sql and "employee_id = :employee_id" in sql:
+                saved_payload = json.loads(params["payload"])
+                self.assertEqual(params["record_id"], 930)
+                self.assertEqual(params["employee_id"], 21)
+                self.assertEqual(params["employee_code"], "EMP-21")
+                self.assertEqual(params["employee_name"], "Payroll Employee")
+                self.assertEqual(params["operation_key"], "SHIFT-1")
+                self.assertIsNone(params["operation_date"])
+                self.assertEqual(params["status"], "approved")
+                self.assertEqual(saved_payload["status"], "approved")
+                return [
+                    self.attendance_approval_request_row(
+                        id=930,
+                        employee_id=params["employee_id"],
+                        employee_code=params["employee_code"],
+                        employee_name=params["employee_name"],
+                        operation_key=params["operation_key"],
+                        status=params["status"],
+                        payload=saved_payload,
+                    )
+                ]
+            return None
+
+        db = FakeDb(handler)
+        response = self.make_client(db=db).put(
+            "/api/payroll/attendance/advanced-shifts/930",
+            json={
+                "entity_id": 42,
+                "employee_id": 21,
+                "employee_code": "emp-21",
+                "employee_name": "Payroll Employee",
+                "shift_request_code": "shift-1",
+                "request_type": "shift_change",
+                "current_shift": "General",
+                "requested_shift": "Night",
+                "effective_from": "2026-01-10",
+                "status": "approved",
+            },
+        )
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertEqual(payload["message"], "Advanced Shift Management updated successfully.")
+        self.assertEqual(payload["data"]["employee_code"], "EMP-21")
+        self.assertEqual(db.commits, 1)
+
+    def test_advanced_shift_create_requires_employee_natively(self):
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row()]
+            if "SELECT 1 FROM companies" in sql:
+                return [{"exists": 1}]
+            return None
+
+        response = self.make_client(db=FakeDb(handler)).post(
+            "/api/payroll/attendance/advanced-shifts",
+            json={"entity_id": 42, "request_type": "shift_change", "effective_from": "2026-01-10", "status": "pending"},
+        )
+
+        self.assertEqual(response.status_code, 422)
+        detail = response.json()["detail"]
+        self.assertEqual(detail["errors"]["employee_name"], "Employee is required.")
+
+    def test_advanced_shift_delete_runs_natively(self):
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row()]
+            if "UPDATE payroll_approval_requests" in sql and "SET deleted_at = NOW()" in sql:
+                self.assertEqual(params, {"record_id": 930, "entity_id": 42, "user_id": 7})
+                return [
+                    self.attendance_approval_request_row(
+                        id=930,
+                        status="pending",
+                        payload={"employee_name": "Payroll Employee", "status": "pending"},
+                    )
+                ]
+            return None
+
+        db = FakeDb(handler)
+        response = self.make_client(db=db).delete("/api/payroll/attendance/advanced-shifts/930?entity_id=42")
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertEqual(payload["message"], "Advanced Shift Management deleted successfully.")
+        self.assertEqual(payload["data"]["id"], 930)
+        self.assertEqual(db.commits, 1)
+
     def test_salary_structures_list_returns_native_rows(self):
         def handler(sql, params):
             if "lower(payload->>'email')" in sql:

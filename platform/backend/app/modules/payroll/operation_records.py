@@ -24,6 +24,8 @@ class OperationDefinition:
     table_name: str
     label: str
     default_status: str
+    allowed_statuses: tuple[str, ...] = ()
+    required_fields: tuple[str, ...] = ()
     employee_required: bool = False
     payroll_month_required: bool = False
     operation_date_field: str | None = None
@@ -36,6 +38,8 @@ ATTENDANCE_OPERATION_DEFINITIONS: dict[str, OperationDefinition] = {
         table_name="payroll_attendance_records",
         label="Attendance",
         default_status="present",
+        allowed_statuses=("present", "absent", "half_day", "leave", "weekly_off", "holiday", "lop", "late", "missed_punch", "wfh"),
+        required_fields=("payroll_month", "employee_name", "attendance_date", "status"),
         employee_required=True,
         payroll_month_required=True,
         operation_date_field="attendance_date",
@@ -46,6 +50,8 @@ ATTENDANCE_OPERATION_DEFINITIONS: dict[str, OperationDefinition] = {
         table_name="payroll_attendance_records",
         label="Daily Attendance",
         default_status="present",
+        allowed_statuses=("present", "absent", "half_day", "leave", "weekly_off", "holiday", "lop", "late", "missed_punch", "wfh"),
+        required_fields=("employee_name", "attendance_date", "status"),
         employee_required=True,
         operation_date_field="attendance_date",
         operation_key_field="daily_attendance_key",
@@ -55,6 +61,8 @@ ATTENDANCE_OPERATION_DEFINITIONS: dict[str, OperationDefinition] = {
         table_name="payroll_attendance_records",
         label="Checkin",
         default_status="checked_in",
+        allowed_statuses=("checked_in", "checked_out", "pending", "cancelled"),
+        required_fields=("employee_name", "action_type", "check_date", "check_time"),
         employee_required=True,
         operation_date_field="check_date",
         operation_key_field="checkin_key",
@@ -64,6 +72,8 @@ ATTENDANCE_OPERATION_DEFINITIONS: dict[str, OperationDefinition] = {
         table_name="payroll_approval_requests",
         label="Attendance Re-process",
         default_status="draft",
+        allowed_statuses=("draft", "processed", "locked", "cancelled"),
+        required_fields=("from_date", "to_date"),
         operation_key_field="reprocess_code",
     ),
     "advanced-shifts": OperationDefinition(
@@ -71,6 +81,8 @@ ATTENDANCE_OPERATION_DEFINITIONS: dict[str, OperationDefinition] = {
         table_name="payroll_approval_requests",
         label="Advanced Shift Management",
         default_status="pending",
+        allowed_statuses=("draft", "pending", "approved", "rejected", "send_back", "cancelled"),
+        required_fields=("employee_name", "request_type", "effective_from", "status"),
         employee_required=True,
         operation_key_field="shift_request_code",
     ),
@@ -162,6 +174,40 @@ def _normalize_token(raw: Any) -> str:
 
 def _normalize_upper(raw: Any) -> str:
     return str(raw or "").strip().upper()
+
+
+def _has_value(value: Any) -> bool:
+    if value is None:
+        return False
+    if isinstance(value, list):
+        return bool(value)
+    if isinstance(value, str):
+        return bool(value.strip())
+    return True
+
+
+def _field_label(field_name: str) -> str:
+    return " ".join(part.capitalize() for part in str(field_name).split("_"))
+
+
+def _is_date_field_name(field_name: str) -> bool:
+    lower_field = field_name.lower()
+    return (
+        lower_field == "date"
+        or lower_field.endswith("_date")
+        or lower_field.startswith("date_of_")
+        or lower_field in {"effective_from", "effective_to", "from_date", "to_date"}
+    )
+
+
+def _normalize_decimal(value: Any) -> float | None:
+    if value is None or value == "" or isinstance(value, bool):
+        return None
+    try:
+        parsed = float(str(value).strip())
+    except (TypeError, ValueError):
+        return None
+    return parsed if parsed == parsed and parsed not in {float("inf"), float("-inf")} else None
 
 
 def _serialize_row(row: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -406,6 +452,13 @@ def _definition(route: str) -> OperationDefinition:
     return definition
 
 
+def _approval_operation_definition(route: str) -> OperationDefinition:
+    definition = _definition(route)
+    if definition.table_name != "payroll_approval_requests":
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Payroll attendance approval operation route not found.")
+    return definition
+
+
 def list_attendance_operation_records(
     db: Session,
     user: LocalAuthUser,
@@ -527,6 +580,114 @@ def _validate_import_batch_payload(payload: dict[str, Any]) -> None:
     elif not YYYY_MM_RE.match(payroll_month):
         errors["payroll_month"] = "Payroll month must be in YYYY-MM format."
     _raise_validation(errors)
+
+
+def _sanitize_operation_payload(raw_payload: dict[str, Any]) -> dict[str, Any]:
+    payload = dict(raw_payload or {})
+    payload.pop("entity_id", None)
+    payload.pop("save_mode", None)
+    return payload
+
+
+def _normalize_status(definition: OperationDefinition, raw_status: Any) -> str:
+    return _normalize_token(raw_status) or definition.default_status or "draft"
+
+
+def _resolve_employee_id(payload: dict[str, Any]) -> int | None:
+    return _parse_positive_int(payload.get("employee_id"))
+
+
+def _resolve_employee_code(payload: dict[str, Any]) -> str | None:
+    return _normalize_upper(payload.get("employee_code") or payload.get("employeeCode")) or None
+
+
+def _resolve_employee_name(payload: dict[str, Any]) -> str | None:
+    return _nullable_string(payload.get("employee_name") or payload.get("employee") or payload.get("employee_display_name"))
+
+
+def _resolve_payroll_month(payload: dict[str, Any]) -> str | None:
+    return _nullable_string(payload.get("payroll_month") or payload.get("month") or payload.get("repayment_start_month"))
+
+
+def _resolve_operation_date(definition: OperationDefinition, payload: dict[str, Any]) -> str | None:
+    if definition.operation_date_field and payload.get(definition.operation_date_field):
+        return _nullable_string(payload.get(definition.operation_date_field))
+    return _nullable_string(
+        payload.get("operation_date")
+        or payload.get("date")
+        or payload.get("from_date")
+        or payload.get("claim_date")
+        or payload.get("requested_date")
+    )
+
+
+def _resolve_operation_key(definition: OperationDefinition, payload: dict[str, Any]) -> str | None:
+    if definition.operation_key_field:
+        return _normalize_upper(payload.get(definition.operation_key_field)) or None
+    return _normalize_upper(payload.get("operation_key") or payload.get("request_code") or payload.get("record_code")) or None
+
+
+def _validate_operation_payload(definition: OperationDefinition, payload: dict[str, Any], status_value: str) -> None:
+    errors: dict[str, str] = {}
+    if definition.allowed_statuses and status_value not in definition.allowed_statuses:
+        errors["status"] = "Select a valid status."
+
+    for field_name in definition.required_fields:
+        if not _has_value(payload.get(field_name)):
+            errors[field_name] = f"{_field_label(field_name)} is required."
+
+    if definition.employee_required and not _resolve_employee_id(payload) and not _resolve_employee_code(payload) and not _resolve_employee_name(payload):
+        errors["employee_name"] = "Employee is required."
+
+    payroll_month = _resolve_payroll_month(payload)
+    if definition.payroll_month_required and not payroll_month:
+        errors["payroll_month"] = "Payroll month is required."
+    if payroll_month and not YYYY_MM_RE.match(payroll_month):
+        errors["payroll_month"] = "Payroll month must be in YYYY-MM format."
+
+    today = date.today().isoformat()
+    for field_name, raw_value in payload.items():
+        if not _has_value(raw_value):
+            continue
+        value = str(raw_value).strip()
+        lower_field = field_name.lower()
+        if _is_date_field_name(lower_field):
+            if not YYYY_MM_DD_RE.match(value):
+                errors[field_name] = "Enter a valid date."
+            elif value > today:
+                errors[field_name] = "Future dates are not allowed."
+        if "month" in lower_field and not YYYY_MM_RE.match(value):
+            errors[field_name] = "Enter a valid month in YYYY-MM format."
+        if any(token in lower_field for token in ("amount", "days", "hours", "installments", "emi")):
+            numeric = _normalize_decimal(value)
+            if numeric is None or numeric < 0:
+                errors[field_name] = "Enter a valid non-negative number."
+
+    from_date = payload.get("from_date") or payload.get("effective_from")
+    to_date = payload.get("to_date") or payload.get("effective_to")
+    if from_date and to_date and str(to_date) < str(from_date):
+        errors["to_date" if payload.get("to_date") else "effective_to"] = "End date cannot be before start date."
+
+    _raise_validation(errors)
+
+
+def _load_operation_row(db: Session, definition: OperationDefinition, entity_id: int, record_id: int) -> dict[str, Any] | None:
+    rows = _rows(
+        db.execute(
+            text(
+                f"""
+                SELECT *
+                FROM {definition.table_name}
+                WHERE id = :record_id
+                  AND entity_id = :entity_id
+                  AND deleted_at IS NULL
+                LIMIT 1
+                """
+            ),
+            {"record_id": record_id, "entity_id": entity_id},
+        )
+    )
+    return rows[0] if rows else None
 
 
 def list_attendance_import_batches(
@@ -688,3 +849,182 @@ def update_attendance_import_batch_status(
         "data": _serialize_import_batch(rows[0]),
         "message": "Attendance import status updated successfully.",
     }
+
+
+def save_attendance_approval_operation(
+    db: Session,
+    user: LocalAuthUser,
+    *,
+    operation_route: str,
+    payload: dict[str, Any],
+    record_id: int | None = None,
+) -> dict[str, Any]:
+    definition = _approval_operation_definition(operation_route)
+    entity_id = _require_payroll_admin(db, user, _parse_positive_int(payload.get("entity_id")))
+    _assert_entity_exists(db, entity_id)
+    current = _load_operation_row(db, definition, entity_id, record_id) if record_id else None
+    if record_id and not current:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"{definition.label} record not found.")
+
+    operation_payload = _sanitize_operation_payload(payload)
+    status_value = _normalize_status(definition, operation_payload.get("status") or (current or {}).get("status"))
+    operation_payload["status"] = status_value
+    _validate_operation_payload(definition, operation_payload, status_value)
+
+    params = {
+        "entity_id": entity_id,
+        "employee_id": _resolve_employee_id(operation_payload),
+        "employee_code": _resolve_employee_code(operation_payload),
+        "employee_name": _resolve_employee_name(operation_payload),
+        "operation_key": _resolve_operation_key(definition, operation_payload),
+        "payroll_month": _resolve_payroll_month(operation_payload),
+        "operation_date": _resolve_operation_date(definition, operation_payload),
+        "amount": None,
+        "status": status_value,
+        "payload": json.dumps(operation_payload),
+        "user_id": _parse_positive_int(getattr(user, "id", None)),
+    }
+
+    if record_id:
+        params["record_id"] = record_id
+        rows = _rows(
+            db.execute(
+                text(
+                    f"""
+                    UPDATE {definition.table_name}
+                    SET employee_id = :employee_id,
+                        employee_code = :employee_code,
+                        employee_name = :employee_name,
+                        operation_key = :operation_key,
+                        payroll_month = :payroll_month,
+                        operation_date = :operation_date,
+                        amount = :amount,
+                        status = :status,
+                        payload = CAST(:payload AS jsonb),
+                        updated_by = :user_id,
+                        updated_at = NOW()
+                    WHERE id = :record_id
+                      AND entity_id = :entity_id
+                      AND deleted_at IS NULL
+                    RETURNING *
+                    """
+                ),
+                params,
+            )
+        )
+        message = f"{definition.label} updated successfully."
+    else:
+        rows = _rows(
+            db.execute(
+                text(
+                    f"""
+                    INSERT INTO {definition.table_name} (
+                      entity_id, employee_id, employee_code, employee_name, operation_key,
+                      payroll_month, operation_date, amount, status, payload, created_by, updated_by
+                    )
+                    VALUES (
+                      :entity_id, :employee_id, :employee_code, :employee_name, :operation_key,
+                      :payroll_month, :operation_date, :amount, :status, CAST(:payload AS jsonb), :user_id, :user_id
+                    )
+                    RETURNING *
+                    """
+                ),
+                params,
+            )
+        )
+        message = f"{definition.label} saved successfully."
+
+    if not rows:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"{definition.label} record not found.")
+    db.commit()
+    return {"success": True, "data": _serialize_row(rows[0]), "message": message}
+
+
+def update_attendance_approval_operation_status(
+    db: Session,
+    user: LocalAuthUser,
+    *,
+    operation_route: str,
+    entity_id: int | None,
+    record_id: int,
+    status_value: str | None,
+    remarks: str | None = None,
+) -> dict[str, Any]:
+    definition = _approval_operation_definition(operation_route)
+    normalized_entity_id = _require_payroll_admin(db, user, entity_id)
+    current = _load_operation_row(db, definition, normalized_entity_id, record_id)
+    if not current:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"{definition.label} record not found.")
+
+    normalized_status = _normalize_status(definition, status_value)
+    if definition.allowed_statuses and normalized_status not in definition.allowed_statuses:
+        _raise_validation({"status": "Select a valid status."})
+    payload = _json_dict(current.get("payload"))
+    if _nullable_string(remarks):
+        payload["approver_remarks"] = str(remarks)
+    payload["status"] = normalized_status
+    rows = _rows(
+        db.execute(
+            text(
+                f"""
+                UPDATE {definition.table_name}
+                SET status = :status,
+                    payload = CAST(:payload AS jsonb),
+                    updated_by = :user_id,
+                    updated_at = NOW()
+                WHERE id = :record_id
+                  AND entity_id = :entity_id
+                  AND deleted_at IS NULL
+                RETURNING *
+                """
+            ),
+            {
+                "status": normalized_status,
+                "payload": json.dumps(payload),
+                "user_id": _parse_positive_int(getattr(user, "id", None)),
+                "record_id": record_id,
+                "entity_id": normalized_entity_id,
+            },
+        )
+    )
+    if not rows:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"{definition.label} record not found.")
+    db.commit()
+    return {"success": True, "data": _serialize_row(rows[0]), "message": f"{definition.label} status updated successfully."}
+
+
+def delete_attendance_approval_operation(
+    db: Session,
+    user: LocalAuthUser,
+    *,
+    operation_route: str,
+    entity_id: int | None,
+    record_id: int,
+) -> dict[str, Any]:
+    definition = _approval_operation_definition(operation_route)
+    normalized_entity_id = _require_payroll_admin(db, user, entity_id)
+    rows = _rows(
+        db.execute(
+            text(
+                f"""
+                UPDATE {definition.table_name}
+                SET deleted_at = NOW(),
+                    updated_by = :user_id,
+                    updated_at = NOW()
+                WHERE id = :record_id
+                  AND entity_id = :entity_id
+                  AND deleted_at IS NULL
+                RETURNING *
+                """
+            ),
+            {
+                "record_id": record_id,
+                "entity_id": normalized_entity_id,
+                "user_id": _parse_positive_int(getattr(user, "id", None)),
+            },
+        )
+    )
+    if not rows:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"{definition.label} record not found.")
+    db.commit()
+    return {"success": True, "data": _serialize_row(rows[0]), "message": f"{definition.label} deleted successfully."}
