@@ -17,6 +17,11 @@ from app.core.database import get_db
 from app.core.permissions import can_access_entity_id
 from app.core.security import LocalAuthUser, get_current_user
 from app.models.company import Company
+from app.modules.payroll.access import (
+    list_payroll_leave_approvers,
+    require_payroll_access_context,
+    serialize_payroll_access_context,
+)
 
 router = APIRouter(prefix="/api/payroll", tags=["Payroll"])
 
@@ -368,6 +373,34 @@ def list_payroll_entities(
         }
         for company in allowed_entities
     ]
+
+
+@router.get("/access-context")
+def payroll_access_context(
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    _entity_id, context = require_payroll_access_context(
+        db,
+        user,
+        _parse_positive_int(request.query_params.get("entity_id")),
+    )
+    return {"success": True, "data": serialize_payroll_access_context(context)}
+
+
+@router.get("/leave-approvers")
+def payroll_leave_approvers(
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    entity_id, _context = require_payroll_access_context(
+        db,
+        user,
+        _parse_positive_int(request.query_params.get("entity_id")),
+    )
+    return {"success": True, "data": list_payroll_leave_approvers(db, entity_id)}
 
 
 @router.api_route(
