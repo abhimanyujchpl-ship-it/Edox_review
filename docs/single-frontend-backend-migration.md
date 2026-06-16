@@ -51,7 +51,7 @@ These folders are retained for reference or bridge parity while the app is conso
 ## Next Slices
 
 1. Keep tightening guards around legacy standalone folders without deleting them prematurely.
-2. Start Tracker platform-native extraction with read-only `/api/tracker/*` routes first.
+2. Continue Tracker platform-native extraction with `/api/tracker/validation/tb-mock` and deeper fixed-asset coverage.
 3. Create Spring Boot/Flyway foundation only after the single public frontend/backend surface and first sidecar merge pattern are stable.
 
 ## Completed Slices
@@ -70,3 +70,4 @@ These folders are retained for reference or bridge parity while the app is conso
 - Platform frontend static tests now prevent imports from the standalone Master Admin app.
 - Added a backend consolidation map covering sidecar classification, merge order, public API contracts, and Flyway preparation.
 - Tracker consolidation prep now has route/table inventory plus sidecar API behavior tests for health, entities, dashboard, rent, generic module, upload batches, and fixed-assets.
+- Tracker read-only routes `health`, `ping`, `entities`, and `dashboard` now run natively in `platform/backend`; writes still fall back to the Tracker sidecar.

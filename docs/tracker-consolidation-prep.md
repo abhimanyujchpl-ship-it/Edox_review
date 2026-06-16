@@ -104,6 +104,7 @@ Tracker schema is currently created from Node startup via `ensureRentSchema()` a
 | Coverage | Test |
 | --- | --- |
 | Platform proxy header/path/query/body contract | `platform/backend/tests/test_tracker_proxy_contract.py` |
+| Platform-native health/ping/entities/dashboard routes and write fallback routing | `platform/backend/tests/test_tracker_native_routes.py` |
 | Sidecar health and gateway-token boundary | `modules/tracker/backend/tests/tracker-api-contract.test.js` |
 | Entity list license scope and management header | `modules/tracker/backend/tests/tracker-api-contract.test.js` |
 | Dashboard summary/activity response shape | `modules/tracker/backend/tests/tracker-api-contract.test.js` |
@@ -114,6 +115,7 @@ Tracker schema is currently created from Node startup via `ensureRentSchema()` a
 
 ## Open Checks Before Physical Merge
 
+- Move `/api/tracker/validation/tb-mock` into the platform backend after adding route coverage.
 - Add deeper fixed-asset route tests for asset CRUD/report responses before moving fixed-asset implementation.
 - Confirm whether legacy tables such as `tracker_insurance`, `tracker_loans`, and similar LIKE tables contain production rows.
 - Confirm whether fixed-asset runtime setup in `fixedAssetService.js` overlaps with SQL files and remove duplication during Flyway conversion.
