@@ -104,7 +104,7 @@ Tracker schema is currently created from Node startup via `ensureRentSchema()` a
 | Coverage | Test |
 | --- | --- |
 | Platform proxy header/path/query/body contract | `platform/backend/tests/test_tracker_proxy_contract.py` |
-| Platform-native health/ping/entities/dashboard, validation TB mock, fixed-assets read routes, fixed-assets master mutations, asset create/update/import, and lower-risk asset writes | `platform/backend/tests/test_tracker_native_routes.py` |
+| Platform-native health/ping/entities/dashboard, validation TB mock, fixed-assets read routes, fixed-assets master mutations, asset create/update/import, lower-risk asset writes, core rent record routes, and remaining rent import/upload-batch fallback routing | `platform/backend/tests/test_tracker_native_routes.py` |
 | Sidecar health and gateway-token boundary | `modules/tracker/backend/tests/tracker-api-contract.test.js` |
 | Entity list license scope and management header | `modules/tracker/backend/tests/tracker-api-contract.test.js` |
 | Dashboard summary/activity response shape | `modules/tracker/backend/tests/tracker-api-contract.test.js` |
@@ -116,7 +116,8 @@ Tracker schema is currently created from Node startup via `ensureRentSchema()` a
 
 ## Open Checks Before Physical Merge
 
-- Continue with rent and generic Tracker module read routes, then mutations/imports.
+- Move rent import preview/import and upload-batch history into the platform backend after adding route coverage.
+- Continue with generic Tracker module read routes, then mutations/imports.
 - Confirm whether legacy tables such as `tracker_insurance`, `tracker_loans`, and similar LIKE tables contain production rows.
 - Confirm whether fixed-asset runtime setup in `fixedAssetService.js` overlaps with SQL files and remove duplication during Flyway conversion.
 - Confirm expected error payloads for expired sessions, missing entity access, missing `entity_id`, and invalid UUIDs.

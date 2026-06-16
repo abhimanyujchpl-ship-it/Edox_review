@@ -14,6 +14,7 @@ from app.modules.tracker.api import tracker_proxy
 
 ENTITY_ID = "11111111-1111-4111-8111-111111111111"
 ASSET_ID = "22222222-2222-4222-8222-222222222222"
+RENT_ID = "66666666-6666-4666-8666-666666666666"
 
 
 def compact_sql(statement) -> str:
@@ -136,6 +137,25 @@ def fixed_asset_row():
         "assigned_to": "Sai",
         "notes": "Checked",
         "attachments": [{"id": "att-1", "file_url": "https://example.test/file.pdf"}],
+        "created_at": "2026-01-01T00:00:00Z",
+        "updated_at": "2026-01-02T00:00:00Z",
+    }
+
+
+def rent_row():
+    return {
+        "id": RENT_ID,
+        "entity_id": ENTITY_ID,
+        "party_name": "Rent Party",
+        "address": "MG Road",
+        "location": "Bengaluru",
+        "agreement_date": "2026-01-01",
+        "start_date": "2026-01-01",
+        "end_date": "2026-12-31",
+        "deposit": "5000.00",
+        "rent_per_month": "1000.00",
+        "increment_percent": "5.00",
+        "attachments": [{"id": "rent-att-1", "filename": "agreement.pdf", "file_url": "https://example.test/agreement.pdf"}],
         "created_at": "2026-01-01T00:00:00Z",
         "updated_at": "2026-01-02T00:00:00Z",
     }
@@ -280,6 +300,138 @@ class TrackerNativeRoutesTests(unittest.TestCase):
         self.assertEqual(response.json()["status"], "unbalanced")
         self.assertEqual(response.json()["totals"], {"debit": 25200, "credit": 6200, "difference": 19000})
         self.assertEqual(response.json()["note"], "Phase 3 structure for trial-balance validation.")
+
+    def test_rent_core_routes_are_served_natively(self):
+        base_row = rent_row()
+
+        def row_from_params(params, *, row_id=RENT_ID, attachments=None):
+            return {
+                **base_row,
+                "id": row_id,
+                "entity_id": params["entity_id"],
+                "party_name": params["party_name"],
+                "address": params["address"],
+                "location": params["location"],
+                "agreement_date": params["agreement_date"],
+                "start_date": params["start_date"],
+                "end_date": params["end_date"],
+                "deposit": params["deposit"],
+                "rent_per_month": params["rent_per_month"],
+                "increment_percent": params["increment_percent"],
+                "attachments": attachments if attachments is not None else json.loads(params["attachments"]),
+            }
+
+        def handler(sql, params):
+            if "FROM tracker_entities" in sql and "LIMIT 1" in sql:
+                self.assertEqual(params, {"entity_id": ENTITY_ID, "license_id": 101})
+                return [{"exists": 1}]
+            if "SELECT * FROM tracker_rents" in sql and "ORDER BY updated_at DESC" in sql:
+                self.assertEqual(params, {"entity_id": ENTITY_ID})
+                return [base_row]
+            if "SELECT * FROM tracker_rents" in sql and "id = :id" in sql:
+                self.assertEqual(params, {"id": RENT_ID, "entity_id": ENTITY_ID})
+                return [base_row]
+            if "INSERT INTO tracker_rents" in sql:
+                self.assertEqual(params["entity_id"], ENTITY_ID)
+                self.assertEqual(params["party_name"], "Rent Party")
+                self.assertEqual(params["agreement_date"], "2026-01-01")
+                self.assertEqual(params["rent_per_month"], 1000.0)
+                return [row_from_params(params, row_id=params["id"])]
+            if "UPDATE tracker_rents" in sql:
+                self.assertEqual(params["id"], RENT_ID)
+                self.assertEqual(params["entity_id"], ENTITY_ID)
+                if params["location"] == "Mysuru":
+                    self.assertEqual(params["rent_per_month"], 1200.0)
+                return [row_from_params(params)]
+            if "DELETE FROM tracker_rents" in sql:
+                self.assertEqual(params, {"id": RENT_ID, "entity_id": ENTITY_ID})
+                return ([], 1)
+            return None
+
+        db = FakeDb(handler)
+        client = self.make_client(db)
+        payload = {
+            "partyName": "Rent Party",
+            "address": "MG Road",
+            "location": "Bengaluru",
+            "agreementDate": "01-01-2026",
+            "startDate": "01-01-2026",
+            "endDate": "31-12-2026",
+            "deposit": 5000,
+            "rentPerMonth": 1000,
+            "incrementPercent": 5,
+        }
+
+        list_response = client.get(f"/api/tracker/rent?entity_id={ENTITY_ID}")
+        get_response = client.get(f"/api/tracker/rent/{RENT_ID}?entity_id={ENTITY_ID}")
+        create_response = client.post(f"/api/tracker/rent?entity_id={ENTITY_ID}", json=payload)
+        update_response = client.put(
+            f"/api/tracker/rent/{RENT_ID}?entity_id={ENTITY_ID}",
+            json={"location": "Mysuru", "rentPerMonth": 1200},
+        )
+        attachment_response = client.post(
+            f"/api/tracker/rent/{RENT_ID}/attachments?entity_id={ENTITY_ID}",
+            json={"filename": "renewal.pdf", "fileUrl": "data:application/pdf;base64,abc"},
+        )
+        delete_response = client.delete(f"/api/tracker/rent/{RENT_ID}?entity_id={ENTITY_ID}")
+
+        self.assertEqual(list_response.status_code, 200, list_response.text)
+        self.assertEqual(list_response.json()[0]["partyName"], "Rent Party")
+        self.assertEqual(list_response.json()[0]["totalRentAmount"], 12000)
+        self.assertEqual(get_response.status_code, 200, get_response.text)
+        self.assertEqual(get_response.json()["id"], RENT_ID)
+        self.assertEqual(create_response.status_code, 201, create_response.text)
+        self.assertEqual(create_response.json()["agreementDate"], "2026-01-01")
+        self.assertEqual(update_response.status_code, 200, update_response.text)
+        self.assertEqual(update_response.json()["location"], "Mysuru")
+        self.assertEqual(update_response.json()["rentPerMonth"], 1200)
+        self.assertEqual(attachment_response.status_code, 200, attachment_response.text)
+        self.assertEqual(attachment_response.json()["attachments"][-1]["filename"], "renewal.pdf")
+        self.assertEqual(delete_response.status_code, 200, delete_response.text)
+        self.assertEqual(delete_response.json(), {"message": "Rent record deleted"})
+        self.assertGreaterEqual(db.commits, 4)
+
+    def test_rent_import_and_upload_batches_still_fall_back_to_sidecar_proxy(self):
+        FakeAsyncClient.instances = []
+        client = self.make_client()
+        settings = SimpleNamespace(
+            TRACKER_BASE_URL="http://127.0.0.1:5201/api",
+            TRACKER_GATEWAY_TOKEN="server-token",
+            TRACKER_TIMEOUT_SECONDS=9.0,
+        )
+
+        with (
+            patch.object(tracker_proxy, "get_settings", return_value=settings),
+            patch.object(tracker_proxy.httpx, "AsyncClient", FakeAsyncClient),
+        ):
+            preview_response = client.post(
+                f"/api/tracker/rent/import/preview?entity_id={ENTITY_ID}",
+                headers={"x-platform-gateway-token": "client-token", "authorization": "Bearer user-token"},
+                json={"rows": []},
+            )
+            import_response = client.post(
+                f"/api/tracker/rent/import?entity_id={ENTITY_ID}",
+                headers={"x-platform-gateway-token": "client-token", "authorization": "Bearer user-token"},
+                json={"rows": []},
+            )
+            batches_response = client.get(
+                f"/api/tracker/rent/upload-batches?entity_id={ENTITY_ID}",
+                headers={"x-platform-gateway-token": "client-token", "authorization": "Bearer user-token"},
+            )
+            batch_delete_response = client.delete(
+                f"/api/tracker/rent/upload-batches/batch-1?entity_id={ENTITY_ID}",
+                headers={"x-platform-gateway-token": "client-token", "authorization": "Bearer user-token"},
+            )
+
+        self.assertEqual(preview_response.status_code, 202)
+        self.assertEqual(import_response.status_code, 202)
+        self.assertEqual(batches_response.status_code, 202)
+        self.assertEqual(batch_delete_response.status_code, 202)
+        self.assertEqual(len(FakeAsyncClient.instances), 4)
+        self.assertEqual(FakeAsyncClient.instances[0].calls[0]["url"], "http://127.0.0.1:5201/api/rent/import/preview")
+        self.assertEqual(FakeAsyncClient.instances[1].calls[0]["url"], "http://127.0.0.1:5201/api/rent/import")
+        self.assertEqual(FakeAsyncClient.instances[2].calls[0]["url"], "http://127.0.0.1:5201/api/rent/upload-batches")
+        self.assertEqual(FakeAsyncClient.instances[3].calls[0]["url"], "http://127.0.0.1:5201/api/rent/upload-batches/batch-1")
 
     def test_fixed_asset_read_routes_are_served_natively(self):
         asset = fixed_asset_row()

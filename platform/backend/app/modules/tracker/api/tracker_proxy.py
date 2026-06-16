@@ -48,6 +48,15 @@ from app.modules.tracker.fixed_assets import (
     update_fixed_asset_item,
     update_fixed_asset_useful_life,
 )
+from app.modules.tracker.rent import (
+    RentServiceError,
+    add_rent_attachment,
+    create_rent,
+    delete_rent,
+    get_rent,
+    list_rents,
+    update_rent,
+)
 from app.modules.tracker.service import (
     can_manage_tracker_entities,
     get_tracker_dashboard,
@@ -114,6 +123,13 @@ def _fixed_asset_service_error_response(error: FixedAssetServiceError) -> JSONRe
         status_code=error.status_code,
         content={"success": False, "message": error.message},
     )
+
+
+def _rent_service_error_response(error: RentServiceError) -> JSONResponse:
+    content: dict[str, object] = {"detail": error.message}
+    if error.details:
+        content["details"] = error.details
+    return JSONResponse(status_code=error.status_code, content=content)
 
 
 def _json_response(content: object, *, status_code: int = status.HTTP_200_OK) -> JSONResponse:
@@ -226,6 +242,109 @@ def tracker_validation_tb_mock(
     current_user: LocalAuthUser = Depends(get_current_user),
 ) -> dict:
     return get_tracker_tb_mock(db, current_user, entity_id=entity_id)
+
+
+@router.api_route("/rent/import/preview", methods=["POST"])
+async def proxy_tracker_rent_import_preview(request: Request) -> Response:
+    return await _forward_request(request, "rent/import/preview")
+
+
+@router.api_route("/rent/import", methods=["POST"])
+async def proxy_tracker_rent_import(request: Request) -> Response:
+    return await _forward_request(request, "rent/import")
+
+
+@router.api_route("/rent/upload-batches", methods=["GET"])
+async def proxy_tracker_rent_upload_batches(request: Request) -> Response:
+    return await _forward_request(request, "rent/upload-batches")
+
+
+@router.api_route("/rent/upload-batches/{batch_id}", methods=["GET", "DELETE"])
+async def proxy_tracker_rent_upload_batch(batch_id: str, request: Request) -> Response:
+    return await _forward_request(request, f"rent/upload-batches/{batch_id}")
+
+
+@router.get("/rent")
+def tracker_list_rents(
+    entity_id: str | None = None,
+    db: Session = Depends(get_db),
+    current_user: LocalAuthUser = Depends(get_current_user),
+) -> Response:
+    try:
+        return _json_response(list_rents(db, current_user, entity_id=entity_id))
+    except RentServiceError as exc:
+        return _rent_service_error_response(exc)
+
+
+@router.post("/rent")
+def tracker_create_rent(
+    entity_id: str | None = None,
+    payload: dict | None = Body(default=None),
+    db: Session = Depends(get_db),
+    current_user: LocalAuthUser = Depends(get_current_user),
+) -> Response:
+    try:
+        saved = create_rent(db, current_user, entity_id=entity_id, payload=payload)
+    except RentServiceError as exc:
+        return _rent_service_error_response(exc)
+    return _json_response(saved, status_code=status.HTTP_201_CREATED)
+
+
+@router.get("/rent/{rent_id}")
+def tracker_get_rent(
+    rent_id: str,
+    entity_id: str | None = None,
+    db: Session = Depends(get_db),
+    current_user: LocalAuthUser = Depends(get_current_user),
+) -> Response:
+    try:
+        return _json_response(get_rent(db, current_user, entity_id=entity_id, rent_id=rent_id))
+    except RentServiceError as exc:
+        return _rent_service_error_response(exc)
+
+
+@router.put("/rent/{rent_id}")
+def tracker_update_rent(
+    rent_id: str,
+    entity_id: str | None = None,
+    payload: dict | None = Body(default=None),
+    db: Session = Depends(get_db),
+    current_user: LocalAuthUser = Depends(get_current_user),
+) -> Response:
+    try:
+        updated = update_rent(db, current_user, entity_id=entity_id, rent_id=rent_id, payload=payload)
+    except RentServiceError as exc:
+        return _rent_service_error_response(exc)
+    return _json_response(updated)
+
+
+@router.delete("/rent/{rent_id}")
+def tracker_delete_rent(
+    rent_id: str,
+    entity_id: str | None = None,
+    db: Session = Depends(get_db),
+    current_user: LocalAuthUser = Depends(get_current_user),
+) -> Response:
+    try:
+        deleted = delete_rent(db, current_user, entity_id=entity_id, rent_id=rent_id)
+    except RentServiceError as exc:
+        return _rent_service_error_response(exc)
+    return _json_response(deleted)
+
+
+@router.post("/rent/{rent_id}/attachments")
+def tracker_add_rent_attachment(
+    rent_id: str,
+    entity_id: str | None = None,
+    payload: dict | None = Body(default=None),
+    db: Session = Depends(get_db),
+    current_user: LocalAuthUser = Depends(get_current_user),
+) -> Response:
+    try:
+        updated = add_rent_attachment(db, current_user, entity_id=entity_id, rent_id=rent_id, payload=payload)
+    except RentServiceError as exc:
+        return _rent_service_error_response(exc)
+    return _json_response(updated)
 
 
 @router.get("/fixed-assets/test")
