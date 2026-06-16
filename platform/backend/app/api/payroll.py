@@ -48,6 +48,21 @@ PAYROLL_NODE_ENTRY = PAYROLL_BACKEND_DIR / "src" / "server.js"
 _LAST_NODE_START_TS = 0.0
 
 
+PAYROLL_MENU_ITEMS = [
+    "Onboarding Assistant",
+    "Dashboard",
+    "Employee Management",
+    "Attendance Management",
+    "Approvals",
+    "Payouts",
+    "Leave Management",
+    "Broadcast",
+    "Business Settings",
+    "Reports",
+    "Help & Support",
+]
+
+
 def _parse_positive_int(raw: str | int | None) -> int | None:
     if raw is None:
         return None
@@ -283,6 +298,32 @@ async def _forward_request(request: Request, target_path: str, user: LocalAuthUs
         status_code=upstream_response.status_code,
         headers=response_headers,
     )
+
+
+@router.get("/health")
+def payroll_health() -> dict[str, str]:
+    return {"module": "Payroll", "status": "ready", "backend": "platform"}
+
+
+@router.get("/menu")
+def payroll_menu() -> dict[str, Any]:
+    return {"module": "Payroll", "primary": PAYROLL_MENU_ITEMS}
+
+
+@router.get("/overview")
+def payroll_overview(
+    request: Request,
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    entity_id = _parse_positive_int(request.query_params.get("entity_id"))
+    if entity_id is not None and not can_access_entity_id(user, entity_id):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied for selected entity.")
+    return {
+        "entity_id": entity_id,
+        "module": "Payroll",
+        "status": "shell_ready",
+        "message": "Payroll module shell is ready. Business logic will be added phase by phase.",
+    }
 
 
 @router.get("/entities")

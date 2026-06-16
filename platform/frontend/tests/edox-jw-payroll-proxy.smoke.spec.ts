@@ -41,7 +41,7 @@ test("Payroll stays behind the platform backend API", async ({ request }) => {
   await expect(await platformHealthResponse.json()).toMatchObject({
     module: "Payroll",
     status: "ready",
-    backend: "node",
+    backend: "platform",
   });
 
   const directSidecarResponse = await request.get("http://127.0.0.1:5106/api/payroll/menu");

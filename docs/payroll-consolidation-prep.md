@@ -1,0 +1,68 @@
+# Payroll Consolidation Prep
+
+This document tracks the Payroll move into the single platform backend after Tracker.
+
+## Current Runtime Shape
+
+| Layer | Current location | Contract |
+| --- | --- | --- |
+| Frontend route | `platform/frontend/src/modules/PayRoll/*` | Browser routes stay under `/module/payroll/*`. |
+| Platform API | `platform/backend/app/api/payroll.py` | Public API stays under `/api/payroll/*`. |
+| Native platform routes | `platform/backend/app/api/payroll.py` | `GET /api/payroll/health`, `GET /api/payroll/menu`, and `GET /api/payroll/overview` are served without starting the Node sidecar. |
+| Internal sidecar | `modules/PayRoll/backend/src/server.js` | Remaining Payroll business routes are still proxied through the platform backend to the localhost-only Node service. |
+| Auth boundary | Platform permission dependency plus Payroll access context | Platform validates module access and entity access before forwarding requests with a gateway token. |
+
+## Route Inventory
+
+All public routes remain under `/api/payroll/*`.
+
+| Route group | Current owner | Notes |
+| --- | --- | --- |
+| `/health`, `/menu`, `/overview` | Platform-native | Low-risk shell routes moved first. |
+| `/entities` | Platform-native | Lists Payroll entity options from platform company records and Payroll user scope. |
+| `/access-context`, `/leave-approvers` | Node sidecar through platform proxy | Depends on Payroll user mapping and access-control service. |
+| `/business-settings/*` | Node sidecar through platform proxy | Company details, payout settings, salary structures, and employee salary assignments. |
+| `/employee-management/*` | Node sidecar through platform proxy | Generic master records for employees and employee-related masters. |
+| `/leave-management/*`, `/leave-dashboard`, `/leave-balances/*` | Node sidecar through platform proxy | Leave masters, applications, balances, and ledger. |
+| `/attendance-management/*`, `/attendance/*`, `/checkin/self`, `/checkout/self` | Node sidecar through platform proxy | Attendance masters, attendance operations, imports, and self check-in/out. |
+| `/approvals/*` | Node sidecar through platform proxy | Voucher, reimbursement, missed-punch, comp-off, and WFH approvals. |
+| `/payouts/*` | Node sidecar through platform proxy | Payout batches, payout lines, and payment records. |
+| `/salary-advice/*` | Node sidecar through platform proxy | Salary advice and monthly payroll processing. |
+| `/reports/*`, `/notifications/*`, `/tickets/*` | Node sidecar through platform proxy | Output/reporting and support workflows. |
+
+## Database Ownership Inventory
+
+Payroll schema is currently created by `ensurePayrollSchema()` in `modules/PayRoll/backend/src/config/schema.js`. These groups must become Flyway migrations before Java ownership:
+
+| Group | Tables |
+| --- | --- |
+| Business settings | `payroll_company_details`, `payroll_payout_settings`, `payroll_salary_structures`, `payroll_salary_components`, `payroll_salary_statutory_rules`, `payroll_salary_import_logs`, `payroll_employee_salary_assignments` |
+| Generic masters | `payroll_master_records` |
+| Operations | `payroll_attendance_records`, `payroll_leave_applications`, `payroll_approval_requests`, `payroll_vouchers`, `payroll_reimbursements`, `payroll_missed_punch_requests`, `payroll_comp_off_requests`, `payroll_wfh_requests`, `payroll_employee_loans_advances` |
+| Attendance and salary processing | `payroll_attendance_import_batches`, `payroll_salary_advice_batches`, `payroll_salary_advice_lines`, `payroll_monthly_processing`, `payroll_processing_audit_logs` |
+| Payouts and outputs | `payroll_payout_batches`, `payroll_payout_lines`, `payroll_payment_records`, `payroll_report_exports`, `payroll_notifications`, `payroll_tickets`, `payroll_ticket_comments` |
+| Leave ledger | `payroll_leave_balances`, `payroll_leave_ledger` |
+
+## Migration Sequence
+
+1. Keep `/api/payroll/*` as the public contract.
+2. Keep the Node sidecar localhost-only and gateway-token protected while business routes are still proxied.
+3. Move shell/read-only routes first. Completed for `health`, `menu`, and `overview`.
+4. Add behavior tests before each route group moves into `platform/backend`.
+5. Move small master/read route groups before salary processing, attendance processing, and payout mutations.
+6. Draft Payroll Flyway migrations only after the route/table inventory is stable.
+7. Remove Payroll sidecar startup from `platform/backend` after all proxied routes are replaced.
+
+## Behavior Lock Coverage
+
+| Coverage | Test |
+| --- | --- |
+| Platform-native Payroll shell routes and entity-access denial on overview | `platform/backend/tests/test_payroll_native_routes.py` |
+| Browser/platform boundary and direct sidecar gateway-token protection | `platform/frontend/tests/edox-jw-payroll-proxy.smoke.spec.ts` |
+
+## Open Checks Before Native Business Routes
+
+- Confirm expected payloads for `access-context` and `leave-approvers` with real mapped Payroll users.
+- Confirm whether Payroll `entity_id` should always use platform `Company.id`.
+- Inventory required seed/default master records before moving master setup routes.
+- Decide Payroll Flyway baseline strategy after Tracker DB validation is complete.
