@@ -6,6 +6,7 @@
 - Canonical backend surface today: `platform/backend` on `http://127.0.0.1:8116`.
 - Internal module services still running during migration:
   - GST Finance backend: `5102`
+  - Payroll backend: `5106`
   - Tracker backend: `5201`
   - 26AS backend: `3310`
 - Local env files remain ignored and must not be committed.
@@ -19,6 +20,7 @@
 | Tracker | UI source is re-exported through `platform/frontend/src/modules/tracker/*` | Keep inside platform frontend |
 | GST Portal | UI source is re-exported through `platform/frontend/src/modules/gst-portal/*` | Keep inside platform frontend |
 | 26AS | UI source is bridged through `TaxLens26ASBridgePage` | Keep inside platform frontend |
+| Payroll | UI source is mounted under `platform/frontend/src/modules/PayRoll/*` | Keep inside platform frontend |
 | GST Finance Tool client | Separate legacy Vite app under `modules/compliance_gst/Finance Tool/client` | Migrate screens or retire after parity check |
 
 ## Backend Consolidation Status
@@ -27,6 +29,7 @@
 | --- | --- | --- |
 | Platform backend | Main API and auth on `8116` | Keep as single public API entry point |
 | GST backend | Node service on `5102`, called through platform backend gateway | Keep internal, then migrate into platform backend or Java |
+| Payroll backend | Node service on `5106`, called through platform backend gateway | Keep internal, then migrate into platform backend or Java |
 | Tracker backend | Node service on `5201`, frontend uses platform backend `/api/tracker/*` proxy | Keep internal, then migrate into platform backend or Java |
 | 26AS backend | Node service on `3310`, platform backend proxies `/api/compliance_26as/*` | Keep internal, then migrate |
 | Master Admin backend | Legacy standalone backend exists | Prefer platform backend Master Admin routes |
@@ -47,3 +50,6 @@
 - Platform Master Admin API helper now normalizes local standalone `8117` configuration back to the platform backend `/api`.
 - Added a static Playwright guard for canonical frontend source trees to prevent hardcoded sidecar ports and legacy `/tracker-api` usage from coming back.
 - Tracker sidecar now requires the platform gateway token for all non-health API routes.
+- 26AS sidecar now requires the platform gateway token for all non-health API routes.
+- Compliance GST has separate platform-surface smoke coverage from top-level GST Portal.
+- Payroll `5106` is included in static and browser single-surface guards; the platform boundary smoke accepts either an authorized proxy success or the expected platform permission denial.
