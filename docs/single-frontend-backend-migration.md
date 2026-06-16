@@ -1,0 +1,39 @@
+# Edox_JW Single Frontend and Backend Migration
+
+## Current Baseline
+
+- Canonical frontend: `platform/frontend` on `http://127.0.0.1:5513`.
+- Canonical backend surface today: `platform/backend` on `http://127.0.0.1:8116`.
+- Internal module services still running during migration:
+  - GST Finance backend: `5102`
+  - Tracker backend: `5201`
+  - 26AS backend: `3310`
+- Local env files remain ignored and must not be committed.
+
+## Frontend Consolidation Status
+
+| Area | Current state | Target |
+| --- | --- | --- |
+| Platform app | Main React shell | Keep as only browser entry point |
+| Master Admin | Already available at `/master-admin/*` in platform frontend; standalone frontend remains legacy | Canonical URL is `5513/master-admin/login` |
+| Tracker | UI source is re-exported through `platform/frontend/src/modules/tracker/*` | Keep inside platform frontend |
+| GST Portal | UI source is re-exported through `platform/frontend/src/modules/gst-portal/*` | Keep inside platform frontend |
+| 26AS | UI source is bridged through `TaxLens26ASBridgePage` | Keep inside platform frontend |
+| GST Finance Tool client | Separate legacy Vite app under `modules/compliance_gst/Finance Tool/client` | Migrate screens or retire after parity check |
+
+## Backend Consolidation Status
+
+| Area | Current state | Target before Java rewrite |
+| --- | --- | --- |
+| Platform backend | Main API and auth on `8116` | Keep as single public API entry point |
+| GST backend | Node service on `5102`, called through platform backend gateway | Keep internal, then migrate into platform backend or Java |
+| Tracker backend | Node service on `5201`, frontend currently uses `/tracker-api` proxy | Move through platform backend `/api/tracker/*` |
+| 26AS backend | Node service on `3310`, platform backend proxies `/api/compliance_26as/*` | Keep internal, then migrate |
+| Master Admin backend | Legacy standalone backend exists | Prefer platform backend Master Admin routes |
+
+## Next Slices
+
+1. Make Master Admin platform route the canonical URL everywhere.
+2. Move Tracker frontend API calls from Vite `/tracker-api` proxy to platform backend `/api/tracker/*`.
+3. Remove direct frontend dependency on standalone module API ports where possible.
+4. Create Spring Boot/Flyway foundation only after the single public frontend/backend surface is stable.
