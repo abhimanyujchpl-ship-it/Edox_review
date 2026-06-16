@@ -15,6 +15,7 @@ from app.modules.payroll.access import require_payroll_access_context
 
 
 YYYY_MM_DD_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+YYYY_MM_RE = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
 
 
 @dataclass(frozen=True)
@@ -90,6 +91,23 @@ def _parse_positive_int(raw: Any) -> int | None:
     except (TypeError, ValueError):
         return None
     return value if value > 0 else None
+
+
+def _parse_non_negative_int(raw: Any, fallback: int = 0) -> int:
+    if raw is None or raw == "":
+        return fallback
+    try:
+        value = int(str(raw).strip())
+    except (TypeError, ValueError):
+        return fallback
+    return value if value >= 0 else fallback
+
+
+def _nullable_string(value: Any) -> str | None:
+    if value is None:
+        return None
+    text_value = str(value).strip()
+    return text_value or None
 
 
 def _json_dict(raw: Any) -> dict[str, Any]:
@@ -194,6 +212,24 @@ def _assert_entity_exists(db: Session, entity_id: int) -> None:
     )
     if not exists:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Selected entity does not exist.")
+
+
+def _raise_validation(errors: dict[str, str]) -> None:
+    if errors:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail={"message": "Please fix the validation errors.", "errors": errors},
+        )
+
+
+def _require_payroll_admin(db: Session, user: LocalAuthUser, entity_id: int | None) -> int:
+    normalized_entity_id, context = require_payroll_access_context(db, user, entity_id)
+    if context.get("role_category") != "admin":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You do not have permission to access this payroll resource.",
+        )
+    return normalized_entity_id
 
 
 def _employee_value_matches(row_value: Any, employee_value: Any, *, upper: bool = False) -> bool:
@@ -475,6 +511,24 @@ def _serialize_import_batch(row: dict[str, Any] | None) -> dict[str, Any] | None
     return data
 
 
+def _import_batch_payload(raw_payload: dict[str, Any]) -> dict[str, Any]:
+    payload = dict(raw_payload or {})
+    payload.pop("entity_id", None)
+    return payload
+
+
+def _validate_import_batch_payload(payload: dict[str, Any]) -> None:
+    errors: dict[str, str] = {}
+    if not _nullable_string(payload.get("batch_name")):
+        errors["batch_name"] = "Batch name is required."
+    payroll_month = _nullable_string(payload.get("payroll_month"))
+    if not payroll_month:
+        errors["payroll_month"] = "Payroll month is required."
+    elif not YYYY_MM_RE.match(payroll_month):
+        errors["payroll_month"] = "Payroll month must be in YYYY-MM format."
+    _raise_validation(errors)
+
+
 def list_attendance_import_batches(
     db: Session,
     user: LocalAuthUser,
@@ -508,3 +562,129 @@ def list_attendance_import_batches(
         )
     )
     return {"success": True, "data": [_serialize_import_batch(row) for row in rows]}
+
+
+def save_attendance_import_batch(
+    db: Session,
+    user: LocalAuthUser,
+    *,
+    payload: dict[str, Any],
+    record_id: int | None = None,
+) -> dict[str, Any]:
+    entity_id = _require_payroll_admin(db, user, _parse_positive_int(payload.get("entity_id")))
+    if record_id is None:
+        _assert_entity_exists(db, entity_id)
+    batch_payload = _import_batch_payload(payload)
+    _validate_import_batch_payload(batch_payload)
+    status_value = _nullable_string(batch_payload.get("status")) or "draft"
+    batch_payload["status"] = status_value
+    user_id = _parse_positive_int(getattr(user, "id", None))
+    params = {
+        "entity_id": entity_id,
+        "batch_name": _nullable_string(batch_payload.get("batch_name")),
+        "payroll_month": _nullable_string(batch_payload.get("payroll_month")),
+        "upload_file_name": _nullable_string(batch_payload.get("upload_file_name")),
+        "total_rows": _parse_non_negative_int(batch_payload.get("total_rows")),
+        "valid_rows": _parse_non_negative_int(batch_payload.get("valid_rows")),
+        "error_rows": _parse_non_negative_int(batch_payload.get("error_rows")),
+        "status": status_value,
+        "payload": json.dumps(batch_payload),
+        "user_id": user_id,
+    }
+
+    if record_id is None:
+        rows = _rows(
+            db.execute(
+                text(
+                    """
+                    INSERT INTO payroll_attendance_import_batches (
+                      entity_id, batch_name, payroll_month, upload_file_name, total_rows, valid_rows, error_rows,
+                      status, payload, created_by, updated_by
+                    )
+                    VALUES (
+                      :entity_id, :batch_name, :payroll_month, :upload_file_name, :total_rows, :valid_rows, :error_rows,
+                      :status, CAST(:payload AS jsonb), :user_id, :user_id
+                    )
+                    RETURNING *
+                    """
+                ),
+                params,
+            )
+        )
+        message = "Attendance import batch saved successfully."
+    else:
+        params["record_id"] = record_id
+        rows = _rows(
+            db.execute(
+                text(
+                    """
+                    UPDATE payroll_attendance_import_batches
+                    SET batch_name = :batch_name,
+                        payroll_month = :payroll_month,
+                        upload_file_name = :upload_file_name,
+                        total_rows = :total_rows,
+                        valid_rows = :valid_rows,
+                        error_rows = :error_rows,
+                        status = :status,
+                        payload = CAST(:payload AS jsonb),
+                        updated_by = :user_id,
+                        updated_at = NOW()
+                    WHERE id = :record_id
+                      AND entity_id = :entity_id
+                      AND deleted_at IS NULL
+                    RETURNING *
+                    """
+                ),
+                params,
+            )
+        )
+        message = "Attendance import batch updated successfully."
+
+    if not rows:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Attendance import batch not found.")
+    db.commit()
+    return {"success": True, "data": _serialize_import_batch(rows[0]), "message": message}
+
+
+def update_attendance_import_batch_status(
+    db: Session,
+    user: LocalAuthUser,
+    *,
+    entity_id: int | None,
+    record_id: int,
+    status_value: str | None,
+) -> dict[str, Any]:
+    normalized_entity_id = _require_payroll_admin(db, user, entity_id)
+    normalized_status = _nullable_string(status_value) or "imported"
+    rows = _rows(
+        db.execute(
+            text(
+                """
+                UPDATE payroll_attendance_import_batches
+                SET status = :status,
+                    payload = COALESCE(payload, '{}'::jsonb) || CAST(:status_payload AS jsonb),
+                    updated_by = :user_id,
+                    updated_at = NOW()
+                WHERE id = :record_id
+                  AND entity_id = :entity_id
+                  AND deleted_at IS NULL
+                RETURNING *
+                """
+            ),
+            {
+                "status": normalized_status,
+                "status_payload": json.dumps({"status": normalized_status}),
+                "user_id": _parse_positive_int(getattr(user, "id", None)),
+                "record_id": record_id,
+                "entity_id": normalized_entity_id,
+            },
+        )
+    )
+    if not rows:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Attendance import batch not found.")
+    db.commit()
+    return {
+        "success": True,
+        "data": _serialize_import_batch(rows[0]),
+        "message": "Attendance import status updated successfully.",
+    }

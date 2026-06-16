@@ -46,6 +46,8 @@ from app.modules.payroll.operation_records import (
     get_attendance_operation_record,
     list_attendance_import_batches,
     list_attendance_operation_records,
+    save_attendance_import_batch,
+    update_attendance_import_batch_status,
 )
 from app.modules.payroll.salary_assignments import (
     delete_salary_assignment,
@@ -1574,6 +1576,48 @@ def payroll_attendance_import_batches(
         entity_id=_parse_positive_int(request.query_params.get("entity_id")),
         month=request.query_params.get("month"),
         status_value=request.query_params.get("status"),
+    )
+
+
+@router.post("/attendance/bulk-import")
+def payroll_attendance_import_batch_save(
+    payload: dict[str, Any] = Body(default_factory=dict),
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return save_attendance_import_batch(db, user, payload=payload)
+
+
+@router.put("/attendance/bulk-import/{record_id}")
+def payroll_attendance_import_batch_update(
+    record_id: str,
+    payload: dict[str, Any] = Body(default_factory=dict),
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    parsed_record_id = _parse_positive_int(record_id)
+    if not parsed_record_id:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Valid batch id is required.")
+    return save_attendance_import_batch(db, user, payload=payload, record_id=parsed_record_id)
+
+
+@router.patch("/attendance/bulk-import/{record_id}/status")
+def payroll_attendance_import_batch_status(
+    record_id: str,
+    request: Request,
+    payload: dict[str, Any] = Body(default_factory=dict),
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    parsed_record_id = _parse_positive_int(record_id)
+    if not parsed_record_id:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Valid batch id is required.")
+    return update_attendance_import_batch_status(
+        db,
+        user,
+        entity_id=_parse_positive_int(payload.get("entity_id")) or _parse_positive_int(request.query_params.get("entity_id")),
+        record_id=parsed_record_id,
+        status_value=payload.get("status"),
     )
 
 

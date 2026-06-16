@@ -1811,6 +1811,169 @@ class PayrollNativeRoutesTests(unittest.TestCase):
         self.assertEqual(payload["data"][0]["id"], 910)
         self.assertEqual(payload["data"][0]["payload"]["file_name"], "attendance.csv")
 
+    def test_attendance_import_batch_create_runs_natively(self):
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row()]
+            if "SELECT 1 FROM companies" in sql:
+                self.assertEqual(params, {"entity_id": 42})
+                return [{"exists": 1}]
+            if "INSERT INTO payroll_attendance_import_batches" in sql:
+                saved_payload = json.loads(params["payload"])
+                self.assertEqual(params["entity_id"], 42)
+                self.assertEqual(params["batch_name"], "January Attendance")
+                self.assertEqual(params["payroll_month"], "2026-01")
+                self.assertEqual(params["upload_file_name"], "attendance.csv")
+                self.assertEqual(params["total_rows"], 3)
+                self.assertEqual(params["valid_rows"], 2)
+                self.assertEqual(params["error_rows"], 1)
+                self.assertEqual(params["status"], "draft")
+                self.assertEqual(params["user_id"], 7)
+                self.assertNotIn("entity_id", saved_payload)
+                self.assertEqual(saved_payload["status"], "draft")
+                return [
+                    self.attendance_import_batch_row(
+                        batch_name=params["batch_name"],
+                        payroll_month=params["payroll_month"],
+                        upload_file_name=params["upload_file_name"],
+                        total_rows=params["total_rows"],
+                        valid_rows=params["valid_rows"],
+                        error_rows=params["error_rows"],
+                        status=params["status"],
+                        payload=saved_payload,
+                    )
+                ]
+            return None
+
+        db = FakeDb(handler)
+        response = self.make_client(db=db).post(
+            "/api/payroll/attendance/bulk-import",
+            json={
+                "entity_id": 42,
+                "batch_name": "January Attendance",
+                "payroll_month": "2026-01",
+                "upload_file_name": "attendance.csv",
+                "total_rows": 3,
+                "valid_rows": 2,
+                "error_rows": 1,
+                "status": "draft",
+            },
+        )
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertTrue(payload["success"])
+        self.assertEqual(payload["message"], "Attendance import batch saved successfully.")
+        self.assertEqual(payload["data"]["batch_name"], "January Attendance")
+        self.assertEqual(db.commits, 1)
+
+    def test_attendance_import_batch_update_runs_natively(self):
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row()]
+            if "UPDATE payroll_attendance_import_batches" in sql and "payload = CAST(:payload AS jsonb)" in sql:
+                saved_payload = json.loads(params["payload"])
+                self.assertEqual(params["record_id"], 910)
+                self.assertEqual(params["entity_id"], 42)
+                self.assertEqual(params["batch_name"], "January Attendance Updated")
+                self.assertEqual(params["payroll_month"], "2026-01")
+                self.assertEqual(params["status"], "validated")
+                self.assertEqual(saved_payload["status"], "validated")
+                return [
+                    self.attendance_import_batch_row(
+                        batch_name=params["batch_name"],
+                        status=params["status"],
+                        payload=saved_payload,
+                    )
+                ]
+            return None
+
+        db = FakeDb(handler)
+        response = self.make_client(db=db).put(
+            "/api/payroll/attendance/bulk-import/910",
+            json={
+                "entity_id": 42,
+                "batch_name": "January Attendance Updated",
+                "payroll_month": "2026-01",
+                "upload_file_name": "attendance.csv",
+                "total_rows": 3,
+                "valid_rows": 3,
+                "error_rows": 0,
+                "status": "validated",
+            },
+        )
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertEqual(payload["message"], "Attendance import batch updated successfully.")
+        self.assertEqual(payload["data"]["status"], "validated")
+        self.assertEqual(db.commits, 1)
+
+    def test_attendance_import_batch_status_runs_natively(self):
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row()]
+            if "UPDATE payroll_attendance_import_batches" in sql and "COALESCE(payload" in sql:
+                self.assertEqual(params["record_id"], 910)
+                self.assertEqual(params["entity_id"], 42)
+                self.assertEqual(params["status"], "imported")
+                self.assertEqual(json.loads(params["status_payload"]), {"status": "imported"})
+                return [
+                    self.attendance_import_batch_row(
+                        status="imported",
+                        payload={"file_name": "attendance.csv", "status": "imported"},
+                    )
+                ]
+            return None
+
+        db = FakeDb(handler)
+        response = self.make_client(db=db).patch(
+            "/api/payroll/attendance/bulk-import/910/status",
+            json={"entity_id": 42, "status": "imported", "remarks": "Confirmed"},
+        )
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertEqual(payload["message"], "Attendance import status updated successfully.")
+        self.assertEqual(payload["data"]["status"], "imported")
+        self.assertEqual(payload["data"]["payload"]["status"], "imported")
+        self.assertEqual(db.commits, 1)
+
+    def test_attendance_import_batch_create_validates_required_fields_natively(self):
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row()]
+            if "SELECT 1 FROM companies" in sql:
+                return [{"exists": 1}]
+            return None
+
+        response = self.make_client(db=FakeDb(handler)).post(
+            "/api/payroll/attendance/bulk-import",
+            json={"entity_id": 42, "payroll_month": "bad"},
+        )
+
+        self.assertEqual(response.status_code, 422)
+        detail = response.json()["detail"]
+        self.assertEqual(detail["message"], "Please fix the validation errors.")
+        self.assertEqual(detail["errors"]["batch_name"], "Batch name is required.")
+        self.assertEqual(detail["errors"]["payroll_month"], "Payroll month must be in YYYY-MM format.")
+
+    def test_attendance_import_batch_write_requires_payroll_admin(self):
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row(role="Payroll User")]
+            return None
+
+        db = FakeDb(handler)
+        response = self.make_client(db=db).post(
+            "/api/payroll/attendance/bulk-import",
+            json={"entity_id": 42, "batch_name": "January Attendance", "payroll_month": "2026-01"},
+        )
+
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(response.json(), {"detail": "You do not have permission to access this payroll resource."})
+        self.assertEqual(db.commits, 0)
+
     def test_attendance_operation_user_scope_filters_to_mapped_employee(self):
         payroll_user = self.payroll_user_row(role="Payroll User")
         payroll_user["payload"].update(
