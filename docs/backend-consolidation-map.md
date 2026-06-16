@@ -94,12 +94,14 @@ Required preparation:
 
 The Tracker consolidation prep slice is tracked in `docs/tracker-consolidation-prep.md`.
 
-The next implementation slice after that should be Tracker API behavior locking:
+The Tracker API behavior-locking slice is now in place. The next implementation slice should be Tracker platform-native extraction phase 1:
 
-1. Add representative API tests for health, entities, dashboard, rent, one generic module, upload batches, and fixed-assets.
-2. Move Tracker data access into platform backend code while keeping the same public URLs.
-3. Remove direct dependency on `5201` only after browser and API tests pass through `8116`.
-4. Add the first domain-specific Flyway draft for Tracker tables once table ownership is confirmed.
+1. Create a platform-native Tracker module skeleton under `platform/backend` while keeping `/api/tracker/*` URLs unchanged.
+2. Replace sidecar session/license lookup with existing platform auth and permission dependencies.
+3. Move read-only behavior first: health, ping, entities list, and dashboard.
+4. Keep sidecar fallback for write-heavy Tracker routes until equivalent platform tests pass.
+5. Remove direct dependency on `5201` only after browser and API tests pass through `8116`.
+6. Add the first domain-specific Flyway draft for Tracker tables once table ownership is confirmed.
 
 ## Current Guard Coverage
 

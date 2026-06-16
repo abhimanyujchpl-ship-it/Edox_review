@@ -26,7 +26,7 @@ The platform proxy currently:
 - Preserves query parameters, HTTP method, path, and request body.
 - Forwards only selected response headers: `content-type`, `content-disposition`, `cache-control`, `etag`, and `last-modified`.
 
-This is now covered by `platform/backend/tests/test_tracker_proxy_contract.py`.
+This is covered by `platform/backend/tests/test_tracker_proxy_contract.py`.
 
 ## Sidecar Route Inventory
 
@@ -92,15 +92,29 @@ Tracker schema is currently created from Node startup via `ensureRentSchema()` a
 ## Migration Sequence
 
 1. Keep `/api/tracker/*` as the public contract.
-2. Add API tests for representative routes: health, entities, dashboard, rent CRUD, generic module CRUD, upload batch, and fixed-assets reports.
+2. Keep representative Tracker API behavior tests green for health, entities, dashboard, rent, one generic module, upload batches, and fixed-assets.
 3. Move auth/session resolution from Tracker sidecar code to platform backend dependencies.
 4. Move Tracker repositories/services into platform backend without changing URLs.
 5. Convert the SQL files above into Flyway migrations.
 6. Remove sidecar startup from `start-backends.ps1` only after the platform-native Tracker implementation passes smoke tests.
 7. Remove `TRACKER_BASE_URL` and `TRACKER_GATEWAY_TOKEN` only after no platform code depends on the sidecar.
 
+## Behavior Lock Coverage
+
+| Coverage | Test |
+| --- | --- |
+| Platform proxy header/path/query/body contract | `platform/backend/tests/test_tracker_proxy_contract.py` |
+| Sidecar health and gateway-token boundary | `modules/tracker/backend/tests/tracker-api-contract.test.js` |
+| Entity list license scope and management header | `modules/tracker/backend/tests/tracker-api-contract.test.js` |
+| Dashboard summary/activity response shape | `modules/tracker/backend/tests/tracker-api-contract.test.js` |
+| Rent create payload normalization/decoration | `modules/tracker/backend/tests/tracker-api-contract.test.js` |
+| Generic module create contract using Insurance | `modules/tracker/backend/tests/tracker-api-contract.test.js` |
+| Generic upload batch audit mapping | `modules/tracker/backend/tests/tracker-api-contract.test.js` |
+| Fixed-assets authenticated route availability | `modules/tracker/backend/tests/tracker-api-contract.test.js` |
+
 ## Open Checks Before Physical Merge
 
+- Add deeper fixed-asset route tests for asset CRUD/report responses before moving fixed-asset implementation.
 - Confirm whether legacy tables such as `tracker_insurance`, `tracker_loans`, and similar LIKE tables contain production rows.
 - Confirm whether fixed-asset runtime setup in `fixedAssetService.js` overlaps with SQL files and remove duplication during Flyway conversion.
 - Confirm expected error payloads for expired sessions, missing entity access, missing `entity_id`, and invalid UUIDs.
