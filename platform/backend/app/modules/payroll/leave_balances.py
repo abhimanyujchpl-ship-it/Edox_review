@@ -190,6 +190,24 @@ def _is_unpaid_leave(payload: dict[str, Any], leave_type: dict[str, Any] | None 
     return "unpaid" in text_value or "loss of pay" in text_value or "lop" in text_value.split() or "lwp" in text_value.split()
 
 
+def _employee_matches_application(row: dict[str, Any], employee: dict[str, Any]) -> bool:
+    payload = _json_dict(row.get("payload"))
+    row_employee_id = str(row.get("employee_id") or payload.get("employee_id") or "").strip()
+    row_employee_code = _nullable_string(row.get("employee_code") or payload.get("employee_code"), upper=True)
+    row_employee_name = _normalize_token(row.get("employee_name") or payload.get("employee_name"))
+    return bool(
+        (employee.get("id") and row_employee_id == str(employee.get("id")))
+        or (employee.get("employeeCode") and row_employee_code == employee.get("employeeCode"))
+        or (employee.get("employeeName") and row_employee_name == _normalize_token(employee.get("employeeName")))
+    )
+
+
+def _overlap_dates(left_from: Any, left_to: Any, right_from: Any, right_to: Any) -> bool:
+    if not left_from or not left_to or not right_from or not right_to:
+        return False
+    return str(left_from) <= str(right_to) and str(right_from) <= str(left_to)
+
+
 def _date_range(start_date: Any, end_date: Any) -> list[str]:
     try:
         start = date.fromisoformat(str(start_date or "")[:10])
@@ -703,6 +721,98 @@ def _recalculate_leave_balances_for_employee(
             )
 
     return balances
+
+
+def sync_leave_balances_for_application(
+    db: Session,
+    *,
+    entity_id: int,
+    application_row_or_payload: dict[str, Any],
+    user_id: int | None = None,
+) -> list[dict[str, Any]]:
+    payload = _json_dict(application_row_or_payload.get("payload")) if "payload" in application_row_or_payload else application_row_or_payload
+    employee_row = _load_employee(db, entity_id, payload)
+    if not _is_active_employee(employee_row):
+        return []
+    employee = _employee_from_row(employee_row)
+    if not employee:
+        return []
+    return _recalculate_leave_balances_for_employee(db, entity_id=entity_id, employee_input=employee, user_id=user_id)
+
+
+def validate_leave_application_business_rules(
+    db: Session,
+    *,
+    entity_id: int,
+    payload: dict[str, Any],
+    record_id: int | None = None,
+) -> dict[str, str]:
+    errors: dict[str, str] = {}
+    employee_row = _load_employee(db, entity_id, payload)
+    employee = _employee_from_row(employee_row)
+    if not employee_row or not employee:
+        errors["employee_name"] = "Select a valid employee."
+        return errors
+    if not _is_active_employee(employee_row):
+        errors["employee_name"] = "Cannot apply leave for an inactive employee."
+        return errors
+
+    leave_types = _load_active_leave_types(db, entity_id)
+    leave_type = next((row for row in leave_types if _leave_type_matches_application(payload, row)), None)
+    if not leave_type:
+        errors["leave_type"] = "Select a valid active leave type."
+        return errors
+
+    if leave_type.get("requiresAttachment") and not _nullable_string(
+        payload.get("attachment_placeholder") or payload.get("attachment") or payload.get("attachment_name")
+    ):
+        errors["attachment_placeholder"] = "Attachment is required for this leave type."
+
+    rows = _rows(
+        db.execute(
+            text(
+                """
+                SELECT id, employee_id, employee_code, employee_name, status, payload
+                FROM payroll_leave_applications
+                WHERE entity_id = :entity_id
+                  AND deleted_at IS NULL
+                  AND status IN ('pending', 'approved')
+                  AND (:record_id IS NULL OR id <> :record_id)
+                ORDER BY id DESC
+                """
+            ),
+            {"entity_id": entity_id, "record_id": record_id},
+        )
+    )
+    overlaps = any(
+        _employee_matches_application(row, employee)
+        and _overlap_dates(payload.get("from_date"), payload.get("to_date"), _json_dict(row.get("payload")).get("from_date"), _json_dict(row.get("payload")).get("to_date"))
+        for row in rows
+    )
+    if overlaps:
+        errors["from_date"] = "Leave overlaps an existing pending or approved leave request."
+
+    holiday_dates = _load_holiday_dates(db, entity_id)
+    requested_days = _parse_number(payload.get("leave_days"), _calculate_leave_days(payload, holiday_dates))
+    payload["leave_days"] = requested_days
+    current_balances = _recalculate_leave_balances_for_employee(db, entity_id=entity_id, employee_input=employee, user_id=None)
+    balance_row = next(
+        (row for row in current_balances if _normalize_token(row.get("leave_type_code")) == _normalize_token(leave_type.get("leaveTypeCode"))),
+        None,
+    )
+    available_balance = _parse_number((balance_row or {}).get("available_balance"), 0)
+    if not _is_unpaid_leave(payload, leave_type) and requested_days > available_balance:
+        payload["insufficient_balance"] = True
+        payload["leave_payment_type"] = "partially_lop"
+        payload["lop_days"] = round(requested_days - available_balance, 2)
+    elif _is_unpaid_leave(payload, leave_type):
+        payload["leave_payment_type"] = "unpaid"
+        payload["lop_days"] = requested_days
+    else:
+        payload["leave_payment_type"] = "paid"
+        payload["lop_days"] = 0
+
+    return errors
 
 
 def _resolve_leave_access(

@@ -33,6 +33,13 @@ from app.modules.payroll.leave_balances import (
     list_leave_balances,
     list_leave_ledger,
 )
+from app.modules.payroll.leave_applications import (
+    delete_leave_application,
+    get_leave_application,
+    list_leave_applications,
+    save_leave_application,
+    update_leave_application_status,
+)
 from app.modules.payroll.master_records import (
     ATTENDANCE_MANAGEMENT_MASTER_DEFINITIONS,
     ATTENDANCE_MANAGEMENT_MASTER_ROUTES,
@@ -507,6 +514,102 @@ def payroll_leave_dashboard(
         user,
         entity_id=_parse_positive_int(request.query_params.get("entity_id")),
         employee_id=_parse_positive_int(request.query_params.get("employee_id")),
+    )
+
+
+@router.get("/leave-applications")
+def payroll_leave_application_records(
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return list_leave_applications(
+        db,
+        user,
+        entity_id=_parse_positive_int(request.query_params.get("entity_id")),
+        month=request.query_params.get("month"),
+        date_value=request.query_params.get("date"),
+        status_value=request.query_params.get("status"),
+    )
+
+
+@router.post("/leave-applications")
+def payroll_leave_application_save(
+    payload: dict[str, Any] = Body(default_factory=dict),
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return save_leave_application(db, user, payload=payload)
+
+
+@router.get("/leave-applications/{record_id}")
+def payroll_leave_application_record(
+    record_id: str,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    parsed_record_id = _parse_positive_int(record_id)
+    if not parsed_record_id:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Valid record id is required.")
+    return get_leave_application(
+        db,
+        user,
+        entity_id=_parse_positive_int(request.query_params.get("entity_id")),
+        record_id=parsed_record_id,
+    )
+
+
+@router.put("/leave-applications/{record_id}")
+def payroll_leave_application_update(
+    record_id: str,
+    payload: dict[str, Any] = Body(default_factory=dict),
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    parsed_record_id = _parse_positive_int(record_id)
+    if not parsed_record_id:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Valid record id is required.")
+    return save_leave_application(db, user, payload=payload, record_id=parsed_record_id)
+
+
+@router.patch("/leave-applications/{record_id}/status")
+def payroll_leave_application_status(
+    record_id: str,
+    request: Request,
+    payload: dict[str, Any] = Body(default_factory=dict),
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    parsed_record_id = _parse_positive_int(record_id)
+    if not parsed_record_id:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Valid record id is required.")
+    return update_leave_application_status(
+        db,
+        user,
+        entity_id=_parse_positive_int(payload.get("entity_id")) or _parse_positive_int(request.query_params.get("entity_id")),
+        record_id=parsed_record_id,
+        status_value=payload.get("status"),
+        remarks=payload.get("remarks"),
+    )
+
+
+@router.delete("/leave-applications/{record_id}")
+def payroll_leave_application_delete(
+    record_id: str,
+    request: Request,
+    payload: dict[str, Any] = Body(default_factory=dict),
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    parsed_record_id = _parse_positive_int(record_id)
+    if not parsed_record_id:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Valid record id is required.")
+    return delete_leave_application(
+        db,
+        user,
+        entity_id=_parse_positive_int(payload.get("entity_id")) or _parse_positive_int(request.query_params.get("entity_id")),
+        record_id=parsed_record_id,
     )
 
 

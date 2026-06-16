@@ -440,6 +440,216 @@ class PayrollNativeRoutesTests(unittest.TestCase):
         self.assertEqual(response.json(), {"detail": "No employee record is mapped to this user. Please contact Payroll Admin."})
         self.assertEqual(db.commits, 0)
 
+    def test_leave_application_list_scopes_to_mapped_employee(self):
+        payroll_user = self.payroll_user_row(role="Payroll User")
+        payroll_user["payload"]["linked_employee_id"] = 21
+
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql:
+                return [payroll_user]
+            if "master_type = 'employee'" in sql and "id = :employee_id" in sql:
+                return [self.employee_record_row()]
+            if "SELECT 1 FROM companies" in sql:
+                return [{"exists": 1}]
+            if "FROM payroll_leave_applications" in sql and "ORDER BY updated_at DESC" in sql:
+                self.assertEqual(params, {"entity_id": 42})
+                return [
+                    self.leave_application_row(record_id=990),
+                    self.leave_application_row(
+                        id=991,
+                        employee_id=22,
+                        employee_code="EMP-22",
+                        employee_name="Other Employee",
+                        payload={"employee_id": 22, "employee_code": "EMP-22", "employee_name": "Other Employee"},
+                    ),
+                ]
+            return None
+
+        response = self.make_client(db=FakeDb(handler)).get("/api/payroll/leave-applications?entity_id=42")
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertTrue(payload["success"])
+        self.assertEqual(len(payload["data"]), 1)
+        self.assertEqual(payload["data"][0]["employee_id"], 21)
+
+    def test_leave_application_create_applies_mapped_employee_and_syncs_balances(self):
+        payroll_user = self.payroll_user_row(role="Payroll User")
+        payroll_user["payload"]["linked_employee_id"] = 21
+        balance_insert_count = 0
+
+        def handler(sql, params):
+            nonlocal balance_insert_count
+            if "lower(payload->>'email')" in sql:
+                return [payroll_user]
+            if "master_type = 'employee'" in sql and "id = :employee_id" in sql:
+                return [self.employee_record_row()]
+            if "SELECT 1 FROM companies" in sql:
+                return [{"exists": 1}]
+            if "FROM payroll_master_records" in sql and "master_type = 'payroll_user'" in sql:
+                return [
+                    {
+                        "id": 31,
+                        "entity_id": 42,
+                        "record_code": "MGR-1",
+                        "display_name": "Manager User",
+                        "is_active": True,
+                        "payload": {
+                            "email": "manager@example.com",
+                            "user_name": "Manager User",
+                            "payroll_role": "Payroll Manager",
+                            "entity_access": [42],
+                            "status": "active",
+                        },
+                    }
+                ]
+            if "master_type = 'employee'" in sql and "ORDER BY updated_at DESC" in sql:
+                return [self.employee_record_row()]
+            if "master_type = 'leave_type'" in sql:
+                return [
+                    self.master_record_row(
+                        record_id=71,
+                        master_type="leave_type",
+                        record_code="CL",
+                        display_name="Casual Leave",
+                        payload={"leave_type_code": "CL", "leave_type_name": "Casual Leave", "paid_unpaid": "Paid", "annual_quota": 12},
+                    )
+                ]
+            if "FROM payroll_leave_applications" in sql and "status IN ('pending', 'approved')" in sql:
+                return []
+            if "FROM payroll_leave_applications" in sql and "ORDER BY created_at ASC" in sql:
+                return []
+            if "master_type = 'holiday'" in sql:
+                return []
+            if "INSERT INTO payroll_leave_balances" in sql:
+                balance_insert_count += 1
+                self.assertEqual(params["employee_id"], 21)
+                self.assertEqual(params["leave_type_code"], "CL")
+                return [self.leave_balance_row(balance_year=params["balance_year"], available_balance=12, used_leave=0, pending_leave=0)]
+            if "transaction_type = 'Opening Balance'" in sql and "SELECT 1" in sql:
+                return [{"exists": 1}]
+            if "reference_type = 'leave_application'" in sql and "SELECT 1" in sql:
+                return []
+            if "INSERT INTO payroll_leave_ledger" in sql:
+                return []
+            if "INSERT INTO payroll_leave_applications" in sql:
+                saved_payload = json.loads(params["payload"])
+                self.assertEqual(params["employee_id"], 21)
+                self.assertEqual(params["employee_code"], "EMP-21")
+                self.assertEqual(params["employee_name"], "Payroll Employee")
+                self.assertEqual(params["status"], "pending")
+                self.assertEqual(saved_payload["employee_name"], "Payroll Employee")
+                self.assertEqual(saved_payload["leave_days"], 1)
+                self.assertEqual(saved_payload["leave_payment_type"], "paid")
+                return [self.leave_application_row(id=990, status="pending", payload=saved_payload)]
+            return None
+
+        db = FakeDb(handler)
+        response = self.make_client(db=db).post(
+            "/api/payroll/leave-applications",
+            json={
+                "entity_id": 42,
+                "reporting_to": "manager@example.com",
+                "leave_type": "CL",
+                "from_date": "2026-01-05",
+                "to_date": "2026-01-05",
+                "reason": "Personal work",
+            },
+        )
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertEqual(payload["message"], "Leave Application saved successfully.")
+        self.assertEqual(payload["data"]["employee_id"], 21)
+        self.assertGreaterEqual(balance_insert_count, 2)
+        self.assertEqual(db.commits, 1)
+
+    def test_leave_application_approval_syncs_attendance_and_balances(self):
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row()]
+            if "SELECT * FROM payroll_leave_applications" in sql and "WHERE id = :record_id" in sql:
+                self.assertEqual(params, {"record_id": 990, "entity_id": 42})
+                return [self.leave_application_row(id=990, status="pending")]
+            if "UPDATE payroll_leave_applications" in sql and "SET status = :status" in sql:
+                saved_payload = json.loads(params["payload"])
+                self.assertEqual(params["status"], "approved")
+                self.assertEqual(saved_payload["approver_remarks"], "Approved")
+                return [self.leave_application_row(id=990, status="approved", payload=saved_payload)]
+            if "UPDATE payroll_attendance_records" in sql and "operation_key LIKE" in sql:
+                return []
+            if "FROM payroll_attendance_records" in sql and "ORDER BY updated_at DESC" in sql:
+                return []
+            if "INSERT INTO payroll_attendance_records" in sql:
+                saved_payload = json.loads(params["payload"])
+                self.assertEqual(params["operation_key"], "LEAVE-990-2026-01-05")
+                self.assertEqual(params["status"], "leave")
+                self.assertEqual(saved_payload["source"], "leave_application")
+                return [self.attendance_operation_row(record_id=870, status="leave", attendance_date=params["operation_date"], payload=saved_payload)]
+            if "UPDATE payroll_attendance_records" in sql and "department_id = :department_id" in sql:
+                self.assertEqual(params["record_id"], 870)
+                self.assertEqual(params["attendance_status"], "leave")
+                return []
+            if "master_type = 'employee'" in sql and "ORDER BY updated_at DESC" in sql:
+                return [self.employee_record_row()]
+            if "master_type = 'leave_type'" in sql:
+                return [
+                    self.master_record_row(
+                        record_id=71,
+                        master_type="leave_type",
+                        record_code="CL",
+                        display_name="Casual Leave",
+                        payload={"leave_type_code": "CL", "leave_type_name": "Casual Leave", "paid_unpaid": "Paid", "annual_quota": 12},
+                    )
+                ]
+            if "FROM payroll_leave_applications" in sql and "ORDER BY created_at ASC" in sql:
+                return [self.leave_application_row(id=990, status="approved")]
+            if "master_type = 'holiday'" in sql:
+                return []
+            if "INSERT INTO payroll_leave_balances" in sql:
+                return [self.leave_balance_row(balance_year=params["balance_year"], available_balance=11, used_leave=1, pending_leave=0)]
+            if "transaction_type = 'Opening Balance'" in sql and "SELECT 1" in sql:
+                return [{"exists": 1}]
+            if "reference_type = 'leave_application'" in sql and "SELECT 1" in sql:
+                return []
+            if "INSERT INTO payroll_leave_ledger" in sql:
+                return []
+            return None
+
+        db = FakeDb(handler)
+        response = self.make_client(db=db).patch(
+            "/api/payroll/leave-applications/990/status",
+            json={"entity_id": 42, "status": "approved", "remarks": "Approved"},
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["message"], "Leave Application status updated successfully.")
+        self.assertEqual(response.json()["data"]["status"], "approved")
+        self.assertEqual(db.commits, 1)
+
+    def test_leave_application_status_rejects_self_approval(self):
+        payroll_user = self.payroll_user_row(role="Payroll Manager")
+        payroll_user["payload"]["linked_employee_id"] = 21
+
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql:
+                return [payroll_user]
+            if "master_type = 'employee'" in sql and "id = :employee_id" in sql:
+                return [self.employee_record_row()]
+            if "SELECT * FROM payroll_leave_applications" in sql:
+                return [self.leave_application_row(id=990, status="pending")]
+            return None
+
+        db = FakeDb(handler)
+        response = self.make_client(db=db).patch(
+            "/api/payroll/leave-applications/990/status",
+            json={"entity_id": 42, "status": "approved", "remarks": "Approved"},
+        )
+
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(response.json(), {"detail": "You cannot approve or reject your own leave application."})
+        self.assertEqual(db.commits, 0)
+
     def payroll_user_row(self, *, role: str = "Payroll Admin") -> dict:
         return {
             "id": 11,
@@ -628,6 +838,40 @@ class PayrollNativeRoutesTests(unittest.TestCase):
             "payload": {},
             "created_at": "2026-01-01T00:00:00Z",
             "updated_at": "2026-01-02T00:00:00Z",
+        }
+        row.update(overrides)
+        return row
+
+    def leave_application_row(self, **overrides) -> dict:
+        record_id = overrides.pop("record_id", 990)
+        payload = {
+            "employee_id": 21,
+            "employee_code": "EMP-21",
+            "employee_name": "Payroll Employee",
+            "reporting_to": "manager@example.com",
+            "leave_type": "CL",
+            "from_date": "2026-01-05",
+            "to_date": "2026-01-05",
+            "leave_days": 1,
+            "reason": "Personal work",
+            "status": "pending",
+        }
+        payload.update(overrides.pop("payload", {}) or {})
+        row = {
+            "id": record_id,
+            "entity_id": 42,
+            "employee_id": payload.get("employee_id"),
+            "employee_code": payload.get("employee_code"),
+            "employee_name": payload.get("employee_name"),
+            "operation_key": "LV-990",
+            "payroll_month": None,
+            "operation_date": payload.get("from_date"),
+            "amount": None,
+            "status": payload.get("status", "pending"),
+            "payload": payload,
+            "created_at": "2026-01-01T00:00:00Z",
+            "updated_at": "2026-01-02T00:00:00Z",
+            "deleted_at": None,
         }
         row.update(overrides)
         return row
