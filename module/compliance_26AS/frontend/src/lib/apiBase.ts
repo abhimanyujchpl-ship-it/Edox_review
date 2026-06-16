@@ -1,6 +1,6 @@
-const DEFAULT_DIRECT_26AS_API_BASE = 'http://127.0.0.1:3310/api/compliance_26as';
 const DEFAULT_PROXY_26AS_API_BASE = '/api/compliance_26as';
-const LOCALHOST_DIRECT_26AS_API_BASE = 'http://localhost:3310/api/compliance_26as';
+const CONFIGURED_26AS_API_BASE =
+  ((import.meta as any).env?.VITE_26AS_API_BASE_URL as string | undefined)?.trim() || '';
 
 let active26asApiBase = '';
 
@@ -24,19 +24,14 @@ export function set26asApiBase(base: string) {
 
 export function get26asApiBases() {
   const injected = (globalThis as any).__TAXLENS_26AS_API__;
-  const localHostname = typeof window !== 'undefined'
-    ? ['127.0.0.1', 'localhost'].includes(window.location.hostname)
-    : false;
   const primary = typeof injected === 'string' && injected.trim()
     ? trimTrailingSlash(injected.trim())
-    : localHostname
-      ? DEFAULT_DIRECT_26AS_API_BASE
+    : CONFIGURED_26AS_API_BASE
+      ? trimTrailingSlash(CONFIGURED_26AS_API_BASE)
       : DEFAULT_PROXY_26AS_API_BASE;
 
   const candidates = [
     primary,
-    DEFAULT_DIRECT_26AS_API_BASE,
-    LOCALHOST_DIRECT_26AS_API_BASE,
     DEFAULT_PROXY_26AS_API_BASE
   ];
 

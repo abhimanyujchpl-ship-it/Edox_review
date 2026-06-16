@@ -2934,7 +2934,7 @@ export function TaxHubDashboard() {
         const next = await apiGet<Dashboard>(`/dashboard${query}`);
         if (!cancelled) setData(next);
       } catch {
-        if (!cancelled) setError('Unable to load dashboard. Start compliance_26AS backend at :3310.');
+        if (!cancelled) setError('Unable to load dashboard through the platform backend 26AS API.');
       }
     })();
     return () => { cancelled = true; };
