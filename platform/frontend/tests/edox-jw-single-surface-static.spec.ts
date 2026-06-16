@@ -1,0 +1,59 @@
+import { expect, test } from "@playwright/test";
+import { readdir, readFile } from "node:fs/promises";
+import path from "node:path";
+
+const REPO_ROOT = path.resolve(process.cwd(), "../..");
+const SOURCE_ROOTS = [
+  "platform/frontend/src",
+  "modules/tracker/frontend/src",
+  "module/compliance_26AS/frontend/src",
+  "modules/gst portal/frontend/src",
+  "modules/compliance_gst/Finance Tool/client/src",
+].map((relativePath) => path.join(REPO_ROOT, relativePath));
+
+const SCANNED_EXTENSIONS = new Set([".ts", ".tsx", ".js", ".jsx"]);
+const BANNED_PATTERNS: Array<{ label: string; pattern: RegExp }> = [
+  {
+    label: "direct sidecar loopback port",
+    pattern: /\b(?:localhost|127\.0\.0\.1):(3310|5102|5201|5514|5574|8117)\b/,
+  },
+  {
+    label: "legacy Tracker Vite proxy path",
+    pattern: /["'`]\/tracker-api(?:\/|["'`?])/,
+  },
+];
+
+async function collectSourceFiles(directory: string): Promise<string[]> {
+  const entries = await readdir(directory, { withFileTypes: true });
+  const files = await Promise.all(
+    entries.map(async (entry) => {
+      const entryPath = path.join(directory, entry.name);
+      if (entry.isDirectory()) {
+        if (entry.name === "node_modules" || entry.name === "dist" || entry.name === ".venv") {
+          return [];
+        }
+        return collectSourceFiles(entryPath);
+      }
+      return SCANNED_EXTENSIONS.has(path.extname(entry.name)) ? [entryPath] : [];
+    }),
+  );
+  return files.flat();
+}
+
+test("canonical frontend sources do not hardcode sidecar entry points", async () => {
+  const sourceFiles = (await Promise.all(SOURCE_ROOTS.map(collectSourceFiles))).flat();
+  const failures: string[] = [];
+
+  for (const filePath of sourceFiles) {
+    const content = await readFile(filePath, "utf8");
+    for (const banned of BANNED_PATTERNS) {
+      const match = banned.pattern.exec(content);
+      if (match) {
+        const line = content.slice(0, match.index).split(/\r?\n/).length;
+        failures.push(`${path.relative(REPO_ROOT, filePath)}:${line} uses ${banned.label}: ${match[0]}`);
+      }
+    }
+  }
+
+  expect(failures).toEqual([]);
+});

@@ -45,3 +45,4 @@
 - Legacy GST Finance Tool client now falls back to `/api/compliance/gst` when embedded under the platform module routes.
 - Added a Playwright single-surface smoke test to catch direct browser calls to sidecar ports.
 - Platform Master Admin API helper now normalizes local standalone `8117` configuration back to the platform backend `/api`.
+- Added a static Playwright guard for canonical frontend source trees to prevent hardcoded sidecar ports and legacy `/tracker-api` usage from coming back.
