@@ -41,6 +41,9 @@ class Settings(BaseSettings):
     COMPLIANCE_GST_GATEWAY_TOKEN: str = "change-me-gst-gateway-token"
     COMPLIANCE_26AS_BASE_URL: str = "http://127.0.0.1:3310/api/compliance_26as"
     COMPLIANCE_26AS_TIMEOUT_SECONDS: float = 180.0
+    TRACKER_BASE_URL: str = "http://127.0.0.1:5201/api"
+    TRACKER_TIMEOUT_SECONDS: float = 90.0
+    TRACKER_GATEWAY_TOKEN: str = "change-me-tracker-gateway-token"
     PAYROLL_BASE_URL: str = "http://127.0.0.1:5106"
     PAYROLL_TIMEOUT_SECONDS: float = 90.0
     PAYROLL_GATEWAY_TOKEN: str = "change-me-payroll-gateway-token"

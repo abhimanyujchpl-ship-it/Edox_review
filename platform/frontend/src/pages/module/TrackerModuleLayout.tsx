@@ -13,7 +13,7 @@ import { useEffect, useMemo, useState } from "react";
 import ModuleShell, { PrimaryNavItem } from "../../components/ModuleShell";
 import { MODULE_OPTIONS } from "./moduleOptions";
 
-const TRACKER_API_BASE = (import.meta.env.VITE_TRACKER_API_BASE_URL as string | undefined) || "/tracker-api";
+const TRACKER_API_BASE = (import.meta.env.VITE_TRACKER_API_BASE_URL as string | undefined) || "/api/tracker";
 const TRACKER_ENTITY_KEY = "tracker_selected_entity_id";
 const TRACKER_ENTITY_EVENT = "tracker-selected-entity-change";
 const TRACKER_ENTITIES_UPDATED_EVENT = "tracker-entities-updated";

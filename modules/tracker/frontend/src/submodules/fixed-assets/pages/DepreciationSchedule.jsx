@@ -8,7 +8,7 @@ import {
 } from "../../common/trackerEntity.js";
 import { getFarMethod, subscribeFarMethodChange } from "../services/farMethodState.js";
 
-const API_BASE = import.meta.env.VITE_TRACKER_API_BASE_URL || "/tracker-api";
+const API_BASE = import.meta.env.VITE_TRACKER_API_BASE_URL || "/api/tracker";
 const ENTITY_REQUIRED_MESSAGE = "Please select an entity to continue";
 
 function authHeaders() {

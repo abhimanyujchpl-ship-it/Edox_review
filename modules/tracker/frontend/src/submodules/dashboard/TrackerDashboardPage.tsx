@@ -6,7 +6,7 @@ import {
   subscribeTrackerEntityChange
 } from "../common/trackerEntity.js";
 
-const API_BASE = (import.meta.env.VITE_TRACKER_API_BASE_URL as string | undefined) || "/tracker-api";
+const API_BASE = (import.meta.env.VITE_TRACKER_API_BASE_URL as string | undefined) || "/api/tracker";
 const ENTITY_REQUIRED_MESSAGE = "Please select an entity to continue";
 
 function authHeaders(): Record<string, string> {

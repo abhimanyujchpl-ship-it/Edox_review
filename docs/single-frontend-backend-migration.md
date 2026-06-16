@@ -27,13 +27,17 @@
 | --- | --- | --- |
 | Platform backend | Main API and auth on `8116` | Keep as single public API entry point |
 | GST backend | Node service on `5102`, called through platform backend gateway | Keep internal, then migrate into platform backend or Java |
-| Tracker backend | Node service on `5201`, frontend currently uses `/tracker-api` proxy | Move through platform backend `/api/tracker/*` |
+| Tracker backend | Node service on `5201`, frontend uses platform backend `/api/tracker/*` proxy | Keep internal, then migrate into platform backend or Java |
 | 26AS backend | Node service on `3310`, platform backend proxies `/api/compliance_26as/*` | Keep internal, then migrate |
 | Master Admin backend | Legacy standalone backend exists | Prefer platform backend Master Admin routes |
 
 ## Next Slices
 
 1. Make Master Admin platform route the canonical URL everywhere.
-2. Move Tracker frontend API calls from Vite `/tracker-api` proxy to platform backend `/api/tracker/*`.
-3. Remove direct frontend dependency on standalone module API ports where possible.
-4. Create Spring Boot/Flyway foundation only after the single public frontend/backend surface is stable.
+2. Remove direct frontend dependency on standalone module API ports where possible.
+3. Create Spring Boot/Flyway foundation only after the single public frontend/backend surface is stable.
+
+## Completed Slices
+
+- Master Admin canonical URL moved to the platform frontend route `5513/master-admin/login`.
+- Tracker frontend defaults now call platform backend `/api/tracker/*`; Vite no longer proxies `/tracker-api` directly to `5201`.

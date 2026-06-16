@@ -1,4 +1,4 @@
-const API_BASE = (import.meta.env.VITE_TRACKER_API_BASE_URL || "/tracker-api");
+const API_BASE = (import.meta.env.VITE_TRACKER_API_BASE_URL || "/api/tracker");
 
 function authHeaders() {
   const token = localStorage.getItem("token") || localStorage.getItem("platform_auth_token") || "";

@@ -10,7 +10,7 @@ import TrackerToast from "../../common/components/TrackerToast.jsx";
 import { openAttachmentFile } from "../../common/utils/attachment.js";
 import { getFarMethod, subscribeFarMethodChange } from "../services/farMethodState.js";
 
-const API_BASE = import.meta.env.VITE_TRACKER_API_BASE_URL || "/tracker-api";
+const API_BASE = import.meta.env.VITE_TRACKER_API_BASE_URL || "/api/tracker";
 const ENTITY_REQUIRED_MESSAGE = "Please select an entity to continue";
 const STATUS_OPTIONS = ["Active", "In Use", "Under Repair", "Idle", "Disposed", "Sold", "Damaged"];
 const CONDITION_OPTIONS = ["Excellent", "Good", "Average", "Poor", "Damaged"];

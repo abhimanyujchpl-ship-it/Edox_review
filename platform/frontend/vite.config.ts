@@ -47,11 +47,6 @@ export default defineConfig(({ mode }) => {
         ]
       },
       proxy: {
-        "/tracker-api": {
-          target: "http://127.0.0.1:5201",
-          changeOrigin: true,
-          rewrite: (path) => path.replace(/^\/tracker-api/, "/api")
-        },
         "/api": {
           target: platformApiProxyTarget,
           changeOrigin: true

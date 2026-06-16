@@ -14,6 +14,7 @@ from app.modules.compliance.api import (
 )
 from app.modules.connectors.api import zoho_books_api
 from app.modules.gst_portal.api import gst_proxy as gst_portal_proxy
+from app.modules.tracker.api import tracker_proxy
 from app.modules.books_closure import api as books_closure_api
 from app.modules.finance_reporting.api import (
     adjustments,
@@ -94,3 +95,4 @@ api_router.include_router(form26as_proxy.router, dependencies=protected)
 api_router.include_router(tds_bridge.router, dependencies=protected)
 api_router.include_router(traces_session_proxy.router, dependencies=protected)
 api_router.include_router(gst_portal_proxy.router, dependencies=protected)
+api_router.include_router(tracker_proxy.router, dependencies=protected)
