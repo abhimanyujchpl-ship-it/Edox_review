@@ -1,4 +1,5 @@
 import unittest
+import json
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -286,6 +287,32 @@ class PayrollNativeRoutesTests(unittest.TestCase):
             },
         }
 
+    def master_record_row(
+        self,
+        *,
+        record_id: int = 100,
+        master_type: str = "payroll_department",
+        record_code: str = "FIN",
+        display_name: str = "Finance",
+        payload: dict | None = None,
+        is_active: bool = True,
+    ) -> dict:
+        return {
+            "id": record_id,
+            "entity_id": 42,
+            "master_type": master_type,
+            "record_code": record_code,
+            "display_name": display_name,
+            "payload": payload or {},
+            "setup_status": "completed",
+            "is_active": is_active,
+            "created_at": "2026-01-01T00:00:00Z",
+            "updated_at": "2026-01-01T00:00:00Z",
+            "deleted_at": None,
+            "created_by": 7,
+            "updated_by": 7,
+        }
+
     def test_company_details_get_returns_native_empty_payload(self):
         def handler(sql, params):
             if "lower(payload->>'email')" in sql:
@@ -457,6 +484,165 @@ class PayrollNativeRoutesTests(unittest.TestCase):
         self.assertEqual(payload["data"]["reminder_days_before_payout"], [7, 3, 1])
         self.assertEqual(payload["data"]["reminder_recipients"], ["payroll_admin", "hr_manager"])
         self.assertEqual(payload["message"], "Payout date setup completed successfully.")
+        self.assertEqual(db.commits, 1)
+
+    def test_business_master_roles_list_seeds_defaults_natively(self):
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row()]
+            if "SELECT 1 FROM companies" in sql:
+                return [{"exists": 1}]
+            if "lower(record_code) = lower(:record_code)" in sql:
+                self.assertEqual(params["master_type"], "payroll_role")
+                return []
+            if "INSERT INTO payroll_master_records" in sql and "RETURNING" not in sql:
+                self.assertEqual(params["entity_id"], 42)
+                self.assertEqual(params["master_type"], "payroll_role")
+                self.assertIn(params["record_code"], {"PAY_ADMIN", "PAY_USER", "PAY_APPROVER", "PAY_MANAGER"})
+                return []
+            if "FROM payroll_master_records" in sql and "ORDER BY is_active DESC" in sql:
+                self.assertEqual(params, {"entity_id": 42, "master_type": "payroll_role"})
+                return [
+                    self.master_record_row(
+                        record_id=1,
+                        master_type="payroll_role",
+                        record_code="PAY_ADMIN",
+                        display_name="Payroll Admin",
+                        payload={"role_name": "Payroll Admin", "role_code": "PAY_ADMIN"},
+                    )
+                ]
+            return None
+
+        db = FakeDb(handler)
+        response = self.make_client(db=db).get("/api/payroll/business-settings/roles?entity_id=42")
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertTrue(payload["success"])
+        self.assertEqual(payload["data"][0]["record_code"], "PAY_ADMIN")
+        self.assertEqual(payload["data"][0]["payload"]["role_name"], "Payroll Admin")
+        self.assertEqual(db.commits, 1)
+
+    def test_business_master_department_save_sanitizes_payload_and_uppercases_code(self):
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row()]
+            if "SELECT 1 FROM companies" in sql:
+                return [{"exists": 1}]
+            if "lower(record_code) = lower(:record_code)" in sql:
+                self.assertEqual(params["record_code"], "FIN")
+                return []
+            if "INSERT INTO payroll_master_records" in sql and "RETURNING" in sql:
+                saved_payload = json.loads(params["payload"])
+                self.assertEqual(params["entity_id"], 42)
+                self.assertEqual(params["master_type"], "payroll_department")
+                self.assertEqual(params["record_code"], "FIN")
+                self.assertEqual(params["display_name"], "Finance")
+                self.assertEqual(params["setup_status"], "completed")
+                self.assertFalse(params["is_active"])
+                self.assertEqual(saved_payload, {"department_name": "Finance", "department_code": "fin"})
+                return [
+                    self.master_record_row(
+                        master_type="payroll_department",
+                        record_code=params["record_code"],
+                        display_name=params["display_name"],
+                        payload=saved_payload,
+                        is_active=params["is_active"],
+                    )
+                ]
+            return None
+
+        db = FakeDb(handler)
+        response = self.make_client(db=db).post(
+            "/api/payroll/business-settings/departments",
+            json={
+                "entity_id": 42,
+                "save_mode": "completed",
+                "department_name": "Finance",
+                "department_code": "fin",
+                "is_active": False,
+            },
+        )
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertEqual(payload["message"], "Payroll Department saved successfully.")
+        self.assertEqual(payload["data"]["record_code"], "FIN")
+        self.assertFalse(payload["data"]["is_active"])
+        self.assertNotIn("entity_id", payload["data"]["payload"])
+        self.assertEqual(db.commits, 1)
+
+    def test_business_designation_rejects_unknown_department_mapping(self):
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row()]
+            if "SELECT 1 FROM companies" in sql:
+                return [{"exists": 1}]
+            if "master_type = 'payroll_department'" in sql and "is_active = TRUE" in sql:
+                self.assertEqual(params, {"department_id": 99, "entity_id": 42})
+                return []
+            return None
+
+        response = self.make_client(db=FakeDb(handler)).post(
+            "/api/payroll/business-settings/designations",
+            json={
+                "entity_id": 42,
+                "save_mode": "completed",
+                "designation_name": "Manager",
+                "designation_code": "MGR",
+                "department_mapping": "99",
+                "grade_level": "L2",
+            },
+        )
+
+        self.assertEqual(response.status_code, 422)
+        detail = response.json()["detail"]
+        self.assertEqual(detail["message"], "Please fix the validation errors.")
+        self.assertEqual(detail["errors"]["department_mapping"], "Select a valid active department from Department Master.")
+
+    def test_business_master_status_update_runs_natively(self):
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row()]
+            if "SELECT * FROM payroll_master_records" in sql:
+                self.assertEqual(params["record_id"], 100)
+                self.assertEqual(params["entity_id"], 42)
+                self.assertEqual(params["master_type"], "payroll_department")
+                return [self.master_record_row()]
+            if "UPDATE payroll_master_records SET is_active" in sql:
+                self.assertFalse(params["is_active"])
+                return [self.master_record_row(is_active=False)]
+            return None
+
+        db = FakeDb(handler)
+        response = self.make_client(db=db).patch(
+            "/api/payroll/business-settings/departments/100/status",
+            json={"entity_id": 42, "is_active": False},
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["message"], "Payroll Department deactivated successfully.")
+        self.assertFalse(response.json()["data"]["is_active"])
+        self.assertEqual(db.commits, 1)
+
+    def test_business_master_delete_soft_deletes_natively(self):
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row()]
+            if "SELECT * FROM payroll_master_records" in sql:
+                self.assertEqual(params["record_id"], 100)
+                self.assertEqual(params["entity_id"], 42)
+                self.assertEqual(params["master_type"], "payroll_department")
+                return [self.master_record_row()]
+            if "UPDATE payroll_master_records SET deleted_at = NOW()" in sql:
+                return [self.master_record_row(is_active=False)]
+            return None
+
+        db = FakeDb(handler)
+        response = self.make_client(db=db).delete("/api/payroll/business-settings/departments/100?entity_id=42")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["message"], "Payroll Department deleted successfully.")
         self.assertEqual(db.commits, 1)
 
 
