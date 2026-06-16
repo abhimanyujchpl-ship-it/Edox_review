@@ -1378,6 +1378,284 @@ class PayrollNativeRoutesTests(unittest.TestCase):
         self.assertEqual(response.json()["message"], "State deleted successfully.")
         self.assertEqual(db.commits, 1)
 
+    def test_attendance_management_devices_list_runs_natively(self):
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row()]
+            if "SELECT 1 FROM companies" in sql:
+                return [{"exists": 1}]
+            if "FROM payroll_master_records" in sql and "ORDER BY is_active DESC" in sql:
+                self.assertEqual(params, {"entity_id": 42, "master_type": "attendance_device"})
+                return [
+                    self.master_record_row(
+                        record_id=610,
+                        master_type="attendance_device",
+                        record_code="BIO-1",
+                        display_name="Biometric 1",
+                        payload={
+                            "device_name": "Biometric 1",
+                            "device_code": "BIO-1",
+                            "device_type": "Biometric",
+                            "status": "active",
+                        },
+                    )
+                ]
+            return None
+
+        response = self.make_client(db=FakeDb(handler)).get("/api/payroll/attendance-management/devices?entity_id=42")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.json()["success"])
+        self.assertEqual(response.json()["data"][0]["master_type"], "attendance_device")
+
+    def test_attendance_management_general_settings_singleton_updates_natively(self):
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row()]
+            if "SELECT 1 FROM companies" in sql:
+                return [{"exists": 1}]
+            if "ORDER BY id DESC" in sql and "master_type = :master_type" in sql:
+                self.assertEqual(params, {"entity_id": 42, "master_type": "attendance_general_settings"})
+                return [
+                    self.master_record_row(
+                        record_id=620,
+                        master_type="attendance_general_settings",
+                        record_code="DEFAULT",
+                        display_name="Default Attendance Settings",
+                        payload={"settings_name": "Default Attendance Settings"},
+                    )
+                ]
+            if "UPDATE payroll_master_records" in sql and "RETURNING" in sql:
+                saved_payload = json.loads(params["payload"])
+                self.assertEqual(params["record_id"], 620)
+                self.assertEqual(params["master_type"], "attendance_general_settings")
+                self.assertEqual(params["record_code"], "DEFAULT")
+                self.assertEqual(params["display_name"], "Default Attendance Settings")
+                self.assertEqual(saved_payload["settings_name"], "Default Attendance Settings")
+                self.assertEqual(saved_payload["grace_period"], 10)
+                return [
+                    self.master_record_row(
+                        record_id=620,
+                        master_type="attendance_general_settings",
+                        record_code=params["record_code"],
+                        display_name=params["display_name"],
+                        payload=saved_payload,
+                    )
+                ]
+            return None
+
+        db = FakeDb(handler)
+        response = self.make_client(db=db).post(
+            "/api/payroll/attendance-management/general-settings",
+            json={
+                "entity_id": 42,
+                "save_mode": "completed",
+                "settings_name": "Default Attendance Settings",
+                "full_day_minimum_hours": 8,
+                "half_day_minimum_hours": 4,
+                "grace_period": 10,
+            },
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["message"], "Attendance General Settings saved successfully.")
+        self.assertEqual(response.json()["data"]["record_code"], "DEFAULT")
+        self.assertEqual(db.commits, 1)
+
+    def test_attendance_management_shift_save_normalizes_times_natively(self):
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row()]
+            if "SELECT 1 FROM companies" in sql:
+                return [{"exists": 1}]
+            if "lower(record_code) = lower(:record_code)" in sql:
+                self.assertEqual(params["master_type"], "attendance_shift")
+                self.assertEqual(params["record_code"], "GEN")
+                return []
+            if "INSERT INTO payroll_master_records" in sql and "RETURNING" in sql:
+                saved_payload = json.loads(params["payload"])
+                self.assertEqual(params["entity_id"], 42)
+                self.assertEqual(params["master_type"], "attendance_shift")
+                self.assertEqual(params["record_code"], "GEN")
+                self.assertEqual(params["display_name"], "General Shift")
+                self.assertEqual(params["setup_status"], "completed")
+                self.assertEqual(saved_payload["start_time"], "09:30")
+                self.assertEqual(saved_payload["end_time"], "18:30")
+                return [
+                    self.master_record_row(
+                        record_id=630,
+                        master_type="attendance_shift",
+                        record_code=params["record_code"],
+                        display_name=params["display_name"],
+                        payload=saved_payload,
+                    )
+                ]
+            return None
+
+        db = FakeDb(handler)
+        response = self.make_client(db=db).post(
+            "/api/payroll/attendance-management/shifts",
+            json={
+                "entity_id": 42,
+                "save_mode": "completed",
+                "shift_name": "General Shift",
+                "shift_code": "gen",
+                "start_time": "9:30 AM",
+                "end_time": "6:30 PM",
+                "minimum_working_hours": 8,
+                "half_day_hours": 4,
+            },
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["message"], "Shift saved successfully.")
+        self.assertEqual(response.json()["data"]["payload"]["start_time"], "09:30")
+        self.assertEqual(db.commits, 1)
+
+    def test_attendance_management_shift_rejects_reverse_day_time_natively(self):
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row()]
+            if "SELECT 1 FROM companies" in sql:
+                return [{"exists": 1}]
+            return None
+
+        response = self.make_client(db=FakeDb(handler)).post(
+            "/api/payroll/attendance-management/shifts",
+            json={
+                "entity_id": 42,
+                "save_mode": "completed",
+                "shift_name": "Invalid Shift",
+                "shift_code": "INV",
+                "start_time": "18:00",
+                "end_time": "09:00",
+            },
+        )
+
+        self.assertEqual(response.status_code, 422)
+        detail = response.json()["detail"]
+        self.assertEqual(detail["message"], "Please fix the validation errors.")
+        self.assertEqual(detail["errors"]["end_time"], "End time must be after start time unless Night Shift is enabled.")
+
+    def test_attendance_management_employee_shift_mapping_rejects_overlap_natively(self):
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row()]
+            if "SELECT 1 FROM companies" in sql:
+                return [{"exists": 1}]
+            if "master_type = 'employee_shift_mapping'" in sql and "is_active = TRUE" in sql:
+                self.assertEqual(params, {"entity_id": 42, "record_id": None})
+                return [
+                    {
+                        "id": 640,
+                        "payload": {
+                            "employee_name": "Payroll Employee",
+                            "shift": "General Shift",
+                            "effective_from": "2024-04-01",
+                            "effective_to": "2024-04-30",
+                        },
+                    }
+                ]
+            return None
+
+        response = self.make_client(db=FakeDb(handler)).post(
+            "/api/payroll/attendance-management/employee-shift-mappings",
+            json={
+                "entity_id": 42,
+                "save_mode": "completed",
+                "mapping_code": "MAP-2",
+                "employee_name": "Payroll Employee",
+                "shift": "Night Shift",
+                "effective_from": "2024-04-15",
+                "effective_to": "2024-05-15",
+            },
+        )
+
+        self.assertEqual(response.status_code, 422)
+        detail = response.json()["detail"]
+        self.assertEqual(detail["message"], "Please fix the validation errors.")
+        self.assertEqual(
+            detail["errors"]["effective_from"],
+            "An active shift mapping already exists for this employee in the selected date range.",
+        )
+
+    def test_attendance_management_geofence_status_runs_natively(self):
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row()]
+            if "SELECT * FROM payroll_master_records" in sql:
+                self.assertEqual(params["record_id"], 650)
+                self.assertEqual(params["entity_id"], 42)
+                self.assertEqual(params["master_type"], "geofence_setting")
+                return [
+                    self.master_record_row(
+                        record_id=650,
+                        master_type="geofence_setting",
+                        record_code="HQ",
+                        display_name="Head Office",
+                    )
+                ]
+            if "UPDATE payroll_master_records SET is_active" in sql:
+                self.assertFalse(params["is_active"])
+                self.assertEqual(params["master_type"], "geofence_setting")
+                return [
+                    self.master_record_row(
+                        record_id=650,
+                        master_type="geofence_setting",
+                        record_code="HQ",
+                        display_name="Head Office",
+                        is_active=False,
+                    )
+                ]
+            return None
+
+        db = FakeDb(handler)
+        response = self.make_client(db=db).patch(
+            "/api/payroll/attendance-management/geofence-settings/650/status",
+            json={"entity_id": 42, "is_active": False},
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["message"], "Geofence Setting deactivated successfully.")
+        self.assertFalse(response.json()["data"]["is_active"])
+        self.assertEqual(db.commits, 1)
+
+    def test_attendance_management_color_setting_delete_runs_natively(self):
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row()]
+            if "SELECT * FROM payroll_master_records" in sql:
+                self.assertEqual(params["record_id"], 660)
+                self.assertEqual(params["entity_id"], 42)
+                self.assertEqual(params["master_type"], "attendance_color_setting")
+                return [
+                    self.master_record_row(
+                        record_id=660,
+                        master_type="attendance_color_setting",
+                        record_code="PRESENT",
+                        display_name="Present",
+                    )
+                ]
+            if "UPDATE payroll_master_records SET deleted_at = NOW()" in sql:
+                self.assertEqual(params["master_type"], "attendance_color_setting")
+                return [
+                    self.master_record_row(
+                        record_id=660,
+                        master_type="attendance_color_setting",
+                        record_code="PRESENT",
+                        display_name="Present",
+                        is_active=False,
+                    )
+                ]
+            return None
+
+        db = FakeDb(handler)
+        response = self.make_client(db=db).delete("/api/payroll/attendance-management/attendance-color-settings/660?entity_id=42")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["message"], "Attendance Color Setting deleted successfully.")
+        self.assertEqual(db.commits, 1)
+
     def test_salary_structures_list_returns_native_rows(self):
         def handler(sql, params):
             if "lower(payload->>'email')" in sql:

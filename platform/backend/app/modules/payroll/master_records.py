@@ -23,6 +23,8 @@ TWELVE_DIGIT_RE = re.compile(r"^\d{12}$")
 ESIC_IP_RE = re.compile(r"^\d+$")
 YYYY_MM_DD_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 YYYY_MM_RE = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
+HH_MM_RE = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)$")
+TIME_12_RE = re.compile(r"^(0?[1-9]|1[0-2]):([0-5]\d)\s*(AM|PM)$", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -317,6 +319,84 @@ LEAVE_MANAGEMENT_MASTER_DEFINITIONS: dict[str, MasterDefinition] = {
 
 LEAVE_MANAGEMENT_MASTER_ROUTES = tuple(LEAVE_MANAGEMENT_MASTER_DEFINITIONS)
 
+ATTENDANCE_MANAGEMENT_MASTER_DEFINITIONS: dict[str, MasterDefinition] = {
+    "devices": MasterDefinition(
+        route="devices",
+        master_type="attendance_device",
+        label="Attendance Device",
+        name_field="device_name",
+        code_field="device_code",
+        required_fields=("device_name", "device_code", "device_type", "status"),
+    ),
+    "general-settings": MasterDefinition(
+        route="general-settings",
+        master_type="attendance_general_settings",
+        label="Attendance General Settings",
+        singleton=True,
+        name_field="settings_name",
+        code_field=None,
+        required_fields=("settings_name",),
+    ),
+    "shifts": MasterDefinition(
+        route="shifts",
+        master_type="attendance_shift",
+        label="Shift",
+        name_field="shift_name",
+        code_field="shift_code",
+        required_fields=("shift_name", "shift_code", "start_time", "end_time"),
+    ),
+    "employee-shift-mappings": MasterDefinition(
+        route="employee-shift-mappings",
+        master_type="employee_shift_mapping",
+        label="Employee Shift Mapping",
+        name_field="employee_name",
+        code_field="mapping_code",
+        required_fields=("mapping_code", "employee_name", "shift", "effective_from"),
+    ),
+    "user-shift-specific-settings": MasterDefinition(
+        route="user-shift-specific-settings",
+        master_type="user_shift_specific_settings",
+        label="User Shift Specific Settings",
+        name_field="employee_name",
+        code_field="settings_code",
+        required_fields=("settings_code", "employee_name", "effective_from"),
+    ),
+    "geofence-settings": MasterDefinition(
+        route="geofence-settings",
+        master_type="geofence_setting",
+        label="Geofence Setting",
+        name_field="location_name",
+        code_field="location_code",
+        required_fields=("location_name", "location_code", "latitude", "longitude", "radius_meters"),
+    ),
+    "ot-rules": MasterDefinition(
+        route="ot-rules",
+        master_type="ot_rule",
+        label="OT Rule",
+        name_field="ot_rule_name",
+        code_field="ot_rule_code",
+        required_fields=("ot_rule_name", "ot_rule_code", "ot_applicable_after_hours", "ot_multiplier"),
+    ),
+    "rosters": MasterDefinition(
+        route="rosters",
+        master_type="roster",
+        label="Roster",
+        name_field="roster_name",
+        code_field="roster_code",
+        required_fields=("roster_name", "roster_code", "employee_group", "shift", "from_date", "to_date"),
+    ),
+    "attendance-color-settings": MasterDefinition(
+        route="attendance-color-settings",
+        master_type="attendance_color_setting",
+        label="Attendance Color Setting",
+        name_field="status_name",
+        code_field="status_code",
+        required_fields=("status_name", "status_code", "color_value"),
+    ),
+}
+
+ATTENDANCE_MANAGEMENT_MASTER_ROUTES = tuple(ATTENDANCE_MANAGEMENT_MASTER_DEFINITIONS)
+
 
 def _rows(result: Any) -> list[dict[str, Any]]:
     return [dict(row) for row in result.mappings().all()]
@@ -391,6 +471,32 @@ def _is_date_field_name(field_name: str) -> bool:
         or lower_field.startswith("date_of_")
         or lower_field in {"effective_from", "effective_to", "from_date", "to_date"}
     )
+
+
+def _parse_time_to_24_hour(raw: Any) -> str:
+    value = str(raw or "").strip()
+    if not value:
+        return ""
+    if HH_MM_RE.match(value):
+        return value
+    match = TIME_12_RE.match(value)
+    if not match:
+        return ""
+    hour = int(match.group(1))
+    minute = match.group(2)
+    period = match.group(3).upper()
+    hour_24 = 0 if period == "AM" and hour == 12 else hour
+    if period == "PM" and hour != 12:
+        hour_24 += 12
+    return f"{hour_24:02d}:{minute}"
+
+
+def _time_to_minutes(raw: Any) -> int | None:
+    value = _parse_time_to_24_hour(raw)
+    if not value:
+        return None
+    hour, minute = value.split(":", 1)
+    return int(hour) * 60 + int(minute)
 
 
 def _json_dumps(payload: dict[str, Any]) -> str:
@@ -773,6 +879,114 @@ def _validate_employee_payload(
     return errors
 
 
+def _validate_attendance_shift_payload(payload: dict[str, Any]) -> dict[str, str]:
+    errors: dict[str, str] = {}
+    start_time = _parse_time_to_24_hour(payload.get("start_time"))
+    end_time = _parse_time_to_24_hour(payload.get("end_time"))
+    night_shift = _normalize_bool(payload.get("night_shift"), False) or str(payload.get("shift_type") or "").strip().lower() == "night"
+
+    if _has_value(payload.get("start_time")) and not start_time:
+        errors["start_time"] = "Enter a valid start time."
+    elif start_time:
+        payload["start_time"] = start_time
+
+    if _has_value(payload.get("end_time")) and not end_time:
+        errors["end_time"] = "Enter a valid end time."
+    elif end_time:
+        payload["end_time"] = end_time
+
+    if str(payload.get("shift_type") or "").strip().lower() == "night":
+        payload["night_shift"] = True
+
+    start_minutes = _time_to_minutes(payload.get("start_time"))
+    end_minutes = _time_to_minutes(payload.get("end_time"))
+    if start_minutes is not None and end_minutes is not None:
+        if start_minutes == end_minutes:
+            errors["end_time"] = "End time cannot be same as start time."
+        elif not night_shift and end_minutes <= start_minutes:
+            errors["end_time"] = "End time must be after start time unless Night Shift is enabled."
+
+    for field_name in ("break_duration", "grace_period", "minimum_working_hours", "half_day_hours"):
+        if not _has_value(payload.get(field_name)):
+            continue
+        try:
+            numeric = float(str(payload.get(field_name)).strip())
+        except (TypeError, ValueError):
+            numeric = math.nan
+        if not math.isfinite(numeric) or numeric < 0:
+            errors[field_name] = f"{_field_label(field_name)} must be a non-negative number."
+
+    if _has_value(payload.get("minimum_working_hours")) and _has_value(payload.get("half_day_hours")):
+        try:
+            minimum_working_hours = float(str(payload.get("minimum_working_hours")).strip())
+            half_day_hours = float(str(payload.get("half_day_hours")).strip())
+        except (TypeError, ValueError):
+            minimum_working_hours = math.nan
+            half_day_hours = math.nan
+        if math.isfinite(minimum_working_hours) and math.isfinite(half_day_hours) and half_day_hours > minimum_working_hours:
+            errors["half_day_hours"] = "Half-Day Hours cannot be greater than Minimum Working Hours."
+
+    return errors
+
+
+def _validate_employee_shift_mapping_payload(
+    db: Session,
+    payload: dict[str, Any],
+    *,
+    entity_id: int,
+    record_id: int | None = None,
+    is_active: bool = True,
+) -> dict[str, str]:
+    errors: dict[str, str] = {}
+    employee_name = _normalize_nullable_string(payload.get("employee_name"))
+    shift = _normalize_nullable_string(payload.get("shift"))
+    effective_from = _normalize_nullable_string(payload.get("effective_from"))
+    effective_to = _normalize_nullable_string(payload.get("effective_to"))
+
+    if employee_name:
+        payload["employee_name"] = employee_name
+    if shift:
+        payload["shift"] = shift
+
+    if effective_from and effective_to and effective_to < effective_from:
+        errors["effective_to"] = "End date cannot be before start date."
+
+    if not is_active or not employee_name or not effective_from:
+        return errors
+
+    requested_to = effective_to or "9999-12-31"
+    rows = _rows(
+        db.execute(
+            text(
+                """
+                SELECT id, payload
+                FROM payroll_master_records
+                WHERE entity_id = :entity_id
+                  AND master_type = 'employee_shift_mapping'
+                  AND is_active = TRUE
+                  AND deleted_at IS NULL
+                  AND (:record_id IS NULL OR id <> :record_id)
+                """
+            ),
+            {"entity_id": entity_id, "record_id": record_id},
+        )
+    )
+
+    for row in rows:
+        existing = _json_dict(row.get("payload"))
+        if str(existing.get("employee_name") or "").strip() != employee_name:
+            continue
+        existing_from = str(existing.get("effective_from") or "").strip()
+        if not existing_from:
+            continue
+        existing_to = str(existing.get("effective_to") or "").strip() or "9999-12-31"
+        if effective_from <= existing_to and existing_from <= requested_to:
+            errors["effective_from"] = "An active shift mapping already exists for this employee in the selected date range."
+            break
+
+    return errors
+
+
 def _validate_payload(
     db: Session,
     definition: MasterDefinition,
@@ -782,10 +996,23 @@ def _validate_payload(
     save_mode: str,
     record_id: int | None = None,
     workspace_id: int | None = None,
+    is_active: bool = True,
 ) -> None:
     errors = _validate_general_payload(definition, payload, save_mode)
     if definition.master_type == "employee":
         errors.update(_validate_employee_payload(db, payload, record_id=record_id))
+    if definition.master_type == "attendance_shift":
+        errors.update(_validate_attendance_shift_payload(payload))
+    if definition.master_type == "employee_shift_mapping":
+        errors.update(
+            _validate_employee_shift_mapping_payload(
+                db,
+                payload,
+                entity_id=entity_id,
+                record_id=record_id,
+                is_active=is_active,
+            )
+        )
     if definition.master_type == "payroll_designation":
         errors.update(_validate_designation_payload(db, payload, entity_id=entity_id, record_id=record_id))
     if definition.master_type == "payroll_user":
@@ -1497,6 +1724,7 @@ def save_master_record(
         save_mode=save_mode,
         record_id=record_id,
         workspace_id=_workspace_id_hint(user, body),
+        is_active=_normalize_bool(body.get("is_active"), True),
     )
 
     singleton_row = None if record_id else _get_singleton_record(db, definition, normalized_entity_id)
