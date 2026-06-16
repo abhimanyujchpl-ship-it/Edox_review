@@ -8,7 +8,7 @@ This document tracks the Payroll move into the single platform backend after Tra
 | --- | --- | --- |
 | Frontend route | `platform/frontend/src/modules/PayRoll/*` | Browser routes stay under `/module/payroll/*`. |
 | Platform API | `platform/backend/app/api/payroll.py` | Public API stays under `/api/payroll/*`. |
-| Native platform routes | `platform/backend/app/api/payroll.py` | `GET /api/payroll/health`, `GET /api/payroll/menu`, `GET /api/payroll/overview`, `GET /api/payroll/access-context`, and `GET /api/payroll/leave-approvers` are served without starting the Node sidecar. |
+| Native platform routes | `platform/backend/app/api/payroll.py` | Shell/access routes plus `business-settings/company-details` and `business-settings/payout-date` are served without starting the Node sidecar. |
 | Internal sidecar | `modules/PayRoll/backend/src/server.js` | Remaining Payroll business routes are still proxied through the platform backend to the localhost-only Node service. |
 | Auth boundary | Platform permission dependency plus Payroll access context | Platform validates module access and entity access before forwarding requests with a gateway token. |
 
@@ -21,7 +21,9 @@ All public routes remain under `/api/payroll/*`.
 | `/health`, `/menu`, `/overview` | Platform-native | Low-risk shell routes moved first. |
 | `/entities` | Platform-native | Lists Payroll entity options from platform company records and Payroll user scope. |
 | `/access-context`, `/leave-approvers` | Platform-native | Depends on Payroll user mapping and entity-scoped access-control data in `payroll_master_records`. |
-| `/business-settings/*` | Node sidecar through platform proxy | Company details, payout settings, salary structures, and employee salary assignments. |
+| `/business-settings/company-details`, `/business-settings/company-details/:id`, `/business-settings/company-details/logo` | Platform-native | Company details read/save/update and placeholder logo response. |
+| `/business-settings/payout-date`, `/business-settings/payout-date/:id` | Platform-native | Payout date settings read/save/update. |
+| Other `/business-settings/*` | Node sidecar through platform proxy | Salary structures, salary assignments, compliance details, organization units, and user-management masters. |
 | `/employee-management/*` | Node sidecar through platform proxy | Generic master records for employees and employee-related masters. |
 | `/leave-management/*`, `/leave-dashboard`, `/leave-balances/*` | Node sidecar through platform proxy | Leave masters, applications, balances, and ledger. |
 | `/attendance-management/*`, `/attendance/*`, `/checkin/self`, `/checkout/self` | Node sidecar through platform proxy | Attendance masters, attendance operations, imports, and self check-in/out. |
@@ -48,16 +50,17 @@ Payroll schema is currently created by `ensurePayrollSchema()` in `modules/PayRo
 1. Keep `/api/payroll/*` as the public contract.
 2. Keep the Node sidecar localhost-only and gateway-token protected while business routes are still proxied.
 3. Move shell/read-only routes first. Completed for `health`, `menu`, `overview`, `access-context`, and `leave-approvers`.
-4. Add behavior tests before each route group moves into `platform/backend`.
-5. Move small master/read route groups before salary processing, attendance processing, and payout mutations.
-6. Draft Payroll Flyway migrations only after the route/table inventory is stable.
-7. Remove Payroll sidecar startup from `platform/backend` after all proxied routes are replaced.
+4. Move low-risk business-settings routes before generic masters. Completed for company details and payout-date settings.
+5. Add behavior tests before each route group moves into `platform/backend`.
+6. Move small master/read route groups before salary processing, attendance processing, and payout mutations.
+7. Draft Payroll Flyway migrations only after the route/table inventory is stable.
+8. Remove Payroll sidecar startup from `platform/backend` after all proxied routes are replaced.
 
 ## Behavior Lock Coverage
 
 | Coverage | Test |
 | --- | --- |
-| Platform-native Payroll shell routes, access context, leave approver filtering, and entity/access denial | `platform/backend/tests/test_payroll_native_routes.py` |
+| Platform-native Payroll shell routes, access context, leave approver filtering, company details, payout-date settings, validation, and entity/access denial | `platform/backend/tests/test_payroll_native_routes.py` |
 | Browser/platform boundary and direct sidecar gateway-token protection | `platform/frontend/tests/edox-jw-payroll-proxy.smoke.spec.ts` |
 
 ## Open Checks Before Native Business Routes

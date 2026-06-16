@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from fastapi import APIRouter, Body, Depends, HTTPException, Request, Response, status
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
@@ -21,6 +21,12 @@ from app.modules.payroll.access import (
     list_payroll_leave_approvers,
     require_payroll_access_context,
     serialize_payroll_access_context,
+)
+from app.modules.payroll.business_settings import (
+    get_company_details,
+    get_payout_settings,
+    save_company_details,
+    save_payout_settings,
 )
 
 router = APIRouter(prefix="/api/payroll", tags=["Payroll"])
@@ -401,6 +407,81 @@ def payroll_leave_approvers(
         _parse_positive_int(request.query_params.get("entity_id")),
     )
     return {"success": True, "data": list_payroll_leave_approvers(db, entity_id)}
+
+
+@router.get("/business-settings/company-details")
+def payroll_company_details(
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return get_company_details(
+        db,
+        user,
+        entity_id=_parse_positive_int(request.query_params.get("entity_id")),
+    )
+
+
+@router.post("/business-settings/company-details")
+def payroll_save_company_details(
+    payload: dict[str, Any] = Body(default_factory=dict),
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return save_company_details(db, user, payload=payload)
+
+
+@router.put("/business-settings/company-details/{record_id}")
+def payroll_update_company_details(
+    record_id: str,
+    payload: dict[str, Any] = Body(default_factory=dict),
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    parsed_record_id = _parse_positive_int(record_id)
+    if not parsed_record_id:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Valid record id is required.")
+    return save_company_details(db, user, payload=payload, record_id=parsed_record_id)
+
+
+@router.post("/business-settings/company-details/logo")
+def payroll_company_details_logo() -> dict[str, str]:
+    raise HTTPException(status_code=status.HTTP_501_NOT_IMPLEMENTED, detail="Logo upload will be enabled in next phase.")
+
+
+@router.get("/business-settings/payout-date")
+def payroll_payout_date(
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return get_payout_settings(
+        db,
+        user,
+        entity_id=_parse_positive_int(request.query_params.get("entity_id")),
+    )
+
+
+@router.post("/business-settings/payout-date")
+def payroll_save_payout_date(
+    payload: dict[str, Any] = Body(default_factory=dict),
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return save_payout_settings(db, user, payload=payload)
+
+
+@router.put("/business-settings/payout-date/{record_id}")
+def payroll_update_payout_date(
+    record_id: str,
+    payload: dict[str, Any] = Body(default_factory=dict),
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    parsed_record_id = _parse_positive_int(record_id)
+    if not parsed_record_id:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Valid record id is required.")
+    return save_payout_settings(db, user, payload=payload, record_id=parsed_record_id)
 
 
 @router.api_route(

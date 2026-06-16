@@ -32,6 +32,7 @@ class FakeDb:
     def __init__(self, handler):
         self.handler = handler
         self.calls = []
+        self.commits = 0
 
     def execute(self, statement, params=None):
         text = compact_sql(statement)
@@ -41,6 +42,9 @@ class FakeDb:
         if rows is None:
             raise AssertionError(f"Unexpected SQL in payroll native route test: {text}")
         return FakeResult(rows)
+
+    def commit(self):
+        self.commits += 1
 
 
 class PayrollNativeRoutesTests(unittest.TestCase):
@@ -264,6 +268,196 @@ class PayrollNativeRoutesTests(unittest.TestCase):
                 ],
             },
         )
+
+    def payroll_user_row(self, *, role: str = "Payroll Admin") -> dict:
+        return {
+            "id": 11,
+            "entity_id": 42,
+            "record_code": "USR-11",
+            "display_name": "Sai Payroll",
+            "is_active": True,
+            "payload": {
+                "email": "sai@example.com",
+                "user_name": "Sai Payroll",
+                "payroll_role": role,
+                "employee_name": "Sai Employee",
+                "entity_access": [42],
+                "status": "active",
+            },
+        }
+
+    def test_company_details_get_returns_native_empty_payload(self):
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row()]
+            if "SELECT 1 FROM companies" in sql:
+                self.assertEqual(params, {"entity_id": 42})
+                return [{"exists": 1}]
+            if "FROM payroll_company_details" in sql:
+                self.assertEqual(params, {"entity_id": 42})
+                return []
+            return None
+
+        response = self.make_client(db=FakeDb(handler)).get("/api/payroll/business-settings/company-details?entity_id=42")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.json(),
+            {"success": True, "data": None, "message": "Company details not configured for this entity."},
+        )
+
+    def test_company_details_save_validates_and_upserts_natively(self):
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row()]
+            if "SELECT 1 FROM companies" in sql:
+                return [{"exists": 1}]
+            if "INSERT INTO payroll_company_details" in sql:
+                self.assertEqual(params["entity_id"], 42)
+                self.assertEqual(params["pan"], "ABCDE1234F")
+                self.assertEqual(params["setup_status"], "completed")
+                return [
+                    {
+                        "id": 91,
+                        **params,
+                        "created_at": "2026-01-01T00:00:00Z",
+                        "updated_at": "2026-01-01T00:00:00Z",
+                    }
+                ]
+            return None
+
+        db = FakeDb(handler)
+        response = self.make_client(db=db).post(
+            "/api/payroll/business-settings/company-details",
+            json={
+                "entity_id": 42,
+                "save_mode": "completed",
+                "company_name": "Metalco",
+                "payroll_display_name": "Metalco Payroll",
+                "legal_name": "Metalco Private Limited",
+                "company_type": "Private Limited",
+                "date_of_incorporation": "2020-01-01",
+                "payroll_start_month": "2026-04",
+                "address_line_1": "MG Road",
+                "city": "Bengaluru",
+                "state": "Karnataka",
+                "country": "India",
+                "pin_code": "560001",
+                "contact_person": "Sai",
+                "contact_email": "sai@example.com",
+                "contact_mobile": "9876543210",
+                "pan": "abcde1234f",
+                "is_active": True,
+            },
+        )
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertTrue(payload["success"])
+        self.assertEqual(payload["data"]["setup_status"], "completed")
+        self.assertEqual(payload["data"]["pan"], "ABCDE1234F")
+        self.assertEqual(payload["message"], "Company details completed successfully.")
+        self.assertEqual(db.commits, 1)
+
+    def test_company_details_completed_mode_returns_validation_errors(self):
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row()]
+            if "SELECT 1 FROM companies" in sql:
+                return [{"exists": 1}]
+            return None
+
+        response = self.make_client(db=FakeDb(handler)).post(
+            "/api/payroll/business-settings/company-details",
+            json={"entity_id": 42, "save_mode": "completed", "contact_email": "bad-email"},
+        )
+
+        self.assertEqual(response.status_code, 422)
+        detail = response.json()["detail"]
+        self.assertEqual(detail["message"], "Please fix the validation errors.")
+        self.assertEqual(detail["errors"]["contact_email"], "Enter a valid contact email.")
+        self.assertIn("payroll_display_name", detail["errors"])
+
+    def test_business_settings_rejects_non_admin_payroll_user(self):
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row(role="Payroll User")]
+            return None
+
+        response = self.make_client(db=FakeDb(handler)).get("/api/payroll/business-settings/company-details?entity_id=42")
+
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(response.json(), {"detail": "You do not have permission to access this payroll resource."})
+
+    def test_payout_date_save_serializes_reminders_and_commits(self):
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row()]
+            if "SELECT 1 FROM companies" in sql:
+                return [{"exists": 1}]
+            if "INSERT INTO payroll_payout_settings" in sql:
+                self.assertEqual(params["reminder_days_before_payout"], "7,3,1")
+                self.assertEqual(params["reminder_recipients"], "payroll_admin,hr_manager")
+                self.assertEqual(params["setup_status"], "completed")
+                return [
+                    {
+                        "id": 101,
+                        **params,
+                        "created_at": "2026-01-01T00:00:00Z",
+                        "updated_at": "2026-01-01T00:00:00Z",
+                    }
+                ]
+            return None
+
+        db = FakeDb(handler)
+        response = self.make_client(db=db).post(
+            "/api/payroll/business-settings/payout-date",
+            json={
+                "entity_id": 42,
+                "save_mode": "completed",
+                "configuration_name": "Default Monthly Payroll Cycle",
+                "payroll_frequency": "monthly",
+                "effective_from_month": "2026-04",
+                "is_default": True,
+                "is_active": True,
+                "payroll_cycle_type": "calendar_month",
+                "payout_month": "next_month",
+                "payout_date_type": "fixed_day",
+                "fixed_payout_day": 5,
+                "missing_day_handling": "use_last_available_day",
+                "weekend_holiday_adjustment": "previous_working_day",
+                "holiday_calendar_source": "not_configured",
+                "attendance_cutoff_type": "fixed_day_of_payroll_month",
+                "attendance_cutoff_day": 25,
+                "leave_approval_cutoff_type": "fixed_day_of_payroll_month",
+                "leave_approval_cutoff_day": 25,
+                "reimbursement_cutoff_type": "fixed_day_of_payroll_month",
+                "reimbursement_cutoff_day": 25,
+                "variable_pay_cutoff_type": "fixed_day_of_payroll_month",
+                "variable_pay_cutoff_day": 25,
+                "payroll_approval_deadline_type": "days_before_payout_date",
+                "payroll_approval_deadline_day": 2,
+                "auto_release_payslip": False,
+                "send_payslip_email_notification": False,
+                "send_employee_app_notification": False,
+                "allow_salary_hold": True,
+                "allow_payroll_reopen_after_lock": False,
+                "auto_lock_payroll_after_payout": True,
+                "lock_after_days": 3,
+                "require_approval_before_payout": True,
+                "approval_levels": 1,
+                "enable_payroll_reminders": True,
+                "reminder_days_before_payout": [7, 3, 1],
+                "reminder_recipients": ["payroll_admin", "hr_manager"],
+            },
+        )
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertEqual(payload["data"]["reminder_days_before_payout"], [7, 3, 1])
+        self.assertEqual(payload["data"]["reminder_recipients"], ["payroll_admin", "hr_manager"])
+        self.assertEqual(payload["message"], "Payout date setup completed successfully.")
+        self.assertEqual(db.commits, 1)
 
 
 if __name__ == "__main__":
