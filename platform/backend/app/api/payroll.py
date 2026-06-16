@@ -77,6 +77,7 @@ from app.modules.payroll.operation_records import (
     update_attendance_import_batch_status,
     update_attendance_record_operation_status,
 )
+from app.modules.payroll.payout_control import list_payout_batches
 from app.modules.payroll.salary_assignments import (
     delete_salary_assignment,
     export_salary_assignments,
@@ -2432,6 +2433,20 @@ def payroll_attendance_delete(
         operation_route="attendance",
         entity_id=_parse_positive_int(payload.get("entity_id")) or _parse_positive_int(request.query_params.get("entity_id")),
         record_id=parsed_record_id,
+    )
+
+
+@router.get("/payouts")
+def payroll_payout_batches(
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return list_payout_batches(
+        db,
+        user,
+        entity_id=_parse_positive_int(request.query_params.get("entity_id")),
+        month=request.query_params.get("month"),
     )
 
 

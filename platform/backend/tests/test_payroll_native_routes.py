@@ -940,6 +940,55 @@ class PayrollNativeRoutesTests(unittest.TestCase):
         self.assertEqual(response.json(), {"detail": "You do not have permission to access this payroll approval resource."})
         self.assertEqual(db.commits, 0)
 
+    def test_payout_batches_list_runs_natively_for_admin(self):
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row()]
+            if "SELECT 1 FROM companies" in sql:
+                self.assertEqual(params, {"entity_id": 42})
+                return [{"exists": 1}]
+            if "FROM payroll_payout_batches" in sql and "WHERE id = :batch_id" in sql:
+                self.assertEqual(params, {"batch_id": 1200, "entity_id": 42})
+                return [self.payout_batch_row(record_id=1200)]
+            if "FROM payroll_payout_lines" in sql:
+                self.assertEqual(params, {"batch_id": 1200, "entity_id": 42})
+                return [
+                    self.payout_line_row(record_id=1210, payout_batch_id=1200, employee_name="A Employee", net_payable=60000),
+                    self.payout_line_row(record_id=1211, payout_batch_id=1200, employee_name="B Employee", net_payable=65000),
+                ]
+            if "FROM payroll_payout_batches" in sql and "ORDER BY updated_at DESC" in sql:
+                self.assertEqual(params, {"entity_id": 42, "month": "2026-01"})
+                return [self.payout_batch_row(record_id=1200)]
+            return None
+
+        response = self.make_client(db=FakeDb(handler)).get("/api/payroll/payouts?entity_id=42&month=2026-01")
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertTrue(payload["success"])
+        self.assertEqual(payload["data"]["batches"][0]["id"], 1200)
+        self.assertEqual(payload["data"]["batches"][0]["total_employees"], 2)
+        self.assertEqual(payload["data"]["active_batch"]["id"], 1200)
+        self.assertEqual(len(payload["data"]["active_batch"]["lines"]), 2)
+        self.assertEqual(payload["data"]["active_batch"]["lines"][0]["net_payable"], 60000)
+
+    def test_payout_batches_list_rejects_non_admin_payroll_user(self):
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row(role="Payroll User")]
+            return None
+
+        response = self.make_client(db=FakeDb(handler)).get("/api/payroll/payouts?entity_id=42&month=2026-01")
+
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(response.json(), {"detail": "You do not have permission to access this payroll resource."})
+
+    def test_payout_batches_list_requires_entity_id(self):
+        response = self.make_client(db=FakeDb(lambda _sql, _params: None)).get("/api/payroll/payouts")
+
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json(), {"detail": "entity_id is required."})
+
     def payroll_user_row(self, *, role: str = "Payroll Admin") -> dict:
         return {
             "id": 11,
@@ -1162,6 +1211,53 @@ class PayrollNativeRoutesTests(unittest.TestCase):
             "created_at": "2026-01-01T00:00:00Z",
             "updated_at": "2026-01-02T00:00:00Z",
             "deleted_at": None,
+        }
+        row.update(overrides)
+        return row
+
+    def payout_batch_row(self, **overrides) -> dict:
+        record_id = overrides.pop("record_id", 1200)
+        row = {
+            "id": record_id,
+            "entity_id": 42,
+            "salary_advice_batch_id": 1190,
+            "payroll_month": "2026-01",
+            "status": "approved",
+            "total_employees": 2,
+            "total_net_payable": 125000,
+            "payload": {"note": "Payout control batch only. No bank transfer is triggered."},
+            "created_at": "2026-01-05T09:00:00Z",
+            "updated_at": "2026-01-05T09:10:00Z",
+            "deleted_at": None,
+            "created_by": 7,
+            "updated_by": 7,
+        }
+        row.update(overrides)
+        return row
+
+    def payout_line_row(self, **overrides) -> dict:
+        record_id = overrides.pop("record_id", 1210)
+        row = {
+            "id": record_id,
+            "payout_batch_id": 1200,
+            "entity_id": 42,
+            "salary_advice_line_id": 1180,
+            "employee_id": 21,
+            "employee_code": "EMP-21",
+            "employee_name": "Payroll Employee",
+            "department": "Finance",
+            "designation": "Manager",
+            "net_payable": 60000,
+            "payment_mode": None,
+            "payment_date": None,
+            "payment_reference": None,
+            "payment_remarks": None,
+            "status": "approved",
+            "payload": {"salary_advice_line": {"id": 1180}},
+            "created_at": "2026-01-05T09:00:00Z",
+            "updated_at": "2026-01-05T09:10:00Z",
+            "created_by": 7,
+            "updated_by": 7,
         }
         row.update(overrides)
         return row
