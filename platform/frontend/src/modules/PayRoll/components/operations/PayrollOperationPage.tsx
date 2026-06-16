@@ -50,6 +50,10 @@ type LeaveSummary = {
   lopDays?: number | null;
   totalRequests?: number;
 };
+type AttendanceThresholds = {
+  fullDayMinutes: number;
+  halfDayMinutes: number;
+};
 type OperationLookupOption = {
   value: string;
   label: string;
@@ -1618,6 +1622,14 @@ async function fetchEmployeeOptionsForEntity(entityId: number): Promise<Operatio
     });
 }
 
+async function fetchAttendanceThresholdsForEntity(entityId: number): Promise<AttendanceThresholds | null> {
+  const rows = await safeFetchMasterRows("/payroll/attendance-management/general-settings", entityId);
+  const payload = rows
+    .filter((record) => record.is_active !== false)
+    .sort((left, right) => new Date(String(right.updated_at || "")).getTime() - new Date(String(left.updated_at || "")).getTime())[0]?.payload;
+  return payload ? attendanceThresholdsFromPayload(payload) : null;
+}
+
 async function fetchPayrollUserRecordsForEntity(entityId: number): Promise<PayrollMasterRecord[]> {
   const rows = await fetchMasterRecords("/payroll/leave-approvers", entityId);
   return rows.filter(isActivePayrollMasterRecord);
@@ -2097,6 +2109,23 @@ const FINAL_PRIORITY_STATUS_KEYS = new Set(["holiday", "weekly_off", "leave", "l
 const DEFAULT_FULL_DAY_MINUTES = 8 * 60;
 const DEFAULT_HALF_DAY_MINUTES = 4 * 60;
 
+function attendanceThresholdMinutes(value: unknown, fallback: number): number {
+  const minutes = parseDurationCell(value);
+  return minutes > 0 ? minutes : fallback;
+}
+
+function attendanceThresholdsFromPayload(payload: Record<string, unknown> = {}): AttendanceThresholds {
+  return {
+    fullDayMinutes: attendanceThresholdMinutes(payload.full_day_minutes ?? payload.full_day_minimum_hours, DEFAULT_FULL_DAY_MINUTES),
+    halfDayMinutes: attendanceThresholdMinutes(payload.half_day_minutes ?? payload.half_day_minimum_hours, DEFAULT_HALF_DAY_MINUTES),
+  };
+}
+
+function resolveAttendanceThresholdsForRecord(record: PayrollOperationRecord, overrides?: AttendanceThresholds | null): AttendanceThresholds {
+  if (overrides) return overrides;
+  return attendanceThresholdsFromPayload(record.payload || {});
+}
+
 function firstStatusText(...values: unknown[]): string {
   for (const value of values) {
     const text = String(value ?? "").trim();
@@ -2129,32 +2158,40 @@ function attendanceWorkMinutes(record: PayrollOperationRecord): number {
   return outTime >= inTime ? outTime - inTime : outTime + (24 * 60) - inTime;
 }
 
-function derivePreviousFinalAttendanceStatus(record: PayrollOperationRecord): string {
-  const rawStatus = normalizeStatusKey(firstStatusText(record.status, record.payload?.status));
-  if (FINAL_PRIORITY_STATUS_KEYS.has(rawStatus)) return rawStatus;
+function derivePreviousFinalAttendanceStatus(record: PayrollOperationRecord, thresholds?: AttendanceThresholds | null): string {
+  const priorityStatus = [
+    record.final_attendance_status,
+    record.payload?.final_attendance_status,
+    record.final_status,
+    record.payload?.final_status,
+    record.status,
+    record.payload?.status,
+  ].map(normalizeStatusKey).find((status) => FINAL_PRIORITY_STATUS_KEYS.has(status));
+  if (priorityStatus) return priorityStatus;
   const hasCheckIn = Boolean(getRecordValue(record, "in_time") || getRecordValue(record, "check_in_time"));
   const hasCheckOut = Boolean(getRecordValue(record, "out_time") || getRecordValue(record, "check_out_time"));
   if ((hasCheckIn && !hasCheckOut) || (!hasCheckIn && hasCheckOut)) return "missed_punch";
   const workMinutes = attendanceWorkMinutes(record);
-  if (workMinutes >= DEFAULT_FULL_DAY_MINUTES) return "present";
-  if (workMinutes >= DEFAULT_HALF_DAY_MINUTES) return "half_day";
+  const resolvedThresholds = resolveAttendanceThresholdsForRecord(record, thresholds);
+  if (workMinutes >= resolvedThresholds.fullDayMinutes) return "present";
+  if (workMinutes >= resolvedThresholds.halfDayMinutes) return "half_day";
   return "absent";
 }
 
-function deriveLivePunchStatus(record: PayrollOperationRecord): string {
+function deriveLivePunchStatus(record: PayrollOperationRecord, thresholds?: AttendanceThresholds | null): string {
   if (!hasInTime(record) && !hasOutTime(record)) return "";
   if (hasInTime(record) && !hasOutTime(record)) return "checked_in";
-  if (hasInTime(record) && hasOutTime(record)) return derivePreviousFinalAttendanceStatus(record);
+  if (hasInTime(record) && hasOutTime(record)) return derivePreviousFinalAttendanceStatus(record, thresholds);
   return "missed_punch";
 }
 
-function recordStatusValue(record: PayrollOperationRecord): string {
+function recordStatusValue(record: PayrollOperationRecord, thresholds?: AttendanceThresholds | null): string {
   const attendanceDate = recordAttendanceDate(record);
   const isToday = Boolean(attendanceDate && attendanceDate === currentDate());
   const finalStatus = firstStatusText(record.final_status, record.payload?.final_status);
   const finalStatusKey = normalizeStatusKey(finalStatus);
   if (isToday && ["not_recorded", "absent"].includes(finalStatusKey)) {
-    const liveStatus = deriveLivePunchStatus(record);
+    const liveStatus = deriveLivePunchStatus(record, thresholds);
     if (liveStatus) return liveStatus;
   }
   if (finalStatus && (isToday || !LIVE_PUNCH_STATUS_KEYS.has(finalStatusKey))) return finalStatus;
@@ -2165,7 +2202,7 @@ function recordStatusValue(record: PayrollOperationRecord): string {
   const storedFinalStatus = firstStatusText(record.final_attendance_status, record.payload?.final_attendance_status);
   const storedFinalStatusKey = normalizeStatusKey(storedFinalStatus);
   if (isToday && ["not_recorded", "absent"].includes(storedFinalStatusKey)) {
-    const liveStatus = deriveLivePunchStatus(record);
+    const liveStatus = deriveLivePunchStatus(record, thresholds);
     if (liveStatus) return liveStatus;
   }
   if (storedFinalStatus && !LIVE_PUNCH_STATUS_KEYS.has(storedFinalStatusKey)) return storedFinalStatus;
@@ -2173,16 +2210,37 @@ function recordStatusValue(record: PayrollOperationRecord): string {
   const rawStatus = firstStatusText(record.status, record.payload?.status);
   const rawStatusKey = normalizeStatusKey(rawStatus);
   if (isToday && ["not_recorded", "absent"].includes(rawStatusKey) && (hasInTime(record) || hasOutTime(record))) {
-    return deriveLivePunchStatus(record);
+    return deriveLivePunchStatus(record, thresholds);
   }
   if (attendanceDate && attendanceDate < currentDate() && LIVE_PUNCH_STATUS_KEYS.has(rawStatusKey)) {
-    return derivePreviousFinalAttendanceStatus(record);
+    return derivePreviousFinalAttendanceStatus(record, thresholds);
   }
   return finalStatus || rawStatus;
 }
 
-function recordStatus(record: PayrollOperationRecord): string {
-  return normalizeStatusKey(recordStatusValue(record));
+function recordStatus(record: PayrollOperationRecord, thresholds?: AttendanceThresholds | null): string {
+  return normalizeStatusKey(recordStatusValue(record, thresholds));
+}
+
+function normalizeCompletedAttendanceRecordStatus(record: PayrollOperationRecord, thresholds?: AttendanceThresholds | null): PayrollOperationRecord {
+  const attendanceDate = recordAttendanceDate(record);
+  if (!attendanceDate || attendanceDate >= currentDate()) return record;
+  if (!hasInTime(record) && !hasOutTime(record)) return record;
+  const nextStatus = derivePreviousFinalAttendanceStatus(record, thresholds);
+  if (!nextStatus || nextStatus === recordStatus(record, thresholds)) return record;
+  const payload = {
+    ...(record.payload || {}),
+    status: nextStatus,
+    final_status: nextStatus,
+    final_attendance_status: nextStatus,
+  };
+  return {
+    ...record,
+    status: nextStatus,
+    final_status: nextStatus,
+    final_attendance_status: nextStatus,
+    payload,
+  };
 }
 
 function isRecordWeeklyOffDate(record: PayrollOperationRecord): boolean {
@@ -2321,6 +2379,7 @@ export default function PayrollOperationPage({ config }: { config: PayrollOperat
   const [leaveTypeOptions, setLeaveTypeOptions] = useState<OperationLookupOption[]>([]);
   const [payrollUserRecords, setPayrollUserRecords] = useState<PayrollMasterRecord[]>([]);
   const [holidayDates, setHolidayDates] = useState<Set<string>>(new Set());
+  const [attendanceThresholds, setAttendanceThresholds] = useState<AttendanceThresholds | null>(null);
   const [loadingEmployeeOptions, setLoadingEmployeeOptions] = useState(false);
   const [loadingLeaveTypeOptions, setLoadingLeaveTypeOptions] = useState(false);
   const [loadingPayrollUsers, setLoadingPayrollUsers] = useState(false);
@@ -2360,6 +2419,7 @@ export default function PayrollOperationPage({ config }: { config: PayrollOperat
     () => isAttendanceOperationPage(config) || needsLeaveTypeOptions,
     [config, needsLeaveTypeOptions],
   );
+  const needsAttendanceThresholds = isAttendanceOperationPage(config);
 
   const needsLeaveApproverOptions = useMemo(
     () => config.fields.some((field) => field.dynamicSource === "payroll_leave_approvers"),
@@ -2499,6 +2559,29 @@ export default function PayrollOperationPage({ config }: { config: PayrollOperat
   }, [needsEmployeeOptions, selectedEntityId, lookupRefreshToken]);
 
   useEffect(() => {
+    if (!needsAttendanceThresholds) {
+      setAttendanceThresholds(null);
+      return;
+    }
+    if (!selectedEntityId) {
+      setAttendanceThresholds(null);
+      return;
+    }
+
+    const entityId = selectedEntityId;
+    let cancelled = false;
+    async function loadAttendanceThresholds() {
+      const thresholds = await fetchAttendanceThresholdsForEntity(entityId);
+      if (!cancelled) setAttendanceThresholds(thresholds);
+    }
+
+    void loadAttendanceThresholds();
+    return () => {
+      cancelled = true;
+    };
+  }, [needsAttendanceThresholds, selectedEntityId, lookupRefreshToken]);
+
+  useEffect(() => {
     if (!adminAttendanceOverviewEnabled || !selectedEntityId || !attendanceDetailEmployee) return;
     const entityId = selectedEntityId;
     let cancelled = false;
@@ -2592,7 +2675,7 @@ export default function PayrollOperationPage({ config }: { config: PayrollOperat
   }, [needsHolidayDates, needsLeaveTypeOptions, selectedEntityId, lookupRefreshToken]);
 
   useEffect(() => {
-    if (!needsEmployeeOptions && !needsLeaveTypeOptions && !needsHolidayDates && !needsLeaveApproverOptions && !needsPayrollUserRecords) return;
+    if (!needsEmployeeOptions && !needsLeaveTypeOptions && !needsHolidayDates && !needsLeaveApproverOptions && !needsPayrollUserRecords && !needsAttendanceThresholds) return;
     const refresh = () => setLookupRefreshToken((current) => current + 1);
     window.addEventListener("payroll-master-records-updated", refresh);
     window.addEventListener("focus", refresh);
@@ -2600,7 +2683,7 @@ export default function PayrollOperationPage({ config }: { config: PayrollOperat
       window.removeEventListener("payroll-master-records-updated", refresh);
       window.removeEventListener("focus", refresh);
     };
-  }, [needsEmployeeOptions, needsHolidayDates, needsLeaveApproverOptions, needsLeaveTypeOptions, needsPayrollUserRecords]);
+  }, [needsAttendanceThresholds, needsEmployeeOptions, needsHolidayDates, needsLeaveApproverOptions, needsLeaveTypeOptions, needsPayrollUserRecords]);
 
   useEffect(() => {
     setShowLeaveHistory(false);
@@ -2687,25 +2770,30 @@ export default function PayrollOperationPage({ config }: { config: PayrollOperat
   const selfServiceEmployeeLoading = selfServiceApprovalEnabled && (loadingEmployeeOptions || loadingPayrollUsers);
   const selfServiceApprovalBlocked = selfServiceApprovalEnabled && !currentEmployeeOption && !selfServiceEmployeeLoading;
 
+  const attendanceNormalizedRecords = useMemo(() => {
+    if (!isAttendanceOperationPage(config)) return records;
+    return records.map((record) => normalizeCompletedAttendanceRecordStatus(record, attendanceThresholds));
+  }, [attendanceThresholds, config, records]);
+
   const visibleRecords = useMemo(() => {
     if (selfServiceApprovalEnabled && !isLeaveExperience(config)) {
-      return currentEmployeeOption ? records.filter((record) => recordMatchesEmployee(record, currentEmployeeOption)) : [];
+      return currentEmployeeOption ? attendanceNormalizedRecords.filter((record) => recordMatchesEmployee(record, currentEmployeeOption)) : [];
     }
-    if (!isLeaveExperience(config)) return records;
+    if (!isLeaveExperience(config)) return attendanceNormalizedRecords;
     if (isLeaveSummary(config)) {
-      return currentEmployeeOption ? records.filter((record) => recordMatchesEmployee(record, currentEmployeeOption)) : [];
+      return currentEmployeeOption ? attendanceNormalizedRecords.filter((record) => recordMatchesEmployee(record, currentEmployeeOption)) : [];
     }
-    if (isPlatformPayrollAdmin(user) || roleSeesAllLeaveApplications(currentPayrollUser?.payload?.payroll_role)) return records;
+    if (isPlatformPayrollAdmin(user) || roleSeesAllLeaveApplications(currentPayrollUser?.payload?.payroll_role)) return attendanceNormalizedRecords;
     if (currentPayrollUser && roleAllowsLeaveApproval(currentPayrollUser.payload?.payroll_role)) {
-      return records.filter((record) => (
+      return attendanceNormalizedRecords.filter((record) => (
         recordMatchesAssignedApprover(record, currentPayrollUser, user) ||
         recordMatchesEmployee(record, currentEmployeeOption)
       ));
     }
-    if (canSelectLeaveEmployee) return records;
+    if (canSelectLeaveEmployee) return attendanceNormalizedRecords;
     if (!currentEmployeeOption) return [];
-    return records.filter((record) => recordMatchesEmployee(record, currentEmployeeOption));
-  }, [canSelectLeaveEmployee, config, currentEmployeeOption, currentPayrollUser, records, selfServiceApprovalEnabled, user]);
+    return attendanceNormalizedRecords.filter((record) => recordMatchesEmployee(record, currentEmployeeOption));
+  }, [attendanceNormalizedRecords, canSelectLeaveEmployee, config, currentEmployeeOption, currentPayrollUser, selfServiceApprovalEnabled, user]);
 
   const filteredRecords = useMemo(() => {
     return filterOperationRowsBySearch(visibleRecords, config, search);
@@ -3318,8 +3406,8 @@ export default function PayrollOperationPage({ config }: { config: PayrollOperat
       entityId: selectedEntityId,
       month: attendanceDetailMonth || currentMonth(),
       holidayDates,
-    });
-  }, [attendanceDetailEmployee, attendanceDetailMonth, attendanceDetailRows, config, holidayDates, selectedEntityId]);
+    }).map((record) => normalizeCompletedAttendanceRecordStatus(record, attendanceThresholds));
+  }, [attendanceDetailEmployee, attendanceDetailMonth, attendanceDetailRows, attendanceThresholds, config, holidayDates, selectedEntityId]);
   const tablePagination = usePayrollPagination(tableRecords, selfServiceAttendanceTimelineEnabled ? [31, 50, 100] : undefined);
   const attendanceDetailPagination = usePayrollPagination(attendanceDetailVisibleRecords, [5, 10, 25]);
   const visibleListFields = useMemo(

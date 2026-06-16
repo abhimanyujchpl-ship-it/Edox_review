@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
+import { CheckCircle2, XCircle } from "lucide-react";
 import * as XLSX from "xlsx";
 
 import { useAuth } from "../../../../contexts/AuthContext";
@@ -81,6 +82,14 @@ function formatNumber(value?: number | null): string {
   return Number(value || 0).toLocaleString("en-IN", { maximumFractionDigits: 2 });
 }
 
+function salaryRegisterPayableDays(row: PayrollMonthlyProcessingRow, lopBasis: PayrollLopCalculationBasis): number {
+  const workedDays = Math.max(0, Number(row.working_days || 0) - Number(row.lop_days || 0));
+  const weekOffDays = Number(row.week_off_days || 0);
+  const payableDays = lopBasis === "calendar_days" ? workedDays + weekOffDays : workedDays;
+  const calendarDays = Number(row.calendar_days || 0);
+  return calendarDays > 0 ? Math.min(payableDays, calendarDays) : payableDays;
+}
+
 function formatStatus(value?: string | null): string {
   if (value === "hold") return "Hold (Manually Paused)";
   return String(value || "pending")
@@ -148,6 +157,23 @@ function summaryNumber(row: PayrollMonthlyProcessingRow, ...keys: string[]): num
   return 0;
 }
 
+function summaryBoolean(row: PayrollMonthlyProcessingRow, ...keys: string[]): boolean | null {
+  const rowRecord = row as unknown as Record<string, unknown>;
+  const payload = toRecord(row.payload);
+  const nestedSummary = toRecord(payload.attendance_summary);
+  for (const source of [nestedSummary, rowRecord, payload]) {
+    for (const key of keys) {
+      const value = source[key];
+      if (value === undefined || value === null || value === "") continue;
+      if (typeof value === "boolean") return value;
+      const token = String(value).trim().toLowerCase();
+      if (["true", "1", "yes", "approved", "completed"].includes(token)) return true;
+      if (["false", "0", "no", "rejected", "pending", "cancelled", "canceled"].includes(token)) return false;
+    }
+  }
+  return null;
+}
+
 function summaryMaxNumber(row: PayrollMonthlyProcessingRow, ...keys: string[]): number {
   const rowRecord = row as unknown as Record<string, unknown>;
   const payload = toRecord(row.payload);
@@ -163,17 +189,64 @@ function summaryMaxNumber(row: PayrollMonthlyProcessingRow, ...keys: string[]): 
   return values.length ? Math.max(...values) : 0;
 }
 
-function halfDayCountFromByDate(row: PayrollMonthlyProcessingRow): number {
+function attendanceByDateItems(row: PayrollMonthlyProcessingRow): unknown[] {
   const payload = toRecord(row.payload);
   const nestedSummary = toRecord(payload.attendance_summary);
-  const byDate = Array.isArray(nestedSummary.byDate) ? nestedSummary.byDate : [];
-  return byDate.reduce((total, item) => {
+  for (const value of [nestedSummary.byDate, nestedSummary.by_date, nestedSummary.days, nestedSummary.daily_summary]) {
+    if (Array.isArray(value)) return value;
+  }
+  return [];
+}
+
+function halfDayCountFromByDate(row: PayrollMonthlyProcessingRow): number {
+  const byDate = attendanceByDateItems(row);
+  return byDate.reduce<number>((total, item) => {
     const day = toRecord(item);
     const explicitCount = normalizeSummaryNumber(day.half_day_count ?? day.halfDayCount);
     if (explicitCount > 0) return total + explicitCount;
     const status = String(day.final_status ?? day.finalStatus ?? day.status ?? "").trim().toLowerCase();
     return total + (["half_day", "halfday", "half-day"].includes(status) ? 1 : 0);
   }, 0);
+}
+
+function fullPresentDaysFromByDate(row: PayrollMonthlyProcessingRow): number {
+  const byDate = attendanceByDateItems(row);
+  return byDate.reduce<number>((total, item) => {
+    const day = toRecord(item);
+    const explicitCount = normalizeSummaryNumber(day.full_present_days ?? day.fullPresentDays);
+    if (explicitCount > 0) return total + explicitCount;
+    const status = String(day.final_status ?? day.finalStatus ?? day.status ?? "").trim().toLowerCase().replace(/[\s-]+/g, "_");
+    return total + (status === "present" ? 1 : 0);
+  }, 0);
+}
+
+function fullPresentDaysValue(row: PayrollMonthlyProcessingRow): number {
+  const explicitFullPresentDays = summaryMaxNumber(row, "full_present_days", "fullPresentDays");
+  if (explicitFullPresentDays > 0) return explicitFullPresentDays;
+  const byDateFullPresentDays = fullPresentDaysFromByDate(row);
+  if (byDateFullPresentDays > 0) return byDateFullPresentDays;
+  const presentDays = summaryNumber(row, "present_days", "presentDays");
+  return Number(Math.max(0, presentDays - halfDayCountValue(row) * 0.5).toFixed(2));
+}
+
+function absentDaysValue(row: PayrollMonthlyProcessingRow): number {
+  const byDate = attendanceByDateItems(row);
+  if (!byDate.length) return summaryNumber(row, "absent_days", "absentDays");
+  return byDate.reduce<number>((total, item) => {
+    const day = toRecord(item);
+    const status = String(day.final_status ?? day.finalStatus ?? day.status ?? "").trim().toLowerCase();
+    const absentDays = normalizeSummaryNumber(day.absent_days ?? day.absentDays);
+    return total + (["absent", "full_day_absent"].includes(status) && absentDays >= 1 ? 1 : 0);
+  }, 0);
+}
+
+function leaveApprovalState(count: number, approved: boolean | null): "approved" | "not_approved" | undefined {
+  if (count <= 0 || approved === null) return undefined;
+  return approved ? "approved" : "not_approved";
+}
+
+function lopDisplayDays(row: PayrollMonthlyProcessingRow): number {
+  return Number((absentDaysValue(row) + halfDayCountValue(row) * 0.5).toFixed(2));
 }
 
 function halfDayCountValue(row: PayrollMonthlyProcessingRow): number {
@@ -195,7 +268,7 @@ function compOffBalanceValue(row: PayrollMonthlyProcessingRow): number {
 
 type AttendanceSummarySection = {
   title: string;
-  fields: Array<{ label: string; value: number; helperText?: string }>;
+  fields: Array<{ label: string; value: number; helperText?: string; approvalState?: "approved" | "not_approved" }>;
 };
 
 type AttendanceSummaryModalState = {
@@ -208,6 +281,8 @@ function employeeAttendanceSummary(row: PayrollMonthlyProcessingRow): Attendance
   const payableDays = summaryNumber(row, "payable_days", "payableDays");
   const finalPayableDays = summaryNumber(row, "final_payable_days", "finalPayableDays") || payableDays;
   const halfDayCount = halfDayCountValue(row);
+  const casualLeaveDays = summaryNumber(row, "casualLeaveDays", "casual_leave_days");
+  const sickLeaveDays = summaryNumber(row, "sickLeaveDays", "sick_leave_days");
   const monthLabel = formatPayrollMonthLabel(row.payroll_month);
   return {
     title: `Attendance Summary – ${row.employee_code || "-"} ${row.employee_name || "-"} – ${monthLabel}`,
@@ -224,23 +299,29 @@ function employeeAttendanceSummary(row: PayrollMonthlyProcessingRow): Attendance
       {
         title: "Attendance Status",
         fields: [
-          { label: "Present Days", value: summaryNumber(row, "present_days", "presentDays") },
+          { label: "Present Days", value: fullPresentDaysValue(row) },
           { label: "Half Day Count", value: halfDayCount, helperText: `Equivalent: ${formatDayCountLabel(halfDayCount * 0.5)}` },
-          { label: "Absent Days", value: summaryNumber(row, "absent_days", "absentDays") },
+          { label: "Absent Days", value: absentDaysValue(row) },
           { label: "Missed Punch Days", value: summaryNumber(row, "missed_punch_days", "missedPunchDays") },
           { label: "Not Recorded Days", value: summaryNumber(row, "not_recorded_days", "notRecordedDays") },
-          { label: "Comp-Off Claimed", value: summaryNumber(row, "comp_off_claimed", "compOffClaimed") },
+          { label: "Comp-Off Claimed", value: summaryNumber(row, "comp_off_claimed", "compOffClaimed"), approvalState: "approved" },
         ],
       },
       {
         title: "Leave & LOP",
         fields: [
-          { label: "Leave Days", value: summaryNumber(row, "leave_days", "leaveDays") },
-          { label: "Paid Leave", value: summaryNumber(row, "paid_leave_days", "paidLeaveDays") },
-          { label: "Unpaid Leave", value: summaryNumber(row, "unpaid_leave_days", "unpaidLeaveDays") },
-          { label: "Approved Leave", value: summaryNumber(row, "approved_leave_days", "approvedLeaveDays") },
-          { label: "Pending Leave", value: summaryNumber(row, "pending_leave_days", "pendingLeaveDays") },
-          { label: "LOP Days", value: summaryNumber(row, "lop_days", "lopDays") },
+          {
+            label: "Casual Leave",
+            value: casualLeaveDays,
+            approvalState: leaveApprovalState(casualLeaveDays, summaryBoolean(row, "casualLeaveAllApproved", "casual_leave_all_approved")),
+          },
+          {
+            label: "Sick Leave",
+            value: sickLeaveDays,
+            approvalState: leaveApprovalState(sickLeaveDays, summaryBoolean(row, "sickLeaveAllApproved", "sick_leave_all_approved")) || "approved",
+          },
+          { label: "Paid Leaves Claimed", value: summaryNumber(row, "paidLeavesClaimed", "paid_leaves_claimed", "paid_leave_days", "paidLeaveDays") },
+          { label: "LOP Days", value: lopDisplayDays(row), helperText: `Absent ${formatNumber(absentDaysValue(row))} + Half Day Eq. ${formatDayCountLabel(halfDayCount * 0.5)}` },
         ],
       },
       {
@@ -262,6 +343,10 @@ function monthlyAttendanceSummary(rows: PayrollMonthlyProcessingRow[], payrollMo
       if (key === "final_payable_days") continue;
       acc[key] += key === "half_day_count"
         ? halfDayCountValue(row)
+        : key === "absent_days"
+          ? absentDaysValue(row)
+        : key === "present_days"
+          ? fullPresentDaysValue(row)
         : ["comp_off_balance", "comp_off"].includes(key)
           ? compOffBalanceValue(row)
         : summaryNumber(row, key, key.replace(/_([a-z])/g, (_, letter: string) => letter.toUpperCase()));
@@ -281,6 +366,9 @@ function monthlyAttendanceSummary(rows: PayrollMonthlyProcessingRow[], payrollMo
     leave_days: 0,
     paid_leave_days: 0,
     unpaid_leave_days: 0,
+    casual_leave_days: 0,
+    sick_leave_days: 0,
+    paid_leaves_claimed: 0,
     approved_leave_days: 0,
     pending_leave_days: 0,
     lop_days: 0,
@@ -320,7 +408,11 @@ function AttendanceSummaryCards({ sections }: { sections: AttendanceSummarySecti
           <div className="mt-3 grid gap-2 sm:grid-cols-2">
             {section.fields.map((field) => (
               <div key={`${section.title}-${field.label}`} className="rounded-xl border border-slate-200 bg-white p-3">
-                <p className="text-[11px] text-slate-500">{field.label}</p>
+                <p className="flex items-center gap-1.5 text-[11px] text-slate-500">
+                  <span>{field.label}</span>
+                  {field.approvalState === "approved" ? <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" aria-label="Approved" /> : null}
+                  {field.approvalState === "not_approved" ? <XCircle className="h-3.5 w-3.5 text-red-600" aria-label="Not approved" /> : null}
+                </p>
                 <p className="mt-1 text-sm font-semibold text-slate-900">{formatNumber(field.value)}</p>
                 {field.helperText ? <p className="mt-1 text-[11px] font-medium text-slate-500">{field.helperText}</p> : null}
               </div>
@@ -390,6 +482,7 @@ function ModalShell({
 
 type EditFormState = {
   id: number;
+  food_other_deduction: string;
   bonus_incentive: string;
   ot_amount: string;
   other_deduction: string;
@@ -460,7 +553,7 @@ export default function PayrollSalaryAdvicePage() {
   const totals = useMemo(() => {
     return rows.reduce(
       (acc, row) => ({
-        gross: acc.gross + Number(row.gross_earnings || 0),
+        gross: acc.gross + Number(row.total_earnings ?? row.gross_earned ?? row.gross_earnings ?? 0),
         deductions: acc.deductions + Number(row.total_deductions || 0),
         net: acc.net + Number(row.net_payable || 0),
         pending: acc.pending + (row.payment_status === "pending" ? 1 : 0),
@@ -567,6 +660,7 @@ export default function PayrollSalaryAdvicePage() {
   function openEdit(row: PayrollMonthlyProcessingRow) {
     setEditForm({
       id: row.id,
+      food_other_deduction: String(row.food_other_deduction || 0),
       bonus_incentive: String(row.bonus_incentive || 0),
       ot_amount: String(row.ot_amount || 0),
       other_deduction: String(row.other_deduction || 0),
@@ -583,6 +677,7 @@ export default function PayrollSalaryAdvicePage() {
     setSaving(true);
     try {
       const response = await updatePayrollProcessingRow(selectedEntityId, editForm.id, {
+        food_other_deduction: parseAmountInput(editForm.food_other_deduction),
         bonus_incentive: parseAmountInput(editForm.bonus_incentive),
         ot_amount: parseAmountInput(editForm.ot_amount),
         other_deduction: parseAmountInput(editForm.other_deduction),
@@ -928,49 +1023,43 @@ export default function PayrollSalaryAdvicePage() {
           {rows.length ? (
             <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
               <div className="payroll-table-scroll overflow-x-auto">
-                <table className="min-w-[3300px] divide-y divide-slate-100 text-left">
+                <table className="min-w-[3600px] divide-y divide-slate-100 text-left">
                   <thead className="bg-slate-50">
                     <tr>
                       {[
-                        "Employee Code",
-                        "Employee Name",
+                        "SL No",
+                        "Emp. Code",
+                        "Emp. Name",
                         "Department",
                         "Designation",
                         "Salary Structure",
                         "Payroll Month",
-                        "Calendar Days",
-                        "Working Days",
-                        "Present Days",
-                        "Half Day Count",
-                        "Leave Days",
-                        "Paid Leave Days",
-                        "Unpaid Leave Days",
-                        "LOP Days",
-                        "Holiday Days",
-                        "Week Off Days",
-                        "Absent Days",
-                        "Missed Punch Days",
-                        "Not Recorded Days",
-                        "Payable Days",
-                        "OT Hours",
-                        "Fixed Monthly Salary",
-                        "Basic",
+                        "Gross Salary",
+                        "Basic + DA",
                         "HRA",
-                        "Conveyance",
+                        "Medical Allowance",
+                        "Travel Allowance",
                         "Special Allowance",
-                        "Bonus / Incentive",
-                        "OT Amount",
-                        "Gross Earnings",
+                        "Conveyance",
+                        "Calendar Days",
+                        "Payable Days",
+                        "Basic + DA Earned",
+                        "Basic + DA for PF",
                         "Per Day Salary",
-                        "LOP Deduction",
-                        "PF",
+                        "Gross Earned",
+                        "Employee PF",
+                        "Employer PF",
                         "ESI",
                         "PT",
                         "TDS",
+                        "Food & Other Deduction",
                         "Advance",
-                        "Loan Recovery",
-                        "Other Deduction",
                         "Total Deductions",
+                        "Payable After Deduction",
+                        "Total Earnings",
+                        "Bonus / Incentive",
+                        "OT Amount",
+                        "Other Deductions",
                         "Net Payable",
                         "Payment Status",
                         "Actions",
@@ -982,47 +1071,41 @@ export default function PayrollSalaryAdvicePage() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
-                    {pagination.pageRows.map((row) => (
+                    {pagination.pageRows.map((row, rowIndex) => (
                       <tr key={row.id} className="align-top">
+                        <td className="px-3 py-3 text-xs text-slate-700">{pagination.startRow + rowIndex}</td>
                         <td className="px-3 py-3 text-xs text-slate-700">{row.employee_code || "-"}</td>
                         <td className="px-3 py-3 text-xs font-medium text-slate-900">{row.employee_name || "-"}</td>
                         <td className="px-3 py-3 text-xs text-slate-700">{row.department_name || "-"}</td>
                         <td className="px-3 py-3 text-xs text-slate-700">{row.designation_name || "-"}</td>
                         <td className="px-3 py-3 text-xs text-slate-700">{row.salary_structure_name || "-"}</td>
                         <td className="px-3 py-3 text-xs text-slate-700">{row.payroll_month}</td>
-                        <td className="px-3 py-3 text-xs text-slate-700">{formatNumber(row.calendar_days)}</td>
-                        <td className="px-3 py-3 text-xs text-slate-700">{formatNumber(row.working_days)}</td>
-                        <td className="px-3 py-3 text-xs text-slate-700">{formatNumber(row.present_days)}</td>
-                        <td className="px-3 py-3 text-xs text-slate-700">{formatNumber(row.half_day_count)}</td>
-                        <td className="px-3 py-3 text-xs text-slate-700">{formatNumber(row.leave_days)}</td>
-                        <td className="px-3 py-3 text-xs text-slate-700">{formatNumber(row.paid_leave_days)}</td>
-                        <td className="px-3 py-3 text-xs text-slate-700">{formatNumber(row.unpaid_leave_days)}</td>
-                        <td className="px-3 py-3 text-xs text-slate-700">{formatNumber(row.lop_days)}</td>
-                        <td className="px-3 py-3 text-xs text-slate-700">{formatNumber(row.holiday_days)}</td>
-                        <td className="px-3 py-3 text-xs text-slate-700">{formatNumber(row.week_off_days)}</td>
-                        <td className="px-3 py-3 text-xs text-slate-700">{formatNumber(row.absent_days)}</td>
-                        <td className="px-3 py-3 text-xs text-slate-700">{formatNumber(row.missed_punch_days)}</td>
-                        <td className="px-3 py-3 text-xs text-slate-700">{formatNumber(row.not_recorded_days)}</td>
-                        <td className="px-3 py-3 text-xs font-semibold text-slate-900">{formatNumber(row.payable_days)}</td>
-                        <td className="px-3 py-3 text-xs text-slate-700">{formatNumber(row.ot_hours)}</td>
-                        <td className="px-3 py-3 text-xs text-slate-700">{formatMoney(row.fixed_monthly_salary)}</td>
-                        <td className="px-3 py-3 text-xs text-slate-700">{formatMoney(row.basic)}</td>
+                        <td className="px-3 py-3 text-xs text-slate-700">{formatMoney(row.gross_salary ?? row.fixed_monthly_salary)}</td>
+                        <td className="px-3 py-3 text-xs text-slate-700">{formatMoney(row.basic_da ?? row.basic)}</td>
                         <td className="px-3 py-3 text-xs text-slate-700">{formatMoney(row.hra)}</td>
-                        <td className="px-3 py-3 text-xs text-slate-700">{formatMoney(row.conveyance)}</td>
+                        <td className="px-3 py-3 text-xs text-slate-700">{formatMoney(row.medical_allowance ?? 0)}</td>
+                        <td className="px-3 py-3 text-xs text-slate-700">{formatMoney(row.travel_allowance ?? 0)}</td>
                         <td className="px-3 py-3 text-xs text-slate-700">{formatMoney(row.special_allowance)}</td>
-                        <td className="px-3 py-3 text-xs text-slate-700">{formatMoney(row.bonus_incentive)}</td>
-                        <td className="px-3 py-3 text-xs text-slate-700">{formatMoney(row.ot_amount)}</td>
-                        <td className="px-3 py-3 text-xs font-semibold text-slate-900">{formatMoney(row.gross_earnings)}</td>
+                        <td className="px-3 py-3 text-xs text-slate-700">{formatMoney(row.conveyance)}</td>
+                        <td className="px-3 py-3 text-xs text-slate-700">{formatNumber(row.calendar_days)}</td>
+                        <td className="px-3 py-3 text-xs font-semibold text-slate-900">{formatNumber(salaryRegisterPayableDays(row, lopBasis))}</td>
+                        <td className="px-3 py-3 text-xs text-slate-700">{formatMoney(row.basic_da_earned ?? 0)}</td>
+                        <td className="px-3 py-3 text-xs text-slate-700">{formatMoney(row.basic_da_for_pf ?? 0)}</td>
                         <td className="px-3 py-3 text-xs text-slate-700">{formatMoney(row.per_day_salary)}</td>
-                        <td className="px-3 py-3 text-xs text-slate-700">{formatMoney(row.lop_deduction)}</td>
-                        <td className="px-3 py-3 text-xs text-slate-700">{formatMoney(row.pf_employee)}</td>
+                        <td className="px-3 py-3 text-xs font-semibold text-slate-900">{formatMoney(row.gross_earned ?? row.gross_earnings)}</td>
+                        <td className="px-3 py-3 text-xs text-slate-700">{formatMoney(row.employee_pf ?? row.pf_employee)}</td>
+                        <td className="px-3 py-3 text-xs text-slate-700">{formatMoney(row.employer_pf ?? row.pf_employer ?? 0)}</td>
                         <td className="px-3 py-3 text-xs text-slate-700">{formatMoney(row.esi_employee)}</td>
                         <td className="px-3 py-3 text-xs text-slate-700">{formatMoney(row.professional_tax)}</td>
                         <td className="px-3 py-3 text-xs text-slate-700">{formatMoney(row.tds)}</td>
+                        <td className="px-3 py-3 text-xs text-slate-700">{formatMoney(row.food_other_deduction ?? 0)}</td>
                         <td className="px-3 py-3 text-xs text-slate-700">{formatMoney(row.advance_deduction)}</td>
-                        <td className="px-3 py-3 text-xs text-slate-700">{formatMoney(row.loan_recovery)}</td>
-                        <td className="px-3 py-3 text-xs text-slate-700">{formatMoney(row.other_deduction)}</td>
                         <td className="px-3 py-3 text-xs font-semibold text-slate-900">{formatMoney(row.total_deductions)}</td>
+                        <td className="px-3 py-3 text-xs font-semibold text-slate-900">{formatMoney(row.payable_after_deduction ?? 0)}</td>
+                        <td className="px-3 py-3 text-xs text-slate-700">{formatMoney(row.total_earnings ?? row.gross_earned ?? 0)}</td>
+                        <td className="px-3 py-3 text-xs text-slate-700">{formatMoney(row.bonus_incentive)}</td>
+                        <td className="px-3 py-3 text-xs text-slate-700">{formatMoney(row.ot_amount)}</td>
+                        <td className="px-3 py-3 text-xs text-slate-700">{formatMoney(row.other_deduction)}</td>
                         <td className={`min-w-[8.5rem] whitespace-nowrap px-3 py-3 text-xs font-semibold ${moneyToneClass(row.net_payable)}`}>{formatMoney(row.net_payable)}</td>
                         <td className="px-3 py-3">
                           <select
@@ -1122,17 +1205,24 @@ export default function PayrollSalaryAdvicePage() {
               <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">Earnings</h3>
               <div className="mt-3 grid grid-cols-2 gap-2 text-xs">
                 {[
-                  ["Basic", viewRow.basic],
+                  ["Gross Salary", viewRow.gross_salary ?? viewRow.fixed_monthly_salary],
+                  ["Basic + DA", viewRow.basic_da ?? viewRow.basic],
                   ["HRA", viewRow.hra],
-                  ["Conveyance", viewRow.conveyance],
+                  ["Medical Allowance", viewRow.medical_allowance ?? 0],
+                  ["Travel Allowance", viewRow.travel_allowance ?? 0],
                   ["Special Allowance", viewRow.special_allowance],
+                  ["Conveyance", viewRow.conveyance],
+                  ["Payable Days", salaryRegisterPayableDays(viewRow, lopBasis)],
+                  ["Basic + DA Earned", viewRow.basic_da_earned ?? 0],
+                  ["Per Day Salary", viewRow.per_day_salary],
+                  ["Gross Earned", viewRow.gross_earned ?? viewRow.gross_earnings],
+                  ["Total Earnings", viewRow.total_earnings ?? viewRow.gross_earned ?? 0],
                   ["Bonus / Incentive", viewRow.bonus_incentive],
                   ["OT Amount", viewRow.ot_amount],
-                  ["Gross Earnings", viewRow.gross_earnings],
                 ].map(([label, value]) => (
                   <div key={String(label)} className="rounded-xl border border-slate-200 bg-white p-3">
                     <p className="text-[11px] text-slate-500">{label}</p>
-                    <p className="mt-1 font-semibold text-slate-900">{formatMoney(Number(value || 0))}</p>
+                    <p className="mt-1 font-semibold text-slate-900">{String(label).includes("Days") ? formatNumber(Number(value || 0)) : formatMoney(Number(value || 0))}</p>
                   </div>
                 ))}
               </div>
@@ -1141,15 +1231,17 @@ export default function PayrollSalaryAdvicePage() {
               <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">Deductions</h3>
               <div className="mt-3 grid grid-cols-2 gap-2 text-xs">
                 {[
-                  ["PF", viewRow.pf_employee],
+                  ["Basic + DA for PF", viewRow.basic_da_for_pf ?? 0],
+                  ["Employee PF", viewRow.employee_pf ?? viewRow.pf_employee],
+                  ["Employer PF", viewRow.employer_pf ?? viewRow.pf_employer ?? 0],
                   ["ESI", viewRow.esi_employee],
                   ["PT", viewRow.professional_tax],
                   ["TDS", viewRow.tds],
+                  ["Food & Other Deduction", viewRow.food_other_deduction ?? 0],
                   ["Advance", viewRow.advance_deduction],
-                  ["Loan Recovery", viewRow.loan_recovery],
-                  ["Other Deduction", viewRow.other_deduction],
-                  ["LOP Deduction", viewRow.lop_deduction],
+                  ["Other Deductions", viewRow.other_deduction],
                   ["Total Deductions", viewRow.total_deductions],
+                  ["Payable After Deduction", viewRow.payable_after_deduction ?? 0],
                 ].map(([label, value]) => (
                   <div key={String(label)} className="rounded-xl border border-slate-200 bg-white p-3">
                     <p className="text-[11px] text-slate-500">{label}</p>
@@ -1163,7 +1255,7 @@ export default function PayrollSalaryAdvicePage() {
               <div className="mt-3 grid grid-cols-2 gap-2 text-xs text-slate-700">
                 <p>Calendar Days: <span className="font-semibold text-slate-900">{formatNumber(viewRow.calendar_days)}</span></p>
                 <p>Working Days: <span className="font-semibold text-slate-900">{formatNumber(viewRow.working_days)}</span></p>
-                <p>Present Days: <span className="font-semibold text-slate-900">{formatNumber(viewRow.present_days)}</span></p>
+                <p>Present Days: <span className="font-semibold text-slate-900">{formatNumber(fullPresentDaysValue(viewRow))}</span></p>
                 <p>Half Day Count: <span className="font-semibold text-slate-900">{formatNumber(viewRow.half_day_count)}</span></p>
                 <p>Leave Days: <span className="font-semibold text-slate-900">{formatNumber(viewRow.leave_days)}</span></p>
                 <p>Paid Leave Days: <span className="font-semibold text-slate-900">{formatNumber(viewRow.paid_leave_days)}</span></p>
@@ -1171,7 +1263,7 @@ export default function PayrollSalaryAdvicePage() {
                 <p>LOP Days: <span className="font-semibold text-slate-900">{formatNumber(viewRow.lop_days)}</span></p>
                 <p>Holiday Days: <span className="font-semibold text-slate-900">{formatNumber(viewRow.holiday_days)}</span></p>
                 <p>Week Off Days: <span className="font-semibold text-slate-900">{formatNumber(viewRow.week_off_days)}</span></p>
-                <p>Absent Days: <span className="font-semibold text-slate-900">{formatNumber(viewRow.absent_days)}</span></p>
+                <p>Absent Days: <span className="font-semibold text-slate-900">{formatNumber(absentDaysValue(viewRow))}</span></p>
                 <p>Missed Punch Days: <span className="font-semibold text-slate-900">{formatNumber(viewRow.missed_punch_days)}</span></p>
                 <p>Not Recorded Days: <span className="font-semibold text-slate-900">{formatNumber(viewRow.not_recorded_days)}</span></p>
                 <p>Payable Days: <span className="font-semibold text-slate-900">{formatNumber(viewRow.payable_days)}</span></p>
@@ -1194,7 +1286,7 @@ export default function PayrollSalaryAdvicePage() {
       {editForm ? (
         <ModalShell
           title="Edit Payroll Row"
-          subtitle="Allowed fields: bonus/incentive, OT amount, other deduction, and remarks."
+          subtitle="Allowed fields: food & other deduction, bonus/incentive, OT amount, other deductions, and remarks."
           onClose={() => setEditForm(null)}
           footer={
             <div className="flex justify-end gap-2">
@@ -1216,11 +1308,12 @@ export default function PayrollSalaryAdvicePage() {
             </div>
           }
         >
-          <div className="grid gap-3 md:grid-cols-3">
+          <div className="grid gap-3 md:grid-cols-4">
             {[
+              ["Food & Other Deduction", "food_other_deduction"],
               ["Bonus / Incentive", "bonus_incentive"],
               ["OT Amount", "ot_amount"],
-              ["Other Deduction", "other_deduction"],
+              ["Other Deductions", "other_deduction"],
             ].map(([label, field]) => (
               <label key={field} className="block">
                 <span className="text-[11px] font-medium text-slate-600">{label}</span>

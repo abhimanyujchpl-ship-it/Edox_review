@@ -135,6 +135,23 @@ function dateOverlapsMonth(fromDate, toDate, monthRange) {
   return (start || end) <= monthRange.end && (end || start) >= monthRange.start;
 }
 
+function dateListBetween(fromDate, toDate, monthRange) {
+  const fromText = parseDateOnly(fromDate);
+  const toText = parseDateOnly(toDate) || fromText;
+  if (!fromText || !toText) return [];
+  const effectiveStart = fromText > monthRange.start ? fromText : monthRange.start;
+  const effectiveEnd = toText < monthRange.end ? toText : monthRange.end;
+  if (effectiveEnd < effectiveStart) return [];
+  const dates = [];
+  const cursor = new Date(`${effectiveStart}T12:00:00.000Z`);
+  const end = new Date(`${effectiveEnd}T12:00:00.000Z`);
+  while (cursor <= end && dates.length < 31) {
+    dates.push(cursor.toISOString().slice(0, 10));
+    cursor.setUTCDate(cursor.getUTCDate() + 1);
+  }
+  return dates;
+}
+
 function daysBetweenInclusive(fromDate, toDate) {
   const start = new Date(`${parseDateOnly(fromDate)}T00:00:00.000Z`);
   const end = new Date(`${parseDateOnly(toDate || fromDate)}T00:00:00.000Z`);
@@ -322,13 +339,13 @@ function attendanceStatusPriority(status) {
 function attendanceRecordDate(row) {
   const payload = row.payload || {};
   return parseDateOnly(
-    row.attendance_date ||
-    row.check_date ||
-    row.operation_date ||
     payload.attendance_date ||
     payload.check_date ||
     payload.date ||
-    payload.operation_date
+    payload.operation_date ||
+    row.attendance_date ||
+    row.check_date ||
+    row.operation_date
   );
 }
 
@@ -387,6 +404,38 @@ function attendanceExplicitLop(row) {
   return Math.min(1, normalizeDecimal(payload.lop_days ?? row.lop_days, 0));
 }
 
+function leaveRowStatus(row) {
+  const payload = row.payload || {};
+  return normalizeToken(payload.approval_status || payload.status || row.status);
+}
+
+function isApprovedLeaveStatus(status) {
+  return ["approved", "completed"].includes(normalizeToken(status));
+}
+
+function leaveTypeToken(row) {
+  const payload = row.payload || {};
+  return normalizeToken(payload.leave_type || payload.leave_category || payload.leave_name || row.leave_type);
+}
+
+function leavePaymentToken(row) {
+  const payload = row.payload || {};
+  return normalizeToken(payload.leave_payment_type || payload.paid_unpaid || payload.pay_type || payload.leave_category);
+}
+
+function leaveRequestedDaysInMonth(row, monthRange) {
+  const payload = row.payload || {};
+  const fromDate = payload.from_date || payload.start_date || payload.leave_from || row.operation_date;
+  const toDate = payload.to_date || payload.end_date || payload.leave_to || fromDate;
+  const dates = dateListBetween(fromDate, toDate, monthRange);
+  if (!dates.length) return 0;
+  const requestedDays = normalizeDecimal(payload.requested_days ?? payload.leave_days ?? payload.days, 0);
+  if (requestedDays > 0 && dates.length === daysBetweenInclusive(fromDate, toDate)) {
+    return requestedDays;
+  }
+  return parseBooleanFlag(payload.half_day) && dates.length === 1 ? 0.5 : dates.length;
+}
+
 async function loadEmployeePayload(entityId, employeeId, fallbackPayload = {}) {
   if (fallbackPayload && Object.keys(fallbackPayload).length) return fallbackPayload;
   const { rows } = await pool.query(
@@ -436,22 +485,27 @@ async function loadHolidayDates(entityId, monthRange, employeePayload = {}) {
   );
 }
 
-async function loadAttendanceByDate(entityId, employeeId, payrollMonth, monthRange) {
+async function loadAttendanceByDate(entityId, employeeId, payrollMonth, monthRange, employeePayload = {}) {
+  const employeeCode = firstText(employeePayload.employee_code, employeePayload.record_code);
   const { rows } = await pool.query(
     `
       SELECT *
       FROM payroll_attendance_records
       WHERE entity_id = $1
-        AND employee_id = $2
+        AND (
+          employee_id = $2
+          OR payload->>'employee_id' = $2::text
+          OR ($3::text <> '' AND (employee_code = $3::text OR payload->>'employee_code' = $3::text))
+        )
         AND deleted_at IS NULL
         AND (
-          payroll_month = $3
-          OR (attendance_date IS NOT NULL AND attendance_date BETWEEN $4::date AND $5::date)
-          OR (operation_date IS NOT NULL AND operation_date BETWEEN $4::date AND $5::date)
+          payroll_month = $4
+          OR (attendance_date IS NOT NULL AND attendance_date BETWEEN $5::date AND $6::date)
+          OR (operation_date IS NOT NULL AND operation_date BETWEEN $5::date AND $6::date)
         )
       ORDER BY updated_at DESC, id DESC
     `,
-    [entityId, employeeId, payrollMonth, monthRange.start, monthRange.end]
+    [entityId, employeeId, employeeCode, payrollMonth, monthRange.start, monthRange.end]
   );
 
   const byDate = new Map();
@@ -471,37 +525,82 @@ async function loadAttendanceByDate(entityId, employeeId, payrollMonth, monthRan
   return byDate;
 }
 
-async function loadLeaveByDate(entityId, employeeId, payrollMonth, monthRange) {
+function emptyLeaveBreakdown() {
+  return {
+    casualLeaveDays: 0,
+    casualLeaveApprovedDays: 0,
+    casualLeaveAllApproved: false,
+    sickLeaveDays: 0,
+    sickLeaveApprovedDays: 0,
+    sickLeaveAllApproved: false,
+    paidLeavesClaimed: 0
+  };
+}
+
+async function loadLeaveByDate(entityId, employeeId, payrollMonth, monthRange, employeePayload = {}) {
+  const employeeCode = firstText(employeePayload.employee_code, employeePayload.record_code);
   const { rows } = await pool.query(
     `
       SELECT *
       FROM payroll_leave_applications
       WHERE entity_id = $1
-        AND employee_id = $2
+        AND (
+          employee_id = $2
+          OR payload->>'employee_id' = $2::text
+          OR ($3::text <> '' AND (employee_code = $3::text OR payload->>'employee_code' = $3::text))
+        )
         AND deleted_at IS NULL
-        AND lower(status) IN ('approved', 'completed')
     `,
-    [entityId, employeeId]
+    [entityId, employeeId, employeeCode]
   );
 
   const byDate = new Map();
+  const breakdown = emptyLeaveBreakdown();
+  let casualApplicationCount = 0;
+  let casualApprovedApplicationCount = 0;
+  let sickApplicationCount = 0;
+  let sickApprovedApplicationCount = 0;
+
   for (const row of rows) {
     const payload = row.payload || {};
     const fromDate = payload.from_date || payload.start_date || payload.leave_from || row.operation_date;
     const toDate = payload.to_date || payload.end_date || payload.leave_to || fromDate;
     const rowMonth = nullableString(row.payroll_month || payload.payroll_month);
     if (rowMonth !== payrollMonth && !dateOverlapsMonth(fromDate, toDate, monthRange)) continue;
-    const fromText = parseDateOnly(fromDate);
-    const toText = parseDateOnly(toDate) || fromText;
-    if (!fromText || !toText) continue;
-    const effectiveStart = fromText > monthRange.start ? fromText : monthRange.start;
-    const effectiveEnd = toText < monthRange.end ? toText : monthRange.end;
-    const dates = monthDateList(payrollMonth).filter((dateText) => dateText >= effectiveStart && dateText <= effectiveEnd);
+    const dates = dateListBetween(fromDate, toDate, monthRange);
     if (!dates.length) continue;
 
     const requestedDays = normalizeDecimal(payload.requested_days ?? payload.leave_days ?? payload.days, daysBetweenInclusive(fromDate, toDate));
+    const applicationDays = leaveRequestedDaysInMonth(row, monthRange);
+    const status = leaveRowStatus(row);
+    const approved = isApprovedLeaveStatus(status);
+    const typeToken = leaveTypeToken(row);
+    const paymentToken = leavePaymentToken(row);
+    const paidLeave = !paymentToken.includes("lop") && !paymentToken.includes("unpaid");
+    if (typeToken.includes("casual")) {
+      breakdown.casualLeaveDays += applicationDays;
+      casualApplicationCount += 1;
+      if (approved) {
+        breakdown.casualLeaveApprovedDays += applicationDays;
+        casualApprovedApplicationCount += 1;
+      }
+    }
+    if (typeToken.includes("sick")) {
+      breakdown.sickLeaveDays += applicationDays;
+      sickApplicationCount += 1;
+      if (approved) {
+        breakdown.sickLeaveApprovedDays += applicationDays;
+        sickApprovedApplicationCount += 1;
+      }
+    }
+    if (approved && paidLeave) {
+      breakdown.paidLeavesClaimed += applicationDays;
+    }
+
+    if (!approved) continue;
+
     const isHalfDay = parseBooleanFlag(payload.half_day);
-    const leaveToken = normalizeToken(payload.leave_payment_type || payload.leave_type || payload.leave_category || payload.pay_type);
+    const leaveToken = normalizeToken(payload.leave_payment_type || payload.leave_type || payload.leave_category || payload.pay_type || payload.paid_unpaid);
     const unpaidLeave = leaveToken.includes("lop") || leaveToken.includes("unpaid");
     let remainingUnpaid = normalizeDecimal(payload.lop_days, unpaidLeave ? requestedDays : 0);
     let remainingPaid = Math.max(0, requestedDays - remainingUnpaid);
@@ -520,13 +619,19 @@ async function loadLeaveByDate(entityId, employeeId, payrollMonth, monthRange) {
       });
     }
   }
-  return byDate;
+  breakdown.casualLeaveAllApproved = casualApplicationCount > 0 && casualApprovedApplicationCount === casualApplicationCount;
+  breakdown.sickLeaveAllApproved = sickApplicationCount > 0 && sickApprovedApplicationCount === sickApplicationCount;
+  for (const key of Object.keys(breakdown)) {
+    if (typeof breakdown[key] === "number") breakdown[key] = roundMoney(breakdown[key]);
+  }
+  return { byDate, breakdown };
 }
 
 function emptyDaySummary(dateText, finalStatus) {
   return {
     date: dateText,
     final_status: finalStatus,
+    full_present_days: 0,
     present_days: 0,
     half_day_count: 0,
     leave_days: 0,
@@ -595,7 +700,6 @@ function calculateDaySummary({ dateText, attendanceItem, leaveItem, isHoliday, i
       day.present_days = remainingDay;
       if (hasHalfDayAttendance) day.half_day_count = 1;
     } else if (remainingDay > 0 && dateText < today) {
-      day.absent_days = remainingDay;
       day.lop_days = roundMoney(day.lop_days + remainingDay);
     } else if (remainingDay > 0) {
       day.not_recorded_days = remainingDay;
@@ -620,6 +724,7 @@ function calculateDaySummary({ dateText, attendanceItem, leaveItem, isHoliday, i
   }
 
   if (attendanceStatus === "present" || attendanceStatus === "checked_in") {
+    day.full_present_days = 1;
     day.present_days = 1;
     day.payable_days = 1;
     day.final_status = "present";
@@ -648,6 +753,7 @@ function calculateDaySummary({ dateText, attendanceItem, leaveItem, isHoliday, i
 }
 
 function sumDay(summary, day) {
+  summary.fullPresentDays += day.full_present_days;
   summary.presentDays += day.present_days;
   summary.halfDayCount += day.half_day_count;
   summary.leaveDays += day.leave_days;
@@ -678,22 +784,32 @@ export async function calculatePayrollAttendanceSummary(employeeId, entityId, pa
   const fixedMonthlySalary = normalizeDecimal(options.fixedMonthlySalary, 0);
 
   const employeePayload = await loadEmployeePayload(safeEntityId, safeEmployeeId, options.employeePayload || {});
-  const [holidayDates, attendanceByDate, leaveByDate, weeklyRule] = await Promise.all([
+  const [holidayDates, attendanceByDate, leaveData, weeklyRule] = await Promise.all([
     loadHolidayDates(safeEntityId, monthRange, employeePayload),
-    loadAttendanceByDate(safeEntityId, safeEmployeeId, payrollMonth, monthRange),
-    loadLeaveByDate(safeEntityId, safeEmployeeId, payrollMonth, monthRange),
+    loadAttendanceByDate(safeEntityId, safeEmployeeId, payrollMonth, monthRange, employeePayload),
+    loadLeaveByDate(safeEntityId, safeEmployeeId, payrollMonth, monthRange, employeePayload),
     resolveEmployeeWeeklyOffRule(safeEntityId, safeEmployeeId, employeePayload, monthRange)
   ]);
+  const leaveByDate = leaveData.byDate;
+  const leaveBreakdown = leaveData.breakdown || emptyLeaveBreakdown();
 
   const today = currentIndiaDate();
   const summary = {
     calendarDays: monthRange.totalDays,
     workingDays: 0,
+    fullPresentDays: 0,
     presentDays: 0,
     halfDayCount: 0,
     leaveDays: 0,
     paidLeaveDays: 0,
     unpaidLeaveDays: 0,
+    casualLeaveDays: leaveBreakdown.casualLeaveDays,
+    casualLeaveApprovedDays: leaveBreakdown.casualLeaveApprovedDays,
+    casualLeaveAllApproved: leaveBreakdown.casualLeaveAllApproved,
+    sickLeaveDays: leaveBreakdown.sickLeaveDays,
+    sickLeaveApprovedDays: leaveBreakdown.sickLeaveApprovedDays,
+    sickLeaveAllApproved: leaveBreakdown.sickLeaveAllApproved,
+    paidLeavesClaimed: leaveBreakdown.paidLeavesClaimed,
     lopDays: 0,
     holidayDays: 0,
     weekOffDays: 0,
@@ -766,10 +882,16 @@ export async function calculatePayrollAttendanceSummary(employeeId, entityId, pa
 
   for (const key of [
     "presentDays",
+    "fullPresentDays",
     "halfDayCount",
     "leaveDays",
     "paidLeaveDays",
     "unpaidLeaveDays",
+    "casualLeaveDays",
+    "casualLeaveApprovedDays",
+    "sickLeaveDays",
+    "sickLeaveApprovedDays",
+    "paidLeavesClaimed",
     "lopDays",
     "holidayDays",
     "weekOffDays",

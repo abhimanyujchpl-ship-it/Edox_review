@@ -306,12 +306,13 @@ export async function fetchPayrollProcessingRow(entityId: number, rowId: number)
 export async function updatePayrollProcessingRow(
   entityId: number,
   rowId: number,
-  values: Pick<PayrollMonthlyProcessingRow, "bonus_incentive" | "ot_amount" | "other_deduction"> & { remarks?: string | null },
+  values: Pick<PayrollMonthlyProcessingRow, "bonus_incentive" | "ot_amount" | "other_deduction"> & { food_other_deduction?: number; remarks?: string | null },
 ): Promise<PayrollProcessingRowEnvelope> {
   const response = await api.put<PayrollProcessingRowEnvelope>(`/payroll/salary-advice/monthly-processing/${rowId}`, {
     entity_id: entityId,
     bonus_incentive: values.bonus_incentive,
     ot_amount: values.ot_amount,
+    food_other_deduction: values.food_other_deduction || 0,
     other_deduction: values.other_deduction,
     remarks: values.remarks || null,
   });

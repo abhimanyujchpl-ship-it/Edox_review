@@ -750,8 +750,8 @@ function resolveWeeklyOffRule(employee, shift, attendanceContext) {
 
 function resolveAttendanceThresholds(shift, attendanceContext) {
   const shiftMinutes = minutesBetween(shift?.startTime || DEFAULT_SHIFT_START_TIME, shift?.endTime || DEFAULT_SHIFT_END_TIME) ?? DEFAULT_SHIFT_MINUTES;
-  const fullDayMinutes = firstValue(shift?.fullDayMinutes, attendanceContext?.settings?.fullDayMinutes, DEFAULT_FULL_DAY_MINUTES);
-  const halfDayMinutes = firstValue(shift?.halfDayMinutes, attendanceContext?.settings?.halfDayMinutes, DEFAULT_HALF_DAY_MINUTES);
+  const fullDayMinutes = firstValue(attendanceContext?.settings?.fullDayMinutes, shift?.fullDayMinutes, DEFAULT_FULL_DAY_MINUTES);
+  const halfDayMinutes = firstValue(attendanceContext?.settings?.halfDayMinutes, shift?.halfDayMinutes, DEFAULT_HALF_DAY_MINUTES);
   return {
     shiftMinutes,
     fullDayMinutes: Number(fullDayMinutes) || DEFAULT_FULL_DAY_MINUTES,
@@ -1019,7 +1019,7 @@ function buildAttendanceMetrics(row, employee, shift, attendanceContext = {}) {
   };
 }
 
-export function buildAttendanceColumnPatch(payload = {}, status = "present", row = {}) {
+export function buildAttendanceColumnPatch(payload = {}, status = "present", row = {}, attendanceContext = {}) {
   const metricsPayload = { status, ...payload };
   const metricsRow = { ...row, status: firstText(row.status, status), payload: metricsPayload };
   const metrics = buildAttendanceMetrics(
@@ -1036,7 +1036,8 @@ export function buildAttendanceColumnPatch(payload = {}, status = "present", row
       label: firstText(metricsPayload.shift_name, metricsPayload.shift),
       startTime: null,
       endTime: null
-    }
+    },
+    attendanceContext
   );
   return {
     department_id: metrics.departmentId,
@@ -1059,7 +1060,8 @@ export function buildAttendanceColumnPatch(payload = {}, status = "present", row
 
 export async function syncAttendanceRecordColumns(recordId, entityId, payload = {}, status = "present", row = {}) {
   if (!recordId || !entityId) return;
-  const patch = buildAttendanceColumnPatch(payload, status, row);
+  const attendanceContext = await loadAttendanceRuleContext(entityId);
+  const patch = buildAttendanceColumnPatch(payload, status, row, attendanceContext);
   await pool.query(
     `
       UPDATE payroll_attendance_records

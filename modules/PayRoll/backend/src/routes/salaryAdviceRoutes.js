@@ -177,25 +177,38 @@ const MONTHLY_PROCESSING_WRITE_FIELDS = [
   "payable_days",
   "ot_hours",
   "fixed_monthly_salary",
+  "gross_salary",
   "basic",
+  "basic_da",
   "hra",
+  "medical_allowance",
+  "travel_allowance",
   "conveyance",
   "special_allowance",
   "bonus_incentive",
   "ot_amount",
   "gross_earnings",
+  "worked_days",
+  "basic_da_earned",
+  "basic_da_for_pf",
   "per_day_salary",
+  "gross_earned",
   "lop_deduction",
   "pf_employee",
   "pf_employer",
+  "employee_pf",
+  "employer_pf",
   "esi_employee",
   "esi_employer",
   "professional_tax",
   "tds",
+  "food_other_deduction",
   "advance_deduction",
   "loan_recovery",
   "other_deduction",
   "total_deductions",
+  "payable_after_deduction",
+  "total_earnings",
   "net_payable",
   "payment_status",
   "processing_status",
@@ -221,25 +234,38 @@ const MONTHLY_PROCESSING_NUMERIC_FIELDS = [
   "payable_days",
   "ot_hours",
   "fixed_monthly_salary",
+  "gross_salary",
   "basic",
+  "basic_da",
   "hra",
+  "medical_allowance",
+  "travel_allowance",
   "conveyance",
   "special_allowance",
   "bonus_incentive",
   "ot_amount",
   "gross_earnings",
+  "worked_days",
+  "basic_da_earned",
+  "basic_da_for_pf",
   "per_day_salary",
+  "gross_earned",
   "lop_deduction",
   "pf_employee",
   "pf_employer",
+  "employee_pf",
+  "employer_pf",
   "esi_employee",
   "esi_employer",
   "professional_tax",
   "tds",
+  "food_other_deduction",
   "advance_deduction",
   "loan_recovery",
   "other_deduction",
   "total_deductions",
+  "payable_after_deduction",
+  "total_earnings",
   "net_payable"
 ];
 
@@ -410,7 +436,7 @@ function serializeProcessingRow(row) {
   if (serialized.lop_deduction <= 0 && serialized.per_day_salary > 0 && serialized.lop_days > 0) {
     serialized.lop_deduction = roundMoney(serialized.per_day_salary * serialized.lop_days);
   }
-  return serialized;
+  return recalculateProcessingRow(serialized);
 }
 
 function compOffRequestDays(row) {
@@ -762,7 +788,7 @@ async function saveProcessingSettings({ entityId, lopCalculationBasis, missedPun
 
 async function refreshProcessingRowAttendanceForDisplay(row, settings) {
   const serialized = serializeProcessingRow(row);
-  if (!serialized || serialized.payment_status === "processed" || !serialized.employee_id || !serialized.entity_id || !serialized.payroll_month) {
+  if (!serialized || !serialized.employee_id || !serialized.entity_id || !serialized.payroll_month) {
     return serialized;
   }
 
@@ -785,6 +811,27 @@ async function refreshProcessingRowAttendanceForDisplay(row, settings) {
     normalizeDecimal(serialized.half_day_count, 0),
     normalizeDecimal(savedAttendanceSummary.halfDayCount ?? savedAttendanceSummary.half_day_count, 0)
   );
+  const attendanceSummaryPayload = {
+    ...summary,
+    fullPresentDays: summary.fullPresentDays,
+    full_present_days: summary.fullPresentDays,
+    halfDayCount,
+    half_day_count: halfDayCount
+  };
+
+  if (serialized.payment_status === "processed") {
+    return {
+      ...serialized,
+      absent_days: summary.absentDays,
+      payload: {
+        ...(serialized.payload || {}),
+        lop_basis: summary.lopBasis,
+        per_day_salary: summary.perDaySalary,
+        attendance_summary: attendanceSummaryPayload
+      }
+    };
+  }
+
   return recalculateProcessingRow({
     ...serialized,
     fixed_monthly_salary: fixedMonthlySalary || serialized.fixed_monthly_salary,
@@ -814,11 +861,7 @@ async function refreshProcessingRowAttendanceForDisplay(row, settings) {
       ...(serialized.payload || {}),
       lop_basis: summary.lopBasis,
       per_day_salary: summary.perDaySalary,
-      attendance_summary: {
-        ...summary,
-        halfDayCount,
-        half_day_count: halfDayCount
-      }
+      attendance_summary: attendanceSummaryPayload
     }
   });
 }
@@ -1113,33 +1156,55 @@ function componentAmount(component, context) {
   return 0;
 }
 
+function componentToken(component) {
+  return normalizeToken(`${component.component_code || ""} ${component.component_name || ""}`);
+}
+
+function componentTokenParts(component) {
+  return componentToken(component).split("_").filter(Boolean);
+}
+
 function calculateEarningsFromComponents({ assignment, components, otHours, workingDays }) {
   const fixedMonthlySalary = normalizeDecimal(assignment.fixed_monthly_salary, 0);
   const annualCtc = normalizeDecimal(assignment.annual_ctc, fixedMonthlySalary * 12);
   const earningComponents = components.filter((component) => component.component_type === "earning");
   const findComponent = (...needles) => earningComponents.find((component) => {
-    const token = normalizeToken(`${component.component_code || ""} ${component.component_name || ""}`);
-    return needles.some((needle) => token.includes(needle));
+    const token = componentToken(component);
+    const tokenParts = componentTokenParts(component);
+    return needles.some((needle) => token.includes(needle) || tokenParts.includes(needle));
   });
   const basicComponent = findComponent("basic");
+  const daComponent = earningComponents.find((component) => {
+    const token = componentToken(component);
+    const tokenParts = componentTokenParts(component);
+    return tokenParts.includes("da") || token.includes("dearness_allowance") || token.includes("dearness");
+  });
   const context = { fixedMonthlySalary, annualCtc, basic: 0, grossSoFar: 0 };
   const basic = basicComponent ? componentAmount(basicComponent, context) : fixedMonthlySalary * 0.4;
   context.basic = basic;
   context.grossSoFar += basic;
+  const da = daComponent ? componentAmount(daComponent, context) : 0;
+  context.grossSoFar += da;
   const hraComponent = findComponent("hra");
+  const medicalComponent = findComponent("medical");
+  const travelComponent = findComponent("travel", "travelling");
   const conveyanceComponent = findComponent("conveyance");
   const specialComponent = findComponent("special");
   const bonusComponent = findComponent("bonus", "incentive");
   const otComponent = findComponent("overtime", "ot");
   const hra = hraComponent ? componentAmount(hraComponent, context) : basic * 0.4;
   context.grossSoFar += hra;
+  const medicalAllowance = medicalComponent ? componentAmount(medicalComponent, context) : 0;
+  context.grossSoFar += medicalAllowance;
+  const travelAllowance = travelComponent ? componentAmount(travelComponent, context) : 0;
+  context.grossSoFar += travelAllowance;
   const conveyance = conveyanceComponent ? componentAmount(conveyanceComponent, context) : 0;
   context.grossSoFar += conveyance;
   let specialAllowance = specialComponent ? componentAmount(specialComponent, context) : 0;
   context.grossSoFar += specialAllowance;
   const bonusIncentive = bonusComponent ? componentAmount(bonusComponent, context) : 0;
   context.grossSoFar += bonusIncentive;
-  const baseWithoutSpecial = basic + hra + conveyance;
+  const baseWithoutSpecial = basic + da + hra + medicalAllowance + travelAllowance + conveyance;
   if (baseWithoutSpecial + specialAllowance < fixedMonthlySalary) {
     specialAllowance += fixedMonthlySalary - baseWithoutSpecial - specialAllowance;
   }
@@ -1149,7 +1214,10 @@ function calculateEarningsFromComponents({ assignment, components, otHours, work
   const otAmount = assignment.ot_applicable ? otHours * otRate : 0;
   return {
     basic: roundMoney(basic),
+    basic_da: roundMoney(basic + da),
     hra: roundMoney(hra),
+    medical_allowance: roundMoney(medicalAllowance),
+    travel_allowance: roundMoney(travelAllowance),
     conveyance: roundMoney(conveyance),
     special_allowance: roundMoney(specialAllowance),
     bonus_incentive: roundMoney(bonusIncentive),
@@ -1158,39 +1226,80 @@ function calculateEarningsFromComponents({ assignment, components, otHours, work
   };
 }
 
+function salaryRegisterPayableDays(row, lopBasis) {
+  const basis = lopBasis === "working_days" ? "working_days" : "calendar_days";
+  const calendarDays = normalizeDecimal(row.calendar_days, 0);
+  const workedDays = Math.max(0, normalizeDecimal(row.working_days, 0) - normalizeDecimal(row.lop_days, 0));
+  const weekOffDays = normalizeDecimal(row.week_off_days, 0);
+  const payableDays = basis === "calendar_days" ? workedDays + weekOffDays : workedDays;
+  return roundMoney(calendarDays > 0 ? Math.min(payableDays, calendarDays) : payableDays);
+}
+
 function recalculateProcessingRow(row) {
-  const grossEarnings = roundMoney(
-    normalizeDecimal(row.basic) +
-    normalizeDecimal(row.hra) +
-    normalizeDecimal(row.conveyance) +
-    normalizeDecimal(row.special_allowance) +
-    normalizeDecimal(row.bonus_incentive) +
-    normalizeDecimal(row.ot_amount)
-  );
+  const grossSalary = roundMoney(normalizeDecimal(row.gross_salary, normalizeDecimal(row.fixed_monthly_salary, 0)));
+  const calendarDays = normalizeDecimal(row.calendar_days, 0);
+  const workingDays = normalizeDecimal(row.working_days, 0);
+  const lopDays = normalizeDecimal(row.lop_days, 0);
+  const lopBasis = row.lop_calculation_basis === "working_days" ? "working_days" : "calendar_days";
+  const salaryDivisor = lopBasis === "working_days" ? workingDays : calendarDays;
+  const salaryWorkedDays = roundMoney(Math.max(0, salaryDivisor - lopDays));
+  const payableDays = salaryRegisterPayableDays(row, lopBasis);
+  const basicDa = roundMoney(normalizeDecimal(row.basic_da, normalizeDecimal(row.basic, 0)));
+  const perDaySalary = salaryDivisor > 0 ? roundMoney(grossSalary / salaryDivisor) : roundMoney(normalizeDecimal(row.per_day_salary, 0));
+  const basicDaEarned = salaryDivisor > 0 ? roundMoney(basicDa * salaryWorkedDays / salaryDivisor) : 0;
+  const pfEmployeeRate = normalizeDecimal(row.payload?.pf_employee_rate, 12) / 100;
+  const pfEmployerRate = normalizeDecimal(row.payload?.pf_employer_rate, 12) / 100;
+  const pfWageLimit = normalizeDecimal(row.payload?.pf_wage_limit, 15000);
+  const pfDeductOn = normalizeToken(row.payload?.pf_deduct_on || row.pf_deduct_on || "wage_ceiling");
+  const explicitPfApplicable = row.payload?.pf_applicable ?? row.pf_applicable;
+  const pfApplicable = explicitPfApplicable === undefined
+    ? normalizeDecimal(row.pf_employee, normalizeDecimal(row.employee_pf, 0)) > 0
+    : Boolean(explicitPfApplicable);
+  const wageCeilingBase = salaryDivisor > 0 ? roundMoney(pfWageLimit * salaryWorkedDays / salaryDivisor) : 0;
+  const basicDaForPf = pfApplicable ? roundMoney(pfDeductOn === "actual_salary" || pfDeductOn === "actual_basic_da" ? basicDaEarned : wageCeilingBase) : 0;
+  const employeePf = pfApplicable ? roundMoney(basicDaForPf * pfEmployeeRate) : 0;
+  const employerPf = pfApplicable ? roundMoney(basicDaForPf * pfEmployerRate) : 0;
+  const grossEarned = roundMoney(perDaySalary * salaryWorkedDays);
+  const bonusIncentive = roundMoney(normalizeDecimal(row.bonus_incentive, 0));
+  const otAmount = roundMoney(normalizeDecimal(row.ot_amount, 0));
+  const foodOtherDeduction = roundMoney(normalizeDecimal(row.food_other_deduction, 0));
+  const otherDeduction = roundMoney(normalizeDecimal(row.other_deduction, 0));
   const totalDeductions = roundMoney(
-    normalizeDecimal(row.pf_employee) +
+    employeePf +
     normalizeDecimal(row.esi_employee) +
     normalizeDecimal(row.professional_tax) +
     normalizeDecimal(row.tds) +
+    foodOtherDeduction +
     normalizeDecimal(row.advance_deduction) +
-    normalizeDecimal(row.loan_recovery) +
-    normalizeDecimal(row.other_deduction) +
-    normalizeDecimal(row.lop_deduction)
+    normalizeDecimal(row.loan_recovery)
   );
+  const payableAfterDeduction = roundMoney(grossEarned - totalDeductions);
+  const netPayable = roundMoney(payableAfterDeduction + bonusIncentive + otAmount - otherDeduction);
   return {
     ...row,
-    gross_earnings: grossEarnings,
+    gross_salary: grossSalary,
+    basic_da: basicDa,
+    worked_days: payableDays,
+    basic_da_earned: basicDaEarned,
+    basic_da_for_pf: basicDaForPf,
+    per_day_salary: perDaySalary,
+    gross_earned: grossEarned,
+    gross_earnings: roundMoney(grossEarned + bonusIncentive + otAmount),
+    pf_employee: employeePf,
+    pf_employer: employerPf,
+    employee_pf: employeePf,
+    employer_pf: employerPf,
+    food_other_deduction: foodOtherDeduction,
+    other_deduction: otherDeduction,
     total_deductions: totalDeductions,
-    net_payable: roundMoney(grossEarnings - totalDeductions)
+    payable_after_deduction: payableAfterDeduction,
+    total_earnings: grossEarned,
+    net_payable: netPayable
   };
 }
 
-function calculateStatutory({ assignment, earnings, fixedMonthlySalary }) {
-  const basic = normalizeDecimal(earnings.basic, 0);
-  const grossForEsi = fixedMonthlySalary;
-  const pfBase = assignment.pf_deduct_on === "actual_salary" ? basic : Math.min(basic, 15000);
-  const pfEmployee = assignment.pf_applicable ? pfBase * 0.12 : 0;
-  const pfEmployer = assignment.pf_applicable ? pfBase * 0.12 : 0;
+function calculateStatutory({ assignment, grossEarned, fixedMonthlySalary }) {
+  const grossForEsi = grossEarned || fixedMonthlySalary;
   const esiAllowed = assignment.esi_applicable && grossForEsi <= 21000;
   const esiEmployee = esiAllowed ? grossForEsi * 0.0075 : 0;
   const esiEmployer = esiAllowed ? grossForEsi * 0.0325 : 0;
@@ -1200,8 +1309,6 @@ function calculateStatutory({ assignment, earnings, fixedMonthlySalary }) {
   const annualTax = assignment.tds_applicable ? calculateAnnualTaxEstimate(annualEstimate, assignment.tax_regime || "new") : 0;
   const tds = assignment.tds_applicable ? annualTax / 12 : 0;
   return {
-    pf_employee: roundMoney(pfEmployee),
-    pf_employer: roundMoney(pfEmployer),
     esi_employee: roundMoney(esiEmployee),
     esi_employer: roundMoney(esiEmployer),
     professional_tax: roundMoney(professionalTax),
@@ -1214,6 +1321,7 @@ function buildValidatedAttendanceSummary({ assignment, attendance, leave, holida
   const dates = monthDateList(payrollMonth);
   const weeklyRule = weeklyOffRuleText(assignment.employee_payload || {});
   let presentDays = 0;
+  let fullPresentDays = 0;
   let leaveDays = 0;
   let lopDays = 0;
   let holidayDays = 0;
@@ -1229,6 +1337,7 @@ function buildValidatedAttendanceSummary({ assignment, attendance, leave, holida
     const isWeekOff = !isHoliday && isWeeklyOffDateByRule(dateText, weeklyRule);
     let finalStatus = isHoliday ? "holiday" : isWeekOff ? "weekly_off" : "absent";
     let dayPresent = 0;
+    let dayFullPresent = 0;
     let dayLeave = 0;
     let dayLop = 0;
     let dayHoliday = isHoliday ? 1 : 0;
@@ -1262,6 +1371,7 @@ function buildValidatedAttendanceSummary({ assignment, attendance, leave, holida
         dayLop = Math.min(0.5, normalizeDecimal(attendanceItem?.lopDays, 0.5));
         finalStatus = "half_day";
       } else if (attendanceStatus === "present") {
+        dayFullPresent = 1;
         dayPresent = 1;
         finalStatus = "present";
       } else if (attendanceStatus === "missed_punch") {
@@ -1273,6 +1383,7 @@ function buildValidatedAttendanceSummary({ assignment, attendance, leave, holida
     }
 
     presentDays += dayPresent;
+    fullPresentDays += dayFullPresent;
     leaveDays += dayLeave;
     lopDays += dayLop;
     holidayDays += dayHoliday;
@@ -1280,6 +1391,7 @@ function buildValidatedAttendanceSummary({ assignment, attendance, leave, holida
     byDate.push({
       date: dateText,
       final_status: finalStatus,
+      full_present_days: dayFullPresent,
       present_days: dayPresent,
       leave_days: dayLeave,
       lop_days: dayLop,
@@ -1308,6 +1420,7 @@ function buildValidatedAttendanceSummary({ assignment, attendance, leave, holida
   return {
     calendarDays,
     workingDays,
+    fullPresentDays: roundMoney(fullPresentDays),
     presentDays: roundMoney(presentDays),
     leaveDays: roundMoney(leaveDays),
     lopDays: roundMoney(lopDays),
@@ -1355,7 +1468,10 @@ async function buildPayrollRow({ assignment, components, recovery, payrollMonth,
   const otHours = assignment.ot_applicable ? normalizeDecimal(attendanceSummary.otHours, 0) : 0;
   const earnings = calculateEarningsFromComponents({ assignment, components, otHours, workingDays });
   const lopDeduction = roundMoney(attendanceSummary.lopDeduction);
-  const statutory = calculateStatutory({ assignment, earnings, fixedMonthlySalary });
+  const salaryDivisor = attendanceSummary.lopBasis === "working_days" ? workingDays : attendanceSummary.calendarDays;
+  const workedDays = roundMoney(Math.max(0, salaryDivisor - lopDays));
+  const grossEarned = salaryDivisor > 0 ? roundMoney(attendanceSummary.perDaySalary * workedDays) : 0;
+  const statutory = calculateStatutory({ assignment, grossEarned, fixedMonthlySalary });
   return recalculateProcessingRow({
     entity_id: assignment.entity_id,
     payroll_month: payrollMonth,
@@ -1385,13 +1501,17 @@ async function buildPayrollRow({ assignment, components, recovery, payrollMonth,
     payable_days: attendanceSummary.payableDays,
     ot_hours: roundMoney(otHours),
     fixed_monthly_salary: fixedMonthlySalary,
+    gross_salary: fixedMonthlySalary,
     ...earnings,
     gross_earnings: 0,
+    worked_days: workedDays,
+    gross_earned: grossEarned,
     per_day_salary: attendanceSummary.perDaySalary,
     lop_deduction: lopDeduction,
     ...statutory,
     advance_deduction: roundMoney(recovery.advance || 0),
     loan_recovery: roundMoney(recovery.loan || 0),
+    food_other_deduction: 0,
     other_deduction: 0,
     total_deductions: 0,
     net_payable: 0,
@@ -1405,7 +1525,15 @@ async function buildPayrollRow({ assignment, components, recovery, payrollMonth,
       missed_punch_payroll_treatment: missedPunchTreatment,
       per_day_salary: attendanceSummary.perDaySalary,
       ot_rate: earnings.ot_rate,
-      attendance_summary: attendanceSummary,
+      pf_applicable: Boolean(assignment.pf_applicable),
+      pf_deduct_on: assignment.pf_deduct_on || "wage_ceiling",
+      pf_wage_limit: 15000,
+      pf_employee_rate: 12,
+      pf_employer_rate: 12,
+      attendance_summary: {
+        ...attendanceSummary,
+        full_present_days: attendanceSummary.fullPresentDays
+      },
       recovery_summary: recovery
     }
   });
@@ -1506,86 +1634,81 @@ async function createPayrollRowForImport(client, { entityId, payrollMonth, assig
   return upsertGeneratedPayrollRow(client, row, userId);
 }
 
-function exportProcessingRows(rows) {
+function exportProcessingRows(rows, lopBasis = "calendar_days") {
   const columns = [
-    "Employee Code",
-    "Employee Name",
+    "SL No",
+    "Emp. Code",
+    "Emp. Name",
     "Department",
     "Designation",
     "Salary Structure",
     "Payroll Month",
-    "Calendar Days",
-    "Working Days",
-    "Present Days",
-    "Leave Days",
-    "LOP Days",
-    "Holiday Days",
-    "Week Off Days",
-    "Payable Days",
-    "OT Hours",
-    "Fixed Monthly Salary",
-    "Basic",
+    "Gross Salary",
+    "Basic + DA",
     "HRA",
-    "Conveyance",
+    "Medical Allowance",
+    "Travel Allowance",
     "Special Allowance",
-    "Bonus / Incentive",
-    "OT Amount",
-    "Gross Earnings",
-    "LOP Deduction",
-    "PF",
+    "Conveyance",
+    "Calendar Days",
+    "Payable Days",
+    "Basic + DA Earned",
+    "Basic + DA for PF",
+    "Per Day Salary",
+    "Gross Earned",
+    "Employee PF",
+    "Employer PF",
     "ESI",
     "PT",
     "TDS",
+    "Food & Other Deduction",
     "Advance",
-    "Loan Recovery",
-    "Other Deduction",
     "Total Deductions",
+    "Payable After Deduction",
+    "Total Earnings",
+    "Bonus / Incentive",
+    "OT Amount",
+    "Other Deductions",
     "Net Payable",
     "Payment Status",
     "Remarks"
   ];
   return {
     columns,
-    rows: rows.map((row) => ({
-      "Employee Code": row.employee_code || "",
-      "Employee Name": row.employee_name || "",
+    rows: rows.map((row, index) => ({
+      "SL No": index + 1,
+      "Emp. Code": row.employee_code || "",
+      "Emp. Name": row.employee_name || "",
       "Department": row.department_name || "",
       "Designation": row.designation_name || "",
       "Salary Structure": row.salary_structure_name || "",
       "Payroll Month": row.payroll_month || "",
-      "Calendar Days": row.calendar_days,
-      "Working Days": row.working_days,
-      "Present Days": row.present_days,
-      "Half Day Count": row.half_day_count,
-      "Leave Days": row.leave_days,
-      "Paid Leave Days": row.paid_leave_days,
-      "Unpaid Leave Days": row.unpaid_leave_days,
-      "LOP Days": row.lop_days,
-      "Holiday Days": row.holiday_days,
-      "Week Off Days": row.week_off_days,
-      "Absent Days": row.absent_days,
-      "Missed Punch Days": row.missed_punch_days,
-      "Not Recorded Days": row.not_recorded_days,
-      "Payable Days": row.payable_days,
-      "OT Hours": row.ot_hours,
-      "Fixed Monthly Salary": row.fixed_monthly_salary,
-      "Basic": row.basic,
+      "Gross Salary": row.gross_salary,
+      "Basic + DA": row.basic_da,
       "HRA": row.hra,
-      "Conveyance": row.conveyance,
+      "Medical Allowance": row.medical_allowance,
+      "Travel Allowance": row.travel_allowance,
       "Special Allowance": row.special_allowance,
-      "Bonus / Incentive": row.bonus_incentive,
-      "OT Amount": row.ot_amount,
-      "Gross Earnings": row.gross_earnings,
+      "Conveyance": row.conveyance,
+      "Calendar Days": row.calendar_days,
+      "Payable Days": salaryRegisterPayableDays(row, lopBasis || row.lop_calculation_basis),
+      "Basic + DA Earned": row.basic_da_earned,
+      "Basic + DA for PF": row.basic_da_for_pf,
       "Per Day Salary": row.per_day_salary,
-      "LOP Deduction": row.lop_deduction,
-      "PF": row.pf_employee,
+      "Gross Earned": row.gross_earned,
+      "Employee PF": row.employee_pf || row.pf_employee,
+      "Employer PF": row.employer_pf || row.pf_employer,
       "ESI": row.esi_employee,
       "PT": row.professional_tax,
       "TDS": row.tds,
+      "Food & Other Deduction": row.food_other_deduction,
       "Advance": row.advance_deduction,
-      "Loan Recovery": row.loan_recovery,
-      "Other Deduction": row.other_deduction,
       "Total Deductions": row.total_deductions,
+      "Payable After Deduction": row.payable_after_deduction,
+      "Total Earnings": row.total_earnings,
+      "Bonus / Incentive": row.bonus_incentive,
+      "OT Amount": row.ot_amount,
+      "Other Deductions": row.other_deduction,
       "Net Payable": row.net_payable,
       "Payment Status": processingStatusLabel(row.payment_status),
       "Remarks": row.remarks || ""
@@ -1775,14 +1898,16 @@ router.get("/monthly-processing/export", async (req, res, next) => {
       res.status(422).json({ detail: { message: error, errors: { payroll_month: error } } });
       return;
     }
+    const settings = await loadProcessingSettings(entityId);
     const rows = await loadProcessingRows({
       entityId,
       payrollMonth,
       department: nullableString(req.query.department),
       employeeCategory: nullableString(req.query.employee_category),
-      paymentStatus: nullableString(req.query.payment_status)
+      paymentStatus: nullableString(req.query.payment_status),
+      settings
     });
-    res.json({ success: true, data: exportProcessingRows(rows) });
+    res.json({ success: true, data: exportProcessingRows(rows, settings.lop_calculation_basis) });
   } catch (error) {
     next(error);
   }
@@ -1823,9 +1948,10 @@ router.post("/monthly-processing/import", async (req, res, next) => {
         ? parseImportAmount("Bonus / Incentive", combinedBonus)
         : parseImportAmount("Bonus", readImportValue(row, "Bonus")) + parseImportAmount("Incentive", readImportValue(row, "Incentive"));
       normalized.ot_amount = parseImportAmount("OT Amount", readImportValue(row, "OT Amount"));
+      normalized.food_other_deduction = parseImportAmount("Food & Other Deduction", readImportValue(row, "Food & Other Deduction", "Food Other Deduction", "Food Deduction"));
       normalized.advance_deduction = parseImportAmount("Advance", readImportValue(row, "Advance"));
       normalized.loan_recovery = parseImportAmount("Loan Recovery", readImportValue(row, "Loan Recovery"));
-      normalized.other_deduction = parseImportAmount("Other Deduction", readImportValue(row, "Other Deduction"));
+      normalized.other_deduction = parseImportAmount("Other Deductions", readImportValue(row, "Other Deductions", "Other Deduction"));
       let processingRow = null;
       let assignmentRow = null;
       if (!errors.length) {
@@ -1894,14 +2020,28 @@ router.post("/monthly-processing/import", async (req, res, next) => {
                   ot_amount = $2,
                   advance_deduction = $3,
                   loan_recovery = $4,
-                  other_deduction = $5,
-                  gross_earnings = $6,
-                  total_deductions = $7,
-                  net_payable = $8,
+                  food_other_deduction = $5,
+                  other_deduction = $6,
+                  gross_earnings = $7,
+                  gross_salary = $8,
+                  basic_da = $9,
+                  worked_days = $10,
+                  basic_da_earned = $11,
+                  basic_da_for_pf = $12,
+                  per_day_salary = $13,
+                  gross_earned = $14,
+                  employee_pf = $15,
+                  employer_pf = $16,
+                  pf_employee = $17,
+                  pf_employer = $18,
+                  total_deductions = $19,
+                  payable_after_deduction = $20,
+                  total_earnings = $21,
+                  net_payable = $22,
                   processing_status = 'import_adjusted',
-                  updated_by = $9,
+                  updated_by = $23,
                   updated_at = NOW()
-              WHERE id = $10 AND entity_id = $11 AND payment_status <> 'processed'
+              WHERE id = $24 AND entity_id = $25 AND payment_status <> 'processed'
               RETURNING *
             `,
             [
@@ -1909,9 +2049,23 @@ router.post("/monthly-processing/import", async (req, res, next) => {
               nextRow.ot_amount,
               nextRow.advance_deduction,
               nextRow.loan_recovery,
+              nextRow.food_other_deduction,
               nextRow.other_deduction,
               nextRow.gross_earnings,
+              nextRow.gross_salary,
+              nextRow.basic_da,
+              nextRow.worked_days,
+              nextRow.basic_da_earned,
+              nextRow.basic_da_for_pf,
+              nextRow.per_day_salary,
+              nextRow.gross_earned,
+              nextRow.employee_pf,
+              nextRow.employer_pf,
+              nextRow.pf_employee,
+              nextRow.pf_employer,
               nextRow.total_deductions,
+              nextRow.payable_after_deduction,
+              nextRow.total_earnings,
               nextRow.net_payable,
               parseUserId(req),
               sourceRow.id,
@@ -1998,6 +2152,7 @@ router.put("/monthly-processing/:id", async (req, res, next) => {
       ...current,
       bonus_incentive: normalizeDecimal(req.body?.bonus_incentive, current.bonus_incentive),
       ot_amount: normalizeDecimal(req.body?.ot_amount, current.ot_amount),
+      food_other_deduction: normalizeDecimal(req.body?.food_other_deduction, current.food_other_deduction),
       other_deduction: normalizeDecimal(req.body?.other_deduction, current.other_deduction),
       remarks: nullableString(req.body?.remarks)
     });
@@ -2008,22 +2163,50 @@ router.put("/monthly-processing/:id", async (req, res, next) => {
         SET bonus_incentive = $1,
             ot_amount = $2,
             gross_earnings = $3,
-            other_deduction = $4,
-            total_deductions = $5,
-            net_payable = $6,
-            remarks = $7,
+            food_other_deduction = $4,
+            other_deduction = $5,
+            gross_salary = $6,
+            basic_da = $7,
+            worked_days = $8,
+            basic_da_earned = $9,
+            basic_da_for_pf = $10,
+            per_day_salary = $11,
+            gross_earned = $12,
+            employee_pf = $13,
+            employer_pf = $14,
+            pf_employee = $15,
+            pf_employer = $16,
+            total_deductions = $17,
+            payable_after_deduction = $18,
+            total_earnings = $19,
+            net_payable = $20,
+            remarks = $21,
             processing_status = 'manual_adjusted',
-            updated_by = $8,
+            updated_by = $22,
             updated_at = NOW()
-        WHERE id = $9 AND entity_id = $10
+        WHERE id = $23 AND entity_id = $24
         RETURNING *
       `,
       [
         nextRow.bonus_incentive,
         nextRow.ot_amount,
         nextRow.gross_earnings,
+        nextRow.food_other_deduction,
         nextRow.other_deduction,
+        nextRow.gross_salary,
+        nextRow.basic_da,
+        nextRow.worked_days,
+        nextRow.basic_da_earned,
+        nextRow.basic_da_for_pf,
+        nextRow.per_day_salary,
+        nextRow.gross_earned,
+        nextRow.employee_pf,
+        nextRow.employer_pf,
+        nextRow.pf_employee,
+        nextRow.pf_employer,
         nextRow.total_deductions,
+        nextRow.payable_after_deduction,
+        nextRow.total_earnings,
         nextRow.net_payable,
         nextRow.remarks,
         parseUserId(req),
