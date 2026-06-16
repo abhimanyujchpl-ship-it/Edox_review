@@ -24,6 +24,7 @@ MODULE_LABELS: dict[str, str] = {
     "gst_portal": "GST Portal",
     "finance_reporting": "Finance Reporting",
     "books_closure": "Books Closure",
+    "payroll": "Payroll",
     "kyc": "KYC",
     "tracker": "Tracker",
     "team": "TEAM",

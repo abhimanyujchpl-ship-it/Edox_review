@@ -150,6 +150,35 @@ class PermissionCoreTests(unittest.TestCase):
         )
         self.assertTrue(has_permission(user, "books.open"))
 
+    def test_payroll_routes_map_to_payroll_module(self):
+        self.assertEqual(
+            _required_permission_for_request("/api/payroll/health", "GET"),
+            "payroll.view",
+        )
+
+    def test_payroll_leave_application_self_service_create_uses_view_permission(self):
+        self.assertEqual(
+            _required_permission_for_request("/api/payroll/leave-applications", "POST"),
+            "payroll.view",
+        )
+        self.assertEqual(
+            _required_permission_for_request("/api/payroll/leave-applications/1/status", "PATCH"),
+            "payroll.view",
+        )
+
+    def test_payroll_user_approval_self_service_routes_use_view_permission(self):
+        for path in (
+            "/api/payroll/approvals/reimbursements",
+            "/api/payroll/approvals/missed-punch",
+            "/api/payroll/approvals/comp-off-request",
+            "/api/payroll/approvals/wfh-approval",
+        ):
+            with self.subTest(path=path):
+                self.assertEqual(_required_permission_for_request(path, "GET"), "payroll.view")
+                self.assertEqual(_required_permission_for_request(path, "POST"), "payroll.view")
+                self.assertEqual(_required_permission_for_request(f"{path}/1", "PUT"), "payroll.view")
+                self.assertEqual(_required_permission_for_request(f"{path}/1/status", "PATCH"), "payroll.view")
+
     def test_master_admin_has_all_permissions(self):
         user = LocalAuthUser(
             id=3,

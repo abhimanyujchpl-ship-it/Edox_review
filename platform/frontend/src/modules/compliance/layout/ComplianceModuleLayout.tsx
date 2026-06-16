@@ -138,7 +138,7 @@ export default function ComplianceModuleLayout() {
           return {
             ...item,
             items: item.items.filter(
-              (subItem) => subItem.type === "divider" || !E_INVOICE_HIDDEN_PATHS.has(subItem.to)
+              (subItem) => subItem.type === "divider" || subItem.type === "group" || !E_INVOICE_HIDDEN_PATHS.has(subItem.to)
             ),
           };
         })

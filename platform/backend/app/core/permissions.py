@@ -22,6 +22,7 @@ MODULE_KEYS = [
     "gst_portal",
     "finance_reporting",
     "books_closure",
+    "payroll",
     "kyc",
     "tracker",
     "team",
@@ -442,6 +443,7 @@ ROUTE_MODULE_RULES = [
     PermissionRouteRule(prefix="/api/tracker", module="tracker"),
     PermissionRouteRule(prefix="/api/team", module="team"),
     PermissionRouteRule(prefix="/api/books-closure", module="books_closure"),
+    PermissionRouteRule(prefix="/api/payroll", module="payroll"),
     PermissionRouteRule(prefix="/api/books", module="books"),
     PermissionRouteRule(prefix="/api/debtors-followup", module="debtors_followup"),
     PermissionRouteRule(prefix="/api/financials", module="finance_reporting"),
@@ -526,6 +528,19 @@ def _is_actual_export_operation(path: str) -> bool:
 def _action_from_request(module: str, method: str, path: str) -> str:
     m = (method or "GET").upper()
     p = path.lower()
+    payroll_self_service_paths = (
+        "/api/payroll/leave-applications",
+        "/api/payroll/approvals/reimbursements",
+        "/api/payroll/approvals/missed-punch",
+        "/api/payroll/approvals/comp-off-request",
+        "/api/payroll/approvals/wfh-approval",
+    )
+    if module == "payroll" and m == "POST" and p.rstrip("/") in {"/api/payroll/checkin/self", "/api/payroll/checkout/self"}:
+        return "view"
+    if module == "payroll" and any(p.rstrip("/") == self_path or p.startswith(f"{self_path}/") for self_path in payroll_self_service_paths):
+        return "view"
+    if module == "payroll" and m in {"GET", "HEAD", "OPTIONS"} and p.rstrip("/") == "/api/payroll/leave-approvers":
+        return "view"
     if module == "compliance" and _is_tds_upload_config_master_path(p) and not _is_actual_upload_operation(p):
         if m in {"GET", "HEAD", "OPTIONS"}:
             return "view"
@@ -627,6 +642,7 @@ def require_route_permission(
             "compliance",
             "gst_portal",
             "finance_reporting",
+            "payroll",
             "tracker",
             "kyc",
             "team",

@@ -12,6 +12,7 @@ import {
   ShieldCheck,
   UserCog,
   Users,
+  Wallet,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 
@@ -24,6 +25,7 @@ export type EdoxModuleKey =
   | "finance-reporting"
   | "debtors-followup"
   | "books-closure"
+  | "payroll"
   | "kyc"
   | "tracker"
   | "team"
@@ -130,6 +132,16 @@ export const EDOX_NAVIGATION_MODULES: EdoxNavigationModule[] = [
     routePrefixes: ["/module/books-closure"],
   },
   {
+    key: "payroll",
+    label: "Payroll",
+    entryPath: "/module/payroll/dashboard",
+    dashboardPath: "/module/payroll/dashboard",
+    icon: Wallet,
+    description: "Employee salary, attendance, and payout controls",
+    permissionKey: "payroll",
+    routePrefixes: ["/module/payroll"],
+  },
+  {
     key: "kyc",
     label: "KYC",
     entryPath: "/module/kyc",
@@ -201,6 +213,7 @@ export const EDOX_ROUTE_METADATA: EdoxRouteMetadata[] = [
   { moduleKey: "debtors-followup", path: "/debtors-followup/debtors", label: "Debtors" },
   { moduleKey: "debtors-followup", path: "/debtors-followup/followup-queue", label: "Follow-up Queue" },
   { moduleKey: "debtors-followup", path: "/debtors-followup/execution", label: "Execution", matchChildren: true },
+  { moduleKey: "payroll", path: "/module/payroll", label: "Payroll", matchChildren: true },
   { moduleKey: "kyc", path: "/module/kyc", label: "KYC", matchChildren: true },
   { moduleKey: "tracker", path: "/module/tracker/masters", label: "Masters", matchChildren: true },
   { moduleKey: "tracker", path: "/module/tracker/fixed-assets", label: "Fixed Assets", matchChildren: true },

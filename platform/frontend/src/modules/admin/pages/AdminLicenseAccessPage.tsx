@@ -122,6 +122,7 @@ const MODULE_ORDER = [
   "gst_portal",
   "finance_reporting",
   "books_closure",
+  "payroll",
   "kyc",
   "tracker",
   "team",

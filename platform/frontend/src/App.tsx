@@ -24,6 +24,7 @@ const AdminModuleLayout = lazy(() => import("./pages/module/AdminModuleLayout"))
 const ModuleHomePage = lazy(() => import("./pages/module/ModuleHomePage"));
 const NotificationsPage = lazy(() => import("./pages/NotificationsPage"));
 const TrackerModuleLayout = lazy(() => import("./pages/module/TrackerModuleLayout"));
+const PayRollModule = lazy(() => import("./modules/PayRoll/PayRollModule"));
 const TrackerRentPage = lazy(() => import("./modules/tracker/TrackerRentPage"));
 const TrackerDashboardPage = lazy(() => import("./modules/tracker/TrackerDashboardPage"));
 const TrackerInsurancePage = lazy(() => import("./modules/tracker/TrackerInsurancePage"));
@@ -631,6 +632,17 @@ function AppRoutes() {
         <Route path="settings" element={<PortalGstSettingsPage />} />
         <Route path="26as" element={<PortalGstTab26asPage />} />
       </Route>
+
+      <Route
+        path="/module/payroll/*"
+        element={
+          <ProtectedRoute>
+            <PermissionRoute permission="payroll.open">
+              <PayRollModule />
+            </PermissionRoute>
+          </ProtectedRoute>
+        }
+      />
 
       <Route
         path="/module/tracker"
