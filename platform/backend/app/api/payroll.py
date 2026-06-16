@@ -22,6 +22,14 @@ from app.modules.payroll.access import (
     require_payroll_access_context,
     serialize_payroll_access_context,
 )
+from app.modules.payroll.approval_operations import (
+    SELF_SERVICE_APPROVAL_ROUTES,
+    delete_approval_operation,
+    get_approval_operation,
+    list_approval_operations,
+    save_approval_operation,
+    update_approval_operation_status,
+)
 from app.modules.payroll.business_settings import (
     get_company_details,
     get_payout_settings,
@@ -611,6 +619,124 @@ def payroll_leave_application_delete(
         entity_id=_parse_positive_int(payload.get("entity_id")) or _parse_positive_int(request.query_params.get("entity_id")),
         record_id=parsed_record_id,
     )
+
+
+def _approval_operation_list_handler(operation_route: str):
+    def handler(
+        request: Request,
+        db: Session = Depends(get_db),
+        user: LocalAuthUser = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        return list_approval_operations(
+            db,
+            user,
+            operation_route=operation_route,
+            entity_id=_parse_positive_int(request.query_params.get("entity_id")),
+            month=request.query_params.get("month"),
+            date_value=request.query_params.get("date"),
+            status_value=request.query_params.get("status"),
+        )
+
+    handler.__name__ = f"payroll_approval_{operation_route.replace('-', '_')}_list"
+    return handler
+
+
+def _approval_operation_post_handler(operation_route: str):
+    def handler(
+        payload: dict[str, Any] = Body(default_factory=dict),
+        db: Session = Depends(get_db),
+        user: LocalAuthUser = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        return save_approval_operation(db, user, operation_route=operation_route, payload=payload)
+
+    handler.__name__ = f"payroll_approval_{operation_route.replace('-', '_')}_post"
+    return handler
+
+
+def _approval_operation_get_handler(operation_route: str):
+    def handler(
+        record_id: str,
+        request: Request,
+        db: Session = Depends(get_db),
+        user: LocalAuthUser = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        parsed_record_id = _parse_positive_int(record_id)
+        if not parsed_record_id:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Valid record id is required.")
+        return get_approval_operation(
+            db,
+            user,
+            operation_route=operation_route,
+            entity_id=_parse_positive_int(request.query_params.get("entity_id")),
+            record_id=parsed_record_id,
+        )
+
+    handler.__name__ = f"payroll_approval_{operation_route.replace('-', '_')}_get"
+    return handler
+
+
+def _approval_operation_put_handler(operation_route: str):
+    def handler(
+        record_id: str,
+        payload: dict[str, Any] = Body(default_factory=dict),
+        db: Session = Depends(get_db),
+        user: LocalAuthUser = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        parsed_record_id = _parse_positive_int(record_id)
+        if not parsed_record_id:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Valid record id is required.")
+        return save_approval_operation(db, user, operation_route=operation_route, payload=payload, record_id=parsed_record_id)
+
+    handler.__name__ = f"payroll_approval_{operation_route.replace('-', '_')}_put"
+    return handler
+
+
+def _approval_operation_status_handler(operation_route: str):
+    def handler(
+        record_id: str,
+        request: Request,
+        payload: dict[str, Any] = Body(default_factory=dict),
+        db: Session = Depends(get_db),
+        user: LocalAuthUser = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        parsed_record_id = _parse_positive_int(record_id)
+        if not parsed_record_id:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Valid record id is required.")
+        return update_approval_operation_status(
+            db,
+            user,
+            operation_route=operation_route,
+            entity_id=_parse_positive_int(payload.get("entity_id")) or _parse_positive_int(request.query_params.get("entity_id")),
+            record_id=parsed_record_id,
+            status_value=payload.get("status"),
+            remarks=payload.get("remarks"),
+        )
+
+    handler.__name__ = f"payroll_approval_{operation_route.replace('-', '_')}_status"
+    return handler
+
+
+def _approval_operation_delete_handler(operation_route: str):
+    def handler(
+        record_id: str,
+        request: Request,
+        payload: dict[str, Any] = Body(default_factory=dict),
+        db: Session = Depends(get_db),
+        user: LocalAuthUser = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        parsed_record_id = _parse_positive_int(record_id)
+        if not parsed_record_id:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Valid record id is required.")
+        return delete_approval_operation(
+            db,
+            user,
+            operation_route=operation_route,
+            entity_id=_parse_positive_int(payload.get("entity_id")) or _parse_positive_int(request.query_params.get("entity_id")),
+            record_id=parsed_record_id,
+        )
+
+    handler.__name__ = f"payroll_approval_{operation_route.replace('-', '_')}_delete"
+    return handler
 
 
 @router.get("/business-settings/company-details")
@@ -2306,6 +2432,40 @@ def payroll_attendance_delete(
         operation_route="attendance",
         entity_id=_parse_positive_int(payload.get("entity_id")) or _parse_positive_int(request.query_params.get("entity_id")),
         record_id=parsed_record_id,
+    )
+
+
+for _approval_operation_route in SELF_SERVICE_APPROVAL_ROUTES:
+    _approval_operation_path = f"/approvals/{_approval_operation_route}"
+    router.add_api_route(
+        _approval_operation_path,
+        _approval_operation_list_handler(_approval_operation_route),
+        methods=["GET"],
+    )
+    router.add_api_route(
+        _approval_operation_path,
+        _approval_operation_post_handler(_approval_operation_route),
+        methods=["POST"],
+    )
+    router.add_api_route(
+        f"{_approval_operation_path}/{{record_id}}",
+        _approval_operation_get_handler(_approval_operation_route),
+        methods=["GET"],
+    )
+    router.add_api_route(
+        f"{_approval_operation_path}/{{record_id}}",
+        _approval_operation_put_handler(_approval_operation_route),
+        methods=["PUT"],
+    )
+    router.add_api_route(
+        f"{_approval_operation_path}/{{record_id}}/status",
+        _approval_operation_status_handler(_approval_operation_route),
+        methods=["PATCH"],
+    )
+    router.add_api_route(
+        f"{_approval_operation_path}/{{record_id}}",
+        _approval_operation_delete_handler(_approval_operation_route),
+        methods=["DELETE"],
     )
 
 

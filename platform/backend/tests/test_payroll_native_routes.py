@@ -650,6 +650,186 @@ class PayrollNativeRoutesTests(unittest.TestCase):
         self.assertEqual(response.json(), {"detail": "You cannot approve or reject your own leave application."})
         self.assertEqual(db.commits, 0)
 
+    def test_approval_reimbursement_list_scopes_to_mapped_employee(self):
+        payroll_user = self.payroll_user_row(role="Payroll User")
+        payroll_user["payload"]["linked_employee_id"] = 21
+
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql:
+                return [payroll_user]
+            if "master_type = 'employee'" in sql and "id = :employee_id" in sql:
+                return [self.employee_record_row()]
+            if "SELECT 1 FROM companies" in sql:
+                return [{"exists": 1}]
+            if "FROM payroll_reimbursements" in sql and "ORDER BY updated_at DESC" in sql:
+                self.assertEqual(params, {"entity_id": 42})
+                return [
+                    self.approval_operation_row(table="payroll_reimbursements", record_id=1000),
+                    self.approval_operation_row(
+                        table="payroll_reimbursements",
+                        record_id=1001,
+                        employee_id=22,
+                        employee_code="EMP-22",
+                        employee_name="Other Employee",
+                        payload={"employee_id": 22, "employee_code": "EMP-22", "employee_name": "Other Employee"},
+                    ),
+                ]
+            return None
+
+        response = self.make_client(db=FakeDb(handler)).get("/api/payroll/approvals/reimbursements?entity_id=42")
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertTrue(payload["success"])
+        self.assertEqual(len(payload["data"]), 1)
+        self.assertEqual(payload["data"][0]["employee_id"], 21)
+
+    def test_approval_reimbursement_create_applies_mapped_employee(self):
+        payroll_user = self.payroll_user_row(role="Payroll User")
+        payroll_user["payload"]["linked_employee_id"] = 21
+
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql:
+                return [payroll_user]
+            if "master_type = 'employee'" in sql and "id = :employee_id" in sql:
+                return [self.employee_record_row()]
+            if "SELECT 1 FROM companies" in sql:
+                return [{"exists": 1}]
+            if "INSERT INTO payroll_reimbursements" in sql:
+                saved_payload = json.loads(params["payload"])
+                self.assertEqual(params["entity_id"], 42)
+                self.assertEqual(params["employee_id"], 21)
+                self.assertEqual(params["employee_code"], "EMP-21")
+                self.assertEqual(params["employee_name"], "Payroll Employee")
+                self.assertEqual(params["amount"], 1250.0)
+                self.assertEqual(params["operation_date"], "2026-01-05")
+                self.assertEqual(params["status"], "pending")
+                self.assertEqual(saved_payload["status"], "pending")
+                self.assertEqual(saved_payload["expense_type"], "Travel")
+                return [
+                    self.approval_operation_row(
+                        table="payroll_reimbursements",
+                        record_id=1000,
+                        status="pending",
+                        payload=saved_payload,
+                    )
+                ]
+            return None
+
+        db = FakeDb(handler)
+        response = self.make_client(db=db).post(
+            "/api/payroll/approvals/reimbursements",
+            json={
+                "entity_id": 42,
+                "employee_name": "Changed By Client",
+                "expense_type": "Travel",
+                "claim_date": "2026-01-05",
+                "amount": 1250,
+                "status": "approved",
+            },
+        )
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertEqual(payload["message"], "Reimbursement saved successfully.")
+        self.assertEqual(payload["data"]["employee_id"], 21)
+        self.assertEqual(payload["data"]["status"], "pending")
+        self.assertEqual(db.commits, 1)
+
+    def test_missed_punch_approval_requires_remarks(self):
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row()]
+            if "SELECT * FROM payroll_missed_punch_requests" in sql and "WHERE id = :record_id" in sql:
+                self.assertEqual(params, {"record_id": 1001, "entity_id": 42})
+                return [self.approval_operation_row(table="payroll_missed_punch_requests", record_id=1001)]
+            return None
+
+        db = FakeDb(handler)
+        response = self.make_client(db=db).patch(
+            "/api/payroll/approvals/missed-punch/1001/status",
+            json={"entity_id": 42, "status": "approved"},
+        )
+
+        self.assertEqual(response.status_code, 422)
+        self.assertEqual(response.json()["detail"]["errors"], {"remarks": "Remark is required."})
+        self.assertEqual(db.commits, 0)
+
+    def test_missed_punch_approval_syncs_attendance(self):
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row()]
+            if "SELECT * FROM payroll_missed_punch_requests" in sql and "WHERE id = :record_id" in sql:
+                return [self.approval_operation_row(table="payroll_missed_punch_requests", record_id=1001)]
+            if "UPDATE payroll_missed_punch_requests" in sql and "SET status = :status" in sql:
+                saved_payload = json.loads(params["payload"])
+                self.assertEqual(params["status"], "approved")
+                self.assertEqual(saved_payload["approver_remarks"], "Approved")
+                return [
+                    self.approval_operation_row(
+                        table="payroll_missed_punch_requests",
+                        record_id=1001,
+                        status="approved",
+                        payload=saved_payload,
+                    )
+                ]
+            if "FROM payroll_attendance_records" in sql and "ORDER BY updated_at DESC" in sql:
+                self.assertEqual(params["entity_id"], 42)
+                self.assertEqual(params["attendance_date"], "2026-01-05")
+                self.assertEqual(params["employee_id"], 21)
+                return []
+            if "INSERT INTO payroll_attendance_records" in sql:
+                saved_payload = json.loads(params["payload"])
+                self.assertEqual(params["operation_key"], "MISSED-PUNCH-1001-2026-01-05")
+                self.assertEqual(params["operation_date"], "2026-01-05")
+                self.assertEqual(saved_payload["correction_source"], "missed_punch_approval")
+                self.assertEqual(saved_payload["check_in_time"], "09:15")
+                return [
+                    self.attendance_operation_row(
+                        record_id=870,
+                        status="present",
+                        attendance_date=params["operation_date"],
+                        operation_key=params["operation_key"],
+                        payload=saved_payload,
+                    )
+                ]
+            if "UPDATE payroll_attendance_records" in sql and "department_id = :department_id" in sql:
+                self.assertEqual(params["record_id"], 870)
+                self.assertEqual(params["entity_id"], 42)
+                self.assertEqual(params["attendance_status"], "present")
+                self.assertEqual(params["check_in_time"], "09:15")
+                return []
+            return None
+
+        db = FakeDb(handler)
+        response = self.make_client(db=db).patch(
+            "/api/payroll/approvals/missed-punch/1001/status",
+            json={"entity_id": 42, "status": "approved", "remarks": "Approved"},
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["message"], "Missed Punch status updated successfully.")
+        self.assertEqual(response.json()["data"]["status"], "approved")
+        self.assertEqual(db.commits, 1)
+
+    def test_approval_delete_requires_admin_for_payroll_user(self):
+        payroll_user = self.payroll_user_row(role="Payroll User")
+        payroll_user["payload"]["linked_employee_id"] = 21
+
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql:
+                return [payroll_user]
+            if "master_type = 'employee'" in sql and "id = :employee_id" in sql:
+                return [self.employee_record_row()]
+            return None
+
+        db = FakeDb(handler)
+        response = self.make_client(db=db).delete("/api/payroll/approvals/reimbursements/1000?entity_id=42")
+
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(response.json(), {"detail": "You do not have permission to access this payroll approval resource."})
+        self.assertEqual(db.commits, 0)
+
     def payroll_user_row(self, *, role: str = "Payroll Admin") -> dict:
         return {
             "id": 11,
@@ -869,6 +1049,66 @@ class PayrollNativeRoutesTests(unittest.TestCase):
             "amount": None,
             "status": payload.get("status", "pending"),
             "payload": payload,
+            "created_at": "2026-01-01T00:00:00Z",
+            "updated_at": "2026-01-02T00:00:00Z",
+            "deleted_at": None,
+        }
+        row.update(overrides)
+        return row
+
+    def approval_operation_row(
+        self,
+        *,
+        table: str = "payroll_reimbursements",
+        record_id: int = 1000,
+        employee_id: int = 21,
+        employee_code: str = "EMP-21",
+        employee_name: str = "Payroll Employee",
+        status: str = "pending",
+        payload: dict | None = None,
+        **overrides,
+    ) -> dict:
+        base_payload = {
+            "employee_id": employee_id,
+            "employee_code": employee_code,
+            "employee_name": employee_name,
+            "status": status,
+        }
+        operation_key = f"APR-{record_id}"
+        operation_date = "2026-01-05"
+        amount = None
+        if table == "payroll_reimbursements":
+            base_payload.update({"expense_type": "Travel", "claim_date": "2026-01-05", "amount": 1250})
+            operation_key = f"REIM-{record_id}"
+            amount = base_payload["amount"]
+        elif table == "payroll_missed_punch_requests":
+            base_payload.update({"punch_date": "2026-01-05", "reason": "Forgot punch", "requested_in_time": "09:15"})
+            operation_key = f"MP-{record_id}"
+        elif table == "payroll_comp_off_requests":
+            base_payload.update({"worked_date": "2026-01-05", "requested_comp_off_date": "2026-01-06", "reason": "Weekend work"})
+            operation_key = f"CO-{record_id}"
+        elif table == "payroll_wfh_requests":
+            base_payload.update({"from_date": "2026-01-05", "to_date": "2026-01-05", "reason": "Remote work"})
+            operation_key = f"WFHREQ-{record_id}"
+        base_payload.update(payload or {})
+        row = {
+            "id": record_id,
+            "entity_id": 42,
+            "employee_id": base_payload.get("employee_id"),
+            "employee_code": base_payload.get("employee_code"),
+            "employee_name": base_payload.get("employee_name"),
+            "operation_key": operation_key,
+            "payroll_month": "2026-01",
+            "operation_date": (
+                base_payload.get("claim_date")
+                or base_payload.get("punch_date")
+                or base_payload.get("worked_date")
+                or base_payload.get("from_date")
+                or operation_date
+            ),
+            "amount": amount,
+            "status": base_payload.get("status", status),
+            "payload": base_payload,
             "created_at": "2026-01-01T00:00:00Z",
             "updated_at": "2026-01-02T00:00:00Z",
             "deleted_at": None,
