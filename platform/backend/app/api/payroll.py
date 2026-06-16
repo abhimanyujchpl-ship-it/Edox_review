@@ -51,6 +51,8 @@ from app.modules.payroll.operation_records import (
     save_attendance_import_batch,
     save_attendance_approval_operation,
     save_attendance_record_operation,
+    save_self_check_in,
+    save_self_check_out,
     update_attendance_approval_operation_status,
     update_attendance_import_batch_status,
     update_attendance_record_operation_status,
@@ -1568,6 +1570,24 @@ for _attendance_management_master_route in ATTENDANCE_MANAGEMENT_MASTER_ROUTES:
         _attendance_management_master_delete_handler(_attendance_management_master_route),
         methods=["DELETE"],
     )
+
+
+@router.post("/checkin/self")
+def payroll_self_check_in(
+    payload: dict[str, Any] = Body(default_factory=dict),
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return save_self_check_in(db, user, payload=payload)
+
+
+@router.post("/checkout/self")
+def payroll_self_check_out(
+    payload: dict[str, Any] = Body(default_factory=dict),
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return save_self_check_out(db, user, payload=payload)
 
 
 @router.get("/attendance/bulk-import")

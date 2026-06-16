@@ -8,7 +8,7 @@ This document tracks the Payroll move into the single platform backend after Tra
 | --- | --- | --- |
 | Frontend route | `platform/frontend/src/modules/PayRoll/*` | Browser routes stay under `/module/payroll/*`. |
 | Platform API | `platform/backend/app/api/payroll.py` | Public API stays under `/api/payroll/*`. |
-| Native platform routes | `platform/backend/app/api/payroll.py` | Shell/access routes, `business-settings/company-details`, `business-settings/payout-date`, business-settings master/user routes, salary-structure setup routes, salary-assignment routes, employee-management master routes, leave-management master routes, attendance-management master routes, attendance operation reads, attendance record mutations, attendance bulk-import batch mutations, and attendance approval-request mutations are served without starting the Node sidecar. |
+| Native platform routes | `platform/backend/app/api/payroll.py` | Shell/access routes, `business-settings/company-details`, `business-settings/payout-date`, business-settings master/user routes, salary-structure setup routes, salary-assignment routes, employee-management master routes, leave-management master routes, attendance-management master routes, attendance operation reads, attendance record mutations, attendance bulk-import batch mutations, attendance approval-request mutations, and self check-in/out are served without starting the Node sidecar. |
 | Internal sidecar | `modules/PayRoll/backend/src/server.js` | Remaining Payroll business routes are still proxied through the platform backend to the localhost-only Node service. |
 | Auth boundary | Platform permission dependency plus Payroll access context | Platform validates module access and entity access before forwarding requests with a gateway token. |
 
@@ -33,10 +33,11 @@ All public routes remain under `/api/payroll/*`.
 | `/attendance`, `/attendance/:id`, `/attendance/daily*`, `/attendance/checkins*` | Platform-native | Attendance record list/detail/create/update/status/delete backed by `payroll_attendance_records`, including duplicate detection and typed attendance column sync. |
 | `/attendance/reprocess*`, `/attendance/advanced-shifts*` | Platform-native | Attendance approval-request list/detail/create/update/status/delete backed by `payroll_approval_requests`; mutations are Payroll-admin only. |
 | `/attendance/bulk-import`, `/attendance/bulk-import/:id`, `/attendance/bulk-import/:id/status` | Platform-native | Attendance import batch history, create, update, and status updates backed by `payroll_attendance_import_batches`; mutations are Payroll-admin only. |
+| `/checkin/self`, `/checkout/self` | Platform-native | Payroll user self-service check-in/out backed by `payroll_attendance_records`; normal Payroll users can write only their mapped employee's self-check row. |
 | Other `/business-settings/*` | Node sidecar through platform proxy | Remaining business settings workflows outside salary setup. |
 | Other `/employee-management/*` | Node sidecar through platform proxy | Future Employee Management routes outside the current master setup pages, if added. |
 | Other `/leave-management/*`, `/leave-dashboard`, `/leave-balances/*` | Node sidecar through platform proxy | Leave applications, balances, dashboard, and ledger workflows. |
-| Other `/attendance-management/*`, `/checkin/self`, `/checkout/self` | Node sidecar through platform proxy | Self check-in/out and remaining attendance side-effect engines not yet ported into platform-native routes. |
+| Other `/attendance-management/*` | Node sidecar through platform proxy | Remaining attendance side-effect engines not yet ported into platform-native routes. |
 | `/approvals/*` | Node sidecar through platform proxy | Voucher, reimbursement, missed-punch, comp-off, and WFH approvals. |
 | `/payouts/*` | Node sidecar through platform proxy | Payout batches, payout lines, and payment records. |
 | `/salary-advice/*` | Node sidecar through platform proxy | Salary advice and monthly payroll processing. |
@@ -72,18 +73,19 @@ Payroll schema is currently created by `ensurePayrollSchema()` in `modules/PayRo
 13. Move attendance bulk-import batch mutations. Completed for create, update, and status transitions.
 14. Move attendance approval-request mutations. Completed for reprocess and advanced-shift create, update, status, and delete.
 15. Move attendance record mutations. Completed for attendance, daily attendance, and checkin create, update, status, and delete with duplicate detection and typed-column sync.
-16. Draft Payroll Flyway migrations only after the route/table inventory is stable.
-17. Remove Payroll sidecar startup from `platform/backend` after all proxied routes are replaced.
+16. Move self check-in/out. Completed for mapped Payroll user check-in, duplicate self-check prevention, checkout, and self-service employee validation.
+17. Draft Payroll Flyway migrations only after the route/table inventory is stable.
+18. Remove Payroll sidecar startup from `platform/backend` after all proxied routes are replaced.
 
 ## Behavior Lock Coverage
 
 | Coverage | Test |
 | --- | --- |
-| Platform-native Payroll shell routes, access context, leave approver filtering, company details, payout-date settings, business-settings masters/users, salary setup, employee-management masters, leave-management masters, attendance-management masters, attendance operation reads, attendance record mutations, attendance bulk-import mutations, attendance approval-request mutations, validation, sync behavior, and entity/access denial | `platform/backend/tests/test_payroll_native_routes.py` |
+| Platform-native Payroll shell routes, access context, leave approver filtering, company details, payout-date settings, business-settings masters/users, salary setup, employee-management masters, leave-management masters, attendance-management masters, attendance operation reads, attendance record mutations, attendance bulk-import mutations, attendance approval-request mutations, self check-in/out, validation, sync behavior, and entity/access denial | `platform/backend/tests/test_payroll_native_routes.py` |
 | Browser/platform boundary and direct sidecar gateway-token protection | `platform/frontend/tests/edox-jw-payroll-proxy.smoke.spec.ts` |
 
 ## Open Checks Before Native Business Routes
 
 - Confirm whether Payroll `entity_id` should always use platform `Company.id`.
-- Inventory self check-in/out and heavyweight attendance auto-completion/reconciliation behavior before moving those workflows.
+- Inventory heavyweight attendance auto-completion/reconciliation behavior before moving those workflows.
 - Decide Payroll Flyway baseline strategy after Tracker DB validation is complete.

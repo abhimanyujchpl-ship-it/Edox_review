@@ -2486,6 +2486,205 @@ class PayrollNativeRoutesTests(unittest.TestCase):
         self.assertEqual(response.json(), {"detail": "You do not have permission to access this payroll resource."})
         self.assertEqual(db.commits, 0)
 
+    def test_self_checkin_runs_natively_for_mapped_payroll_user(self):
+        payroll_user = self.payroll_user_row(role="Payroll User")
+        payroll_user["payload"]["linked_employee_id"] = 21
+
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql:
+                return [payroll_user]
+            if "WHERE id = :employee_id" in sql:
+                self.assertEqual(params, {"employee_id": 21, "entity_id": 42})
+                return [self.employee_record_row()]
+            if "SELECT 1 FROM companies" in sql:
+                self.assertEqual(params, {"entity_id": 42})
+                return [{"exists": 1}]
+            if "payload->>'source' = 'self_checkin'" in sql:
+                self.assertEqual(params["entity_id"], 42)
+                self.assertEqual(params["employee_id"], 21)
+                self.assertEqual(params["employee_code"], "EMP-21")
+                self.assertEqual(params["employee_name"], "Payroll Employee")
+                self.assertRegex(params["attendance_date"], r"^\d{4}-\d{2}-\d{2}$")
+                return []
+            if "FROM payroll_attendance_records" in sql and "ORDER BY updated_at DESC" in sql:
+                self.assertEqual(params["entity_id"], 42)
+                self.assertEqual(params["employee_id"], 21)
+                self.assertEqual(params["employee_code"], "EMP-21")
+                self.assertEqual(params["employee_name"], "Payroll Employee")
+                return []
+            if "INSERT INTO payroll_attendance_records" in sql:
+                saved_payload = json.loads(params["payload"])
+                self.assertEqual(params["entity_id"], 42)
+                self.assertEqual(params["employee_id"], 21)
+                self.assertEqual(params["employee_code"], "EMP-21")
+                self.assertEqual(params["employee_name"], "Payroll Employee")
+                self.assertEqual(params["status"], "checked_in")
+                self.assertTrue(params["operation_key"].startswith("SELF-CHECKIN-EMP-21-"))
+                self.assertEqual(saved_payload["source"], "self_checkin")
+                self.assertEqual(saved_payload["action_type"], "check_in")
+                self.assertEqual(saved_payload["current_status"], "Checked In")
+                self.assertEqual(saved_payload["check_in_location"], "Office")
+                self.assertEqual(saved_payload["check_in_location_address"], "Office desk")
+                self.assertEqual(saved_payload["check_in_latitude"], 12.9)
+                self.assertEqual(saved_payload["check_in_longitude"], 77.6)
+                self.assertEqual(saved_payload["check_in_remark"], "Starting shift")
+                self.assertRegex(saved_payload["check_in_time"], r"^\d{2}:\d{2}:\d{2} [AP]M$")
+                return [
+                    self.attendance_operation_row(
+                        record_id=860,
+                        status="checked_in",
+                        attendance_date=params["operation_date"],
+                        operation_key=params["operation_key"],
+                        payload=saved_payload,
+                    )
+                ]
+            if "UPDATE payroll_attendance_records" in sql and "department_id = :department_id" in sql:
+                self.assertEqual(params["record_id"], 860)
+                self.assertEqual(params["entity_id"], 42)
+                self.assertEqual(params["attendance_status"], "checked_in")
+                self.assertEqual(params["activity_status"], "checked_in")
+                self.assertEqual(params["location_name"], "Office desk")
+                return []
+            return None
+
+        db = FakeDb(handler)
+        response = self.make_client(db=db).post(
+            "/api/payroll/checkin/self",
+            json={
+                "entity_id": 42,
+                "location": "Office",
+                "location_address": "Office desk",
+                "latitude": 12.9,
+                "longitude": 77.6,
+                "remark": "Starting shift",
+            },
+        )
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertEqual(payload["message"], "Check-in saved successfully.")
+        self.assertEqual(payload["data"]["id"], 860)
+        self.assertEqual(payload["data"]["payload"]["source"], "self_checkin")
+        self.assertEqual(db.commits, 1)
+
+    def test_self_checkout_updates_open_self_checkin_natively(self):
+        payroll_user = self.payroll_user_row(role="Payroll User")
+        payroll_user["payload"]["linked_employee_id"] = 21
+
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql:
+                return [payroll_user]
+            if "WHERE id = :employee_id" in sql:
+                return [self.employee_record_row()]
+            if "SELECT 1 FROM companies" in sql:
+                return [{"exists": 1}]
+            if "payload->>'source' = 'self_checkin'" in sql:
+                return [
+                    self.attendance_operation_row(
+                        record_id=861,
+                        status="checked_in",
+                        attendance_date=params["attendance_date"],
+                        payload={
+                            "source": "self_checkin",
+                            "employee_id": 21,
+                            "employee_code": "EMP-21",
+                            "employee_name": "Payroll Employee",
+                            "attendance_date": params["attendance_date"],
+                            "check_date": params["attendance_date"],
+                            "check_in_time": "09:00:00 AM",
+                            "status": "checked_in",
+                            "current_status": "Checked In",
+                        },
+                    )
+                ]
+            if "UPDATE payroll_attendance_records" in sql and "SET status = 'checked_out'" in sql:
+                saved_payload = json.loads(params["payload"])
+                self.assertEqual(params["record_id"], 861)
+                self.assertEqual(params["entity_id"], 42)
+                self.assertEqual(params["user_id"], 7)
+                self.assertEqual(saved_payload["source"], "self_checkin")
+                self.assertEqual(saved_payload["action_type"], "check_out")
+                self.assertEqual(saved_payload["current_status"], "Checked Out")
+                self.assertEqual(saved_payload["check_in_time"], "09:00:00 AM")
+                self.assertEqual(saved_payload["check_out_location"], "Field")
+                self.assertEqual(saved_payload["check_out_location_address"], "Client site")
+                self.assertEqual(saved_payload["check_out_remark"], "Completed shift")
+                self.assertRegex(saved_payload["check_out_time"], r"^\d{2}:\d{2}:\d{2} [AP]M$")
+                return [self.attendance_operation_row(record_id=861, status="checked_out", payload=saved_payload)]
+            if "UPDATE payroll_attendance_records" in sql and "department_id = :department_id" in sql:
+                self.assertEqual(params["record_id"], 861)
+                self.assertEqual(params["attendance_status"], "checked_out")
+                self.assertEqual(params["activity_status"], "checked_out")
+                self.assertEqual(params["check_in_time"], "09:00:00 AM")
+                self.assertRegex(params["check_out_time"], r"^\d{2}:\d{2}:\d{2} [AP]M$")
+                return []
+            return None
+
+        db = FakeDb(handler)
+        response = self.make_client(db=db).post(
+            "/api/payroll/checkout/self",
+            json={
+                "entity_id": 42,
+                "location": "Field",
+                "location_address": "Client site",
+                "remark": "Completed shift",
+            },
+        )
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertEqual(payload["message"], "Check-out saved successfully.")
+        self.assertEqual(payload["data"]["id"], 861)
+        self.assertEqual(payload["data"]["payload"]["current_status"], "Checked Out")
+        self.assertEqual(db.commits, 1)
+
+    def test_self_checkin_rejects_second_self_checkin_for_today(self):
+        payroll_user = self.payroll_user_row(role="Payroll User")
+        payroll_user["payload"]["linked_employee_id"] = 21
+
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql:
+                return [payroll_user]
+            if "WHERE id = :employee_id" in sql:
+                return [self.employee_record_row()]
+            if "SELECT 1 FROM companies" in sql:
+                return [{"exists": 1}]
+            if "payload->>'source' = 'self_checkin'" in sql:
+                return [
+                    self.attendance_operation_row(
+                        record_id=862,
+                        status="checked_in",
+                        attendance_date=params["attendance_date"],
+                        payload={"source": "self_checkin", "current_status": "Checked In"},
+                    )
+                ]
+            return None
+
+        db = FakeDb(handler)
+        response = self.make_client(db=db).post("/api/payroll/checkin/self", json={"entity_id": 42})
+
+        self.assertEqual(response.status_code, 422)
+        self.assertEqual(response.json(), {"detail": "Check-in already completed for today."})
+        self.assertEqual(db.commits, 0)
+
+    def test_self_checkin_requires_mapped_employee(self):
+        payroll_user = self.payroll_user_row(role="Payroll User")
+        payroll_user["payload"].pop("employee_name", None)
+
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql:
+                return [payroll_user]
+            if "master_type = 'employee'" in sql:
+                return []
+            return None
+
+        db = FakeDb(handler)
+        response = self.make_client(db=db).post("/api/payroll/checkin/self", json={"entity_id": 42})
+
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(response.json(), {"detail": "You do not have permission to perform this payroll action."})
+        self.assertEqual(db.commits, 0)
+
     def test_salary_structures_list_returns_native_rows(self):
         def handler(sql, params):
             if "lower(payload->>'email')" in sql:

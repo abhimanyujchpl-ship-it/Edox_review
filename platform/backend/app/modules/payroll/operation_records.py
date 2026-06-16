@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timedelta, timezone
 import json
 import re
 from typing import Any
@@ -16,6 +16,8 @@ from app.modules.payroll.access import require_payroll_access_context
 
 YYYY_MM_DD_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 YYYY_MM_RE = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
+INDIA_TIMEZONE = timezone(timedelta(hours=5, minutes=30))
+SELF_CHECK_UNAUTHORIZED_MESSAGE = "You do not have permission to perform this payroll action."
 
 
 @dataclass(frozen=True)
@@ -276,6 +278,147 @@ def _require_payroll_admin(db: Session, user: LocalAuthUser, entity_id: int | No
             detail="You do not have permission to access this payroll resource.",
         )
     return normalized_entity_id
+
+
+def _require_self_check_context(db: Session, user: LocalAuthUser, entity_id: int | None) -> tuple[int, dict[str, Any], dict[str, Any]]:
+    normalized_entity_id, context = require_payroll_access_context(db, user, entity_id)
+    employee = _self_check_employee(context)
+    if not employee:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=SELF_CHECK_UNAUTHORIZED_MESSAGE)
+    return normalized_entity_id, context, employee
+
+
+def _self_check_employee(context: dict[str, Any]) -> dict[str, Any] | None:
+    employee = context.get("employee") or {}
+    employee_id = _parse_positive_int(employee.get("id"))
+    employee_code = _normalize_upper(employee.get("employeeCode"))
+    employee_name = _nullable_string(employee.get("employeeName"))
+    if not employee_id and not employee_code and not employee_name:
+        return None
+    return {
+        "id": employee_id,
+        "employeeCode": employee_code or None,
+        "employeeName": employee_name,
+        "departmentId": _parse_positive_int(employee.get("departmentId")),
+        "designationId": _parse_positive_int(employee.get("designationId")),
+        "department": _nullable_string(employee.get("department")),
+        "designation": _nullable_string(employee.get("designation")),
+    }
+
+
+def _india_datetime_parts() -> tuple[str, str, str]:
+    now = datetime.now(INDIA_TIMEZONE)
+    return now.date().isoformat(), now.strftime("%Y-%m"), now.strftime("%I:%M:%S %p")
+
+
+def _self_request_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "location": _nullable_string(payload.get("location")),
+        "location_address": _nullable_string(payload.get("location_address")),
+        "latitude": _normalize_decimal(payload.get("latitude")),
+        "longitude": _normalize_decimal(payload.get("longitude")),
+        "remark": _nullable_string(payload.get("remark")),
+    }
+
+
+def _self_check_operation_key(employee: dict[str, Any], attendance_date: str) -> str:
+    employee_key = employee.get("employeeCode") or employee.get("id") or employee.get("employeeName") or "EMPLOYEE"
+    return f"SELF-CHECKIN-{employee_key}-{attendance_date}"
+
+
+def _self_check_payload(
+    *,
+    employee: dict[str, Any],
+    attendance_date: str,
+    payroll_month: str,
+    time_value: str,
+    status_value: str,
+    location: str | None,
+    location_address: str | None,
+    latitude: float | None,
+    longitude: float | None,
+    remark: str | None,
+    existing_payload: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    current_status = "Checked Out" if status_value == "checked_out" else "Checked In"
+    payload = dict(existing_payload or {})
+    payload.update(
+        {
+            "source": "self_checkin",
+            "employee_id": employee.get("id"),
+            "employee_code": employee.get("employeeCode"),
+            "employee_name": employee.get("employeeName"),
+            "department_id": employee.get("departmentId"),
+            "designation_id": employee.get("designationId"),
+            "department": employee.get("department"),
+            "designation": employee.get("designation"),
+            "payroll_month": payroll_month,
+            "attendance_date": attendance_date,
+            "check_date": attendance_date,
+            "check_time": time_value,
+            "action_type": "check_out" if status_value == "checked_out" else "check_in",
+            "current_status": current_status,
+            "status": status_value,
+            "location_placeholder": location,
+            "location_address": location_address,
+            "latitude": latitude,
+            "longitude": longitude,
+            "remarks": remark,
+        }
+    )
+    return payload
+
+
+def _find_today_self_check_row(
+    db: Session,
+    *,
+    entity_id: int,
+    employee: dict[str, Any],
+    attendance_date: str,
+) -> dict[str, Any] | None:
+    params: dict[str, Any] = {"entity_id": entity_id, "attendance_date": attendance_date}
+    identity_clauses: list[str] = []
+    if employee.get("id"):
+        params["employee_id"] = employee["id"]
+        identity_clauses.append("employee_id = :employee_id")
+    if employee.get("employeeCode"):
+        params["employee_code"] = employee["employeeCode"]
+        identity_clauses.append("upper(coalesce(employee_code, payload->>'employee_code', '')) = upper(:employee_code)")
+    if employee.get("employeeName"):
+        params["employee_name"] = employee["employeeName"]
+        identity_clauses.append("lower(coalesce(employee_name, payload->>'employee_name', '')) = lower(:employee_name)")
+    if not identity_clauses:
+        return None
+
+    rows = _rows(
+        db.execute(
+            text(
+                f"""
+                SELECT *
+                FROM payroll_attendance_records
+                WHERE entity_id = :entity_id
+                  AND operation_date = :attendance_date
+                  AND deleted_at IS NULL
+                  AND payload->>'source' = 'self_checkin'
+                  AND ({" OR ".join(identity_clauses)})
+                ORDER BY updated_at DESC, id DESC
+                LIMIT 1
+                """
+            ),
+            params,
+        )
+    )
+    return rows[0] if rows else None
+
+
+def _self_check_is_checked_out(row: dict[str, Any]) -> bool:
+    payload = _json_dict(row.get("payload"))
+    current_status = _normalize_token(payload.get("current_status"))
+    return (
+        _normalize_token(row.get("status")) == "checked_out"
+        or _has_value(payload.get("check_out_time"))
+        or current_status in {"checked_out", "checked out"}
+    )
 
 
 def _employee_value_matches(row_value: Any, employee_value: Any, *, upper: bool = False) -> bool:
@@ -1480,3 +1623,177 @@ def delete_attendance_record_operation(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"{definition.label} record not found.")
     db.commit()
     return {"success": True, "data": _serialize_row(rows[0]), "message": f"{definition.label} deleted successfully."}
+
+
+def save_self_check_in(db: Session, user: LocalAuthUser, *, payload: dict[str, Any]) -> dict[str, Any]:
+    entity_id, _context, employee = _require_self_check_context(
+        db,
+        user,
+        _parse_positive_int(payload.get("entity_id")),
+    )
+    _assert_entity_exists(db, entity_id)
+    request_payload = _self_request_payload(payload)
+    attendance_date, payroll_month, time_value = _india_datetime_parts()
+
+    existing = _find_today_self_check_row(db, entity_id=entity_id, employee=employee, attendance_date=attendance_date)
+    if existing:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Check-in already completed for today.")
+
+    operation_key = _self_check_operation_key(employee, attendance_date)
+    operation_payload = _self_check_payload(
+        employee=employee,
+        attendance_date=attendance_date,
+        payroll_month=payroll_month,
+        time_value=time_value,
+        status_value="checked_in",
+        location=request_payload["location"],
+        location_address=request_payload["location_address"],
+        latitude=request_payload["latitude"],
+        longitude=request_payload["longitude"],
+        remark=request_payload["remark"],
+    )
+    operation_payload.update(
+        {
+            "checkin_key": operation_key,
+            "check_in_time": time_value,
+            "check_in_location": request_payload["location"],
+            "check_in_location_address": request_payload["location_address"],
+            "check_in_latitude": request_payload["latitude"],
+            "check_in_longitude": request_payload["longitude"],
+            "check_in_remark": request_payload["remark"],
+        }
+    )
+
+    duplicate = _find_duplicate_attendance_record(db, entity_id, operation_payload)
+    if duplicate:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=_duplicate_attendance_message(operation_payload))
+
+    params = {
+        "entity_id": entity_id,
+        "employee_id": employee.get("id"),
+        "employee_code": employee.get("employeeCode"),
+        "employee_name": employee.get("employeeName"),
+        "operation_key": operation_key,
+        "payroll_month": payroll_month,
+        "operation_date": attendance_date,
+        "status": "checked_in",
+        "payload": json.dumps(operation_payload),
+        "user_id": _parse_positive_int(getattr(user, "id", None)),
+    }
+    rows = _rows(
+        db.execute(
+            text(
+                """
+                INSERT INTO payroll_attendance_records (
+                  entity_id, employee_id, employee_code, employee_name, operation_key,
+                  payroll_month, operation_date, status, payload, created_by, updated_by
+                )
+                VALUES (
+                  :entity_id, :employee_id, :employee_code, :employee_name, :operation_key,
+                  :payroll_month, :operation_date, :status, CAST(:payload AS jsonb), :user_id, :user_id
+                )
+                RETURNING *
+                """
+            ),
+            params,
+        )
+    )
+    if not rows:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Check-in record not found.")
+    saved_row = rows[0]
+    synced_columns = _sync_attendance_record_columns(
+        db,
+        entity_id=entity_id,
+        record_id=int(saved_row["id"]),
+        payload=operation_payload,
+        status_value="checked_in",
+        row=saved_row,
+    )
+    db.commit()
+    return {
+        "success": True,
+        "data": _serialize_row({**saved_row, **synced_columns, "status": synced_columns.get("attendance_status") or "checked_in"}),
+        "message": "Check-in saved successfully.",
+    }
+
+
+def save_self_check_out(db: Session, user: LocalAuthUser, *, payload: dict[str, Any]) -> dict[str, Any]:
+    entity_id, _context, employee = _require_self_check_context(
+        db,
+        user,
+        _parse_positive_int(payload.get("entity_id")),
+    )
+    _assert_entity_exists(db, entity_id)
+    request_payload = _self_request_payload(payload)
+    attendance_date, payroll_month, time_value = _india_datetime_parts()
+
+    existing = _find_today_self_check_row(db, entity_id=entity_id, employee=employee, attendance_date=attendance_date)
+    if not existing:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Please check in first before check out.")
+    if _self_check_is_checked_out(existing):
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Check-out already completed for today.")
+
+    operation_payload = _self_check_payload(
+        employee=employee,
+        attendance_date=attendance_date,
+        payroll_month=payroll_month,
+        time_value=time_value,
+        status_value="checked_out",
+        location=request_payload["location"],
+        location_address=request_payload["location_address"],
+        latitude=request_payload["latitude"],
+        longitude=request_payload["longitude"],
+        remark=request_payload["remark"],
+        existing_payload=_json_dict(existing.get("payload")),
+    )
+    operation_payload.update(
+        {
+            "check_out_time": time_value,
+            "check_out_location": request_payload["location"],
+            "check_out_location_address": request_payload["location_address"],
+            "check_out_latitude": request_payload["latitude"],
+            "check_out_longitude": request_payload["longitude"],
+            "check_out_remark": request_payload["remark"],
+        }
+    )
+
+    rows = _rows(
+        db.execute(
+            text(
+                """
+                UPDATE payroll_attendance_records
+                SET status = 'checked_out',
+                    payload = CAST(:payload AS jsonb),
+                    updated_by = :user_id,
+                    updated_at = NOW()
+                WHERE id = :record_id
+                  AND entity_id = :entity_id
+                  AND deleted_at IS NULL
+                RETURNING *
+                """
+            ),
+            {
+                "payload": json.dumps(operation_payload),
+                "user_id": _parse_positive_int(getattr(user, "id", None)),
+                "record_id": _parse_positive_int(existing.get("id")),
+                "entity_id": entity_id,
+            },
+        )
+    )
+    if not rows:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Check-out record not found.")
+    saved_row = rows[0]
+    synced_columns = _sync_attendance_record_columns(
+        db,
+        entity_id=entity_id,
+        record_id=int(saved_row["id"]),
+        payload=operation_payload,
+        status_value="checked_out",
+        row=saved_row,
+    )
+    db.commit()
+    return {
+        "success": True,
+        "data": _serialize_row({**saved_row, **synced_columns, "status": synced_columns.get("attendance_status") or "checked_out"}),
+        "message": "Check-out saved successfully.",
+    }
