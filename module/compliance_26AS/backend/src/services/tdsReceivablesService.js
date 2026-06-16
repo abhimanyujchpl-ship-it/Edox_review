@@ -1,7 +1,7 @@
 import { Pool } from 'pg';
 import { db, createEntity, flushDbToDatabase, now, pushAudit } from '../store/db.js';
 
-const DEFAULT_UPSTREAM_BASE_URL = 'http://127.0.0.1:8016/api/compliance/tds';
+const DEFAULT_UPSTREAM_BASE_URL = 'http://127.0.0.1:8116/api/compliance/tds';
 const DEFAULT_TIMEOUT_MS = 300_000;
 const SECTION_MAP_STORE_KEY = 'tdsReceivablesSectionMaps';
 const FINAL_ROWS_STORE_KEY = 'tdsReceivablesFinalRows';

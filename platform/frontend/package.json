@@ -4,11 +4,11 @@
   "version": "1.0.0",
   "type": "module",
   "scripts": {
-    "dev": "powershell -ExecutionPolicy Bypass -File .\\run_frontend_5013.ps1",
-    "dev:vite": "vite --host 127.0.0.1 --port 5013 --strictPort",
+    "dev": "powershell -ExecutionPolicy Bypass -File .\\run_frontend_5513.ps1",
+    "dev:vite": "vite --host 127.0.0.1 --port 5513 --strictPort",
     "typecheck": "tsc -b",
     "build": "tsc -b && vite build",
-    "preview": "vite preview --host 127.0.0.1 --port 5013 --strictPort",
+    "preview": "vite preview --host 127.0.0.1 --port 5513 --strictPort",
     "test:e2e:finance-basis": "playwright test tests/finance-reporting-basis.smoke.spec.ts"
   },
   "dependencies": {

@@ -1,6 +1,6 @@
 param(
     [string]$PgHost = "127.0.0.1",
-    [int]$PgPort = 5432,
+    [int]$PgPort = 55432,
     [string]$AdminUser = "postgres",
     [string]$AdminPassword = ""
 )

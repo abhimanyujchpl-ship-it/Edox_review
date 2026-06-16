@@ -175,7 +175,7 @@ async function testFullAPIImport() {
     
     console.log('\n✅ Full import test completed successfully!');
     console.log('\n📌 View the data at:');
-    console.log('   http://localhost:5174/gstr1');
+    console.log('   http://localhost:5574/gstr1');
     console.log('   Select: BCCPL Test Company → FY 2025-26 → April 2025');
     
   } catch (error) {

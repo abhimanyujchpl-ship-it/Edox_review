@@ -51,7 +51,7 @@ internal sealed class CollectorService : IDisposable
         _backendCandidates = BuildBackendCandidates(envBackend, stored?.ApiBaseUrl, _devLocalMode).ToList();
         if (_backendCandidates.Count == 0)
         {
-            _backendBaseUrl = "http://127.0.0.1:8016/api";
+            _backendBaseUrl = "http://127.0.0.1:8116/api";
             _backendCandidates.Add(_backendBaseUrl);
         }
         else
@@ -872,10 +872,10 @@ internal sealed class CollectorService : IDisposable
 
         if (includeLoopbackFallbacks)
         {
-            Add("http://127.0.0.1:8016/api");
+            Add("http://127.0.0.1:8116/api");
             Add("http://127.0.0.1:8014/api");
             Add("http://127.0.0.1:8012/api");
-            Add("http://localhost:8016/api");
+            Add("http://localhost:8116/api");
             Add("http://localhost:8014/api");
             Add("http://localhost:8012/api");
         }
@@ -884,7 +884,7 @@ internal sealed class CollectorService : IDisposable
         {
             if (includeLocalFallbacks)
             {
-                candidates.Add("http://127.0.0.1:8016/api");
+                candidates.Add("http://127.0.0.1:8116/api");
             }
         }
         return candidates;

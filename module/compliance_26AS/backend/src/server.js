@@ -18,7 +18,7 @@ async function bootstrap() {
     ].forEach((description) => db.permissions.push(createEntity({ code: description.toLowerCase().replace(/[^a-z0-9]+/g, '_'), description })));
   }
 
-  const port = process.env.PORT || 3210;
+  const port = process.env.PORT || 3310;
   app.listen(port, () => {
     console.log(`TaxLens 26AS backend running on http://localhost:${port}`);
   });

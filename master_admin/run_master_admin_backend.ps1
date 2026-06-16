@@ -1,6 +1,6 @@
 $ErrorActionPreference = "Stop"
 
-$backendPort = 8017
+$backendPort = 8117
 $backendDir = Join-Path $PSScriptRoot "backend"
 $out = Join-Path $backendDir ".ma-backend.out.log"
 $err = Join-Path $backendDir ".ma-backend.err.log"
@@ -122,7 +122,7 @@ function Test-IsMasterAdminBackendProcess {
   return (
     ($cmd.Contains("master_admin") -or $cmd.Contains("master-admin")) -and
     ($cmd.Contains("uvicorn") -or $cmd.Contains("app.main:app")) -and
-    ($cmd.Contains("8017") -or $cmd.Contains("--port 8017"))
+    ($cmd.Contains("8117") -or $cmd.Contains("--port 8117"))
   )
 }
 

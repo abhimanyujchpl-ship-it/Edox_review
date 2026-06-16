@@ -3143,7 +3143,7 @@ def send_followup_email(
             raise HTTPException(status_code=422, detail="Selected invoices are invalid for this customer.")
 
     settings = get_app_settings()
-    app_url = str(getattr(settings, "EDOX_APP_URL", "") or "").strip() or "http://127.0.0.1:5013"
+    app_url = str(getattr(settings, "EDOX_APP_URL", "") or "").strip() or "http://127.0.0.1:5513"
     subject, html_body, text_body = build_debtors_followup_email(
         customer_name=customer.customer_name,
         to_email=recipient_email,

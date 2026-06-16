@@ -1,7 +1,7 @@
 $ErrorActionPreference = "Stop"
 
 $frontendDir = Join-Path $PSScriptRoot "frontend"
-$port = if ($env:MASTER_ADMIN_FRONTEND_PORT) { [int]$env:MASTER_ADMIN_FRONTEND_PORT } else { 5014 }
+$port = if ($env:MASTER_ADMIN_FRONTEND_PORT) { [int]$env:MASTER_ADMIN_FRONTEND_PORT } else { 5514 }
 
 $devOut = Join-Path $frontendDir ".ma-frontend.out.log"
 $devErr = Join-Path $frontendDir ".ma-frontend.err.log"

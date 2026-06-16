@@ -26,7 +26,7 @@ class SpaHandler(SimpleHTTPRequestHandler):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--host", default="127.0.0.1")
-    parser.add_argument("--port", type=int, default=5014)
+    parser.add_argument("--port", type=int, default=5514)
     parser.add_argument("--dir", default="dist")
     args = parser.parse_args()
 

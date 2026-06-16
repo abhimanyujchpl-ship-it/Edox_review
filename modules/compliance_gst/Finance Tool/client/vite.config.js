@@ -18,11 +18,11 @@ export default defineConfig({
     },
   },
   server: {
-    port: 5174,
+    port: 5574,
     strictPort: true,
     proxy: {
       '/api': {
-        target: 'http://localhost:5002',
+        target: 'http://localhost:5102',
         changeOrigin: true,
       },
     },

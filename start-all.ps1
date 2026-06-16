@@ -1,6 +1,6 @@
 param(
     [string]$FrontendHost = "127.0.0.1",
-    [int]$FrontendPort = 5013,
+    [int]$FrontendPort = 5513,
     [int]$BackendStartupTimeoutSeconds = 120
 )
 

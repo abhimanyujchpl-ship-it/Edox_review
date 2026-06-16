@@ -49,7 +49,7 @@ function defaultWorkDir() {
 
 export function normalizeApiBase(value) {
   const raw = String(value || "").trim();
-  if (!raw) return "http://127.0.0.1:8016/api";
+  if (!raw) return "http://127.0.0.1:8116/api";
   return raw.replace(/\/+$/, "");
 }
 

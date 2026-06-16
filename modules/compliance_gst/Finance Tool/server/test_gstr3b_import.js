@@ -18,7 +18,7 @@ async function testImport() {
   // First, let's login to get a token
   try {
     console.log('Logging in...');
-    const loginRes = await axios.post('http://localhost:5002/api/auth/login', {
+    const loginRes = await axios.post('http://localhost:5102/api/auth/login', {
       email: 'test@test.com',
       password: 'test123'
     });
@@ -36,7 +36,7 @@ async function testImport() {
     
     console.log('Sending import request...');
     // Make import request
-    const importRes = await axios.post('http://localhost:5002/api/gstr3b/import', formData, {
+    const importRes = await axios.post('http://localhost:5102/api/gstr3b/import', formData, {
       headers: {
         ...formData.getHeaders(),
         'Authorization': `Bearer ${token}`

@@ -35,7 +35,7 @@ function Test-PythonCandidate {
 $backendDir = $PSScriptRoot
 Set-Location $backendDir
 
-$port = if ($env:MASTER_ADMIN_BACKEND_PORT) { [int]$env:MASTER_ADMIN_BACKEND_PORT } else { 8017 }
+$port = if ($env:MASTER_ADMIN_BACKEND_PORT) { [int]$env:MASTER_ADMIN_BACKEND_PORT } else { 8117 }
 $healthUrl = "http://127.0.0.1:$port/health"
 $outLog = Join-Path $backendDir ".ma-backend.out.log"
 $errLog = Join-Path $backendDir ".ma-backend.err.log"

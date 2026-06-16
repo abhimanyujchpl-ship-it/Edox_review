@@ -509,7 +509,7 @@ def _send_license_notification(db: Session, row: License) -> EmailSendResult:
     edox_app_url = (
         str(getattr(settings, "EDOX_APP_URL", "") or "").strip()
         or str(getattr(settings, "EDOX_FRONTEND_URL", "") or "").strip()
-        or "http://127.0.0.1:5013"
+        or "http://127.0.0.1:5513"
     )
     license_name = (row.license_name or "").strip() or ((row.notes or "").split("\n", 1)[0].strip() if row.notes else "") or row.license_key
     workspace_name = workspace.license_name if workspace else f"Workspace {row.workspace_id}"

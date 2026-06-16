@@ -1,10 +1,10 @@
 import axios from "axios";
 
 const resolveDefaultApiBase = () => {
-  if (typeof window === "undefined") return "http://127.0.0.1:8017";
+  if (typeof window === "undefined") return "http://127.0.0.1:8117";
   const protocol = window.location.protocol === "https:" ? "https:" : "http:";
   const hostname = window.location.hostname || "127.0.0.1";
-  return `${protocol}//${hostname}:8017`;
+  return `${protocol}//${hostname}:8117`;
 };
 
 const API_BASE =
@@ -58,7 +58,7 @@ api.interceptors.response.use(
     if (!error?.response) {
       const backendOnline = await probeBackendHealth();
       if (!backendOnline) {
-        error.message = "Cannot connect to Master Admin backend on port 8017. Please check backend service.";
+        error.message = "Cannot connect to Master Admin backend on port 8117. Please check backend service.";
       } else if (error?.code === "ECONNABORTED") {
         error.message = "Master Admin backend is taking too long to respond. Please try again.";
       } else {

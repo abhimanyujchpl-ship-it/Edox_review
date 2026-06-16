@@ -218,7 +218,7 @@ internal static class CollectorSetupDialog
                 Left = 180,
                 Top = 104,
                 Width = 390,
-                Text = initial.BackendBaseUrl ?? "http://SERVER-IP:8016/api",
+                Text = initial.BackendBaseUrl ?? "http://SERVER-IP:8116/api",
             };
 
             var tallyHostLabel = new Label { Left = 18, Top = 148, Width = 160, Text = "Tally host" };
@@ -271,7 +271,7 @@ internal static class CollectorSetupDialog
                 var normalizedBackend = CollectorConfigStore.NormalizeBackendBaseUrl(backendBox.Text);
                 if (string.IsNullOrWhiteSpace(normalizedBackend))
                 {
-                    errorLabel.Text = "Enter a valid backend URL, for example http://192.168.10.42:8016/api.";
+                    errorLabel.Text = "Enter a valid backend URL, for example http://192.168.10.42:8116/api.";
                     return;
                 }
 
@@ -285,7 +285,7 @@ internal static class CollectorSetupDialog
                 if (!CollectorConfigStore.CanReachBackendBootstrap(normalizedBackend, out var probeDetail))
                 {
                     var loopbackHint = CollectorConfigStore.IsLoopbackBackendBaseUrl(normalizedBackend)
-                        ? " On a user system, 127.0.0.1/localhost points to that user system. Use the backend system IP, for example http://BACKEND-IP:8016/api."
+                        ? " On a user system, 127.0.0.1/localhost points to that user system. Use the backend system IP, for example http://BACKEND-IP:8116/api."
                         : string.Empty;
                     var detail = string.IsNullOrWhiteSpace(probeDetail) ? string.Empty : $" ({probeDetail})";
                     errorLabel.Text = $"Cannot reach backend at {normalizedBackend}.{loopbackHint}{detail}";

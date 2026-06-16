@@ -66,7 +66,7 @@ internal sealed class CollectorService : IDisposable
         {
             var setup = CollectorSetupDialog.Prompt(new CollectorRuntimeConfig
             {
-                BackendBaseUrl = "http://SERVER-IP:8016/api",
+                BackendBaseUrl = "http://SERVER-IP:8116/api",
                 TallyHost = string.IsNullOrWhiteSpace(envTallyHost) ? "localhost" : envTallyHost,
                 TallyPort = envTallyPort ?? 9000,
             }, firstRun: true);
@@ -89,7 +89,7 @@ internal sealed class CollectorService : IDisposable
         _backendCandidates = BuildBackendCandidates(configuredBackend, stored?.ApiBaseUrl, _devLocalMode).ToList();
         if (_backendCandidates.Count == 0)
         {
-            _backendBaseUrl = "http://127.0.0.1:8016/api";
+            _backendBaseUrl = "http://127.0.0.1:8116/api";
             _backendCandidates.Add(_backendBaseUrl);
         }
         else
@@ -1417,10 +1417,10 @@ internal sealed class CollectorService : IDisposable
 
         if (includeLoopbackFallbacks)
         {
-            Add("http://127.0.0.1:8016/api");
+            Add("http://127.0.0.1:8116/api");
             Add("http://127.0.0.1:8014/api");
             Add("http://127.0.0.1:8012/api");
-            Add("http://localhost:8016/api");
+            Add("http://localhost:8116/api");
             Add("http://localhost:8014/api");
             Add("http://localhost:8012/api");
         }
@@ -1429,7 +1429,7 @@ internal sealed class CollectorService : IDisposable
         {
             if (includeLocalFallbacks)
             {
-                candidates.Add("http://127.0.0.1:8016/api");
+                candidates.Add("http://127.0.0.1:8116/api");
             }
         }
         return candidates;
@@ -1550,7 +1550,7 @@ internal sealed class CollectorService : IDisposable
     private static IEnumerable<string> BuildLanBootstrapCandidates()
     {
         var endpoints = new List<string>();
-        var ports = new[] { 8016, 8014, 8012 };
+        var ports = new[] { 8116, 8014, 8012 };
 
         void Add(string host, int port)
         {
@@ -1651,14 +1651,14 @@ internal sealed class CollectorService : IDisposable
                 Top = 18,
                 Width = 510,
                 Height = 72,
-                Text = "Collector cannot find the Edox backend on this computer.\r\n\r\nEnter the backend API URL from the system where backend is running.\r\nExample: http://BACKEND-IP:8016/api",
+                Text = "Collector cannot find the Edox backend on this computer.\r\n\r\nEnter the backend API URL from the system where backend is running.\r\nExample: http://BACKEND-IP:8116/api",
             };
             var textBox = new TextBox
             {
                 Left = 18,
                 Top = 100,
                 Width = 510,
-                Text = "http://SERVER-IP:8016/api",
+                Text = "http://SERVER-IP:8116/api",
             };
             var errorLabel = new Label
             {
@@ -1691,7 +1691,7 @@ internal sealed class CollectorService : IDisposable
                 var normalized = CollectorConfigStore.NormalizeBackendBaseUrl(textBox.Text);
                 if (string.IsNullOrWhiteSpace(normalized))
                 {
-                    errorLabel.Text = "Enter a valid backend URL, for example http://BACKEND-IP:8016/api.";
+                    errorLabel.Text = "Enter a valid backend URL, for example http://BACKEND-IP:8116/api.";
                     return;
                 }
 

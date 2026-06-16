@@ -1,8 +1,8 @@
 param(
-    [int]$PlatformPort = 8016,
-    [int]$GstPort = 5002,
-    [int]$TrackerPort = 5101,
-    [int]$Compliance26AsPort = 3210
+    [int]$PlatformPort = 8116,
+    [int]$GstPort = 5102,
+    [int]$TrackerPort = 5201,
+    [int]$Compliance26AsPort = 3310
 )
 
 $ErrorActionPreference = "Stop"

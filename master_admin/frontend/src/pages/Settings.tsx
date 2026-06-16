@@ -38,8 +38,8 @@ export function Settings() {
       <MaCard title="Environment Status">
         <MaInfoGrid>
           <MaInfoItem label="Backend API URL" value={MASTER_ADMIN_API_BASE} />
-          <MaInfoItem label="Backend Port" value="8017" />
-          <MaInfoItem label="Frontend Port" value="5014" />
+          <MaInfoItem label="Backend Port" value="8117" />
+          <MaInfoItem label="Frontend Port" value="5514" />
           <MaInfoItem
             label="Backend Health"
             value={backendOnline ? <span className="badge active">Online</span> : backendOnline === false ? <span className="badge revoked">Offline</span> : <span className="badge inactive">Checking</span>}

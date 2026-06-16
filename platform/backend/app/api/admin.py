@@ -635,7 +635,7 @@ def _send_assignment_access_email(
     ) or "-"
 
     settings = get_settings()
-    edox_app_url = (str(getattr(settings, "EDOX_APP_URL", "") or "").strip() or "http://127.0.0.1:5013")
+    edox_app_url = (str(getattr(settings, "EDOX_APP_URL", "") or "").strip() or "http://127.0.0.1:5513")
     role_label = _normalize_workspace_role(row.workspace_role).replace("_", " ").title()
     subject, html_body, text_body = build_access_created_email(
         user_name=row.assigned_name,

@@ -265,7 +265,7 @@ function extractErrorMessage(error: unknown, fallback: string): string {
       if (code === "ECONNABORTED" || /timeout/i.test(String(error.message || ""))) {
         return "Backend request timed out. Platform backend is running, but database/network connectivity is unavailable.";
       }
-      return "Network Error: Unable to connect to EDOX backend on port 8016.";
+      return "Network Error: Unable to connect to EDOX backend on port 8116.";
     }
 
     const status = error.response.status;

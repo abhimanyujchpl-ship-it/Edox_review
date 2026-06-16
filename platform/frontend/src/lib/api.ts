@@ -8,7 +8,7 @@ const SELECTED_ENTITY_GSTIN_VALIDATION_KEY = "selected_entity_gstin_validated";
 const SELECTED_WORKSPACE_KEY = "selected_workspace_id";
 const GST_AUTOMATION_TIMEOUT_MS = 25 * 60 * 1000;
 const DEFAULT_EDOX_API_BASE_URL = "/api";
-const MASTER_ADMIN_LOCAL_BASE_PATTERN = /^https?:\/\/(localhost|127\.0\.0\.1):8017(\/|$)/i;
+const MASTER_ADMIN_LOCAL_BASE_PATTERN = /^https?:\/\/(localhost|127\.0\.0\.1):8117(\/|$)/i;
 const SHARED_GET_CACHE_TTL_MS = 5000;
 const NOTIFICATIONS_CHANGED_EVENT = "edox-notifications-changed";
 
@@ -27,7 +27,7 @@ function normalizeBaseUrl(rawValue: unknown): string {
 const configuredEdoxBaseUrl = normalizeBaseUrl(import.meta.env.VITE_EDOX_API_BASE_URL);
 const sharedApiBaseUrl = normalizeBaseUrl(import.meta.env.VITE_API_BASE_URL);
 
-// Keep normal EDOX traffic on 8016; prevent accidental bleed into Master Admin backend on 8017.
+// Keep normal EDOX traffic on 8116; prevent accidental bleed into Master Admin backend on 8117.
 export const EDOX_API_BASE_URL = MASTER_ADMIN_LOCAL_BASE_PATTERN.test(configuredEdoxBaseUrl)
   ? DEFAULT_EDOX_API_BASE_URL
   : MASTER_ADMIN_LOCAL_BASE_PATTERN.test(sharedApiBaseUrl)

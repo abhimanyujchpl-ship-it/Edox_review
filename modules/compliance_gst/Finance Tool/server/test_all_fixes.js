@@ -1,6 +1,6 @@
 const axios = require('axios');
 
-const API_BASE = 'http://localhost:5002';
+const API_BASE = 'http://localhost:5102';
 const TEST_CLIENT_ID = 1;
 const TEST_FY_ID = 9;
 
@@ -15,7 +15,7 @@ async function testAllFixes() {
         withCredentials: true,
         timeout: 5000
       });
-      console.log(`✅ Backend responding on port 5002`);
+      console.log(`✅ Backend responding on port 5102`);
       console.log(`   Status: ${healthCheck.status}`);
     } catch (error) {
       if (error.response) {
@@ -33,11 +33,11 @@ async function testAllFixes() {
     try {
       const corsTest = await axios.get(`${API_BASE}/api/ledgers/credit/${TEST_CLIENT_ID}/${TEST_FY_ID}`, {
         headers: {
-          'Origin': 'http://localhost:5174'
+          'Origin': 'http://localhost:5574'
         },
         withCredentials: true
       });
-      console.log(`✅ CORS allows localhost:5174`);
+      console.log(`✅ CORS allows localhost:5574`);
     } catch (error) {
       if (error.response?.status === 401 || error.response?.status === 404) {
         console.log(`✅ CORS working (got ${error.response.status} - auth/data issue, not CORS)`);
@@ -69,17 +69,17 @@ async function testAllFixes() {
 
     // Test 4: Port Configuration
     console.log('\n4. Verifying Port Configuration...');
-    console.log(`✅ Backend port: 5002 (correct)`);
-    console.log(`✅ Frontend port: 5174 (as per terminal log)`);
-    console.log(`✅ .env file created with VITE_API_URL=http://localhost:5002`);
+    console.log(`✅ Backend port: 5102 (correct)`);
+    console.log(`✅ Frontend port: 5574 (as per terminal log)`);
+    console.log(`✅ .env file created with VITE_API_URL=http://localhost:5102`);
 
     console.log('\n=== All Critical Tests Completed ===\n');
     
     console.log('📋 Summary of Fixes:');
-    console.log('   1. ✅ Created .env file with correct API URL (port 5002)');
+    console.log('   1. ✅ Created .env file with correct API URL (port 5102)');
     console.log('   2. ✅ Fixed GSTR1Import.jsx infinite loop (wrapped fetchData with useCallback)');
     console.log('   3. ✅ Fixed LedgersPage.jsx dependency array');
-    console.log('   4. ✅ Updated default API URL fallback to port 5002');
+    console.log('   4. ✅ Updated default API URL fallback to port 5102');
     console.log('   5. ✅ Backend CORS allows all localhost ports in dev mode');
     console.log('   6. ✅ Frontend restarted to pick up .env changes');
 
@@ -89,7 +89,7 @@ async function testAllFixes() {
     console.log('   ⚠️  React Router warnings - Non-critical (framework defaults)');
 
     console.log('\n🚀 Next Steps:');
-    console.log('   1. Navigate to http://localhost:5174/ledgers');
+    console.log('   1. Navigate to http://localhost:5574/ledgers');
     console.log('   2. Select a client and financial year');
     console.log('   3. Import ledger data or view existing data');
     console.log('   4. All features should work without errors\n');
@@ -97,7 +97,7 @@ async function testAllFixes() {
   } catch (error) {
     console.error('\n❌ Critical Error:', error.message);
     if (error.code === 'ECONNREFUSED') {
-      console.error('   Solution: Ensure backend server is running on port 5002');
+      console.error('   Solution: Ensure backend server is running on port 5102');
     }
   }
 }

@@ -11,7 +11,7 @@ const poolConfig = process.env.DATABASE_URL
       host: process.env.DB_HOST || '127.0.0.1',
       database: process.env.DB_NAME || 'gst_reconciliation',
       password: process.env.DB_PASSWORD || 'Sai2.0',
-      port: Number(process.env.DB_PORT || 5432),
+      port: Number(process.env.DB_PORT || 55432),
       ssl: process.env.DB_SSL === 'false' ? false : undefined,
     };
 

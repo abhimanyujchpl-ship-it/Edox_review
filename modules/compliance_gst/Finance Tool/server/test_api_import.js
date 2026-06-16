@@ -4,7 +4,7 @@ const path = require('path');
 const FormData = require('form-data');
 const axios = require('axios');
 
-const API_URL = 'http://localhost:5002/api';
+const API_URL = 'http://localhost:5102/api';
 
 async function testImport() {
   try {

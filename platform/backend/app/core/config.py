@@ -10,7 +10,7 @@ ENV_FILE = BASE_DIR / ".env"
 
 
 class Settings(BaseSettings):
-    DATABASE_URL: str = "postgresql://tally_stock_app:Sai2.0@127.0.0.1:5432/tally_stock_valuation_20260425"
+    DATABASE_URL: str = "postgresql://tally_stock_app:Sai2.0@127.0.0.1:55432/tally_stock_valuation_20260425"
     DATABASE_CONNECT_TIMEOUT_SECONDS: int = 5
     DATABASE_STATEMENT_TIMEOUT_MS: int = 30000
     DATABASE_LOCK_TIMEOUT_MS: int = 5000
@@ -24,7 +24,7 @@ class Settings(BaseSettings):
     TALLY_DEFAULT_HOST: str = "localhost"
     TALLY_DEFAULT_PORT: int = 9000
     RAW_XML_STORAGE: str = "db"
-    ALLOWED_ORIGINS: str = "http://localhost:5013,http://127.0.0.1:5013"
+    ALLOWED_ORIGINS: str = "http://localhost:5513,http://127.0.0.1:5513"
     ALLOWED_ORIGIN_REGEX: str = r"^https?://(localhost|127\.0\.0\.1|10(?:\.\d{1,3}){3}|192\.168(?:\.\d{1,3}){2}|172\.(?:1[6-9]|2\d|3[0-1])(?:\.\d{1,3}){2})(:\d+)?$"
     ENVIRONMENT: str = "development"
     BACKEND_AUTO_RELOAD: bool = False
@@ -36,10 +36,10 @@ class Settings(BaseSettings):
     MASTER_ADMIN_EMAIL: str = ""
     MASTER_ADMIN_PASSWORD: str = ""
     CONNECTOR_SECRET_KEY: str = ""
-    COMPLIANCE_GST_BASE_URL: str = "http://127.0.0.1:5002/api"
+    COMPLIANCE_GST_BASE_URL: str = "http://127.0.0.1:5102/api"
     COMPLIANCE_GST_TIMEOUT_SECONDS: float = 120.0
     COMPLIANCE_GST_GATEWAY_TOKEN: str = "change-me-gst-gateway-token"
-    COMPLIANCE_26AS_BASE_URL: str = "http://127.0.0.1:3210/api/compliance_26as"
+    COMPLIANCE_26AS_BASE_URL: str = "http://127.0.0.1:3310/api/compliance_26as"
     COMPLIANCE_26AS_TIMEOUT_SECONDS: float = 180.0
     PAYROLL_BASE_URL: str = "http://127.0.0.1:5106"
     PAYROLL_TIMEOUT_SECONDS: float = 90.0

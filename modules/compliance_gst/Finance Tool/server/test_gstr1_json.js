@@ -231,7 +231,7 @@ async function testGSTR1JsonImport() {
     
     console.log('\n✅ Test completed successfully!');
     console.log('\n📌 You can now:');
-    console.log('   1. Open http://localhost:5174/');
+    console.log('   1. Open http://localhost:5574/');
     console.log('   2. Login with any account');
     console.log('   3. Select "BCCPL Test Company" client');
     console.log('   4. Go to GSTR-1 Import');

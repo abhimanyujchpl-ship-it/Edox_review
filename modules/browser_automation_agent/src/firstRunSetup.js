@@ -62,7 +62,7 @@ export async function resolveAgentConfiguration({ config, stateStore, state, log
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
   try {
     const apiBase = normalizeApiBase(
-      await promptText(rl, "Edox API base URL", hasApiBase ? config.apiBase : "http://127.0.0.1:8016/api")
+      await promptText(rl, "Edox API base URL", hasApiBase ? config.apiBase : "http://127.0.0.1:8116/api")
     );
     const token = await promptSecret(rl, "Agent token", clean(config.agentToken));
     const pairingCode = token ? "" : "";

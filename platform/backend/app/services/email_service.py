@@ -210,7 +210,7 @@ def build_access_created_email(
     subject = "Your EDOX access has been created"
     greeting_name = (user_name or user_email or "User").strip()
     access_html, access_text = format_allowed_access_for_email(allowed_access)
-    app_url = (edox_app_url or "").strip() or "http://127.0.0.1:5013"
+    app_url = (edox_app_url or "").strip() or "http://127.0.0.1:5513"
 
     html_body = f"""
 <html>
@@ -266,7 +266,7 @@ def build_debtors_followup_email(
     body_text: str,
     edox_app_url: str | None,
 ) -> tuple[str, str, str]:
-    app_url = (edox_app_url or "").strip() or "http://127.0.0.1:5013"
+    app_url = (edox_app_url or "").strip() or "http://127.0.0.1:5513"
     safe_customer = (customer_name or "Customer").strip() or "Customer"
     clean_subject = (subject or "Payment Follow-up").strip() or "Payment Follow-up"
     clean_body_text = (body_text or "").strip() or "Please share your payment update."

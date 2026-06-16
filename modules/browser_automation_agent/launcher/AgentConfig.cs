@@ -30,7 +30,7 @@ internal sealed class AgentConfig
 
 internal static class AgentConfigStore
 {
-    private const string LocalDevelopmentApiBaseUrl = "http://127.0.0.1:8016/api";
+    private const string LocalDevelopmentApiBaseUrl = "http://127.0.0.1:8116/api";
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {

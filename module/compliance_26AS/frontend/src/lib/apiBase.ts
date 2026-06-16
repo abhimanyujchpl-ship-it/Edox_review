@@ -1,6 +1,6 @@
-const DEFAULT_DIRECT_26AS_API_BASE = 'http://127.0.0.1:3210/api/compliance_26as';
+const DEFAULT_DIRECT_26AS_API_BASE = 'http://127.0.0.1:3310/api/compliance_26as';
 const DEFAULT_PROXY_26AS_API_BASE = '/api/compliance_26as';
-const LOCALHOST_DIRECT_26AS_API_BASE = 'http://localhost:3210/api/compliance_26as';
+const LOCALHOST_DIRECT_26AS_API_BASE = 'http://localhost:3310/api/compliance_26as';
 
 let active26asApiBase = '';
 

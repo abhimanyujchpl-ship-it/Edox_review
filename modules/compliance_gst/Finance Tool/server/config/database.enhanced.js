@@ -13,7 +13,7 @@ if (process.env.NODE_ENV === 'production' && !process.env.DB_PASSWORD) {
 // Connection pool configuration optimized for high throughput
 const poolConfig = {
   host: process.env.DB_HOST || 'localhost',
-  port: parseInt(process.env.DB_PORT) || 5432,
+  port: parseInt(process.env.DB_PORT) || 55432,
   database: process.env.DB_NAME || 'gst_reconciliation',
   user: process.env.DB_USER || 'postgres',
   password: process.env.DB_PASSWORD,

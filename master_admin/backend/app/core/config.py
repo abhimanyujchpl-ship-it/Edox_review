@@ -9,8 +9,8 @@ class Settings(BaseSettings):
     MASTER_ADMIN_PASSWORD: str = ""
     MASTER_ADMIN_PASSWORD_HASH: str = ""
     MASTER_ADMIN_JWT_SECRET: str = "change-me-master-admin-secret"
-    MASTER_ADMIN_BACKEND_PORT: int = 8017
-    MASTER_ADMIN_FRONTEND_PORT: int = 5014
+    MASTER_ADMIN_BACKEND_PORT: int = 8117
+    MASTER_ADMIN_FRONTEND_PORT: int = 5514
     MASTER_ADMIN_FRONTEND_URL: str = ""
     MASTER_ADMIN_BACKEND_URL: str = ""
     MASTER_ADMIN_ALLOWED_ORIGINS: str = ""

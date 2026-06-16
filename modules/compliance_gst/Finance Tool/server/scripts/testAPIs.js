@@ -1,6 +1,6 @@
 const axios = require('axios');
 
-const API_URL = 'http://localhost:5002/api';
+const API_URL = 'http://localhost:5102/api';
 
 // Test credentials
 const TEST_USER = {

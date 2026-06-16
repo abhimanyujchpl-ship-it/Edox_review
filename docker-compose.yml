@@ -8,7 +8,7 @@ services:
     volumes:
       - pgdata:/var/lib/postgresql/data
     ports:
-      - "5432:5432"
+      - "55432:5432"
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U tally_stock_app -d tally_stock_valuation_20260425"]
       interval: 10s
@@ -21,12 +21,12 @@ services:
       dockerfile: Dockerfile.backend
     environment:
       DATABASE_URL: postgresql://tally_stock_app:${DB_PASSWORD:-Sai2.0}@db:5432/tally_stock_valuation_20260425
-      ALLOWED_ORIGINS: http://localhost:5013,http://127.0.0.1:5013
+      ALLOWED_ORIGINS: http://localhost:5513,http://127.0.0.1:5513
       ENVIRONMENT: production
       LOG_LEVEL: INFO
-      PORT: 8014
+      PORT: 8116
     ports:
-      - "8014:8014"
+      - "8116:8116"
     depends_on:
       db:
         condition: service_healthy

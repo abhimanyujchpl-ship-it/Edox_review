@@ -47,7 +47,7 @@ try {
     } else {
         Write-Host "Backend auto-reload disabled. Set EDOX_BACKEND_RELOAD=1 to enable it."
     }
-    & $venvPython -m uvicorn app.main:app @reloadArgs --host 0.0.0.0 --port 8016
+    & $venvPython -m uvicorn app.main:app @reloadArgs --host 0.0.0.0 --port 8116
 } finally {
     Pop-Location
 }

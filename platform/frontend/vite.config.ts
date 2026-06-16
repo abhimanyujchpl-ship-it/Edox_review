@@ -8,7 +8,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, __dirname, "");
-  const platformApiProxyTarget = (env.VITE_PLATFORM_API_PROXY_TARGET || "http://127.0.0.1:8016").trim() || "http://127.0.0.1:8016";
+  const platformApiProxyTarget = (env.VITE_PLATFORM_API_PROXY_TARGET || "http://127.0.0.1:8116").trim() || "http://127.0.0.1:8116";
 
   return {
     plugins: [react(), tailwindcss()],
@@ -34,7 +34,7 @@ export default defineConfig(({ mode }) => {
     },
     server: {
       host: "127.0.0.1",
-      port: 5013,
+      port: 5513,
       strictPort: true,
       fs: {
         allow: [
@@ -48,7 +48,7 @@ export default defineConfig(({ mode }) => {
       },
       proxy: {
         "/tracker-api": {
-          target: "http://127.0.0.1:5101",
+          target: "http://127.0.0.1:5201",
           changeOrigin: true,
           rewrite: (path) => path.replace(/^\/tracker-api/, "/api")
         },
@@ -60,7 +60,7 @@ export default defineConfig(({ mode }) => {
     },
     preview: {
       host: "127.0.0.1",
-      port: 5013,
+      port: 5513,
       strictPort: true
     }
   };

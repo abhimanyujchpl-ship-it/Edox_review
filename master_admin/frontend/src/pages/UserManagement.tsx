@@ -141,7 +141,7 @@ const normalizeUserRow = (raw: unknown): UserRow => {
 const formatUsersLoadError = (error: unknown) => {
   if (!axios.isAxiosError(error)) return "Users could not be loaded.";
   const status = error.response?.status;
-  if (!error.response) return error.message || "Cannot connect to Master Admin backend on port 8017.";
+  if (!error.response) return error.message || "Cannot connect to Master Admin backend on port 8117.";
   if (status === 401) return "Session expired. Please login again.";
   if (status === 403) return "Access denied.";
   if (status === 404) return "Users API route not found.";

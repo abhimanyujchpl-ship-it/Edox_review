@@ -18,16 +18,16 @@ function Get-ListenerPids([int]$Port) {
     }
 }
 
-$listenerPids = Get-ListenerPids -Port 8016
+$listenerPids = Get-ListenerPids -Port 8116
 foreach ($pidValue in $listenerPids) {
     if ([int]$pidValue -gt 0) {
-        Write-Host "Stopping process on port 8016: PID $pidValue"
+        Write-Host "Stopping process on port 8116: PID $pidValue"
         Stop-Process -Id ([int]$pidValue) -Force -ErrorAction SilentlyContinue
     }
 }
 
 Start-Sleep -Milliseconds 800
-Write-Host "Starting backend on http://0.0.0.0:8016"
+Write-Host "Starting backend on http://0.0.0.0:8116"
 $reloadArgs = @()
 if (($env:EDOX_BACKEND_RELOAD -eq "1") -or ($env:EDOX_BACKEND_RELOAD -eq "true")) {
     $reloadArgs += "--reload"
@@ -35,4 +35,4 @@ if (($env:EDOX_BACKEND_RELOAD -eq "1") -or ($env:EDOX_BACKEND_RELOAD -eq "true")
 } else {
     Write-Host "Backend auto-reload disabled. Set EDOX_BACKEND_RELOAD=1 to enable it."
 }
-python -m uvicorn app.main:app @reloadArgs --host 0.0.0.0 --port 8016
+python -m uvicorn app.main:app @reloadArgs --host 0.0.0.0 --port 8116

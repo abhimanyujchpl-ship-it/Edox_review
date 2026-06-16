@@ -2547,7 +2547,7 @@ if __name__ == "__main__":
     uvicorn.run(
         "app.main:app",
         host="127.0.0.1",
-        port=8016,
+        port=8116,
         reload=settings.ENVIRONMENT == "development",
         reload_dirs=reload_dirs if settings.ENVIRONMENT == "development" else None,
     )

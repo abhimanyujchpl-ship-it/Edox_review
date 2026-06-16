@@ -1,6 +1,6 @@
 $ErrorActionPreference = "Stop"
 
-$port = if ($env:MASTER_ADMIN_BACKEND_PORT) { [int]$env:MASTER_ADMIN_BACKEND_PORT } else { 8017 }
+$port = if ($env:MASTER_ADMIN_BACKEND_PORT) { [int]$env:MASTER_ADMIN_BACKEND_PORT } else { 8117 }
 
 function Get-PortPids {
     param([int]$TargetPort)

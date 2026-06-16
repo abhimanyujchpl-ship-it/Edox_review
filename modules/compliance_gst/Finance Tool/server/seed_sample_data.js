@@ -18,7 +18,7 @@ const pool = new Pool({
   host: 'localhost',
   database: 'gst_reconciliation',
   password: 'Sai2.0',
-  port: 5432,
+  port: 55432,
 });
 
 // Helper functions

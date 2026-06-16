@@ -9,7 +9,7 @@ function arg(name, fallback) {
 }
 
 const host = arg("--host", "127.0.0.1");
-const port = Number(arg("--port", process.env.MASTER_ADMIN_FRONTEND_PORT || "5014"));
+const port = Number(arg("--port", process.env.MASTER_ADMIN_FRONTEND_PORT || "5514"));
 const dir = arg("--dir", "dist");
 
 const root = path.resolve(process.cwd(), dir);

@@ -4,11 +4,11 @@
   "version": "1.0.0",
   "type": "module",
   "scripts": {
-    "dev": "vite --configLoader native --host 127.0.0.1 --port 5014 --strictPort",
+    "dev": "vite --configLoader native --host 127.0.0.1 --port 5514 --strictPort",
     "build": "tsc -b && vite build --configLoader runner",
-    "preview": "vite preview --configLoader runner --host 127.0.0.1 --port 5014 --strictPort",
-    "serve:spa": "node serve_spa_node.cjs --host 127.0.0.1 --port 5014 --dir dist",
-    "serve:spa:python": "python serve_spa.py --host 127.0.0.1 --port 5014 --dir dist",
+    "preview": "vite preview --configLoader runner --host 127.0.0.1 --port 5514 --strictPort",
+    "serve:spa": "node serve_spa_node.cjs --host 127.0.0.1 --port 5514 --dir dist",
+    "serve:spa:python": "python serve_spa.py --host 127.0.0.1 --port 5514 --dir dist",
     "start:stable": "npm run build && npm run serve:spa"
   },
   "dependencies": {

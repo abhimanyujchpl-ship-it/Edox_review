@@ -261,7 +261,7 @@ app.use((req, res) => {
   });
 });
 
-const PORT = Number(process.env.PORT || 5002);
+const PORT = Number(process.env.PORT || 5102);
 
 // Warm up database connection pool on startup
 const warmupDatabase = async () => {

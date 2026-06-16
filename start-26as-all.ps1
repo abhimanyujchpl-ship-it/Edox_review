@@ -60,10 +60,10 @@ $backendDir = Join-Path $root 'module\compliance_26AS\backend'
 $frontendDir = Join-Path $root 'platform\frontend'
 
 if ($StopExisting) {
-  Stop-PortIfListening -Port 3210
-  Stop-PortIfListening -Port 5013
-  Wait-ForPortFree -Port 3210
-  Wait-ForPortFree -Port 5013
+  Stop-PortIfListening -Port 3310
+  Stop-PortIfListening -Port 5513
+  Wait-ForPortFree -Port 3310
+  Wait-ForPortFree -Port 5513
 }
 
 # Start platform/TDS/GST backends (26AS is started explicitly below).
@@ -73,6 +73,6 @@ powershell -ExecutionPolicy Bypass -File (Join-Path $root 'start-backends.ps1') 
 Start-Process -FilePath 'npm.cmd' -ArgumentList @('run', 'dev') -WorkingDirectory $backendDir -WindowStyle Hidden
 
 # Start platform frontend in current terminal (keeps terminal attached)
-Wait-ForPortFree -Port 5013
+Wait-ForPortFree -Port 5513
 Set-Location $frontendDir
 npm.cmd run dev

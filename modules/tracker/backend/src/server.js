@@ -16,7 +16,7 @@ import {
 import { requireTrackerAuthContext } from "./submodules/common/tracker-auth.js";
 
 const app = express();
-const port = Number(process.env.PORT || 5101);
+const port = Number(process.env.PORT || 5201);
 const gatewayToken = process.env.TRACKER_GATEWAY_TOKEN || "change-me-tracker-gateway-token";
 const MODULES = [
   { key: "rent", table: "tracker_rents", summaryKey: "rent", label: "Rent" },

@@ -1,9 +1,9 @@
 param(
     [string]$BindHost = "127.0.0.1",
-    [int]$PlatformPort = 8016,
-    [int]$GstPort = 5002,
-    [int]$TrackerPort = 5101,
-    [int]$Compliance26AsPort = 3210,
+    [int]$PlatformPort = 8116,
+    [int]$GstPort = 5102,
+    [int]$TrackerPort = 5201,
+    [int]$Compliance26AsPort = 3310,
     [int]$StartupTimeoutSeconds = 180,
     [int]$WatchIntervalSeconds = 5,
     [bool]$StopExisting = $true,
@@ -594,7 +594,7 @@ Write-Host ""
 Write-Host "Note: start-backends.ps1 launches services in background and returns to prompt."
 Write-Host "Use .\\stop-backends.ps1 to stop them."
 Write-Host "Frontend note: this script does not start the React UI."
-Write-Host "Run .\\start-all.ps1 (or: cd platform\\frontend; npm run dev:vite) for http://127.0.0.1:5013."
+Write-Host "Run .\\start-all.ps1 (or: cd platform\\frontend; npm run dev:vite) for http://127.0.0.1:5513."
 
 if ($Watch) {
     if ($WatchIntervalSeconds -lt 1) {
