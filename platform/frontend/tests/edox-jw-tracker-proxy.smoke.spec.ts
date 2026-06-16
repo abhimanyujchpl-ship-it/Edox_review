@@ -3,16 +3,21 @@ import { expect, test } from "@playwright/test";
 const LOGIN_USERNAME = process.env.PLAYWRIGHT_USERNAME;
 const LOGIN_PASSWORD = process.env.PLAYWRIGHT_PASSWORD;
 
-test("Tracker is reachable through the platform backend API", async ({ request }) => {
+test("Tracker is reachable through the platform backend API without requiring the sidecar", async ({ request }) => {
   if (!LOGIN_USERNAME || !LOGIN_PASSWORD) {
     throw new Error("Set PLAYWRIGHT_USERNAME and PLAYWRIGHT_PASSWORD before running this smoke test.");
   }
 
-  const directSidecarResponse = await request.get("http://127.0.0.1:5201/api/entities");
-  expect(directSidecarResponse.status()).toBe(401);
-  await expect(await directSidecarResponse.json()).toMatchObject({
-    detail: "Unauthorized gateway token",
-  });
+  let directSidecarStatus: number | "unreachable" = "unreachable";
+  try {
+    const directSidecarResponse = await request.get("http://127.0.0.1:5201/api/entities", {
+      timeout: 2_000,
+    });
+    directSidecarStatus = directSidecarResponse.status();
+  } catch {
+    directSidecarStatus = "unreachable";
+  }
+  expect(directSidecarStatus === "unreachable" || directSidecarStatus >= 400).toBeTruthy();
 
   const loginResponse = await request.post("/api/auth/login", {
     data: {

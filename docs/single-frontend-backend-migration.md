@@ -7,7 +7,6 @@
 - Internal module services still running during migration:
   - GST Finance backend: `5102`
   - Payroll backend: `5106`
-  - Tracker backend: `5201`
   - 26AS backend: `3310`
 - Local env files remain ignored and must not be committed.
 
@@ -30,7 +29,7 @@
 | Platform backend | Main API and auth on `8116` | Keep as single public API entry point |
 | GST backend | Node service on `5102`, called through platform backend gateway | Keep internal, then migrate into platform backend or Java |
 | Payroll backend | Node service on `5106`, called through platform backend gateway | Keep internal, then migrate into platform backend or Java |
-| Tracker backend | Node service on `5201`, frontend uses platform backend `/api/tracker/*` proxy | Keep internal, then migrate into platform backend or Java |
+| Tracker backend | Known Tracker routes run inside `platform/backend`; legacy Node source is not launched by platform scripts | Remove temporary fallback/config after broader smoke, then include Tracker tables in Flyway |
 | 26AS backend | Node service on `3310`, platform backend proxies `/api/compliance_26as/*` | Keep internal, then migrate |
 | Master Admin backend | Legacy standalone backend exists | Prefer platform backend Master Admin routes |
 
@@ -51,7 +50,7 @@ These folders are retained for reference or bridge parity while the app is conso
 ## Next Slices
 
 1. Keep tightening guards around legacy standalone folders without deleting them prematurely.
-2. Smoke the full Tracker workflow through the platform surface and then remove the `5201` sidecar launch dependency.
+2. Smoke the full Tracker workflow through the platform surface, then remove the remaining unknown legacy fallback/config.
 3. Create Spring Boot/Flyway foundation only after the single public frontend/backend surface and first sidecar merge pattern are stable.
 
 ## Completed Slices
@@ -71,3 +70,4 @@ These folders are retained for reference or bridge parity while the app is conso
 - Added a backend consolidation map covering sidecar classification, merge order, public API contracts, and Flyway preparation.
 - Tracker consolidation prep now has route/table inventory plus sidecar API behavior tests for health, entities, dashboard, rent, generic module, upload batches, and fixed-assets.
 - Tracker read-only routes `health`, `ping`, `entities`, `dashboard`, validation TB mock, fixed-assets read/report/status/master GET routes, fixed-assets master mutations, fixed-assets asset create/update/import, fixed-assets delete, attachment append, tracker-status update, core rent routes, rent imports/upload batches, entity writes, and generic Tracker module routes now run natively in `platform/backend`.
+- Platform launch scripts no longer start or watch the legacy Tracker `5201` sidecar; Tracker API routes are served by `platform/backend`.

@@ -124,7 +124,7 @@ function TrackerEntitySelector() {
           {loading
             ? "Loading entities..."
             : (loadError
-              ? "Tracker API unavailable. Start Tracker backend and refresh."
+              ? "Tracker API unavailable. Check the platform backend and refresh."
               : "No entities found for your license")}
         </option>
       ) : (

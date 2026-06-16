@@ -8,6 +8,7 @@ param(
     [int]$WatchIntervalSeconds = 5,
     [bool]$StopExisting = $true,
     [switch]$ReuseRunningPlatform,
+    # Retained for command-line compatibility; Tracker now runs inside platform/backend.
     [bool]$AllowTrackerFailure = $true,
     [bool]$StartCompliance26As = $true,
     [bool]$AutoRestartOnFailure = $true,
@@ -280,7 +281,6 @@ $compliance26AsPidFile = Join-Path $runtimeDir "compliance_26as_backend.pid"
 
 $platformDir = Join-Path $repoRoot "platform\backend"
 $gstDir = Join-Path $repoRoot "modules\compliance_gst\Finance Tool\server"
-$trackerDir = Join-Path $repoRoot "modules\tracker\backend"
 $compliance26AsDir = Join-Path $repoRoot "module\compliance_26AS\backend"
 $gstPackageJson = Join-Path $gstDir "package.json"
 $platformEnvFile = Join-Path $platformDir ".env"
@@ -289,6 +289,7 @@ $platformPython = Join-Path $platformDir ".venv\Scripts\python.exe"
 $compliance26AsPackageJson = Join-Path $compliance26AsDir "package.json"
 $platformEnvPath = Join-Path $platformDir ".env"
 $platformEnv = Read-DotEnvFile -Path $platformEnvPath
+$null = $AllowTrackerFailure
 
 if (-not (Test-Path $platformDir)) {
     throw "Platform backend path missing: $platformDir"
@@ -298,7 +299,6 @@ if (-not (Test-Path $platformEnvFile) -and (Test-Path $platformEnvExampleFile)) 
     Copy-Item -LiteralPath $platformEnvExampleFile -Destination $platformEnvFile
 }
 $hasGstBackend = (Test-Path $gstDir) -and (Test-Path $gstPackageJson)
-$hasTrackerBackend = Test-Path $trackerDir
 $hasCompliance26AsBackend = (Test-Path $compliance26AsDir) -and (Test-Path $compliance26AsPackageJson)
 $platformDbUrl = Get-EnvValueFromFile -FilePath $platformEnvFile -Key "DATABASE_URL"
 if ([string]::IsNullOrWhiteSpace($platformDbUrl)) {
@@ -322,9 +322,8 @@ if ($StopExisting) {
     if ($hasGstBackend) {
         Stop-PortProcessIfRunning -Port $GstPort -Reason "GST backend restart"
     }
-    if ($hasTrackerBackend) {
-        Stop-PortProcessIfRunning -Port $TrackerPort -Reason "Tracker backend restart"
-    }
+    Stop-PortProcessIfRunning -Port $TrackerPort -Reason "legacy Tracker sidecar cleanup"
+    Remove-Item -LiteralPath $trackerPidFile -Force -ErrorAction SilentlyContinue
     if ($StartCompliance26As -and $hasCompliance26AsBackend) {
         Stop-PortProcessIfRunning -Port $Compliance26AsPort -Reason "26AS backend restart"
     }
@@ -340,6 +339,7 @@ if ($StopExisting) {
     if ($StartCompliance26As -and $hasCompliance26AsBackend) {
         Wait-ForPortFree -Port $Compliance26AsPort -TimeoutSeconds 10 -Name "26AS backend"
     }
+    Wait-ForPortFree -Port $TrackerPort -TimeoutSeconds 10 -Name "legacy Tracker sidecar"
     if (-not $ReuseRunningPlatform) {
         Wait-ForPortFree -Port $PlatformPort -TimeoutSeconds 10 -Name "Platform backend"
     }
@@ -347,9 +347,6 @@ if ($StopExisting) {
 
 if ($hasGstBackend) {
     Assert-PortFree -Port $GstPort -Label "GST backend"
-}
-if ($hasTrackerBackend) {
-    Assert-PortFree -Port $TrackerPort -Label "Tracker backend"
 }
 if ($StartCompliance26As -and $hasCompliance26AsBackend) {
     Assert-PortFree -Port $Compliance26AsPort -Label "26AS backend"
@@ -366,8 +363,6 @@ $gstOutLog = Join-Path $logsDir "gst_backend.out.log"
 $gstErrLog = Join-Path $logsDir "gst_backend.err.log"
 $platformOutLog = Join-Path $logsDir "platform_backend.out.log"
 $platformErrLog = Join-Path $logsDir "platform_backend.err.log"
-$trackerOutLog = Join-Path $logsDir "tracker_backend.out.log"
-$trackerErrLog = Join-Path $logsDir "tracker_backend.err.log"
 $compliance26AsOutLog = Join-Path $logsDir "compliance_26as_backend.out.log"
 $compliance26AsErrLog = Join-Path $logsDir "compliance_26as_backend.err.log"
 
@@ -429,80 +424,7 @@ if ($hasGstBackend) {
     Write-Warning "GST backend path not found, skipping GST startup: $gstDir"
 }
 
-if ($hasTrackerBackend) {
-    $trackerNodeModulesPath = Join-Path $trackerDir "node_modules"
-    if (-not (Test-Path $trackerNodeModulesPath)) {
-        Write-Host "Installing Tracker backend dependencies (npm install) ..."
-        Push-Location $trackerDir
-        try {
-            Invoke-StepWithRetry `
-                -StepName "Tracker dependency install" `
-                -FailureMessage "Tracker npm install failed" `
-                -Action { & npm.cmd install }
-        } finally {
-            Pop-Location
-        }
-    }
-
-    $trackerDbUrl = $platformDbUrl
-    if ([string]::IsNullOrWhiteSpace($trackerDbUrl)) {
-        $trackerDbUrl = $env:DATABASE_URL
-    }
-
-    if ([string]::IsNullOrWhiteSpace($trackerDbUrl)) {
-        $missingTrackerDbMessage = "DATABASE_URL not found in platform backend env file: $platformEnvFile or current process environment."
-        if ($AllowTrackerFailure) {
-            Write-Warning "$missingTrackerDbMessage Skipping Tracker startup."
-        } else {
-            throw $missingTrackerDbMessage
-        }
-    } else {
-        $trackerGatewayToken = Get-EnvValueFromFile -FilePath (Join-Path $trackerDir ".env") -Key "TRACKER_GATEWAY_TOKEN"
-        if ([string]::IsNullOrWhiteSpace($trackerGatewayToken)) {
-            $trackerGatewayToken = "change-me-tracker-gateway-token"
-        }
-
-        $trackerNodeModules = Join-Path $trackerDir "node_modules"
-        if (-not (Test-Path $trackerNodeModules)) {
-            Write-Warning "Tracker backend node_modules missing in $trackerDir. Running npm install..."
-            Push-Location $trackerDir
-            try {
-                & npm.cmd install
-            } finally {
-                Pop-Location
-            }
-        }
-
-        try {
-            Write-Host "Starting Tracker backend from $trackerDir ..."
-            $escapedDb = $trackerDbUrl.Replace("'", "''")
-            $escapedToken = $trackerGatewayToken.Replace("'", "''")
-            $trackerProc = Start-Process `
-                -FilePath "powershell" `
-                -ArgumentList @(
-                    "-NoProfile",
-                    "-Command",
-                    "`$env:DATABASE_URL='$escapedDb'; `$env:TRACKER_GATEWAY_TOKEN='$escapedToken'; `$env:PORT='$TrackerPort'; node src/server.js"
-                ) `
-                -WorkingDirectory $trackerDir `
-                -WindowStyle Hidden `
-                -RedirectStandardOutput $trackerOutLog `
-                -RedirectStandardError $trackerErrLog `
-                -PassThru
-
-            Wait-ForPort -Port $TrackerPort -TimeoutSeconds $StartupTimeoutSeconds -Name "Tracker backend" -ErrorLogPath $trackerErrLog
-            (@(Get-PidsByPort -Port $TrackerPort) -join ",") | Set-Content -Path $trackerPidFile
-        } catch {
-            if ($AllowTrackerFailure) {
-                Write-Warning "Tracker backend failed to start, continuing without tracker. Details: $($_.Exception.Message)"
-            } else {
-                throw
-            }
-        }
-    }
-} else {
-    Write-Warning "Tracker backend path not found, skipping Tracker startup: $trackerDir"
-}
+Write-Host "Tracker routes are served by the platform backend; skipping legacy Tracker sidecar startup."
 
 if ($StartCompliance26As) {
     if ($hasCompliance26AsBackend) {
@@ -572,20 +494,15 @@ Write-Host "Backends are running:"
 if ($hasGstBackend) {
     Write-Host "- GST backend:      http://$BindHost`:$GstPort"
 }
-if ($hasTrackerBackend -and @(Get-PidsByPort -Port $TrackerPort).Count -gt 0) {
-    Write-Host "- Tracker backend:  http://$BindHost`:$TrackerPort"
-}
 if ($StartCompliance26As -and $hasCompliance26AsBackend -and @(Get-PidsByPort -Port $Compliance26AsPort).Count -gt 0) {
     Write-Host "- 26AS backend:     http://$BindHost`:$Compliance26AsPort"
 }
+Write-Host "- Tracker API:      served by platform backend"
 Write-Host "- Platform backend: http://$BindHost`:$PlatformPort"
 Write-Host ""
 Write-Host "PID files:"
 if ($hasGstBackend) {
     Write-Host "- $gstPidFile"
-}
-if ($hasTrackerBackend -and (Test-Path $trackerPidFile)) {
-    Write-Host "- $trackerPidFile"
 }
 if ($StartCompliance26As -and $hasCompliance26AsBackend -and (Test-Path $compliance26AsPidFile)) {
     Write-Host "- $compliance26AsPidFile"
@@ -596,10 +513,6 @@ Write-Host "Logs:"
 if ($hasGstBackend) {
     Write-Host "- $gstOutLog"
     Write-Host "- $gstErrLog"
-}
-if ($hasTrackerBackend) {
-    Write-Host "- $trackerOutLog"
-    Write-Host "- $trackerErrLog"
 }
 if ($StartCompliance26As -and $hasCompliance26AsBackend) {
     Write-Host "- $compliance26AsOutLog"
@@ -645,39 +558,6 @@ if ($Watch) {
             -WindowStyle Hidden `
             -RedirectStandardOutput $gstOutLog `
             -RedirectStandardError $gstErrLog `
-            -PassThru | Out-Null
-    }
-    $restartTrackerAction = {
-        if ([string]::IsNullOrWhiteSpace($trackerDbUrl)) {
-            $trackerDbUrl = Get-EnvValueFromFile -FilePath $platformEnvFile -Key "DATABASE_URL"
-            if ([string]::IsNullOrWhiteSpace($trackerDbUrl)) {
-                $trackerDbUrl = $env:DATABASE_URL
-            }
-        }
-        if ([string]::IsNullOrWhiteSpace($trackerDbUrl)) {
-            throw "DATABASE_URL not available for Tracker restart."
-        }
-
-        if ([string]::IsNullOrWhiteSpace($trackerGatewayToken)) {
-            $trackerGatewayToken = Get-EnvValueFromFile -FilePath (Join-Path $trackerDir ".env") -Key "TRACKER_GATEWAY_TOKEN"
-            if ([string]::IsNullOrWhiteSpace($trackerGatewayToken)) {
-                $trackerGatewayToken = "change-me-tracker-gateway-token"
-            }
-        }
-
-        $escapedDb = $trackerDbUrl.Replace("'", "''")
-        $escapedToken = $trackerGatewayToken.Replace("'", "''")
-        Start-Process `
-            -FilePath "powershell" `
-            -ArgumentList @(
-                "-NoProfile",
-                "-Command",
-                "`$env:DATABASE_URL='$escapedDb'; `$env:TRACKER_GATEWAY_TOKEN='$escapedToken'; `$env:PORT='$TrackerPort'; node src/server.js"
-            ) `
-            -WorkingDirectory $trackerDir `
-            -WindowStyle Hidden `
-            -RedirectStandardOutput $trackerOutLog `
-            -RedirectStandardError $trackerErrLog `
             -PassThru | Out-Null
     }
     $restartCompliance26AsAction = {
@@ -734,10 +614,6 @@ if ($Watch) {
         if ($hasGstBackend) {
             $gstUp = (@(Get-PidsByPort -Port $GstPort).Count -gt 0)
         }
-        $trackerUp = $true
-        if ($hasTrackerBackend) {
-            $trackerUp = (@(Get-PidsByPort -Port $TrackerPort).Count -gt 0)
-        }
         $compliance26AsUp = $true
         if ($StartCompliance26As -and $hasCompliance26AsBackend) {
             $compliance26AsUp = (@(Get-PidsByPort -Port $Compliance26AsPort).Count -gt 0)
@@ -755,17 +631,6 @@ if ($Watch) {
                     -RetryDelaySeconds $RestartRetryDelaySeconds `
                     -TimeoutSeconds $RestartTimeoutSeconds `
                     -StartAction $restartGstAction | Out-Null
-            }
-            if ($hasTrackerBackend -and -not $trackerUp) {
-                Restart-BackendIfDown `
-                    -Name "Tracker backend" `
-                    -Port $TrackerPort `
-                    -ErrorLogPath $trackerErrLog `
-                    -PidFilePath $trackerPidFile `
-                    -RetryAfterByBackend $retryAfterByBackend `
-                    -RetryDelaySeconds $RestartRetryDelaySeconds `
-                    -TimeoutSeconds $RestartTimeoutSeconds `
-                    -StartAction $restartTrackerAction | Out-Null
             }
             if ($StartCompliance26As -and $hasCompliance26AsBackend -and -not $compliance26AsUp) {
                 Restart-BackendIfDown `
@@ -793,9 +658,6 @@ if ($Watch) {
             if ($hasGstBackend) {
                 $gstUp = (@(Get-PidsByPort -Port $GstPort).Count -gt 0)
             }
-            if ($hasTrackerBackend) {
-                $trackerUp = (@(Get-PidsByPort -Port $TrackerPort).Count -gt 0)
-            }
             if ($StartCompliance26As -and $hasCompliance26AsBackend) {
                 $compliance26AsUp = (@(Get-PidsByPort -Port $Compliance26AsPort).Count -gt 0)
             }
@@ -805,7 +667,7 @@ if ($Watch) {
         $statusLine = "[{0}] GST:{1} Tracker:{2} 26AS:{3} Platform:{4}" -f `
             (Get-Date -Format "HH:mm:ss"), `
             $(if ($hasGstBackend) { if ($gstUp) { "UP" } else { "DOWN" } } else { "N/A" }), `
-            $(if ($hasTrackerBackend) { if ($trackerUp) { "UP" } else { "DOWN" } } else { "N/A" }), `
+            "PLATFORM", `
             $(if ($StartCompliance26As -and $hasCompliance26AsBackend) { if ($compliance26AsUp) { "UP" } else { "DOWN" } } else { "N/A" }), `
             $(if ($platformUp) { "UP" } else { "DOWN" })
         Write-Host $statusLine

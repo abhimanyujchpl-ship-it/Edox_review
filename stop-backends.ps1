@@ -116,19 +116,19 @@ $trackerPidFile = Join-Path $runtimeDir "tracker_backend.pid"
 $gstPidFile = Join-Path $runtimeDir "gst_backend.pid"
 $compliance26AsPidFile = Join-Path $runtimeDir "compliance_26as_backend.pid"
 
-Stop-ByPidFile -PidFile $trackerPidFile -Label "Tracker backend"
+Stop-ByPidFile -PidFile $trackerPidFile -Label "legacy Tracker sidecar"
 Stop-ByPidFile -PidFile $gstPidFile -Label "GST backend"
 Stop-ByPidFile -PidFile $compliance26AsPidFile -Label "26AS backend"
 Stop-ByPidFile -PidFile $platformPidFile -Label "Platform backend"
 
 # Safety fallback in case PID files were missing/stale.
 Stop-ByPort -Port $GstPort -Label "GST backend"
-Stop-ByPort -Port $TrackerPort -Label "Tracker backend"
+Stop-ByPort -Port $TrackerPort -Label "legacy Tracker sidecar"
 Stop-ByPort -Port $Compliance26AsPort -Label "26AS backend"
 Stop-ByPort -Port $PlatformPort -Label "Platform backend"
 
 Wait-ForPortFree -Port $GstPort -TimeoutSeconds 10 -Label "GST backend"
-Wait-ForPortFree -Port $TrackerPort -TimeoutSeconds 10 -Label "Tracker backend"
+Wait-ForPortFree -Port $TrackerPort -TimeoutSeconds 10 -Label "legacy Tracker sidecar"
 Wait-ForPortFree -Port $Compliance26AsPort -TimeoutSeconds 10 -Label "26AS backend"
 Wait-ForPortFree -Port $PlatformPort -TimeoutSeconds 10 -Label "Platform backend"
 

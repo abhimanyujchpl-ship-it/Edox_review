@@ -29,7 +29,7 @@ The later target is:
 | Surface | Classification | Runtime | Current port | Public contract | Current decision |
 | --- | --- | --- | --- | --- | --- |
 | `platform/backend` | Canonical public backend | FastAPI | `8116` | All `/api/*` routes mounted from `platform/backend/app/api/router.py` | Keep as the single public backend while consolidating. This is the future Spring Boot replacement boundary. |
-| `modules/tracker/backend` | Internal sidecar | Node/Express | `5201` | Platform proxy `/api/tracker/*` | Good first physical merge candidate. It is bounded, already protected by `TRACKER_GATEWAY_TOKEN`, and the frontend is already on platform URLs. |
+| `modules/tracker/backend` | Legacy/parity source | Node/Express | Not launched by platform scripts | Platform-native `/api/tracker/*` | Known Tracker routes now run inside `platform/backend`; keep this source only for parity checks until final retirement. |
 | `modules/PayRoll/backend` | Internal sidecar | Node/Express | `5106` | Platform proxy `/api/payroll/*` | Merge after Tracker. It is auto-started by the platform backend and depends on current user/entity permissions. |
 | `module/compliance_26AS/backend` | Internal sidecar | Node/Express | `3310` | Platform proxy `/api/compliance_26as/*` | Merge after smaller Node services. Data shape needs review before Flyway because this module has a large route/service surface and state-style storage. |
 | `modules/compliance_gst/Finance Tool/server` | Internal sidecar | Node/Express | `5102` | Platform proxy `/api/compliance/gst/*` plus GST Portal support | Keep internal for now. This is larger and should move only after Tracker, Payroll, and 26AS because it has many GST domain workflows, uploads, reports, and portal-related logic. |
@@ -48,7 +48,7 @@ These URL contracts should not change while moving code internally:
 
 | Contract | Owner today | Notes |
 | --- | --- | --- |
-| `/api/tracker/*` | Platform proxy to Tracker sidecar | First merge candidate. |
+| `/api/tracker/*` | Platform Tracker module | Known routes are platform-native; unknown legacy fallback remains temporary during retirement. |
 | `/api/payroll/*` | Platform proxy to Payroll sidecar | Preserve permission behavior and entity context. |
 | `/api/compliance_26as/*` | Platform proxy to 26AS sidecar | Preserve embedded 26AS frontend behavior. |
 | `/api/compliance/gst/*` | Platform proxy to Compliance GST sidecar | Compliance GST module, not the top GST Portal module. |
@@ -64,7 +64,7 @@ These URL contracts should not change while moving code internally:
 | Phase | Work | Reason |
 | --- | --- | --- |
 | 0 | Keep single-surface guards and gateway-token tests green. | Prevents browser traffic from drifting back to sidecar ports. |
-| 1 | Merge Tracker into the platform backend. | Smallest bounded sidecar and already uses platform `/api/tracker/*`. Best low-risk proof of the migration pattern. |
+| 1 | Merge Tracker into the platform backend. | Completed as the first low-risk proof of the migration pattern. |
 | 2 | Merge Payroll into the platform backend. | Similar Node/Express sidecar shape, but with stricter permission and user/entity context. |
 | 3 | Merge 26AS into the platform backend. | Larger business surface. Needs database/state review before moving implementation. |
 | 4 | Split and migrate GST carefully: top-level GST Portal separately from Compliance GST. | There are two GST-related areas. Portal automation and Compliance GST reports/imports should not be treated as one module. |
@@ -94,12 +94,12 @@ Required preparation:
 
 The Tracker consolidation prep slice is tracked in `docs/tracker-consolidation-prep.md`.
 
-The Tracker API behavior-locking slice is now in place. Tracker platform-native extraction phase 1 moved read-only `health`, `ping`, `entities`, and `dashboard` behavior into `platform/backend`. Phase 2 moved validation TB mock and fixed-assets read/report/status/master GET routes into `platform/backend`. Phase 3 moved fixed-assets master mutations into `platform/backend`. Phase 4 moved fixed-assets delete, attachment append, and tracker-status update into `platform/backend`. Phase 5 moved fixed-assets asset create/update into `platform/backend`. Phase 6 moved fixed-assets import into `platform/backend`. Phase 7 moved core rent record routes into `platform/backend`. Phase 8 moved entity writes, rent import/upload-batch history, and generic Tracker module records/imports/upload batches into `platform/backend`.
+The Tracker API behavior-locking slice is now in place. Tracker platform-native extraction phase 1 moved read-only `health`, `ping`, `entities`, and `dashboard` behavior into `platform/backend`. Phase 2 moved validation TB mock and fixed-assets read/report/status/master GET routes into `platform/backend`. Phase 3 moved fixed-assets master mutations into `platform/backend`. Phase 4 moved fixed-assets delete, attachment append, and tracker-status update into `platform/backend`. Phase 5 moved fixed-assets asset create/update into `platform/backend`. Phase 6 moved fixed-assets import into `platform/backend`. Phase 7 moved core rent record routes into `platform/backend`. Phase 8 moved entity writes, rent import/upload-batch history, and generic Tracker module records/imports/upload batches into `platform/backend`. Phase 9 removed Tracker sidecar startup/watch behavior from the platform launch scripts.
 
-The next implementation slice should close the physical sidecar dependency cautiously:
+The next implementation slice should close the remaining Tracker cleanup cautiously:
 
-1. Smoke the full Tracker browser workflow through `8116` and confirm no direct browser dependency on `5201`.
-2. Remove Tracker sidecar startup/config from the platform launch path after API and browser smoke tests pass.
+1. Run a broader manual/browser smoke across Tracker pages through `8116`.
+2. Remove the unknown legacy sidecar fallback and `TRACKER_BASE_URL`/`TRACKER_GATEWAY_TOKEN` only after that smoke is accepted.
 3. Add the first domain-specific Flyway draft for Tracker tables once table ownership is confirmed.
 
 ## Current Guard Coverage
@@ -107,7 +107,7 @@ The next implementation slice should close the physical sidecar dependency cauti
 | Area | Guard status |
 | --- | --- |
 | Master Admin | Platform route and static import guard in place. |
-| Tracker | Frontend calls platform route; known Tracker routes for health, ping, entity list/write, dashboard, validation TB mock, rent, generic modules, upload batches, and fixed-assets now run natively in `platform/backend`; sidecar fallback remains only for unknown legacy paths until the physical sidecar removal smoke passes; single-surface tests include `5201`. |
+| Tracker | Frontend calls platform route; known Tracker routes for health, ping, entity list/write, dashboard, validation TB mock, rent, generic modules, upload batches, and fixed-assets now run natively in `platform/backend`; platform launch scripts no longer start/watch `5201`; sidecar fallback remains only for unknown legacy paths until final retirement. |
 | Payroll | Platform route and gateway token path covered; single-surface tests include `5106`. |
 | 26AS | Frontend uses platform route; sidecar gateway token is required; single-surface tests include `3310`. |
 | Compliance GST | Platform route smoke coverage exists separately from GST Portal. |
