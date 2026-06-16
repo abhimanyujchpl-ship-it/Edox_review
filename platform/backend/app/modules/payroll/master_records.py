@@ -149,6 +149,60 @@ BUSINESS_SETTINGS_MASTER_DEFINITIONS: dict[str, MasterDefinition] = {
 
 BUSINESS_SETTINGS_MASTER_ROUTES = tuple(BUSINESS_SETTINGS_MASTER_DEFINITIONS)
 
+EMPLOYEE_MANAGEMENT_MASTER_DEFINITIONS: dict[str, MasterDefinition] = {
+    "employees": MasterDefinition(
+        route="employees",
+        master_type="employee",
+        label="Employee",
+        name_field="display_name",
+        code_field="employee_code",
+        required_fields=(
+            "employee_code",
+            "first_name",
+            "last_name",
+            "display_name",
+            "date_of_joining",
+            "employment_type",
+            "employee_category",
+            "employee_status",
+        ),
+    ),
+    "tds": MasterDefinition(
+        route="tds",
+        master_type="employee_tds",
+        label="Employee TDS Profile",
+        name_field="employee_name",
+        code_field="tds_profile_code",
+        required_fields=("tds_profile_code", "employee_name", "tax_regime", "declaration_year"),
+    ),
+    "asset-master": MasterDefinition(
+        route="asset-master",
+        master_type="employee_asset_master",
+        label="Asset Master",
+        name_field="asset_name",
+        code_field="asset_code",
+        required_fields=("asset_name", "asset_code", "asset_category"),
+    ),
+    "document-master": MasterDefinition(
+        route="document-master",
+        master_type="employee_document_master",
+        label="Document Master",
+        name_field="document_name",
+        code_field="document_code",
+        required_fields=("document_name", "document_code"),
+    ),
+    "policies": MasterDefinition(
+        route="policies",
+        master_type="employee_policy",
+        label="Policy",
+        name_field="policy_name",
+        code_field="policy_code",
+        required_fields=("policy_name", "policy_code", "policy_type", "effective_from"),
+    ),
+}
+
+EMPLOYEE_MANAGEMENT_MASTER_ROUTES = tuple(EMPLOYEE_MANAGEMENT_MASTER_DEFINITIONS)
+
 
 def _rows(result: Any) -> list[dict[str, Any]]:
     return [dict(row) for row in result.mappings().all()]
@@ -349,10 +403,15 @@ def _assert_entity_exists(db: Session, entity_id: int) -> None:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Selected entity does not exist.")
 
 
-def _definition(master_route: str) -> MasterDefinition:
-    definition = BUSINESS_SETTINGS_MASTER_DEFINITIONS.get(master_route)
+def _definition(
+    master_route: str,
+    *,
+    definitions: dict[str, MasterDefinition] | None = None,
+    route_group_label: str = "Payroll business setting",
+) -> MasterDefinition:
+    definition = (definitions or BUSINESS_SETTINGS_MASTER_DEFINITIONS).get(master_route)
     if not definition:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Payroll business setting route not found.")
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"{route_group_label} route not found.")
     return definition
 
 
@@ -521,6 +580,85 @@ def _validate_designation_payload(
     return errors
 
 
+def _validate_employee_payload(
+    db: Session,
+    payload: dict[str, Any],
+    *,
+    record_id: int | None = None,
+) -> dict[str, str]:
+    errors: dict[str, str] = {}
+    employee_code = _normalize_nullable_string(payload.get("employee_code"), upper=True)
+    work_email = _normalize_email(payload.get("work_email") or payload.get("email"))
+    linked_user_email = _normalize_email(payload.get("linked_user_email"))
+    display_name = _normalize_nullable_string(payload.get("display_name"))
+
+    if employee_code:
+        payload["employee_code"] = employee_code
+    if work_email:
+        payload["work_email"] = work_email
+
+    if str(payload.get("user_account_linked") or "").strip().lower() == "linked" and not linked_user_email and work_email:
+        payload["linked_user_email"] = work_email
+    elif linked_user_email:
+        payload["linked_user_email"] = linked_user_email
+        payload["user_account_linked"] = "Linked"
+    elif not payload.get("user_account_linked"):
+        payload["user_account_linked"] = "Not Linked"
+
+    if payload.get("is_login_enabled") is not None:
+        payload["is_login_enabled"] = _normalize_bool(payload.get("is_login_enabled"), False)
+
+    reporting_manager = _normalize_nullable_string(payload.get("reporting_manager"))
+    if reporting_manager:
+        manager_token = reporting_manager.lower()
+        own_tokens = [str(value or "").strip().lower() for value in (employee_code, display_name)]
+        own_tokens = [value for value in own_tokens if value]
+        if any(manager_token == token or manager_token.startswith(f"{token} - ") for token in own_tokens):
+            errors["reporting_manager"] = "Employee cannot be their own reporting manager."
+
+    email_to_check = _normalize_email(payload.get("work_email") or payload.get("linked_user_email"))
+    if email_to_check:
+        duplicate_email = _get_one(
+            db,
+            """
+            SELECT id
+            FROM payroll_master_records
+            WHERE master_type = 'employee'
+              AND deleted_at IS NULL
+              AND (:record_id IS NULL OR id <> :record_id)
+              AND (
+                lower(payload->>'work_email') = lower(:email)
+                OR lower(payload->>'email') = lower(:email)
+                OR lower(payload->>'linked_user_email') = lower(:email)
+              )
+            LIMIT 1
+            """,
+            {"record_id": record_id, "email": email_to_check},
+        )
+        if duplicate_email:
+            errors["work_email"] = "Employee email already exists."
+
+    linked_email_to_check = _normalize_email(payload.get("linked_user_email"))
+    if linked_email_to_check:
+        duplicate_link = _get_one(
+            db,
+            """
+            SELECT id
+            FROM payroll_master_records
+            WHERE master_type = 'employee'
+              AND deleted_at IS NULL
+              AND (:record_id IS NULL OR id <> :record_id)
+              AND lower(payload->>'linked_user_email') = lower(:linked_user_email)
+            LIMIT 1
+            """,
+            {"record_id": record_id, "linked_user_email": linked_email_to_check},
+        )
+        if duplicate_link:
+            errors["linked_user_email"] = "This user is already linked to another employee."
+
+    return errors
+
+
 def _validate_payload(
     db: Session,
     definition: MasterDefinition,
@@ -532,6 +670,8 @@ def _validate_payload(
     workspace_id: int | None = None,
 ) -> None:
     errors = _validate_general_payload(definition, payload, save_mode)
+    if definition.master_type == "employee":
+        errors.update(_validate_employee_payload(db, payload, record_id=record_id))
     if definition.master_type == "payroll_designation":
         errors.update(_validate_designation_payload(db, payload, entity_id=entity_id, record_id=record_id))
     if definition.master_type == "payroll_user":
@@ -1162,8 +1302,10 @@ def list_master_records(
     *,
     master_route: str,
     entity_id: int | None,
+    definitions: dict[str, MasterDefinition] | None = None,
+    route_group_label: str = "Payroll business setting",
 ) -> dict[str, Any]:
-    definition = _definition(master_route)
+    definition = _definition(master_route, definitions=definitions, route_group_label=route_group_label)
     normalized_entity_id = _require_payroll_admin(db, user, entity_id)
     _assert_entity_exists(db, normalized_entity_id)
     _ensure_default_master_records(db, definition, normalized_entity_id)
@@ -1192,8 +1334,10 @@ def get_master_record(
     master_route: str,
     entity_id: int | None,
     record_id: int,
+    definitions: dict[str, MasterDefinition] | None = None,
+    route_group_label: str = "Payroll business setting",
 ) -> dict[str, Any]:
-    definition = _definition(master_route)
+    definition = _definition(master_route, definitions=definitions, route_group_label=route_group_label)
     normalized_entity_id = _require_payroll_admin(db, user, entity_id)
     row = _get_one(
         db,
@@ -1220,8 +1364,10 @@ def save_master_record(
     master_route: str,
     payload: dict[str, Any] | None,
     record_id: int | None = None,
+    definitions: dict[str, MasterDefinition] | None = None,
+    route_group_label: str = "Payroll business setting",
 ) -> dict[str, Any]:
-    definition = _definition(master_route)
+    definition = _definition(master_route, definitions=definitions, route_group_label=route_group_label)
     body = dict(payload or {})
     entity_id = _parse_positive_int(body.get("entity_id"))
     normalized_entity_id = _require_payroll_admin(db, user, entity_id)
@@ -1335,8 +1481,10 @@ def update_master_record_status(
     entity_id: int | None,
     record_id: int,
     is_active: Any,
+    definitions: dict[str, MasterDefinition] | None = None,
+    route_group_label: str = "Payroll business setting",
 ) -> dict[str, Any]:
-    definition = _definition(master_route)
+    definition = _definition(master_route, definitions=definitions, route_group_label=route_group_label)
     normalized_entity_id = _require_payroll_admin(db, user, entity_id)
     current = _get_one(
         db,
@@ -1401,8 +1549,10 @@ def delete_master_record(
     master_route: str,
     entity_id: int | None,
     record_id: int,
+    definitions: dict[str, MasterDefinition] | None = None,
+    route_group_label: str = "Payroll business setting",
 ) -> dict[str, Any]:
-    definition = _definition(master_route)
+    definition = _definition(master_route, definitions=definitions, route_group_label=route_group_label)
     normalized_entity_id = _require_payroll_admin(db, user, entity_id)
     current = _get_one(
         db,

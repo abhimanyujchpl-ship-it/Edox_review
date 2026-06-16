@@ -973,6 +973,209 @@ class PayrollNativeRoutesTests(unittest.TestCase):
         self.assertEqual(response.json()["message"], "Payroll Department deleted successfully.")
         self.assertEqual(db.commits, 1)
 
+    def test_employee_management_tds_list_runs_natively(self):
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row()]
+            if "SELECT 1 FROM companies" in sql:
+                return [{"exists": 1}]
+            if "FROM payroll_master_records" in sql and "ORDER BY is_active DESC" in sql:
+                self.assertEqual(params, {"entity_id": 42, "master_type": "employee_tds"})
+                return [
+                    self.master_record_row(
+                        record_id=410,
+                        master_type="employee_tds",
+                        record_code="EMP001-2026",
+                        display_name="Payroll Employee",
+                        payload={
+                            "tds_profile_code": "EMP001-2026",
+                            "employee_name": "Payroll Employee",
+                            "tax_regime": "Old Regime",
+                            "declaration_year": "2026",
+                        },
+                    )
+                ]
+            return None
+
+        response = self.make_client(db=FakeDb(handler)).get("/api/payroll/employee-management/tds?entity_id=42")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.json()["success"])
+        self.assertEqual(response.json()["data"][0]["master_type"], "employee_tds")
+
+    def test_employee_management_employee_save_normalizes_payload_natively(self):
+        def handler(sql, params):
+            if "lower(payload->>'work_email') = lower(:email)" in sql:
+                self.assertEqual(params["email"], "payroll.employee@example.com")
+                return []
+            if "lower(payload->>'linked_user_email') = lower(:linked_user_email)" in sql:
+                self.assertEqual(params["linked_user_email"], "payroll.employee@example.com")
+                return []
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row()]
+            if "SELECT 1 FROM companies" in sql:
+                return [{"exists": 1}]
+            if "lower(record_code) = lower(:record_code)" in sql:
+                self.assertEqual(params["master_type"], "employee")
+                self.assertEqual(params["record_code"], "EMP-21")
+                return []
+            if "INSERT INTO payroll_master_records" in sql and "RETURNING" in sql:
+                saved_payload = json.loads(params["payload"])
+                self.assertEqual(params["entity_id"], 42)
+                self.assertEqual(params["master_type"], "employee")
+                self.assertEqual(params["record_code"], "EMP-21")
+                self.assertEqual(params["display_name"], "Payroll Employee")
+                self.assertEqual(params["setup_status"], "completed")
+                self.assertEqual(saved_payload["employee_code"], "EMP-21")
+                self.assertEqual(saved_payload["work_email"], "payroll.employee@example.com")
+                self.assertEqual(saved_payload["linked_user_email"], "payroll.employee@example.com")
+                self.assertEqual(saved_payload["user_account_linked"], "Linked")
+                return [
+                    self.master_record_row(
+                        record_id=21,
+                        master_type="employee",
+                        record_code=params["record_code"],
+                        display_name=params["display_name"],
+                        payload=saved_payload,
+                    )
+                ]
+            return None
+
+        db = FakeDb(handler)
+        response = self.make_client(db=db).post(
+            "/api/payroll/employee-management/employees",
+            json={
+                "entity_id": 42,
+                "save_mode": "completed",
+                "employee_code": "emp-21",
+                "first_name": "Payroll",
+                "last_name": "Employee",
+                "display_name": "Payroll Employee",
+                "date_of_joining": "2024-04-01",
+                "employment_type": "Full Time",
+                "employee_category": "Permanent Employee",
+                "employee_status": "active",
+                "work_email": "Payroll.Employee@Example.com",
+                "user_account_linked": "Linked",
+            },
+        )
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertEqual(payload["message"], "Employee saved successfully.")
+        self.assertEqual(payload["data"]["record_code"], "EMP-21")
+        self.assertEqual(payload["data"]["payload"]["work_email"], "payroll.employee@example.com")
+        self.assertEqual(db.commits, 1)
+
+    def test_employee_management_employee_rejects_duplicate_email_natively(self):
+        def handler(sql, params):
+            if "lower(payload->>'work_email') = lower(:email)" in sql:
+                return [{"id": 99}]
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row()]
+            if "SELECT 1 FROM companies" in sql:
+                return [{"exists": 1}]
+            return None
+
+        response = self.make_client(db=FakeDb(handler)).post(
+            "/api/payroll/employee-management/employees",
+            json={
+                "entity_id": 42,
+                "save_mode": "completed",
+                "employee_code": "EMP-22",
+                "first_name": "Duplicate",
+                "last_name": "Employee",
+                "display_name": "Duplicate Employee",
+                "date_of_joining": "2024-04-01",
+                "employment_type": "Full Time",
+                "employee_category": "Permanent Employee",
+                "employee_status": "active",
+                "work_email": "payroll.employee@example.com",
+            },
+        )
+
+        self.assertEqual(response.status_code, 422)
+        detail = response.json()["detail"]
+        self.assertEqual(detail["message"], "Please fix the validation errors.")
+        self.assertEqual(detail["errors"]["work_email"], "Employee email already exists.")
+
+    def test_employee_management_asset_master_status_runs_natively(self):
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row()]
+            if "SELECT * FROM payroll_master_records" in sql:
+                self.assertEqual(params["record_id"], 410)
+                self.assertEqual(params["entity_id"], 42)
+                self.assertEqual(params["master_type"], "employee_asset_master")
+                return [
+                    self.master_record_row(
+                        record_id=410,
+                        master_type="employee_asset_master",
+                        record_code="LAP",
+                        display_name="Laptop",
+                    )
+                ]
+            if "UPDATE payroll_master_records SET is_active" in sql:
+                self.assertFalse(params["is_active"])
+                self.assertEqual(params["master_type"], "employee_asset_master")
+                return [
+                    self.master_record_row(
+                        record_id=410,
+                        master_type="employee_asset_master",
+                        record_code="LAP",
+                        display_name="Laptop",
+                        is_active=False,
+                    )
+                ]
+            return None
+
+        db = FakeDb(handler)
+        response = self.make_client(db=db).patch(
+            "/api/payroll/employee-management/asset-master/410/status",
+            json={"entity_id": 42, "is_active": False},
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["message"], "Asset Master deactivated successfully.")
+        self.assertFalse(response.json()["data"]["is_active"])
+        self.assertEqual(db.commits, 1)
+
+    def test_employee_management_document_master_delete_runs_natively(self):
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row()]
+            if "SELECT * FROM payroll_master_records" in sql:
+                self.assertEqual(params["record_id"], 411)
+                self.assertEqual(params["entity_id"], 42)
+                self.assertEqual(params["master_type"], "employee_document_master")
+                return [
+                    self.master_record_row(
+                        record_id=411,
+                        master_type="employee_document_master",
+                        record_code="PAN",
+                        display_name="PAN",
+                    )
+                ]
+            if "UPDATE payroll_master_records SET deleted_at = NOW()" in sql:
+                self.assertEqual(params["master_type"], "employee_document_master")
+                return [
+                    self.master_record_row(
+                        record_id=411,
+                        master_type="employee_document_master",
+                        record_code="PAN",
+                        display_name="PAN",
+                        is_active=False,
+                    )
+                ]
+            return None
+
+        db = FakeDb(handler)
+        response = self.make_client(db=db).delete("/api/payroll/employee-management/document-master/411?entity_id=42")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["message"], "Document Master deleted successfully.")
+        self.assertEqual(db.commits, 1)
+
     def test_salary_structures_list_returns_native_rows(self):
         def handler(sql, params):
             if "lower(payload->>'email')" in sql:
