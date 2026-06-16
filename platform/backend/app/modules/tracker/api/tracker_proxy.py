@@ -13,6 +13,7 @@ from app.core.config import get_settings
 from app.core.security import LocalAuthUser, get_current_user
 from app.modules.tracker.fixed_assets import (
     FixedAssetServiceError,
+    add_fixed_asset_asset,
     add_fixed_asset_attachment,
     add_fixed_asset_cost_centre,
     add_fixed_asset_group,
@@ -40,6 +41,7 @@ from app.modules.tracker.fixed_assets import (
     get_fixed_asset_vendors,
     get_fixed_assets,
     get_fixed_assets_export,
+    update_fixed_asset_asset,
     update_fixed_asset_tracker_status,
     update_fixed_asset_group,
     update_fixed_asset_item,
@@ -238,6 +240,37 @@ def tracker_fixed_assets(
     current_user: LocalAuthUser = Depends(get_current_user),
 ) -> list[dict]:
     return get_fixed_assets(db, current_user, entity_id=entity_id, method=method)
+
+
+@router.post("/fixed-assets/assets")
+def tracker_add_fixed_asset_asset(
+    entity_id: str | None = None,
+    payload: dict | None = Body(default=None),
+    db: Session = Depends(get_db),
+    current_user: LocalAuthUser = Depends(get_current_user),
+) -> Response:
+    try:
+        saved = add_fixed_asset_asset(db, current_user, entity_id=entity_id, payload=payload)
+    except FixedAssetServiceError as exc:
+        return _fixed_asset_service_error_response(exc)
+    return _json_response({"message": "Asset added successfully", "data": saved}, status_code=status.HTTP_201_CREATED)
+
+
+@router.put("/fixed-assets/assets/{asset_id}")
+def tracker_update_fixed_asset_asset(
+    asset_id: str,
+    entity_id: str | None = None,
+    payload: dict | None = Body(default=None),
+    db: Session = Depends(get_db),
+    current_user: LocalAuthUser = Depends(get_current_user),
+) -> Response:
+    try:
+        updated = update_fixed_asset_asset(db, current_user, entity_id=entity_id, asset_id=asset_id, payload=payload)
+    except FixedAssetServiceError as exc:
+        return _fixed_asset_service_error_response(exc)
+    if not updated:
+        return JSONResponse(status_code=status.HTTP_404_NOT_FOUND, content={"success": False, "message": "Asset not found"})
+    return _json_response({"success": True, "data": updated})
 
 
 @router.delete("/fixed-assets/assets/{asset_id}")
