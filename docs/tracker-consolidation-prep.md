@@ -2,7 +2,7 @@
 
 This document captures the Tracker backend contract after moving known implementation routes from the Node sidecar into `platform/backend`.
 
-The goal is to preserve browser routes and public API URLs while moving Tracker database ownership into Flyway.
+The goal is to preserve browser routes and public API URLs while moving Tracker database ownership into Flyway. The first Tracker Flyway draft is tracked in `platform/backend/db/migration/V2__tracker_tables.sql`; review notes are in `docs/tracker-flyway-plan.md`.
 
 ## Current Runtime Shape
 
@@ -60,7 +60,7 @@ Fixed asset routes include:
 
 ## Database Ownership Inventory
 
-Tracker schema is currently created from Node startup via `ensureRentSchema()` and additional fixed-asset service setup. Before Java/Flyway migration, these must become ordered Flyway migrations.
+Tracker schema was previously created from Node startup via `ensureRentSchema()` and additional fixed-asset service setup. The first ordered Flyway draft is now in `platform/backend/db/migration/V2__tracker_tables.sql`, pending validation against a database copy.
 
 | Table/object group | Current source | Notes |
 | --- | --- | --- |
@@ -81,7 +81,7 @@ Tracker schema is currently created from Node startup via `ensureRentSchema()` a
 2. Keep representative Tracker API behavior tests green for health, entities, dashboard, rent, one generic module, upload batches, and fixed-assets.
 3. Move auth/session resolution from Tracker sidecar code to platform backend dependencies.
 4. Move Tracker repositories/services into platform backend without changing URLs.
-5. Convert the SQL files above into Flyway migrations.
+5. Convert the SQL files above into Flyway migrations. Completed as draft `platform/backend/db/migration/V2__tracker_tables.sql`; keep it in review until baseline and production row checks are finished.
 6. Remove sidecar startup from `start-backends.ps1` after the platform-native Tracker implementation passes smoke tests. Completed for the platform launch scripts.
 7. Remove the platform sidecar fallback and Tracker sidecar settings. Completed for the platform backend.
 
@@ -102,6 +102,6 @@ Tracker schema is currently created from Node startup via `ensureRentSchema()` a
 ## Open Checks Before Flyway Ownership
 
 - Confirm whether legacy tables such as `tracker_insurance`, `tracker_loans`, and similar LIKE tables contain production rows.
-- Confirm whether fixed-asset runtime setup in `fixedAssetService.js` overlaps with SQL files and remove duplication during Flyway conversion.
+- Confirm the Flyway draft against a copy of the current database before enabling Flyway ownership.
 - Confirm expected error payloads for expired sessions, missing entity access, missing `entity_id`, and invalid UUIDs.
 - Confirm whether `/api/tracker/fixed-assets/test` should remain unauthenticated at entity level after merge.

@@ -29,7 +29,7 @@
 | Platform backend | Main API and auth on `8116` | Keep as single public API entry point |
 | GST backend | Node service on `5102`, called through platform backend gateway | Keep internal, then migrate into platform backend or Java |
 | Payroll backend | Node service on `5106`, called through platform backend gateway | Keep internal, then migrate into platform backend or Java |
-| Tracker backend | Tracker routes run inside `platform/backend`; legacy Node source is not launched by platform scripts | Include Tracker tables in Flyway and retire legacy source after parity acceptance |
+| Tracker backend | Tracker routes run inside `platform/backend`; legacy Node source is not launched by platform scripts; first Flyway draft exists at `platform/backend/db/migration/V2__tracker_tables.sql` | Validate Tracker Flyway ownership and retire legacy source after parity acceptance |
 | 26AS backend | Node service on `3310`, platform backend proxies `/api/compliance_26as/*` | Keep internal, then migrate |
 | Master Admin backend | Legacy standalone backend exists | Prefer platform backend Master Admin routes |
 
@@ -50,8 +50,9 @@ These folders are retained for reference or bridge parity while the app is conso
 ## Next Slices
 
 1. Keep tightening guards around legacy standalone folders without deleting them prematurely.
-2. Confirm Tracker database ownership and draft the first Tracker Flyway migration.
-3. Create Spring Boot/Flyway foundation only after the single public frontend/backend surface and first sidecar merge pattern are stable.
+2. Validate the Tracker Flyway draft against an empty database and a copy of the current database.
+3. Begin the Payroll backend merge after Tracker database validation is clear.
+4. Create Spring Boot/Flyway foundation only after the single public frontend/backend surface and first sidecar merge pattern are stable.
 
 ## Completed Slices
 
@@ -72,3 +73,4 @@ These folders are retained for reference or bridge parity while the app is conso
 - Tracker read-only routes `health`, `ping`, `entities`, `dashboard`, validation TB mock, fixed-assets read/report/status/master GET routes, fixed-assets master mutations, fixed-assets asset create/update/import, fixed-assets delete, attachment append, tracker-status update, core rent routes, rent imports/upload batches, entity writes, and generic Tracker module routes now run natively in `platform/backend`.
 - Platform launch scripts no longer start or watch the legacy Tracker `5201` sidecar; Tracker API routes are served by `platform/backend`.
 - Tracker sidecar fallback/config was removed from the platform backend; unknown Tracker paths now return platform 404.
+- Added the first Tracker Flyway draft at `platform/backend/db/migration/V2__tracker_tables.sql` and documented its validation plan in `docs/tracker-flyway-plan.md`.

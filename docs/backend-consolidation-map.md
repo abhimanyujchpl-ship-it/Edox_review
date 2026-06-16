@@ -94,20 +94,21 @@ Required preparation:
 
 The Tracker consolidation prep slice is tracked in `docs/tracker-consolidation-prep.md`.
 
-The Tracker API behavior-locking slice is now in place. Tracker platform-native extraction phase 1 moved read-only `health`, `ping`, `entities`, and `dashboard` behavior into `platform/backend`. Phase 2 moved validation TB mock and fixed-assets read/report/status/master GET routes into `platform/backend`. Phase 3 moved fixed-assets master mutations into `platform/backend`. Phase 4 moved fixed-assets delete, attachment append, and tracker-status update into `platform/backend`. Phase 5 moved fixed-assets asset create/update into `platform/backend`. Phase 6 moved fixed-assets import into `platform/backend`. Phase 7 moved core rent record routes into `platform/backend`. Phase 8 moved entity writes, rent import/upload-batch history, and generic Tracker module records/imports/upload batches into `platform/backend`. Phase 9 removed Tracker sidecar startup/watch behavior from the platform launch scripts. Phase 10 removed the remaining unknown-path sidecar fallback and Tracker sidecar config.
+The Tracker API behavior-locking slice is now in place. Tracker platform-native extraction phase 1 moved read-only `health`, `ping`, `entities`, and `dashboard` behavior into `platform/backend`. Phase 2 moved validation TB mock and fixed-assets read/report/status/master GET routes into `platform/backend`. Phase 3 moved fixed-assets master mutations into `platform/backend`. Phase 4 moved fixed-assets delete, attachment append, and tracker-status update into `platform/backend`. Phase 5 moved fixed-assets asset create/update into `platform/backend`. Phase 6 moved fixed-assets import into `platform/backend`. Phase 7 moved core rent record routes into `platform/backend`. Phase 8 moved entity writes, rent import/upload-batch history, and generic Tracker module records/imports/upload batches into `platform/backend`. Phase 9 removed Tracker sidecar startup/watch behavior from the platform launch scripts. Phase 10 removed the remaining unknown-path sidecar fallback and Tracker sidecar config. Phase 11 added the Tracker Flyway draft at `platform/backend/db/migration/V2__tracker_tables.sql`.
 
-The next implementation slice should move from Tracker consolidation cleanup to database ownership:
+The next implementation slice should validate Tracker database ownership and then start the next sidecar merge:
 
 1. Confirm whether legacy tables such as `tracker_insurance`, `tracker_loans`, and similar LIKE tables contain production rows.
-2. Compare fixed-asset runtime setup with the SQL inventory and remove duplication during Flyway conversion.
-3. Add the first domain-specific Flyway draft for Tracker tables once table ownership is confirmed.
+2. Apply the Tracker Flyway draft to an empty database and reconcile it against a copy of the current database.
+3. Decide the Flyway baseline strategy for the current database.
+4. Start the Payroll backend merge after the Tracker database validation items are clear.
 
 ## Current Guard Coverage
 
 | Area | Guard status |
 | --- | --- |
 | Master Admin | Platform route and static import guard in place. |
-| Tracker | Frontend calls platform route; Tracker routes for health, ping, entity list/write, dashboard, validation TB mock, rent, generic modules, upload batches, and fixed-assets now run natively in `platform/backend`; platform launch scripts no longer start/watch `5201`; unknown Tracker paths return platform 404. |
+| Tracker | Frontend calls platform route; Tracker routes for health, ping, entity list/write, dashboard, validation TB mock, rent, generic modules, upload batches, and fixed-assets now run natively in `platform/backend`; platform launch scripts no longer start/watch `5201`; unknown Tracker paths return platform 404; first Flyway draft exists at `platform/backend/db/migration/V2__tracker_tables.sql`. |
 | Payroll | Platform route and gateway token path covered; single-surface tests include `5106`. |
 | 26AS | Frontend uses platform route; sidecar gateway token is required; single-surface tests include `3310`. |
 | Compliance GST | Platform route smoke coverage exists separately from GST Portal. |
