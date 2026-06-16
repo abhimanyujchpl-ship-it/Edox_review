@@ -441,6 +441,45 @@ class PayrollNativeRoutesTests(unittest.TestCase):
         row.update(overrides)
         return row
 
+    def salary_assignment_row(self, *, record_id: int = 700, **overrides) -> dict:
+        row = {
+            "id": record_id,
+            "entity_id": 42,
+            "employee_id": 21,
+            "employee_code": "EMP-21",
+            "employee_name": "Payroll Employee",
+            "department_id": 5,
+            "department_name": "Finance",
+            "designation_id": 9,
+            "designation_name": "Manager",
+            "salary_structure_id": 300,
+            "salary_structure_name": "Permanent Staff",
+            "fixed_monthly_salary": 50000,
+            "annual_ctc": 600000,
+            "pf_applicable": True,
+            "existing_pf_member": True,
+            "pf_deduct_on": "wage_ceiling",
+            "esi_applicable": False,
+            "disabled_employee": False,
+            "pt_applicable": True,
+            "work_state": "Karnataka",
+            "tds_applicable": False,
+            "tax_regime": "new",
+            "pan_available": True,
+            "ot_applicable": False,
+            "payroll_start_month": "2026-04",
+            "effective_from": "2026-04",
+            "effective_to": None,
+            "status": "active",
+            "created_by": 7,
+            "updated_by": 7,
+            "created_at": "2026-01-01T00:00:00Z",
+            "updated_at": "2026-01-01T00:00:00Z",
+            "deleted_at": None,
+        }
+        row.update(overrides)
+        return row
+
     def test_company_details_get_returns_native_empty_payload(self):
         def handler(sql, params):
             if "lower(payload->>'email')" in sql:
@@ -1305,6 +1344,219 @@ class PayrollNativeRoutesTests(unittest.TestCase):
         self.assertEqual(payload["data"]["id"], 301)
         self.assertEqual(payload["data"]["structure_code"], "PERM_COPY")
         self.assertFalse(payload["data"]["is_default"])
+        self.assertEqual(db.commits, 1)
+
+    def test_salary_assignment_options_returns_employees_and_completed_structures(self):
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row()]
+            if "SELECT 1 FROM companies" in sql:
+                self.assertEqual(params, {"entity_id": 42})
+                return [{"exists": 1}]
+            if "FROM payroll_salary_structures" in sql and "setup_status = 'completed'" in sql:
+                return [{"id": 300, "structure_name": "Permanent Staff", "structure_code": "PERM"}]
+            if "FROM payroll_master_records" in sql and "master_type = 'employee'" in sql:
+                return [self.employee_record_row()]
+            return None
+
+        response = self.make_client(db=FakeDb(handler)).get(
+            "/api/payroll/business-settings/salary-assignments/options?entity_id=42"
+        )
+
+        self.assertEqual(response.status_code, 200)
+        data = response.json()["data"]
+        self.assertEqual(data["employees"][0]["employee_code"], "EMP-21")
+        self.assertEqual(data["employees"][0]["employee_name"], "Payroll Employee")
+        self.assertEqual(data["salary_structures"][0]["structure_code"], "PERM")
+
+    def test_salary_assignment_save_validates_employee_structure_and_inserts(self):
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row()]
+            if "SELECT 1 FROM companies" in sql:
+                return [{"exists": 1}]
+            if "FROM payroll_master_records" in sql and "master_type = 'employee'" in sql:
+                self.assertEqual(params["employee_code"], "EMP-21")
+                return [self.employee_record_row()]
+            if "FROM payroll_salary_structures" in sql and "setup_status = 'completed'" in sql:
+                self.assertEqual(params["salary_structure_id"], 300)
+                return [{"id": 300, "structure_name": "Permanent Staff", "structure_code": "PERM"}]
+            if "FROM payroll_employee_salary_assignments" in sql and "SELECT 1" in sql:
+                self.assertEqual(params["employee_id"], 21)
+                return []
+            if "INSERT INTO payroll_employee_salary_assignments" in sql:
+                self.assertEqual(params["employee_code"], "EMP-21")
+                self.assertEqual(params["salary_structure_name"], "Permanent Staff")
+                self.assertEqual(params["annual_ctc"], 600000.0)
+                return [self.salary_assignment_row(**params)]
+            return None
+
+        db = FakeDb(handler)
+        response = self.make_client(db=db).post(
+            "/api/payroll/business-settings/salary-assignments",
+            json={
+                "entity_id": 42,
+                "employee_code": "emp-21",
+                "salary_structure_id": 300,
+                "fixed_monthly_salary": 50000,
+                "pf_applicable": True,
+                "existing_pf_member": True,
+                "pt_applicable": True,
+                "payroll_start_month": "2026-04",
+                "effective_from": "2026-04",
+                "status": "active",
+            },
+        )
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertEqual(payload["message"], "Employee salary assignment saved successfully.")
+        self.assertEqual(payload["data"]["employee_code"], "EMP-21")
+        self.assertEqual(payload["data"]["salary_structure_name"], "Permanent Staff")
+        self.assertTrue(payload["data"]["pf_applicable"])
+        self.assertEqual(db.commits, 1)
+
+    def test_salary_assignment_save_returns_validation_errors(self):
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row()]
+            if "SELECT 1 FROM companies" in sql:
+                return [{"exists": 1}]
+            if "FROM payroll_master_records" in sql and "master_type = 'employee'" in sql:
+                return []
+            if "FROM payroll_salary_structures" in sql and "setup_status = 'completed'" in sql:
+                return []
+            return None
+
+        response = self.make_client(db=FakeDb(handler)).post(
+            "/api/payroll/business-settings/salary-assignments",
+            json={
+                "entity_id": 42,
+                "employee_code": "missing",
+                "salary_structure_id": 999,
+                "fixed_monthly_salary": 0,
+                "payroll_start_month": "bad",
+                "effective_from": "",
+            },
+        )
+
+        self.assertEqual(response.status_code, 422)
+        detail = response.json()["detail"]
+        self.assertEqual(detail["message"], "Please fix the validation errors.")
+        self.assertEqual(detail["errors"]["employee_code"], "Select a valid active employee.")
+        self.assertEqual(detail["errors"]["salary_structure_id"], "Select a valid completed salary structure.")
+        self.assertEqual(detail["errors"]["fixed_monthly_salary"], "Fixed Monthly Salary is required.")
+
+    def test_salary_assignment_export_runs_natively(self):
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row()]
+            if "SELECT 1 FROM companies" in sql:
+                return [{"exists": 1}]
+            if "FROM payroll_employee_salary_assignments" in sql and "ORDER BY status ASC" in sql:
+                return [self.salary_assignment_row()]
+            return None
+
+        response = self.make_client(db=FakeDb(handler)).get(
+            "/api/payroll/business-settings/salary-assignments/export?entity_id=42"
+        )
+
+        self.assertEqual(response.status_code, 200)
+        data = response.json()["data"]
+        self.assertIn("Employee Code", data["columns"])
+        self.assertEqual(data["rows"][0]["Employee Code"], "EMP-21")
+        self.assertEqual(data["rows"][0]["Salary Structure"], "Permanent Staff")
+
+    def test_salary_assignment_import_preview_detects_duplicate_rows(self):
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row()]
+            if "SELECT 1 FROM companies" in sql:
+                return [{"exists": 1}]
+            if "FROM payroll_master_records" in sql and "master_type = 'employee'" in sql:
+                return [self.employee_record_row()]
+            if "FROM payroll_salary_structures" in sql and "setup_status = 'completed'" in sql:
+                return [{"id": 300, "structure_name": "Permanent Staff", "structure_code": "PERM"}]
+            if "FROM payroll_employee_salary_assignments" in sql and "SELECT 1" in sql:
+                return []
+            return None
+
+        db = FakeDb(handler)
+        response = self.make_client(db=db).post(
+            "/api/payroll/business-settings/salary-assignments/import",
+            json={
+                "entity_id": 42,
+                "commit": False,
+                "rows": [
+                    {
+                        "Employee Code": "EMP-21",
+                        "Salary Structure": "PERM",
+                        "Monthly Salary": 50000,
+                        "Payroll Start Month": "2026-04",
+                        "Effective From": "2026-04",
+                    },
+                    {
+                        "Employee Code": "EMP-21",
+                        "Salary Structure": "PERM",
+                        "Monthly Salary": 50000,
+                        "Payroll Start Month": "2026-04",
+                        "Effective From": "2026-04",
+                    },
+                ],
+            },
+        )
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertEqual(payload["message"], "Employee salary assignment import preview completed.")
+        self.assertEqual(payload["data"]["valid_rows"], 1)
+        self.assertEqual(payload["data"]["error_rows"], 1)
+        self.assertIn("Duplicate row in import file", payload["data"]["row_errors"][0]["errors"][0])
+        self.assertEqual(db.commits, 1)
+
+    def test_salary_assignment_delete_rejects_processed_assignment(self):
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row()]
+            if "SELECT * FROM payroll_employee_salary_assignments" in sql:
+                self.assertEqual(params["record_id"], 700)
+                return [self.salary_assignment_row()]
+            if "to_regclass('public.payroll_monthly_processing')" in sql:
+                return [{"table_name": "payroll_monthly_processing"}]
+            if "FROM payroll_monthly_processing" in sql:
+                return [{"exists": 1}]
+            return None
+
+        db = FakeDb(handler)
+        response = self.make_client(db=db).delete(
+            "/api/payroll/business-settings/salary-assignments/700?entity_id=42"
+        )
+
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.json(), {"detail": "Assignment already used in payroll processing and cannot be deleted."})
+        self.assertEqual(db.commits, 0)
+
+    def test_salary_assignment_delete_soft_deletes_natively(self):
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row()]
+            if "SELECT * FROM payroll_employee_salary_assignments" in sql:
+                return [self.salary_assignment_row()]
+            if "to_regclass('public.payroll_monthly_processing')" in sql:
+                return [{"table_name": None}]
+            if "UPDATE payroll_employee_salary_assignments" in sql:
+                self.assertEqual(params["updated_by"], 7)
+                return [self.salary_assignment_row(status="inactive")]
+            return None
+
+        db = FakeDb(handler)
+        response = self.make_client(db=db).delete(
+            "/api/payroll/business-settings/salary-assignments/700?entity_id=42"
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["message"], "Employee salary assignment deleted successfully.")
+        self.assertEqual(response.json()["data"]["status"], "inactive")
         self.assertEqual(db.commits, 1)
 
 

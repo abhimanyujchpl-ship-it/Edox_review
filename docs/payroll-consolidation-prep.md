@@ -8,7 +8,7 @@ This document tracks the Payroll move into the single platform backend after Tra
 | --- | --- | --- |
 | Frontend route | `platform/frontend/src/modules/PayRoll/*` | Browser routes stay under `/module/payroll/*`. |
 | Platform API | `platform/backend/app/api/payroll.py` | Public API stays under `/api/payroll/*`. |
-| Native platform routes | `platform/backend/app/api/payroll.py` | Shell/access routes, `business-settings/company-details`, `business-settings/payout-date`, business-settings master/user routes, and salary-structure setup routes are served without starting the Node sidecar. |
+| Native platform routes | `platform/backend/app/api/payroll.py` | Shell/access routes, `business-settings/company-details`, `business-settings/payout-date`, business-settings master/user routes, salary-structure setup routes, and salary-assignment routes are served without starting the Node sidecar. |
 | Internal sidecar | `modules/PayRoll/backend/src/server.js` | Remaining Payroll business routes are still proxied through the platform backend to the localhost-only Node service. |
 | Auth boundary | Platform permission dependency plus Payroll access context | Platform validates module access and entity access before forwarding requests with a gateway token. |
 
@@ -26,7 +26,8 @@ All public routes remain under `/api/payroll/*`.
 | `/business-settings/compliance-details`, `/business-settings/organization-units`, `/business-settings/roles`, `/business-settings/departments`, `/business-settings/designations`, `/business-settings/function-roles` | Platform-native | Simple `payroll_master_records` setup masters, including default Payroll role seeding and designation department validation. |
 | `/business-settings/users` | Platform-native | Payroll user mapping, employee link sync, entity/department access validation, and business-user assignment sync. |
 | `/business-settings/salary-structures*` | Platform-native | Salary structure lifecycle, full-structure component replacement, component shortcut actions, duplicate, import/export/preview, statutory-rule persistence, status, default, and soft delete. |
-| Other `/business-settings/*` | Node sidecar through platform proxy | Salary assignments and related salary setup workflows. |
+| `/business-settings/salary-assignments*` | Platform-native | Employee salary assignment options, list/detail, create/update/delete, import, export, duplicate-period validation, and payroll-processing delete guard. |
+| Other `/business-settings/*` | Node sidecar through platform proxy | Remaining business settings workflows outside salary setup. |
 | `/employee-management/*` | Node sidecar through platform proxy | Generic master records for employees and employee-related masters. |
 | `/leave-management/*`, `/leave-dashboard`, `/leave-balances/*` | Node sidecar through platform proxy | Leave masters, applications, balances, and ledger. |
 | `/attendance-management/*`, `/attendance/*`, `/checkin/self`, `/checkout/self` | Node sidecar through platform proxy | Attendance masters, attendance operations, imports, and self check-in/out. |
@@ -57,7 +58,7 @@ Payroll schema is currently created by `ensurePayrollSchema()` in `modules/PayRo
 5. Move simple `payroll_master_records` business-settings masters. Completed for compliance details, organization units, roles, departments, designations, and function roles.
 6. Add behavior tests before each route group moves into `platform/backend`.
 7. Move Payroll users separately because they synchronize employee links and business user assignments. Completed.
-8. Move salary setup and processing route groups after the low-risk masters. Completed for salary-structure setup routes.
+8. Move salary setup and processing route groups after the low-risk masters. Completed for salary-structure setup and employee salary assignments.
 9. Draft Payroll Flyway migrations only after the route/table inventory is stable.
 10. Remove Payroll sidecar startup from `platform/backend` after all proxied routes are replaced.
 
@@ -65,7 +66,7 @@ Payroll schema is currently created by `ensurePayrollSchema()` in `modules/PayRo
 
 | Coverage | Test |
 | --- | --- |
-| Platform-native Payroll shell routes, access context, leave approver filtering, company details, payout-date settings, business-settings masters/users, salary-structure setup, validation, sync behavior, and entity/access denial | `platform/backend/tests/test_payroll_native_routes.py` |
+| Platform-native Payroll shell routes, access context, leave approver filtering, company details, payout-date settings, business-settings masters/users, salary setup, validation, sync behavior, and entity/access denial | `platform/backend/tests/test_payroll_native_routes.py` |
 | Browser/platform boundary and direct sidecar gateway-token protection | `platform/frontend/tests/edox-jw-payroll-proxy.smoke.spec.ts` |
 
 ## Open Checks Before Native Business Routes
