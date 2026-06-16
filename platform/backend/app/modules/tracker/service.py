@@ -4,6 +4,7 @@ from datetime import datetime
 from decimal import Decimal
 import re
 from typing import Any
+from uuid import uuid4
 
 from fastapi import HTTPException, status
 from sqlalchemy import text
@@ -145,6 +146,176 @@ def list_tracker_entities(db: Session, user: LocalAuthUser, *, status_filter: st
         }
         for row in rows
     ]
+
+
+def _normalize_entity_payload(payload: dict[str, Any] | None, *, partial: bool = False) -> dict[str, str]:
+    source = payload if isinstance(payload, dict) else {}
+    normalized = {
+        "entity_name": str(source.get("entity_name") or "").strip(),
+        "entity_code": str(source.get("entity_code") or "").strip(),
+        "financial_year": str(source.get("financial_year") or "").strip(),
+        "status": (str(source.get("status") or "active").strip().lower() or "active"),
+    }
+    if not partial:
+        if not normalized["entity_name"]:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="entity_name is required")
+        if normalized["status"] not in {"active", "inactive"}:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="status must be either active or inactive")
+        return normalized
+
+    out = {key: normalized[key] for key in normalized.keys() if key in source}
+    if "status" in out and out["status"] not in {"active", "inactive"}:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="status must be either active or inactive")
+    if not out:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="No valid entity fields provided")
+    return out
+
+
+def _require_entity_management(user: LocalAuthUser) -> None:
+    if not can_manage_tracker_entities(user):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only license owner/admin can manage entities")
+
+
+def create_tracker_entity(db: Session, user: LocalAuthUser, *, payload: dict[str, Any] | None) -> dict[str, Any]:
+    _require_entity_management(user)
+    license_id = _license_id(user)
+    normalized = _normalize_entity_payload(payload, partial=False)
+    rows = _rows(
+        db.execute(
+            text(
+                """
+                INSERT INTO tracker_entities (id, license_id, entity_name, entity_code, financial_year, status, created_by)
+                VALUES (:id, :license_id, :entity_name, :entity_code, :financial_year, :status, :created_by)
+                RETURNING *
+                """
+            ),
+            {
+                "id": str(uuid4()),
+                "license_id": license_id,
+                "entity_name": normalized["entity_name"],
+                "entity_code": normalized["entity_code"],
+                "financial_year": normalized["financial_year"],
+                "status": normalized["status"],
+                "created_by": getattr(user, "id", None),
+            },
+        )
+    )
+    commit = getattr(db, "commit", None)
+    if callable(commit):
+        commit()
+    row = rows[0]
+    return {
+        "id": row.get("id"),
+        "license_id": int(row.get("license_id") or 0),
+        "entity_name": row.get("entity_name"),
+        "entity_code": row.get("entity_code") or "",
+        "financial_year": row.get("financial_year") or "",
+        "status": row.get("status") or "active",
+        "created_by": int(row["created_by"]) if row.get("created_by") is not None else None,
+        "created_at": row.get("created_at"),
+        "updated_at": row.get("updated_at"),
+    }
+
+
+def update_tracker_entity(db: Session, user: LocalAuthUser, *, entity_id: str, payload: dict[str, Any] | None) -> dict[str, Any]:
+    _require_entity_management(user)
+    normalized_entity_id = _require_entity_id(entity_id)
+    license_id = _license_id(user)
+    patch = _normalize_entity_payload(payload, partial=True)
+    existing = _rows(
+        db.execute(
+            text(
+                """
+                SELECT *
+                FROM tracker_entities
+                WHERE id = :entity_id
+                  AND license_id = :license_id
+                LIMIT 1
+                """
+            ),
+            {"entity_id": normalized_entity_id, "license_id": license_id},
+        )
+    )
+    if not existing:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Entity not found")
+    current = existing[0]
+    next_values = {
+        "entity_name": patch["entity_name"] if "entity_name" in patch else current.get("entity_name"),
+        "entity_code": patch["entity_code"] if "entity_code" in patch else current.get("entity_code"),
+        "financial_year": patch["financial_year"] if "financial_year" in patch else current.get("financial_year"),
+        "status": patch["status"] if "status" in patch else current.get("status"),
+    }
+    rows = _rows(
+        db.execute(
+            text(
+                """
+                UPDATE tracker_entities
+                SET entity_name = :entity_name,
+                    entity_code = :entity_code,
+                    financial_year = :financial_year,
+                    status = :status,
+                    updated_at = NOW()
+                WHERE id = :entity_id
+                  AND license_id = :license_id
+                RETURNING *
+                """
+            ),
+            {"entity_id": normalized_entity_id, "license_id": license_id, **next_values},
+        )
+    )
+    commit = getattr(db, "commit", None)
+    if callable(commit):
+        commit()
+    row = rows[0]
+    return {
+        "id": row.get("id"),
+        "license_id": int(row.get("license_id") or 0),
+        "entity_name": row.get("entity_name"),
+        "entity_code": row.get("entity_code") or "",
+        "financial_year": row.get("financial_year") or "",
+        "status": row.get("status") or "active",
+        "created_by": int(row["created_by"]) if row.get("created_by") is not None else None,
+        "created_at": row.get("created_at"),
+        "updated_at": row.get("updated_at"),
+    }
+
+
+def deactivate_tracker_entity(db: Session, user: LocalAuthUser, *, entity_id: str) -> dict[str, Any]:
+    _require_entity_management(user)
+    normalized_entity_id = _require_entity_id(entity_id)
+    license_id = _license_id(user)
+    rows = _rows(
+        db.execute(
+            text(
+                """
+                UPDATE tracker_entities
+                SET status = 'inactive',
+                    updated_at = NOW()
+                WHERE id = :entity_id
+                  AND license_id = :license_id
+                RETURNING *
+                """
+            ),
+            {"entity_id": normalized_entity_id, "license_id": license_id},
+        )
+    )
+    commit = getattr(db, "commit", None)
+    if callable(commit):
+        commit()
+    if not rows:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Entity not found")
+    row = rows[0]
+    return {
+        "id": row.get("id"),
+        "license_id": int(row.get("license_id") or 0),
+        "entity_name": row.get("entity_name"),
+        "entity_code": row.get("entity_code") or "",
+        "financial_year": row.get("financial_year") or "",
+        "status": row.get("status") or "active",
+        "created_by": int(row["created_by"]) if row.get("created_by") is not None else None,
+        "created_at": row.get("created_at"),
+        "updated_at": row.get("updated_at"),
+    }
 
 
 def assert_tracker_entity_access(db: Session, user: LocalAuthUser, entity_id: str) -> None:

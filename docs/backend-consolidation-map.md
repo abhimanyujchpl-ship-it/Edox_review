@@ -94,12 +94,12 @@ Required preparation:
 
 The Tracker consolidation prep slice is tracked in `docs/tracker-consolidation-prep.md`.
 
-The Tracker API behavior-locking slice is now in place. Tracker platform-native extraction phase 1 moved read-only `health`, `ping`, `entities`, and `dashboard` behavior into `platform/backend`. Phase 2 moved validation TB mock and fixed-assets read/report/status/master GET routes into `platform/backend`. Phase 3 moved fixed-assets master mutations into `platform/backend`. Phase 4 moved fixed-assets delete, attachment append, and tracker-status update into `platform/backend`. Phase 5 moved fixed-assets asset create/update into `platform/backend`. Phase 6 moved fixed-assets import into `platform/backend`. Phase 7 moved core rent record routes into `platform/backend`.
+The Tracker API behavior-locking slice is now in place. Tracker platform-native extraction phase 1 moved read-only `health`, `ping`, `entities`, and `dashboard` behavior into `platform/backend`. Phase 2 moved validation TB mock and fixed-assets read/report/status/master GET routes into `platform/backend`. Phase 3 moved fixed-assets master mutations into `platform/backend`. Phase 4 moved fixed-assets delete, attachment append, and tracker-status update into `platform/backend`. Phase 5 moved fixed-assets asset create/update into `platform/backend`. Phase 6 moved fixed-assets import into `platform/backend`. Phase 7 moved core rent record routes into `platform/backend`. Phase 8 moved entity writes, rent import/upload-batch history, and generic Tracker module records/imports/upload batches into `platform/backend`.
 
-The next implementation slice should continue Tracker extraction cautiously:
+The next implementation slice should close the physical sidecar dependency cautiously:
 
-1. Move rent import preview/import and upload-batch history after equivalent platform tests pass.
-2. Remove direct dependency on `5201` only after browser and API tests pass through `8116`.
+1. Smoke the full Tracker browser workflow through `8116` and confirm no direct browser dependency on `5201`.
+2. Remove Tracker sidecar startup/config from the platform launch path after API and browser smoke tests pass.
 3. Add the first domain-specific Flyway draft for Tracker tables once table ownership is confirmed.
 
 ## Current Guard Coverage
@@ -107,7 +107,7 @@ The next implementation slice should continue Tracker extraction cautiously:
 | Area | Guard status |
 | --- | --- |
 | Master Admin | Platform route and static import guard in place. |
-| Tracker | Frontend calls platform route; health, ping, entities, dashboard, validation TB mock, fixed-assets read/report/status/master GET routes, fixed-assets master mutations, fixed-assets asset create/update/import, fixed-assets delete, attachment append, tracker-status update, and core rent record routes are platform-native; sidecar gateway token is still required for remaining fallback routes; single-surface tests include `5201`. |
+| Tracker | Frontend calls platform route; known Tracker routes for health, ping, entity list/write, dashboard, validation TB mock, rent, generic modules, upload batches, and fixed-assets now run natively in `platform/backend`; sidecar fallback remains only for unknown legacy paths until the physical sidecar removal smoke passes; single-surface tests include `5201`. |
 | Payroll | Platform route and gateway token path covered; single-surface tests include `5106`. |
 | 26AS | Frontend uses platform route; sidecar gateway token is required; single-surface tests include `3310`. |
 | Compliance GST | Platform route smoke coverage exists separately from GST Portal. |

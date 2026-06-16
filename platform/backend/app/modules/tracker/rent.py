@@ -13,6 +13,12 @@ from sqlalchemy.orm import Session
 
 from app.core.security import LocalAuthUser
 from app.modules.tracker.service import _require_entity_id, assert_tracker_entity_access
+from app.modules.tracker.upload_batches import (
+    create_upload_batch,
+    delete_upload_batch,
+    get_upload_batch,
+    list_upload_batches as list_module_upload_batches,
+)
 
 
 class RentServiceError(Exception):
@@ -90,6 +96,19 @@ def _normalize_date_input(value: Any) -> str:
     return raw
 
 
+def _pick_field(row: dict[str, Any], candidates: list[str]) -> Any:
+    key_map: dict[str, str] = {}
+    for key in row.keys():
+        normalized = re.sub(r"[^a-z0-9]", "", key.lower())
+        key_map[normalized] = key
+    for candidate in candidates:
+        normalized = re.sub(r"[^a-z0-9]", "", candidate.lower())
+        actual = key_map.get(normalized)
+        if actual and row.get(actual) is not None and _normalize_text(row.get(actual)) != "":
+            return row.get(actual)
+    return ""
+
+
 def _parse_date(value: Any) -> date | None:
     normalized = _normalize_date_input(value)
     if not normalized:
@@ -147,6 +166,19 @@ def _calc_total_rent_amount(record: dict[str, Any]) -> float:
             monthly += (monthly * increment) / 100
         total += monthly
     return round(total, 2)
+
+
+def _canonical_date_key(value: Any) -> str:
+    parsed = _parse_date(value)
+    return parsed.isoformat() if parsed else ""
+
+
+def _canonical_text_key(value: Any) -> str:
+    return re.sub(r"\s+", " ", _normalize_text(value)).lower()
+
+
+def _build_composite_key(party_name: Any, start_date: Any, end_date: Any) -> str:
+    return f"{_canonical_text_key(party_name)}|{_canonical_date_key(start_date)}|{_canonical_date_key(end_date)}"
 
 
 def _decorate_rent(record: dict[str, Any]) -> dict[str, Any]:
@@ -219,6 +251,23 @@ def _normalize_rent_input(payload: dict[str, Any] | None, *, partial: bool = Fal
     return {key: value for key, value in normalized.items() if key in source}
 
 
+def _normalize_import_rent_row(row: dict[str, Any]) -> dict[str, Any]:
+    return _normalize_rent_input(
+        {
+            "partyName": _pick_field(row, ["partyName", "party name", "name"]),
+            "address": _pick_field(row, ["address"]),
+            "location": _pick_field(row, ["location", "site", "branch"]),
+            "agreementDate": _pick_field(row, ["agreementDate", "agreement date", "agreement_dt", "agreement", "agreemen"]),
+            "startDate": _pick_field(row, ["startDate", "start date", "from date", "from"]),
+            "endDate": _pick_field(row, ["endDate", "end date", "to date", "to"]),
+            "deposit": _pick_field(row, ["deposit", "security deposit"]),
+            "rentPerMonth": _pick_field(row, ["rentPerMonth", "rent per month", "monthly rent", "rent"]),
+            "incrementPercent": _pick_field(row, ["incrementPercent", "increment percent", "increment %", "increment"]),
+        },
+        partial=False,
+    )
+
+
 def _get_rent_row(db: Session, entity_id: str, rent_id: str) -> dict[str, Any] | None:
     rows = _rows(
         db.execute(
@@ -253,6 +302,23 @@ def list_rents(db: Session, user: LocalAuthUser, *, entity_id: str | None) -> li
         )
     )
     return [_decorate_rent(_map_rent_row(row)) for row in rows]
+
+
+def _list_rent_records_raw(db: Session, entity_id: str) -> list[dict[str, Any]]:
+    rows = _rows(
+        db.execute(
+            text(
+                """
+                SELECT *
+                FROM tracker_rents
+                WHERE entity_id = :entity_id
+                ORDER BY updated_at DESC, created_at DESC
+                """
+            ),
+            {"entity_id": entity_id},
+        )
+    )
+    return [_map_rent_row(row) for row in rows]
 
 
 def get_rent(db: Session, user: LocalAuthUser, *, entity_id: str | None, rent_id: str) -> dict[str, Any]:
@@ -411,3 +477,183 @@ def add_rent_attachment(
         rent_id=rent_id,
         payload={"attachments": next_attachments},
     )
+
+
+def preview_rent_import(db: Session, user: LocalAuthUser, *, entity_id: str | None, payload: dict[str, Any] | None) -> dict[str, Any]:
+    normalized_entity_id = _require_rent_entity_access(db, user, entity_id)
+    source = payload if isinstance(payload, dict) else {}
+    rows = source.get("rows") if isinstance(source.get("rows"), list) else []
+    if not rows:
+        raise RentServiceError("rows must be a non-empty array", 400)
+
+    existing_keys = {
+        _build_composite_key(row.get("partyName"), row.get("startDate"), row.get("endDate"))
+        for row in _list_rent_records_raw(db, normalized_entity_id)
+    }
+    preview_rows = []
+    for index, raw in enumerate(rows):
+        row = raw if isinstance(raw, dict) else {}
+        try:
+            normalized = _normalize_import_rent_row(row)
+            key = _build_composite_key(normalized.get("partyName"), normalized.get("startDate"), normalized.get("endDate"))
+            preview_rows.append(
+                {
+                    "rowNumber": index + 2,
+                    "status": "existing" if key in existing_keys else "new",
+                    "reason": "",
+                    "data": normalized,
+                }
+            )
+        except RentServiceError as exc:
+            preview_rows.append(
+                {
+                    "rowNumber": index + 2,
+                    "status": "invalid",
+                    "reason": exc.message,
+                    "data": {
+                        "partyName": _normalize_text(_pick_field(row, ["partyName", "party name", "name"])),
+                        "address": _normalize_text(_pick_field(row, ["address"])),
+                        "location": _normalize_text(_pick_field(row, ["location", "site", "branch"])),
+                        "agreementDate": _normalize_date_input(
+                            _pick_field(row, ["agreementDate", "agreement date", "agreement_dt", "agreement", "agreemen"])
+                        ),
+                        "startDate": _normalize_date_input(_pick_field(row, ["startDate", "start date", "from date", "from"])),
+                        "endDate": _normalize_date_input(_pick_field(row, ["endDate", "end date", "to date", "to"])),
+                        "deposit": _normalize_text(_pick_field(row, ["deposit", "security deposit"])),
+                        "rentPerMonth": _normalize_text(_pick_field(row, ["rentPerMonth", "rent per month", "monthly rent", "rent"])),
+                        "incrementPercent": _normalize_text(
+                            _pick_field(row, ["incrementPercent", "increment percent", "increment %", "increment"])
+                        ),
+                    },
+                }
+            )
+    return {"total": len(rows), "rows": preview_rows}
+
+
+def import_rent_rows(db: Session, user: LocalAuthUser, *, entity_id: str | None, payload: dict[str, Any] | None) -> dict[str, Any]:
+    normalized_entity_id = _require_rent_entity_access(db, user, entity_id)
+    source = payload if isinstance(payload, dict) else {}
+    rows = source.get("rows") if isinstance(source.get("rows"), list) else []
+    mode = _normalize_text(source.get("mode")).lower() or "overwrite_insert"
+    meta = source.get("meta") if isinstance(source.get("meta"), dict) else {}
+    if not rows:
+        raise RentServiceError("rows must be a non-empty array", 400)
+
+    current = _list_rent_records_raw(db, normalized_entity_id)
+    by_composite = {
+        _build_composite_key(row.get("partyName"), row.get("startDate"), row.get("endDate")): row
+        for row in current
+    }
+    inserted = 0
+    updated = 0
+    skipped = 0
+    duplicate_rows = 0
+    errors: list[dict[str, Any]] = []
+
+    for index, raw in enumerate(rows):
+        try:
+            row = raw if isinstance(raw, dict) else {}
+            normalized = _normalize_import_rent_row(row)
+            key = _build_composite_key(normalized.get("partyName"), normalized.get("startDate"), normalized.get("endDate"))
+            existing = by_composite.get(key)
+            if not existing and mode == "update_only":
+                skipped += 1
+                continue
+            if existing and mode == "insert_only":
+                skipped += 1
+                duplicate_rows += 1
+                continue
+            if existing:
+                updated_row = update_rent(
+                    db,
+                    user,
+                    entity_id=normalized_entity_id,
+                    rent_id=str(existing.get("id")),
+                    payload=normalized,
+                )
+                by_composite[key] = updated_row
+                updated += 1
+            else:
+                created = create_rent(db, user, entity_id=normalized_entity_id, payload=normalized)
+                by_composite[key] = created
+                inserted += 1
+        except Exception as exc:
+            skipped += 1
+            errors.append({"rowNumber": index + 2, "message": exc.message if isinstance(exc, RentServiceError) else "Invalid row"})
+
+    if inserted == 0 and updated == 0 and errors:
+        first = errors[0]
+        raise RentServiceError(
+            f"Import failed. First row error (row {first['rowNumber']}): {first['message']}",
+            400,
+            errors[:20],
+        )
+
+    failed_rows = len(errors)
+    success_rows = inserted + updated
+    status_value = "Completed" if failed_rows == 0 else "Failed" if success_rows == 0 else "Partially Completed"
+    batch_id = ""
+    try:
+        batch = create_upload_batch(
+            db,
+            module_key="rent",
+            entity_id=normalized_entity_id,
+            payload={
+                "fileName": str(meta.get("fileName") or ""),
+                "fileType": str(meta.get("fileType") or ""),
+                "fileSize": _to_number(meta.get("fileSize")),
+                "moduleName": "Rent",
+                "uploadedBy": str(meta.get("uploadedBy") or ""),
+                "totalRows": len(rows),
+                "successRows": success_rows,
+                "failedRows": failed_rows,
+                "duplicateRows": duplicate_rows,
+                "skippedRows": skipped,
+                "status": status_value,
+                "errorSummary": f"{failed_rows} rows failed validation/import." if failed_rows else "",
+                "validationStatus": "Has Errors" if failed_rows else "Validated",
+                "sourceRows": rows,
+                "failedRowDetails": errors,
+                "resultSummary": {
+                    "inserted": inserted,
+                    "updated": updated,
+                    "skipped": skipped,
+                    "duplicateRows": duplicate_rows,
+                    "mode": mode,
+                },
+            },
+        )
+        batch_id = str(batch.get("id") or "")
+    except Exception:
+        batch_id = ""
+
+    return {
+        "mode": mode,
+        "inserted": inserted,
+        "updated": updated,
+        "skipped": skipped,
+        "duplicateRows": duplicate_rows,
+        "total": len(rows),
+        "errors": errors,
+        "batchId": batch_id,
+    }
+
+
+def list_rent_upload_batches(db: Session, user: LocalAuthUser, *, entity_id: str | None) -> list[dict[str, Any]]:
+    normalized_entity_id = _require_rent_entity_access(db, user, entity_id)
+    return list_module_upload_batches(db, module_key="rent", entity_id=normalized_entity_id)
+
+
+def get_rent_upload_batch(db: Session, user: LocalAuthUser, *, entity_id: str | None, batch_id: str) -> dict[str, Any]:
+    normalized_entity_id = _require_rent_entity_access(db, user, entity_id)
+    batch = get_upload_batch(db, module_key="rent", entity_id=normalized_entity_id, batch_id=batch_id)
+    if not batch:
+        raise RentServiceError("Upload batch not found", 404)
+    return batch
+
+
+def delete_rent_upload_batch(db: Session, user: LocalAuthUser, *, entity_id: str | None, batch_id: str) -> dict[str, str]:
+    normalized_entity_id = _require_rent_entity_access(db, user, entity_id)
+    if not delete_upload_batch(db, module_key="rent", entity_id=normalized_entity_id, batch_id=batch_id):
+        raise RentServiceError("Upload batch not found", 404)
+    return {"message": "Upload batch deleted"}

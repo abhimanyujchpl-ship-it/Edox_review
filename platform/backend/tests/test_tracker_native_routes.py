@@ -14,6 +14,8 @@ from app.modules.tracker.api import tracker_proxy
 
 ENTITY_ID = "11111111-1111-4111-8111-111111111111"
 ASSET_ID = "22222222-2222-4222-8222-222222222222"
+MODULE_RECORD_ID = "33333333-3333-4333-8333-333333333333"
+BATCH_ID = "44444444-4444-4444-8444-444444444444"
 RENT_ID = "66666666-6666-4666-8666-666666666666"
 
 
@@ -161,6 +163,72 @@ def rent_row():
     }
 
 
+def insurance_record_data(*, policy_number: str = "POL-1", premium: float = 1200) -> dict:
+    return {
+        "policyNumber": policy_number,
+        "partyName": "Acme Insurance",
+        "premium": premium,
+        "startDate": "2026-01-01",
+        "endDate": "2026-12-31",
+    }
+
+
+def module_record_row(
+    *,
+    record_id: str = MODULE_RECORD_ID,
+    data: dict | None = None,
+    attachments: list[dict] | None = None,
+) -> dict:
+    row_data = data or insurance_record_data()
+    row_attachments = attachments if attachments is not None else []
+    return {
+        "id": record_id,
+        "entity_id": ENTITY_ID,
+        "module_key": "insurance",
+        "import_key": str(row_data.get("policyNumber", "")).lower(),
+        "start_date": row_data.get("startDate"),
+        "end_date": row_data.get("endDate"),
+        "amount": row_data.get("premium", 0),
+        "data": row_data,
+        "row_data": row_data,
+        "attachments": row_attachments,
+        "created_at": "2026-01-01T00:00:00Z",
+        "updated_at": "2026-01-02T00:00:00Z",
+    }
+
+
+def upload_batch_row(
+    *,
+    batch_id: str = BATCH_ID,
+    module_key: str = "insurance",
+    source_rows: list[dict] | None = None,
+    result_summary: dict | None = None,
+) -> dict:
+    return {
+        "id": batch_id,
+        "entity_id": ENTITY_ID,
+        "module_key": module_key,
+        "file_name": f"{module_key}.xlsx",
+        "file_type": "xlsx",
+        "file_size": 1024,
+        "module_name": "Rent" if module_key == "rent" else "Insurance",
+        "uploaded_by": "sai",
+        "total_rows": 2,
+        "success_rows": 2,
+        "failed_rows": 0,
+        "duplicate_rows": 0,
+        "skipped_rows": 0,
+        "status": "Completed",
+        "error_summary": "",
+        "validation_status": "Validated",
+        "created_at": "2026-01-03T00:00:00Z",
+        "completed_at": "2026-01-03T00:00:01Z",
+        "source_rows": source_rows or [],
+        "failed_row_details": [],
+        "result_summary": result_summary or {"inserted": 1, "updated": 1, "skipped": 0},
+    }
+
+
 class TrackerNativeRoutesTests(unittest.TestCase):
     def make_user(self, *, role: str = "ADMIN", license_id: int | None = 101) -> LocalAuthUser:
         return LocalAuthUser(
@@ -234,6 +302,68 @@ class TrackerNativeRoutesTests(unittest.TestCase):
         self.assertEqual(response.json()[0]["id"], ENTITY_ID)
         self.assertEqual(response.json()[0]["license_id"], 101)
         self.assertEqual(len(db.calls), 1)
+
+    def test_entity_write_routes_are_served_natively(self):
+        current = {
+            "id": ENTITY_ID,
+            "license_id": 101,
+            "entity_name": "Example Entity",
+            "entity_code": "EX",
+            "financial_year": "2025-26",
+            "status": "active",
+            "created_by": 7,
+            "created_at": "2026-01-01T00:00:00Z",
+            "updated_at": "2026-01-02T00:00:00Z",
+        }
+
+        def handler(sql, params):
+            if "INSERT INTO tracker_entities" in sql:
+                self.assertEqual(params["license_id"], 101)
+                self.assertEqual(params["entity_name"], "New Entity")
+                self.assertEqual(params["created_by"], 7)
+                return [
+                    {
+                        **current,
+                        "id": params["id"],
+                        "entity_name": params["entity_name"],
+                        "entity_code": params["entity_code"],
+                        "financial_year": params["financial_year"],
+                        "status": params["status"],
+                    }
+                ]
+            if "SELECT * FROM tracker_entities" in sql and "id = :entity_id" in sql:
+                self.assertEqual(params, {"entity_id": ENTITY_ID, "license_id": 101})
+                return [current]
+            if "UPDATE tracker_entities" in sql and "SET entity_name" in sql:
+                self.assertEqual(params["entity_id"], ENTITY_ID)
+                self.assertEqual(params["license_id"], 101)
+                self.assertEqual(params["entity_name"], "Updated Entity")
+                return [{**current, "entity_name": params["entity_name"], "entity_code": params["entity_code"]}]
+            if "UPDATE tracker_entities" in sql and "SET status = 'inactive'" in sql:
+                self.assertEqual(params, {"entity_id": ENTITY_ID, "license_id": 101})
+                return [{**current, "status": "inactive"}]
+            return None
+
+        db = FakeDb(handler)
+        client = self.make_client(db)
+
+        create_response = client.post(
+            "/api/tracker/entities",
+            json={"entity_name": "New Entity", "entity_code": "NEW", "financial_year": "2026-27"},
+        )
+        update_response = client.put(
+            f"/api/tracker/entities/{ENTITY_ID}",
+            json={"entity_name": "Updated Entity", "entity_code": "UPD"},
+        )
+        delete_response = client.delete(f"/api/tracker/entities/{ENTITY_ID}")
+
+        self.assertEqual(create_response.status_code, 201, create_response.text)
+        self.assertEqual(create_response.json()["entity_name"], "New Entity")
+        self.assertEqual(update_response.status_code, 200, update_response.text)
+        self.assertEqual(update_response.json()["entity_name"], "Updated Entity")
+        self.assertEqual(delete_response.status_code, 200, delete_response.text)
+        self.assertEqual(delete_response.json()["status"], "inactive")
+        self.assertEqual(db.commits, 3)
 
     def test_dashboard_is_served_natively_and_sorts_activity(self):
         def handler(sql, params):
@@ -391,47 +521,270 @@ class TrackerNativeRoutesTests(unittest.TestCase):
         self.assertEqual(delete_response.json(), {"message": "Rent record deleted"})
         self.assertGreaterEqual(db.commits, 4)
 
-    def test_rent_import_and_upload_batches_still_fall_back_to_sidecar_proxy(self):
-        FakeAsyncClient.instances = []
-        client = self.make_client()
-        settings = SimpleNamespace(
-            TRACKER_BASE_URL="http://127.0.0.1:5201/api",
-            TRACKER_GATEWAY_TOKEN="server-token",
-            TRACKER_TIMEOUT_SECONDS=9.0,
+    def test_rent_import_and_upload_batches_are_served_natively(self):
+        base_row = rent_row()
+        import_rows = [
+            {
+                "partyName": "Rent Party",
+                "address": "MG Road",
+                "location": "Bengaluru",
+                "agreementDate": "2026-01-01",
+                "startDate": "2026-01-01",
+                "endDate": "2026-12-31",
+                "deposit": 5000,
+                "rentPerMonth": 1000,
+                "incrementPercent": 5,
+            },
+            {
+                "partyName": "New Tenant",
+                "address": "Church Street",
+                "location": "Bengaluru",
+                "agreementDate": "01-02-2026",
+                "startDate": "01-02-2026",
+                "endDate": "31-01-2027",
+                "deposit": 3000,
+                "rentPerMonth": 700,
+                "incrementPercent": 4,
+            },
+        ]
+
+        def row_from_params(params, *, row_id=None):
+            return {
+                **base_row,
+                "id": row_id or params["id"],
+                "entity_id": params["entity_id"],
+                "party_name": params["party_name"],
+                "address": params["address"],
+                "location": params["location"],
+                "agreement_date": params["agreement_date"],
+                "start_date": params["start_date"],
+                "end_date": params["end_date"],
+                "deposit": params["deposit"],
+                "rent_per_month": params["rent_per_month"],
+                "increment_percent": params["increment_percent"],
+                "attachments": json.loads(params["attachments"]),
+            }
+
+        def batch_from_params(params):
+            return {
+                **upload_batch_row(
+                    batch_id=params["id"],
+                    module_key="rent",
+                    source_rows=json.loads(params["source_rows"]),
+                    result_summary=json.loads(params["result_summary"]),
+                ),
+                "file_name": params["file_name"],
+                "file_type": params["file_type"],
+                "file_size": params["file_size"],
+                "uploaded_by": params["uploaded_by"],
+                "total_rows": params["total_rows"],
+                "success_rows": params["success_rows"],
+                "failed_rows": params["failed_rows"],
+                "duplicate_rows": params["duplicate_rows"],
+                "skipped_rows": params["skipped_rows"],
+            }
+
+        stored_batch = upload_batch_row(batch_id=BATCH_ID, module_key="rent", source_rows=import_rows)
+
+        def handler(sql, params):
+            if "FROM tracker_entities" in sql and "LIMIT 1" in sql:
+                self.assertEqual(params, {"entity_id": ENTITY_ID, "license_id": 101})
+                return [{"exists": 1}]
+            if "SELECT * FROM tracker_rents" in sql and "ORDER BY updated_at DESC" in sql:
+                self.assertEqual(params, {"entity_id": ENTITY_ID})
+                return [base_row]
+            if "SELECT * FROM tracker_rents" in sql and "id = :id" in sql:
+                self.assertEqual(params["entity_id"], ENTITY_ID)
+                return [base_row] if params["id"] == RENT_ID else []
+            if "UPDATE tracker_rents" in sql:
+                self.assertEqual(params["id"], RENT_ID)
+                self.assertEqual(params["party_name"], "Rent Party")
+                return [row_from_params(params, row_id=RENT_ID)]
+            if "INSERT INTO tracker_rents" in sql:
+                self.assertEqual(params["entity_id"], ENTITY_ID)
+                self.assertEqual(params["party_name"], "New Tenant")
+                self.assertEqual(params["start_date"], "2026-02-01")
+                return [row_from_params(params)]
+            if "INSERT INTO tracker_upload_batches" in sql:
+                self.assertEqual(params["module_key"], "rent")
+                self.assertEqual(params["success_rows"], 2)
+                return [batch_from_params(params)]
+            if "SELECT * FROM tracker_upload_batches" in sql and "ORDER BY created_at DESC" in sql:
+                self.assertEqual(params, {"module_key": "rent", "entity_id": ENTITY_ID})
+                return [stored_batch]
+            if "SELECT * FROM tracker_upload_batches" in sql and "id = :id" in sql:
+                self.assertEqual(params, {"module_key": "rent", "id": BATCH_ID, "entity_id": ENTITY_ID})
+                return [stored_batch]
+            if "DELETE FROM tracker_upload_batches" in sql:
+                self.assertEqual(params, {"module_key": "rent", "id": BATCH_ID, "entity_id": ENTITY_ID})
+                return ([], 1)
+            return None
+
+        db = FakeDb(handler)
+        client = self.make_client(db)
+
+        preview_response = client.post(f"/api/tracker/rent/import/preview?entity_id={ENTITY_ID}", json={"rows": import_rows})
+        import_response = client.post(
+            f"/api/tracker/rent/import?entity_id={ENTITY_ID}",
+            json={
+                "mode": "overwrite_insert",
+                "meta": {"fileName": "rent.xlsx", "fileType": "xlsx", "fileSize": 1024, "uploadedBy": "sai"},
+                "rows": import_rows,
+            },
         )
+        batches_response = client.get(f"/api/tracker/rent/upload-batches?entity_id={ENTITY_ID}")
+        batch_response = client.get(f"/api/tracker/rent/upload-batches/{BATCH_ID}?entity_id={ENTITY_ID}")
+        batch_delete_response = client.delete(f"/api/tracker/rent/upload-batches/{BATCH_ID}?entity_id={ENTITY_ID}")
 
-        with (
-            patch.object(tracker_proxy, "get_settings", return_value=settings),
-            patch.object(tracker_proxy.httpx, "AsyncClient", FakeAsyncClient),
-        ):
-            preview_response = client.post(
-                f"/api/tracker/rent/import/preview?entity_id={ENTITY_ID}",
-                headers={"x-platform-gateway-token": "client-token", "authorization": "Bearer user-token"},
-                json={"rows": []},
-            )
-            import_response = client.post(
-                f"/api/tracker/rent/import?entity_id={ENTITY_ID}",
-                headers={"x-platform-gateway-token": "client-token", "authorization": "Bearer user-token"},
-                json={"rows": []},
-            )
-            batches_response = client.get(
-                f"/api/tracker/rent/upload-batches?entity_id={ENTITY_ID}",
-                headers={"x-platform-gateway-token": "client-token", "authorization": "Bearer user-token"},
-            )
-            batch_delete_response = client.delete(
-                f"/api/tracker/rent/upload-batches/batch-1?entity_id={ENTITY_ID}",
-                headers={"x-platform-gateway-token": "client-token", "authorization": "Bearer user-token"},
+        self.assertEqual(preview_response.status_code, 200, preview_response.text)
+        self.assertEqual([row["status"] for row in preview_response.json()["rows"]], ["existing", "new"])
+        self.assertEqual(import_response.status_code, 200, import_response.text)
+        self.assertEqual(import_response.json()["updated"], 1)
+        self.assertEqual(import_response.json()["inserted"], 1)
+        self.assertTrue(import_response.json()["batchId"])
+        self.assertEqual(batches_response.status_code, 200, batches_response.text)
+        self.assertEqual(batches_response.json()[0]["fileName"], "rent.xlsx")
+        self.assertEqual(batch_response.status_code, 200, batch_response.text)
+        self.assertEqual(batch_response.json()["id"], BATCH_ID)
+        self.assertEqual(batch_delete_response.status_code, 200, batch_delete_response.text)
+        self.assertEqual(batch_delete_response.json(), {"message": "Upload batch deleted"})
+        self.assertGreaterEqual(db.commits, 4)
+
+    def test_generic_tracker_module_routes_are_served_natively(self):
+        existing_data = insurance_record_data()
+        new_data = insurance_record_data(policy_number="POL-2", premium=900)
+        attachment_payload = {"filename": "policy.pdf", "fileUrl": "data:application/pdf;base64,abc"}
+        import_rows = [existing_data, new_data]
+        stored_batch = upload_batch_row(batch_id=BATCH_ID, module_key="insurance", source_rows=import_rows)
+
+        def record_from_params(params, *, record_id=None):
+            data = json.loads(params["data"])
+            return module_record_row(
+                record_id=record_id or params["id"],
+                data=data,
+                attachments=json.loads(params["attachments"]),
             )
 
-        self.assertEqual(preview_response.status_code, 202)
-        self.assertEqual(import_response.status_code, 202)
-        self.assertEqual(batches_response.status_code, 202)
-        self.assertEqual(batch_delete_response.status_code, 202)
-        self.assertEqual(len(FakeAsyncClient.instances), 4)
-        self.assertEqual(FakeAsyncClient.instances[0].calls[0]["url"], "http://127.0.0.1:5201/api/rent/import/preview")
-        self.assertEqual(FakeAsyncClient.instances[1].calls[0]["url"], "http://127.0.0.1:5201/api/rent/import")
-        self.assertEqual(FakeAsyncClient.instances[2].calls[0]["url"], "http://127.0.0.1:5201/api/rent/upload-batches")
-        self.assertEqual(FakeAsyncClient.instances[3].calls[0]["url"], "http://127.0.0.1:5201/api/rent/upload-batches/batch-1")
+        def batch_from_params(params):
+            return {
+                **upload_batch_row(
+                    batch_id=params["id"],
+                    module_key=params["module_key"],
+                    source_rows=json.loads(params["source_rows"]),
+                    result_summary=json.loads(params["result_summary"]),
+                ),
+                "file_name": params["file_name"],
+                "file_type": params["file_type"],
+                "file_size": params["file_size"],
+                "uploaded_by": params["uploaded_by"],
+                "total_rows": params["total_rows"],
+                "success_rows": params["success_rows"],
+                "failed_rows": params["failed_rows"],
+                "duplicate_rows": params["duplicate_rows"],
+                "skipped_rows": params["skipped_rows"],
+            }
+
+        def handler(sql, params):
+            if "FROM tracker_entities" in sql and "LIMIT 1" in sql:
+                self.assertEqual(params, {"entity_id": ENTITY_ID, "license_id": 101})
+                return [{"exists": 1}]
+            if "SELECT * FROM tracker_module_records" in sql and "import_key = :import_key" in sql:
+                self.assertEqual(params["module_key"], "insurance")
+                self.assertEqual(params["entity_id"], ENTITY_ID)
+                if params["import_key"] == "pol-1":
+                    return [module_record_row(data=existing_data)]
+                if params["import_key"] == "pol-2":
+                    return []
+                return None
+            if "SELECT * FROM tracker_module_records" in sql and "id = :id" in sql:
+                self.assertEqual(params, {"module_key": "insurance", "id": MODULE_RECORD_ID, "entity_id": ENTITY_ID})
+                return [module_record_row(data=existing_data)]
+            if "SELECT * FROM tracker_module_records" in sql and "entity_id = :entity_id" in sql:
+                self.assertEqual(params, {"module_key": "insurance", "entity_id": ENTITY_ID})
+                return [module_record_row(data=existing_data)]
+            if "INSERT INTO tracker_module_records" in sql:
+                self.assertEqual(params["module_key"], "insurance")
+                self.assertEqual(params["entity_id"], ENTITY_ID)
+                self.assertIn(params["import_key"], {"pol-1", "pol-2"})
+                return [record_from_params(params)]
+            if "UPDATE tracker_module_records" in sql:
+                self.assertEqual(params["module_key"], "insurance")
+                self.assertEqual(params["id"], MODULE_RECORD_ID)
+                return [record_from_params(params, record_id=MODULE_RECORD_ID)]
+            if "DELETE FROM tracker_module_records" in sql:
+                self.assertEqual(params, {"module_key": "insurance", "id": MODULE_RECORD_ID, "entity_id": ENTITY_ID})
+                return ([], 1)
+            if "INSERT INTO tracker_upload_batches" in sql:
+                self.assertEqual(params["module_key"], "insurance")
+                self.assertEqual(params["success_rows"], 2)
+                return [batch_from_params(params)]
+            if "SELECT * FROM tracker_upload_batches" in sql and "ORDER BY created_at DESC" in sql:
+                self.assertEqual(params, {"module_key": "insurance", "entity_id": ENTITY_ID})
+                return [stored_batch]
+            if "SELECT * FROM tracker_upload_batches" in sql and "id = :id" in sql:
+                self.assertEqual(params, {"module_key": "insurance", "id": BATCH_ID, "entity_id": ENTITY_ID})
+                return [stored_batch]
+            if "DELETE FROM tracker_upload_batches" in sql:
+                self.assertEqual(params, {"module_key": "insurance", "id": BATCH_ID, "entity_id": ENTITY_ID})
+                return ([], 1)
+            return None
+
+        db = FakeDb(handler)
+        client = self.make_client(db)
+
+        list_response = client.get(f"/api/tracker/insurance?entity_id={ENTITY_ID}")
+        get_response = client.get(f"/api/tracker/insurance/{MODULE_RECORD_ID}?entity_id={ENTITY_ID}")
+        create_response = client.post(f"/api/tracker/insurance?entity_id={ENTITY_ID}", json=existing_data)
+        update_response = client.put(
+            f"/api/tracker/insurance/{MODULE_RECORD_ID}?entity_id={ENTITY_ID}",
+            json={"premium": 1500},
+        )
+        attachment_response = client.post(
+            f"/api/tracker/insurance/{MODULE_RECORD_ID}/attachments?entity_id={ENTITY_ID}",
+            json=attachment_payload,
+        )
+        preview_response = client.post(
+            f"/api/tracker/insurance/import/preview?entity_id={ENTITY_ID}",
+            json={"rows": import_rows},
+        )
+        import_response = client.post(
+            f"/api/tracker/insurance/import?entity_id={ENTITY_ID}",
+            json={
+                "mode": "overwrite_insert",
+                "meta": {"fileName": "insurance.xlsx", "fileType": "xlsx", "fileSize": 1024, "uploadedBy": "sai"},
+                "rows": import_rows,
+            },
+        )
+        batches_response = client.get(f"/api/tracker/insurance/upload-batches?entity_id={ENTITY_ID}")
+        batch_response = client.get(f"/api/tracker/insurance/upload-batches/{BATCH_ID}?entity_id={ENTITY_ID}")
+        batch_delete_response = client.delete(f"/api/tracker/insurance/upload-batches/{BATCH_ID}?entity_id={ENTITY_ID}")
+        delete_response = client.delete(f"/api/tracker/insurance/{MODULE_RECORD_ID}?entity_id={ENTITY_ID}")
+
+        self.assertEqual(list_response.status_code, 200, list_response.text)
+        self.assertEqual(list_response.json()[0]["policyNumber"], "POL-1")
+        self.assertEqual(get_response.status_code, 200, get_response.text)
+        self.assertEqual(get_response.json()["id"], MODULE_RECORD_ID)
+        self.assertEqual(create_response.status_code, 201, create_response.text)
+        self.assertEqual(create_response.json()["policyNumber"], "POL-1")
+        self.assertEqual(update_response.status_code, 200, update_response.text)
+        self.assertEqual(update_response.json()["premium"], 1500)
+        self.assertEqual(attachment_response.status_code, 200, attachment_response.text)
+        self.assertEqual(attachment_response.json()["attachments"][-1]["filename"], "policy.pdf")
+        self.assertEqual(preview_response.status_code, 200, preview_response.text)
+        self.assertEqual([row["status"] for row in preview_response.json()["rows"]], ["existing", "new"])
+        self.assertEqual(import_response.status_code, 200, import_response.text)
+        self.assertEqual(import_response.json()["updated"], 1)
+        self.assertEqual(import_response.json()["inserted"], 1)
+        self.assertTrue(import_response.json()["batchId"])
+        self.assertEqual(batches_response.status_code, 200, batches_response.text)
+        self.assertEqual(batches_response.json()[0]["moduleKey"], "insurance")
+        self.assertEqual(batch_response.status_code, 200, batch_response.text)
+        self.assertEqual(batch_response.json()["id"], BATCH_ID)
+        self.assertEqual(batch_delete_response.status_code, 200, batch_delete_response.text)
+        self.assertEqual(batch_delete_response.json(), {"message": "Upload batch deleted"})
+        self.assertEqual(delete_response.status_code, 200, delete_response.text)
+        self.assertEqual(delete_response.json(), {"message": "Insurance record deleted"})
+        self.assertGreaterEqual(db.commits, 6)
 
     def test_fixed_asset_read_routes_are_served_natively(self):
         asset = fixed_asset_row()
@@ -991,7 +1344,7 @@ class TrackerNativeRoutesTests(unittest.TestCase):
         self.assertEqual(response.json(), {"success": True, "inserted": 1, "updated": 1, "skipped": 1})
         self.assertGreaterEqual(db.commits, 4)
 
-    def test_write_routes_still_fall_back_to_sidecar_proxy(self):
+    def test_unknown_deep_routes_still_fall_back_to_sidecar_proxy(self):
         FakeAsyncClient.instances = []
         client = self.make_client()
         settings = SimpleNamespace(
@@ -1005,9 +1358,9 @@ class TrackerNativeRoutesTests(unittest.TestCase):
             patch.object(tracker_proxy.httpx, "AsyncClient", FakeAsyncClient),
         ):
             response = client.post(
-                "/api/tracker/entities",
+                "/api/tracker/legacy-unknown/path/extra?mode=test",
                 headers={"x-platform-gateway-token": "client-token", "authorization": "Bearer user-token"},
-                json={"entity_name": "New Entity"},
+                json={"payload": True},
             )
 
         self.assertEqual(response.status_code, 202)
@@ -1015,7 +1368,8 @@ class TrackerNativeRoutesTests(unittest.TestCase):
         self.assertEqual(len(FakeAsyncClient.instances), 1)
         call = FakeAsyncClient.instances[0].calls[0]
         self.assertEqual(call["method"], "POST")
-        self.assertEqual(call["url"], "http://127.0.0.1:5201/api/entities")
+        self.assertEqual(call["url"], "http://127.0.0.1:5201/api/legacy-unknown/path/extra")
+        self.assertEqual(call["params"], [("mode", "test")])
         self.assertEqual(call["headers"]["x-platform-gateway-token"], "server-token")
         self.assertEqual(call["headers"]["authorization"], "Bearer user-token")
 

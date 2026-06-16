@@ -48,22 +48,44 @@ from app.modules.tracker.fixed_assets import (
     update_fixed_asset_item,
     update_fixed_asset_useful_life,
 )
+from app.modules.tracker.generic_modules import (
+    TrackerModuleError,
+    add_module_attachment,
+    create_module_record,
+    delete_module_record,
+    delete_module_upload_batch,
+    get_module_record,
+    get_module_upload_batch,
+    import_module_rows,
+    list_module_records,
+    list_module_upload_batches,
+    preview_module_import,
+    update_module_record,
+)
 from app.modules.tracker.rent import (
     RentServiceError,
     add_rent_attachment,
     create_rent,
     delete_rent,
+    delete_rent_upload_batch,
     get_rent,
+    get_rent_upload_batch,
+    import_rent_rows,
+    list_rent_upload_batches,
     list_rents,
+    preview_rent_import,
     update_rent,
 )
 from app.modules.tracker.service import (
     can_manage_tracker_entities,
+    create_tracker_entity,
+    deactivate_tracker_entity,
     get_tracker_dashboard,
     get_tracker_tb_mock,
     list_tracker_entities,
     tracker_health_payload,
     tracker_ping_payload,
+    update_tracker_entity,
 )
 
 router = APIRouter(prefix="/api/tracker", tags=["Tracker"])
@@ -126,6 +148,13 @@ def _fixed_asset_service_error_response(error: FixedAssetServiceError) -> JSONRe
 
 
 def _rent_service_error_response(error: RentServiceError) -> JSONResponse:
+    content: dict[str, object] = {"detail": error.message}
+    if error.details:
+        content["details"] = error.details
+    return JSONResponse(status_code=error.status_code, content=content)
+
+
+def _tracker_module_error_response(error: TrackerModuleError) -> JSONResponse:
     content: dict[str, object] = {"detail": error.message}
     if error.details:
         content["details"] = error.details
@@ -226,6 +255,34 @@ def tracker_entities(
     return list_tracker_entities(db, current_user, status_filter=status_filter)
 
 
+@router.post("/entities")
+def tracker_create_entity(
+    payload: dict | None = Body(default=None),
+    db: Session = Depends(get_db),
+    current_user: LocalAuthUser = Depends(get_current_user),
+) -> Response:
+    return _json_response(create_tracker_entity(db, current_user, payload=payload), status_code=status.HTTP_201_CREATED)
+
+
+@router.put("/entities/{entity_id}")
+def tracker_update_entity(
+    entity_id: str,
+    payload: dict | None = Body(default=None),
+    db: Session = Depends(get_db),
+    current_user: LocalAuthUser = Depends(get_current_user),
+) -> dict:
+    return update_tracker_entity(db, current_user, entity_id=entity_id, payload=payload)
+
+
+@router.delete("/entities/{entity_id}")
+def tracker_deactivate_entity(
+    entity_id: str,
+    db: Session = Depends(get_db),
+    current_user: LocalAuthUser = Depends(get_current_user),
+) -> dict:
+    return deactivate_tracker_entity(db, current_user, entity_id=entity_id)
+
+
 @router.get("/dashboard")
 def tracker_dashboard(
     entity_id: str | None = None,
@@ -244,24 +301,68 @@ def tracker_validation_tb_mock(
     return get_tracker_tb_mock(db, current_user, entity_id=entity_id)
 
 
-@router.api_route("/rent/import/preview", methods=["POST"])
-async def proxy_tracker_rent_import_preview(request: Request) -> Response:
-    return await _forward_request(request, "rent/import/preview")
+@router.post("/rent/import/preview")
+def tracker_preview_rent_import(
+    entity_id: str | None = None,
+    payload: dict | None = Body(default=None),
+    db: Session = Depends(get_db),
+    current_user: LocalAuthUser = Depends(get_current_user),
+) -> Response:
+    try:
+        return _json_response(preview_rent_import(db, current_user, entity_id=entity_id, payload=payload))
+    except RentServiceError as exc:
+        return _rent_service_error_response(exc)
 
 
-@router.api_route("/rent/import", methods=["POST"])
-async def proxy_tracker_rent_import(request: Request) -> Response:
-    return await _forward_request(request, "rent/import")
+@router.post("/rent/import")
+def tracker_import_rent(
+    entity_id: str | None = None,
+    payload: dict | None = Body(default=None),
+    db: Session = Depends(get_db),
+    current_user: LocalAuthUser = Depends(get_current_user),
+) -> Response:
+    try:
+        return _json_response(import_rent_rows(db, current_user, entity_id=entity_id, payload=payload))
+    except RentServiceError as exc:
+        return _rent_service_error_response(exc)
 
 
-@router.api_route("/rent/upload-batches", methods=["GET"])
-async def proxy_tracker_rent_upload_batches(request: Request) -> Response:
-    return await _forward_request(request, "rent/upload-batches")
+@router.get("/rent/upload-batches")
+def tracker_list_rent_upload_batches(
+    entity_id: str | None = None,
+    db: Session = Depends(get_db),
+    current_user: LocalAuthUser = Depends(get_current_user),
+) -> Response:
+    try:
+        return _json_response(list_rent_upload_batches(db, current_user, entity_id=entity_id))
+    except RentServiceError as exc:
+        return _rent_service_error_response(exc)
 
 
-@router.api_route("/rent/upload-batches/{batch_id}", methods=["GET", "DELETE"])
-async def proxy_tracker_rent_upload_batch(batch_id: str, request: Request) -> Response:
-    return await _forward_request(request, f"rent/upload-batches/{batch_id}")
+@router.get("/rent/upload-batches/{batch_id}")
+def tracker_get_rent_upload_batch(
+    batch_id: str,
+    entity_id: str | None = None,
+    db: Session = Depends(get_db),
+    current_user: LocalAuthUser = Depends(get_current_user),
+) -> Response:
+    try:
+        return _json_response(get_rent_upload_batch(db, current_user, entity_id=entity_id, batch_id=batch_id))
+    except RentServiceError as exc:
+        return _rent_service_error_response(exc)
+
+
+@router.delete("/rent/upload-batches/{batch_id}")
+def tracker_delete_rent_upload_batch(
+    batch_id: str,
+    entity_id: str | None = None,
+    db: Session = Depends(get_db),
+    current_user: LocalAuthUser = Depends(get_current_user),
+) -> Response:
+    try:
+        return _json_response(delete_rent_upload_batch(db, current_user, entity_id=entity_id, batch_id=batch_id))
+    except RentServiceError as exc:
+        return _rent_service_error_response(exc)
 
 
 @router.get("/rent")
@@ -814,6 +915,163 @@ def tracker_add_fixed_asset_cost_centre(
     except FixedAssetServiceError as exc:
         return _fixed_asset_service_error_response(exc)
     return JSONResponse(status_code=status.HTTP_201_CREATED, content={"message": "Cost centre added successfully", "data": saved})
+
+
+@router.post("/{module_key}/import/preview")
+def tracker_preview_module_import(
+    module_key: str,
+    entity_id: str | None = None,
+    payload: dict | None = Body(default=None),
+    db: Session = Depends(get_db),
+    current_user: LocalAuthUser = Depends(get_current_user),
+) -> Response:
+    try:
+        return _json_response(preview_module_import(db, current_user, module_key=module_key, entity_id=entity_id, payload=payload))
+    except TrackerModuleError as exc:
+        return _tracker_module_error_response(exc)
+
+
+@router.post("/{module_key}/import")
+def tracker_import_module(
+    module_key: str,
+    entity_id: str | None = None,
+    payload: dict | None = Body(default=None),
+    db: Session = Depends(get_db),
+    current_user: LocalAuthUser = Depends(get_current_user),
+) -> Response:
+    try:
+        return _json_response(import_module_rows(db, current_user, module_key=module_key, entity_id=entity_id, payload=payload))
+    except TrackerModuleError as exc:
+        return _tracker_module_error_response(exc)
+
+
+@router.get("/{module_key}/upload-batches")
+def tracker_list_module_upload_batches(
+    module_key: str,
+    entity_id: str | None = None,
+    db: Session = Depends(get_db),
+    current_user: LocalAuthUser = Depends(get_current_user),
+) -> Response:
+    try:
+        return _json_response(list_module_upload_batches(db, current_user, module_key=module_key, entity_id=entity_id))
+    except TrackerModuleError as exc:
+        return _tracker_module_error_response(exc)
+
+
+@router.get("/{module_key}/upload-batches/{batch_id}")
+def tracker_get_module_upload_batch(
+    module_key: str,
+    batch_id: str,
+    entity_id: str | None = None,
+    db: Session = Depends(get_db),
+    current_user: LocalAuthUser = Depends(get_current_user),
+) -> Response:
+    try:
+        return _json_response(get_module_upload_batch(db, current_user, module_key=module_key, entity_id=entity_id, batch_id=batch_id))
+    except TrackerModuleError as exc:
+        return _tracker_module_error_response(exc)
+
+
+@router.delete("/{module_key}/upload-batches/{batch_id}")
+def tracker_delete_module_upload_batch(
+    module_key: str,
+    batch_id: str,
+    entity_id: str | None = None,
+    db: Session = Depends(get_db),
+    current_user: LocalAuthUser = Depends(get_current_user),
+) -> Response:
+    try:
+        return _json_response(delete_module_upload_batch(db, current_user, module_key=module_key, entity_id=entity_id, batch_id=batch_id))
+    except TrackerModuleError as exc:
+        return _tracker_module_error_response(exc)
+
+
+@router.get("/{module_key}")
+def tracker_list_module_records(
+    module_key: str,
+    entity_id: str | None = None,
+    db: Session = Depends(get_db),
+    current_user: LocalAuthUser = Depends(get_current_user),
+) -> Response:
+    try:
+        return _json_response(list_module_records(db, current_user, module_key=module_key, entity_id=entity_id))
+    except TrackerModuleError as exc:
+        return _tracker_module_error_response(exc)
+
+
+@router.post("/{module_key}")
+def tracker_create_module_record(
+    module_key: str,
+    entity_id: str | None = None,
+    payload: dict | None = Body(default=None),
+    db: Session = Depends(get_db),
+    current_user: LocalAuthUser = Depends(get_current_user),
+) -> Response:
+    try:
+        return _json_response(
+            create_module_record(db, current_user, module_key=module_key, entity_id=entity_id, payload=payload),
+            status_code=status.HTTP_201_CREATED,
+        )
+    except TrackerModuleError as exc:
+        return _tracker_module_error_response(exc)
+
+
+@router.get("/{module_key}/{record_id}")
+def tracker_get_module_record(
+    module_key: str,
+    record_id: str,
+    entity_id: str | None = None,
+    db: Session = Depends(get_db),
+    current_user: LocalAuthUser = Depends(get_current_user),
+) -> Response:
+    try:
+        return _json_response(get_module_record(db, current_user, module_key=module_key, entity_id=entity_id, record_id=record_id))
+    except TrackerModuleError as exc:
+        return _tracker_module_error_response(exc)
+
+
+@router.put("/{module_key}/{record_id}")
+def tracker_update_module_record(
+    module_key: str,
+    record_id: str,
+    entity_id: str | None = None,
+    payload: dict | None = Body(default=None),
+    db: Session = Depends(get_db),
+    current_user: LocalAuthUser = Depends(get_current_user),
+) -> Response:
+    try:
+        return _json_response(update_module_record(db, current_user, module_key=module_key, entity_id=entity_id, record_id=record_id, payload=payload))
+    except TrackerModuleError as exc:
+        return _tracker_module_error_response(exc)
+
+
+@router.delete("/{module_key}/{record_id}")
+def tracker_delete_module_record(
+    module_key: str,
+    record_id: str,
+    entity_id: str | None = None,
+    db: Session = Depends(get_db),
+    current_user: LocalAuthUser = Depends(get_current_user),
+) -> Response:
+    try:
+        return _json_response(delete_module_record(db, current_user, module_key=module_key, entity_id=entity_id, record_id=record_id))
+    except TrackerModuleError as exc:
+        return _tracker_module_error_response(exc)
+
+
+@router.post("/{module_key}/{record_id}/attachments")
+def tracker_add_module_attachment(
+    module_key: str,
+    record_id: str,
+    entity_id: str | None = None,
+    payload: dict | None = Body(default=None),
+    db: Session = Depends(get_db),
+    current_user: LocalAuthUser = Depends(get_current_user),
+) -> Response:
+    try:
+        return _json_response(add_module_attachment(db, current_user, module_key=module_key, entity_id=entity_id, record_id=record_id, payload=payload))
+    except TrackerModuleError as exc:
+        return _tracker_module_error_response(exc)
 
 
 @router.api_route(
