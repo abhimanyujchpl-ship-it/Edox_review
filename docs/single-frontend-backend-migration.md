@@ -34,6 +34,8 @@
 | 26AS backend | Node service on `3310`, platform backend proxies `/api/compliance_26as/*` | Keep internal, then migrate |
 | Master Admin backend | Legacy standalone backend exists | Prefer platform backend Master Admin routes |
 
+Detailed backend classification, merge order, and Flyway preparation are tracked in `docs/backend-consolidation-map.md`.
+
 ## Legacy Standalone Surfaces
 
 These folders are retained for reference or bridge parity while the app is consolidated. They should not be used as browser entry points for Edox_JW.
@@ -49,8 +51,8 @@ These folders are retained for reference or bridge parity while the app is conso
 ## Next Slices
 
 1. Keep tightening guards around legacy standalone folders without deleting them prematurely.
-2. Build the backend consolidation map for each internal sidecar before starting Java Spring Boot.
-3. Create Spring Boot/Flyway foundation only after the single public frontend/backend surface is stable.
+2. Prepare Tracker as the first physical sidecar merge into `platform/backend`.
+3. Create Spring Boot/Flyway foundation only after the single public frontend/backend surface and first sidecar merge pattern are stable.
 
 ## Completed Slices
 
@@ -66,3 +68,4 @@ These folders are retained for reference or bridge parity while the app is conso
 - Compliance GST has separate platform-surface smoke coverage from top-level GST Portal.
 - Payroll `5106` is included in static and browser single-surface guards; the platform boundary smoke accepts either an authorized proxy success or the expected platform permission denial.
 - Platform frontend static tests now prevent imports from the standalone Master Admin app.
+- Added a backend consolidation map covering sidecar classification, merge order, public API contracts, and Flyway preparation.
