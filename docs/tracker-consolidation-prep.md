@@ -1,0 +1,107 @@
+# Tracker Consolidation Prep
+
+This document captures the current Tracker backend contract before moving implementation from the Node sidecar into `platform/backend`.
+
+The goal is to remove the `5201` sidecar later without changing browser routes or public API URLs.
+
+## Current Runtime Shape
+
+| Layer | Current location | Contract |
+| --- | --- | --- |
+| Frontend route | `platform/frontend/src/App.tsx` and `platform/frontend/src/modules/tracker/*` | Browser routes stay under `/module/tracker/*`. |
+| Platform API | `platform/backend/app/modules/tracker/api/tracker_proxy.py` | Public API stays under `/api/tracker/*`. |
+| Sidecar API | `modules/tracker/backend/src/server.js` | Internal service listens on `127.0.0.1:5201` and exposes `/api/*`. |
+| Auth boundary | Platform permission layer plus Tracker sidecar session lookup | Platform requires `tracker.*` permissions before proxying; sidecar validates bearer session and license/entity access. |
+| Gateway boundary | `TRACKER_GATEWAY_TOKEN` | Sidecar rejects non-health `/api/*` traffic without `x-platform-gateway-token`. |
+
+## Platform Proxy Contract
+
+The platform proxy currently:
+
+- Uses `TRACKER_BASE_URL`, defaulting to `http://127.0.0.1:5201/api`.
+- Falls back from `127.0.0.1` to `localhost` and `host.docker.internal`.
+- Strips hop-by-hop headers and any client-supplied `x-platform-gateway-token`.
+- Injects the server-side `TRACKER_GATEWAY_TOKEN`.
+- Preserves user auth and license headers, including `Authorization` and `x-license-id`.
+- Preserves query parameters, HTTP method, path, and request body.
+- Forwards only selected response headers: `content-type`, `content-disposition`, `cache-control`, `etag`, and `last-modified`.
+
+This is now covered by `platform/backend/tests/test_tracker_proxy_contract.py`.
+
+## Sidecar Route Inventory
+
+All routes below are public through `/api/tracker/*` and internal to the sidecar as `/api/*`.
+
+| Public platform route | Sidecar route | Purpose |
+| --- | --- | --- |
+| `/api/tracker/health` | `/api/health` | Public on the sidecar; permission-protected when reached through platform. |
+| `/api/tracker/ping` | `/api/ping` | Public on the sidecar; permission-protected when reached through platform. |
+| `/api/tracker/entities` | `/api/entities` | List/create/update/deactivate Tracker entities. |
+| `/api/tracker/dashboard` | `/api/dashboard` | Summary and recent activity across Tracker modules. |
+| `/api/tracker/validation/tb-mock` | `/api/validation/tb-mock` | Trial-balance validation mock structure. |
+| `/api/tracker/rent/*` | `/api/rent/*` | Rent records, imports, upload batches, attachments. |
+| `/api/tracker/insurance/*` | `/api/insurance/*` | Generic module records, imports, upload batches, attachments. |
+| `/api/tracker/prepaid-expenses/*` | `/api/prepaid-expenses/*` | Generic module records, imports, upload batches, attachments. |
+| `/api/tracker/loans/*` | `/api/loans/*` | Generic module records, imports, upload batches, attachments. |
+| `/api/tracker/investments/*` | `/api/investments/*` | Generic module records, imports, upload batches, attachments. |
+| `/api/tracker/deposits/*` | `/api/deposits/*` | Generic module records, imports, upload batches, attachments. |
+| `/api/tracker/share-capital/*` | `/api/share-capital/*` | Generic module records, imports, upload batches, attachments. |
+| `/api/tracker/provisions/*` | `/api/provisions/*` | Generic module records, imports, upload batches, attachments. |
+| `/api/tracker/fixed-assets/*` | `/api/fixed-assets/*` | Fixed asset data entry, imports, reports, masters, and status tracking. |
+
+Generic module routes have the same shape for Insurance, Prepaid Expenses, Loans, Investments, Deposits, Share Capital, and Provisions:
+
+- `GET /`
+- `POST /`
+- `GET /:id`
+- `PUT /:id`
+- `DELETE /:id`
+- `POST /:id/attachments`
+- `POST /import/preview`
+- `POST /import`
+- `GET /upload-batches`
+- `GET /upload-batches/:id`
+- `DELETE /upload-batches/:id`
+
+Rent uses the same route shape but has its own repository and field mapping.
+
+Fixed asset routes include:
+
+- Asset CRUD/import/export/template routes.
+- Depreciation schedule, Monthly FAR, and Schedule III reports.
+- Asset tracker status and status history.
+- Useful life, class/group, vendor, location, and cost centre masters.
+
+## Database Ownership Inventory
+
+Tracker schema is currently created from Node startup via `ensureRentSchema()` and additional fixed-asset service setup. Before Java/Flyway migration, these must become ordered Flyway migrations.
+
+| Table/object group | Current source | Notes |
+| --- | --- | --- |
+| `tracker_rents` | `modules/tracker/sql/schema.sql` | Dedicated rent table. |
+| `tracker_insurance`, `tracker_prepaid_expenses`, `tracker_loans`, `tracker_investments`, `tracker_deposits`, `tracker_share_capital`, `tracker_provisions` | `modules/tracker/sql/schema.sql` | Legacy LIKE tables exist, but active generic modules use `tracker_module_records`. Verify whether these tables still contain production data before retiring. |
+| `tracker_module_records` | `modules/tracker/sql/schema.sql`, `entity-wise-data-storage.sql` | Generic module table keyed by `entity_id`, `module_key`, and `import_key`. |
+| `tracker_upload_batches` | `modules/tracker/sql/schema.sql`, `entity-wise-data-storage.sql` | Import audit/history storage. |
+| `tracker_entities` | `entity-wise-data-storage.sql`, `fix-license-entity-access.sql` | License-scoped entity master. |
+| `fixed_assets` | `entity-wise-data-storage.sql`, fixed-asset SQL upgrades, fixed-asset service setup | Main fixed asset register. |
+| `fixed_asset_status_history` | `fixed-asset-phase7-phase8.sql` | Asset status change history. |
+| `fixed_asset_schedule_master` | `fixed-assets-accounting-upgrade.sql` | Schedule III/accounting master. |
+| `fixed_asset_useful_life_master`, `fixed_asset_class_master`, `fixed_asset_group_master` | `fixed-assets/far-master-persistence.sql`, fixed-asset service setup | FAR master persistence. |
+| `fixed_asset_vendor_master`, `fixed_asset_location_master`, `fixed_asset_cost_centre_master` | `entity-wise-data-storage.sql`, fixed-asset service setup | Entity-scoped fixed asset masters. |
+
+## Migration Sequence
+
+1. Keep `/api/tracker/*` as the public contract.
+2. Add API tests for representative routes: health, entities, dashboard, rent CRUD, generic module CRUD, upload batch, and fixed-assets reports.
+3. Move auth/session resolution from Tracker sidecar code to platform backend dependencies.
+4. Move Tracker repositories/services into platform backend without changing URLs.
+5. Convert the SQL files above into Flyway migrations.
+6. Remove sidecar startup from `start-backends.ps1` only after the platform-native Tracker implementation passes smoke tests.
+7. Remove `TRACKER_BASE_URL` and `TRACKER_GATEWAY_TOKEN` only after no platform code depends on the sidecar.
+
+## Open Checks Before Physical Merge
+
+- Confirm whether legacy tables such as `tracker_insurance`, `tracker_loans`, and similar LIKE tables contain production rows.
+- Confirm whether fixed-asset runtime setup in `fixedAssetService.js` overlaps with SQL files and remove duplication during Flyway conversion.
+- Confirm expected error payloads for expired sessions, missing entity access, missing `entity_id`, and invalid UUIDs.
+- Confirm whether `/api/tracker/fixed-assets/test` should remain unauthenticated at entity level after merge.

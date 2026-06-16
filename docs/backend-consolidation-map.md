@@ -92,13 +92,14 @@ Required preparation:
 
 ## Immediate Next Slice
 
-The next implementation slice should be Tracker consolidation prep:
+The Tracker consolidation prep slice is tracked in `docs/tracker-consolidation-prep.md`.
 
-1. Inventory Tracker endpoints, tables, and platform proxy behavior.
-2. Add focused tests that lock `/api/tracker/*` request/response behavior before removing the sidecar.
-3. Move Tracker data access into platform backend code while keeping the same public URLs.
-4. Remove direct dependency on `5201` only after browser and API tests pass through `8116`.
-5. Add the first domain-specific Flyway draft for Tracker tables once table ownership is confirmed.
+The next implementation slice after that should be Tracker API behavior locking:
+
+1. Add representative API tests for health, entities, dashboard, rent, one generic module, upload batches, and fixed-assets.
+2. Move Tracker data access into platform backend code while keeping the same public URLs.
+3. Remove direct dependency on `5201` only after browser and API tests pass through `8116`.
+4. Add the first domain-specific Flyway draft for Tracker tables once table ownership is confirmed.
 
 ## Current Guard Coverage
 
@@ -111,4 +112,3 @@ The next implementation slice should be Tracker consolidation prep:
 | Compliance GST | Platform route smoke coverage exists separately from GST Portal. |
 | GST Portal | Platform route smoke coverage exists for the top-level GST Portal module. |
 | External Connector workstation agents | Correctly separate by design; remaining work is documentation/config cleanup and contract hardening. |
-
