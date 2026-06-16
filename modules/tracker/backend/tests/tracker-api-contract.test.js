@@ -9,11 +9,73 @@ const { createTrackerApp } = await import("../src/app.js");
 const { pool } = await import("../src/config/db.js");
 
 const ENTITY_ID = "11111111-1111-4111-8111-111111111111";
+const ASSET_ID = "22222222-2222-4222-8222-222222222222";
 const AUTH_HEADERS = {
   Authorization: "Bearer test-session-token",
   "x-license-id": "101",
   "x-platform-gateway-token": "test-gateway-token"
 };
+
+function fixedAssetRow() {
+  return {
+    id: ASSET_ID,
+    entity_id: ENTITY_ID,
+    asset_no: "A-1",
+    asset_code: "FA-001",
+    vendor_code: "vendor 1",
+    vendor_name: "Vendor One",
+    vendor_code_mode: "AUTO",
+    category: "Plant",
+    asset_category_id: "",
+    sub_category: "Machinery",
+    schedule_iii_name: "Schedule PPE",
+    description: "Cutting machine",
+    account_date: "2026-01-01",
+    capitalised_date: "2026-01-01",
+    uploaded_by: "sai",
+    upload_mode: "MANUAL",
+    location_id: "loc-1",
+    location: "Bengaluru",
+    cost_centre_id: "cc-1",
+    cost_centre_name: "Factory",
+    person_in_charge: "Sai",
+    supplier_name: "Vendor One",
+    invoice_number: "INV-1",
+    invoice_date: "2026-01-01",
+    taxable_amount: "1000.00",
+    gst_amount: "180.00",
+    invoice_value: "1180.00",
+    depreciable_base: "WITH_GST",
+    cost: "1000.00",
+    gst: "180.00",
+    total_value: "1180.00",
+    capitalisation_date: "2026-01-01",
+    purchase_date: "2026-01-01",
+    useful_life_months: 60,
+    useful_life: "5",
+    residual_value: "50.00",
+    residual_rate_percent: "5",
+    depreciation_rate: "19",
+    accumulated_depreciation: "0",
+    net_value: "1000",
+    status: "Active",
+    gst_claimed: true,
+    depreciation_method: "SLM",
+    disposal_date: null,
+    sale_date: null,
+    sale_value: "0",
+    is_asset_sold: false,
+    depreciation_end_date: "2030-12-31",
+    asset_condition: "Good",
+    asset_ledger_name: "Plant Ledger",
+    remarks: "Ready",
+    assigned_to: "Sai",
+    notes: "Checked",
+    attachments: [{ id: "att-1", file_url: "https://example.test/file.pdf" }],
+    created_at: "2026-01-01T00:00:00Z",
+    updated_at: "2026-01-02T00:00:00Z"
+  };
+}
 
 after(async () => {
   await pool.end().catch(() => {});
@@ -217,6 +279,29 @@ test("dashboard returns per-module summary and sorted activity for an entity", a
   assert.equal(response.json.activity[1].module_type, "rent");
 });
 
+test("validation tb mock returns trial-balance status for an entity", async (t) => {
+  installPoolQueryMock(t, (text, params) => {
+    if (text.includes("SUM(rent_per_month)")) {
+      assert.deepEqual(params, [ENTITY_ID]);
+      return { rows: [{ total: "24000.00" }, { total: "1200.00" }] };
+    }
+    if (text.includes("SUM(deposit)")) {
+      assert.deepEqual(params, [ENTITY_ID]);
+      return { rows: [{ total: "5000.00" }, { total: "1200.00" }] };
+    }
+    return null;
+  });
+
+  const response = await requestJson(trackerApp(), `/api/validation/tb-mock?entity_id=${ENTITY_ID}`, {
+    headers: AUTH_HEADERS
+  });
+
+  assert.equal(response.status, 200);
+  assert.equal(response.json.status, "unbalanced");
+  assert.deepEqual(response.json.totals, { debit: 25200, credit: 6200, difference: 19000 });
+  assert.equal(response.json.note, "Phase 3 structure for trial-balance validation.");
+});
+
 test("rent create validates entity access and returns decorated rent payload", async (t) => {
   installPoolQueryMock(t, (text, params) => {
     if (text.includes("INSERT INTO tracker_rents")) {
@@ -362,4 +447,52 @@ test("fixed-assets test route remains available through authenticated Tracker AP
 
   assert.equal(response.status, 200);
   assert.deepEqual(response.json, { message: "Fixed Assets module working" });
+});
+
+test("fixed-assets read routes return asset, report, and status payloads", async (t) => {
+  const asset = fixedAssetRow();
+  installPoolQueryMock(t, (text, params) => {
+    if (text.includes("SELECT * FROM fixed_assets") && text.includes("LOWER(asset_code)")) {
+      assert.deepEqual(params, [ENTITY_ID, "fa-001"]);
+      return { rows: [asset] };
+    }
+    if (text.includes("SELECT * FROM fixed_assets") && text.includes("ORDER BY updated_at DESC")) {
+      assert.deepEqual(params, [ENTITY_ID]);
+      return { rows: [asset] };
+    }
+    return null;
+  });
+
+  const assets = await requestJson(trackerApp(), `/api/fixed-assets/assets?entity_id=${ENTITY_ID}`, {
+    headers: AUTH_HEADERS
+  });
+  const assetDepreciation = await requestJson(trackerApp(), `/api/fixed-assets/assets/FA-001/depreciation?entity_id=${ENTITY_ID}`, {
+    headers: AUTH_HEADERS
+  });
+  const monthlyFar = await requestJson(trackerApp(), `/api/fixed-assets/reports/monthly-far?entity_id=${ENTITY_ID}&month=1&year=2026`, {
+    headers: AUTH_HEADERS
+  });
+  const scheduleIII = await requestJson(trackerApp(), `/api/fixed-assets/reports/schedule-iii?entity_id=${ENTITY_ID}`, {
+    headers: AUTH_HEADERS
+  });
+  const trackerStatus = await requestJson(trackerApp(), `/api/fixed-assets/tracker-status?entity_id=${ENTITY_ID}&status=Active`, {
+    headers: AUTH_HEADERS
+  });
+
+  assert.equal(assets.status, 200, JSON.stringify(assets.json));
+  assert.equal(assets.json[0].assetCode, "FA-001");
+  assert.equal(assets.json[0].depreciableValue, 1000);
+  assert.equal(assets.json[0].depreciationEndDate, "2030-12-31");
+
+  assert.equal(assetDepreciation.status, 200, JSON.stringify(assetDepreciation.json));
+  assert.equal(assetDepreciation.json.data[0].financialYear, "2025-26");
+
+  assert.equal(monthlyFar.status, 200, JSON.stringify(monthlyFar.json));
+  assert.equal(monthlyFar.json.data[0].additionsDuringMonth, 1000);
+
+  assert.equal(scheduleIII.status, 200, JSON.stringify(scheduleIII.json));
+  assert.equal(scheduleIII.json.data[0].scheduleIIIName, "Schedule PPE");
+
+  assert.equal(trackerStatus.status, 200, JSON.stringify(trackerStatus.json));
+  assert.equal(trackerStatus.json.data[0].assetCondition, "Good");
 });

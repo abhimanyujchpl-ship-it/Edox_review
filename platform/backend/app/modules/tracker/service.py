@@ -285,3 +285,50 @@ def get_tracker_dashboard(db: Session, user: LocalAuthUser, *, entity_id: str | 
 
     activity_rows.sort(key=lambda row: _date_string(row.get("activity_time")), reverse=True)
     return {"summary": summary, "activity": activity_rows[:12]}
+
+
+def get_tracker_tb_mock(db: Session, user: LocalAuthUser, *, entity_id: str | None) -> dict[str, Any]:
+    normalized_entity_id = _require_entity_id(entity_id)
+    assert_tracker_entity_access(db, user, normalized_entity_id)
+
+    debit_rows = _rows(
+        db.execute(
+            text(
+                """
+                SELECT COALESCE(SUM(rent_per_month), 0)::numeric AS total
+                FROM tracker_rents
+                WHERE entity_id = :entity_id
+                UNION ALL
+                SELECT COALESCE(SUM(amount), 0)::numeric AS total
+                FROM tracker_module_records
+                WHERE entity_id = :entity_id
+                """
+            ),
+            {"entity_id": normalized_entity_id},
+        )
+    )
+    credit_rows = _rows(
+        db.execute(
+            text(
+                """
+                SELECT COALESCE(SUM(deposit), 0)::numeric AS total
+                FROM tracker_rents
+                WHERE entity_id = :entity_id
+                UNION ALL
+                SELECT COALESCE(SUM(amount), 0)::numeric AS total
+                FROM tracker_module_records
+                WHERE entity_id = :entity_id
+                """
+            ),
+            {"entity_id": normalized_entity_id},
+        )
+    )
+
+    debit = sum(_number(row.get("total")) for row in debit_rows)
+    credit = sum(_number(row.get("total")) for row in credit_rows)
+    difference = round(debit - credit, 2)
+    return {
+        "status": "balanced" if difference == 0 else "unbalanced",
+        "totals": {"debit": debit, "credit": credit, "difference": difference},
+        "note": "Phase 3 structure for trial-balance validation.",
+    }

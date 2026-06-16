@@ -94,13 +94,13 @@ Required preparation:
 
 The Tracker consolidation prep slice is tracked in `docs/tracker-consolidation-prep.md`.
 
-The Tracker API behavior-locking slice is now in place. Tracker platform-native extraction phase 1 moved read-only `health`, `ping`, `entities`, and `dashboard` behavior into `platform/backend` while leaving write routes on the sidecar fallback.
+The Tracker API behavior-locking slice is now in place. Tracker platform-native extraction phase 1 moved read-only `health`, `ping`, `entities`, and `dashboard` behavior into `platform/backend`. Phase 2 moved validation TB mock and fixed-assets read/report/status/master GET routes into `platform/backend` while leaving write routes on the sidecar fallback.
 
 The next implementation slice should continue Tracker extraction cautiously:
 
-1. Move `/api/tracker/validation/tb-mock` into `platform/backend` with tests.
-2. Add deeper fixed-asset behavior coverage for asset CRUD/report responses before moving fixed-asset implementation.
-3. Keep sidecar fallback for write-heavy Tracker routes until equivalent platform tests pass.
+1. Add deeper fixed-asset CRUD/import behavior coverage before moving fixed-asset write implementation.
+2. Move fixed-asset write/import/master mutation routes only after equivalent platform tests pass.
+3. Continue with rent and generic Tracker module read routes, then mutations/imports.
 4. Remove direct dependency on `5201` only after browser and API tests pass through `8116`.
 5. Add the first domain-specific Flyway draft for Tracker tables once table ownership is confirmed.
 
@@ -109,7 +109,7 @@ The next implementation slice should continue Tracker extraction cautiously:
 | Area | Guard status |
 | --- | --- |
 | Master Admin | Platform route and static import guard in place. |
-| Tracker | Frontend calls platform route; health, ping, entities, and dashboard are platform-native; sidecar gateway token is still required for fallback routes; single-surface tests include `5201`. |
+| Tracker | Frontend calls platform route; health, ping, entities, dashboard, validation TB mock, and fixed-assets read/report/status/master GET routes are platform-native; sidecar gateway token is still required for fallback routes; single-surface tests include `5201`. |
 | Payroll | Platform route and gateway token path covered; single-surface tests include `5106`. |
 | 26AS | Frontend uses platform route; sidecar gateway token is required; single-surface tests include `3310`. |
 | Compliance GST | Platform route smoke coverage exists separately from GST Portal. |

@@ -12,6 +12,7 @@ from app.modules.tracker.api import tracker_proxy
 
 
 ENTITY_ID = "11111111-1111-4111-8111-111111111111"
+ASSET_ID = "22222222-2222-4222-8222-222222222222"
 
 
 def compact_sql(statement) -> str:
@@ -67,6 +68,67 @@ class FakeAsyncClient:
     async def request(self, **kwargs):
         self.calls.append(kwargs)
         return httpx.Response(status_code=202, json={"proxied": True})
+
+
+def fixed_asset_row():
+    return {
+        "id": ASSET_ID,
+        "entity_id": ENTITY_ID,
+        "asset_no": "A-1",
+        "asset_code": "FA-001",
+        "vendor_code": "vendor 1",
+        "vendor_name": "Vendor One",
+        "vendor_code_mode": "AUTO",
+        "category": "Plant",
+        "asset_category_id": "",
+        "sub_category": "Machinery",
+        "schedule_iii_name": "Schedule PPE",
+        "description": "Cutting machine",
+        "account_date": "2026-01-01",
+        "capitalised_date": "2026-01-01",
+        "uploaded_by": "sai",
+        "upload_mode": "MANUAL",
+        "location_id": "loc-1",
+        "location": "Bengaluru",
+        "cost_centre_id": "cc-1",
+        "cost_centre_name": "Factory",
+        "person_in_charge": "Sai",
+        "supplier_name": "Vendor One",
+        "invoice_number": "INV-1",
+        "invoice_date": "2026-01-01",
+        "taxable_amount": "1000.00",
+        "gst_amount": "180.00",
+        "invoice_value": "1180.00",
+        "depreciable_base": "WITH_GST",
+        "cost": "1000.00",
+        "gst": "180.00",
+        "total_value": "1180.00",
+        "capitalisation_date": "2026-01-01",
+        "purchase_date": "2026-01-01",
+        "useful_life_months": 60,
+        "useful_life": "5",
+        "residual_value": "50.00",
+        "residual_rate_percent": "5",
+        "depreciation_rate": "19",
+        "accumulated_depreciation": "0",
+        "net_value": "1000",
+        "status": "Active",
+        "gst_claimed": True,
+        "depreciation_method": "SLM",
+        "disposal_date": None,
+        "sale_date": None,
+        "sale_value": "0",
+        "is_asset_sold": False,
+        "depreciation_end_date": "2030-12-31",
+        "asset_condition": "Good",
+        "asset_ledger_name": "Plant Ledger",
+        "remarks": "Ready",
+        "assigned_to": "Sai",
+        "notes": "Checked",
+        "attachments": [{"id": "att-1", "file_url": "https://example.test/file.pdf"}],
+        "created_at": "2026-01-01T00:00:00Z",
+        "updated_at": "2026-01-02T00:00:00Z",
+    }
 
 
 class TrackerNativeRoutesTests(unittest.TestCase):
@@ -188,6 +250,167 @@ class TrackerNativeRoutesTests(unittest.TestCase):
         self.assertEqual(payload["summary"]["insurance"], {"records": 1, "pending": 0, "amount": 1200})
         self.assertEqual(payload["activity"][0]["module_type"], "insurance")
         self.assertEqual(payload["activity"][1]["module_type"], "rent")
+
+    def test_validation_tb_mock_is_served_natively(self):
+        def handler(sql, params):
+            if "FROM tracker_entities" in sql and "LIMIT 1" in sql:
+                self.assertEqual(params, {"entity_id": ENTITY_ID, "license_id": 101})
+                return [{"exists": 1}]
+            if "SUM(rent_per_month)" in sql:
+                self.assertEqual(params, {"entity_id": ENTITY_ID})
+                return [{"total": "24000.00"}, {"total": "1200.00"}]
+            if "SUM(deposit)" in sql:
+                self.assertEqual(params, {"entity_id": ENTITY_ID})
+                return [{"total": "5000.00"}, {"total": "1200.00"}]
+            return None
+
+        response = self.make_client(FakeDb(handler)).get(f"/api/tracker/validation/tb-mock?entity_id={ENTITY_ID}")
+
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["status"], "unbalanced")
+        self.assertEqual(response.json()["totals"], {"debit": 25200, "credit": 6200, "difference": 19000})
+        self.assertEqual(response.json()["note"], "Phase 3 structure for trial-balance validation.")
+
+    def test_fixed_asset_read_routes_are_served_natively(self):
+        asset = fixed_asset_row()
+
+        def handler(sql, params):
+            if "FROM tracker_entities" in sql and "LIMIT 1" in sql:
+                self.assertEqual(params, {"entity_id": ENTITY_ID, "license_id": 101})
+                return [{"exists": 1}]
+            if "FROM fixed_assets" in sql and "LOWER(asset_code)" in sql:
+                self.assertEqual(params, {"entity_id": ENTITY_ID, "asset_code": "fa-001"})
+                return [asset]
+            if "FROM fixed_assets" in sql and "ORDER BY updated_at DESC" in sql:
+                self.assertEqual(params, {"entity_id": ENTITY_ID})
+                return [asset]
+            return None
+
+        client = self.make_client(FakeDb(handler))
+
+        test_response = client.get("/api/tracker/fixed-assets/test")
+        template_response = client.get("/api/tracker/fixed-assets/template")
+        assets_response = client.get(f"/api/tracker/fixed-assets/assets?entity_id={ENTITY_ID}&method=SLM")
+        export_response = client.get(f"/api/tracker/fixed-assets/export?entity_id={ENTITY_ID}&search=FA-001")
+        depreciation_response = client.get(f"/api/tracker/fixed-assets/assets/FA-001/depreciation?entity_id={ENTITY_ID}")
+        schedule_response = client.get(f"/api/tracker/fixed-assets/depreciation-schedule?entity_id={ENTITY_ID}")
+        monthly_response = client.get(f"/api/tracker/fixed-assets/reports/monthly-far?entity_id={ENTITY_ID}&month=1&year=2026")
+        schedule_iii_response = client.get(f"/api/tracker/fixed-assets/reports/schedule-iii?entity_id={ENTITY_ID}")
+        status_response = client.get(f"/api/tracker/fixed-assets/tracker-status?entity_id={ENTITY_ID}&status=Active")
+
+        self.assertEqual(test_response.status_code, 200)
+        self.assertEqual(test_response.json(), {"message": "Fixed Assets module working"})
+        self.assertEqual(template_response.status_code, 200)
+        self.assertIn("Asset Code", template_response.json()["columns"])
+
+        self.assertEqual(assets_response.status_code, 200, assets_response.text)
+        self.assertEqual(assets_response.json()[0]["assetCode"], "FA-001")
+        self.assertEqual(assets_response.json()[0]["depreciableValue"], 1000)
+        self.assertEqual(assets_response.json()[0]["residualValueAmount"], 50)
+        self.assertEqual(assets_response.json()[0]["depreciationEndDate"], "2030-12-31")
+
+        self.assertEqual(export_response.status_code, 200, export_response.text)
+        self.assertTrue(export_response.json()["success"])
+        self.assertEqual(export_response.json()["data"][0]["assetNo"], "A-1")
+
+        self.assertEqual(depreciation_response.status_code, 200, depreciation_response.text)
+        self.assertTrue(depreciation_response.json()["success"])
+        self.assertEqual(depreciation_response.json()["data"][0]["financialYear"], "2025-26")
+
+        self.assertEqual(schedule_response.status_code, 200, schedule_response.text)
+        self.assertTrue(schedule_response.json()["success"])
+        self.assertEqual(schedule_response.json()["data"][0]["assetCode"], "FA-001")
+
+        self.assertEqual(monthly_response.status_code, 200, monthly_response.text)
+        self.assertEqual(monthly_response.json()["data"][0]["additionsDuringMonth"], 1000)
+
+        self.assertEqual(schedule_iii_response.status_code, 200, schedule_iii_response.text)
+        self.assertEqual(schedule_iii_response.json()["data"][0]["scheduleIIIName"], "Schedule PPE")
+        self.assertEqual(schedule_iii_response.json()["data"][0]["openingGrossBlock"], 1000)
+
+        self.assertEqual(status_response.status_code, 200, status_response.text)
+        self.assertEqual(status_response.json()["data"][0]["assetCondition"], "Good")
+
+    def test_fixed_asset_history_and_master_reads_are_served_natively(self):
+        def handler(sql, params):
+            if "FROM tracker_entities" in sql and "LIMIT 1" in sql:
+                self.assertEqual(params, {"entity_id": ENTITY_ID, "license_id": 101})
+                return [{"exists": 1}]
+            if "FROM fixed_asset_status_history" in sql:
+                self.assertEqual(params, {"entity_id": ENTITY_ID, "asset_id": ASSET_ID})
+                return [
+                    {
+                        "id": "hist-1",
+                        "asset_id": ASSET_ID,
+                        "entity_id": ENTITY_ID,
+                        "old_status": "Active",
+                        "new_status": "Repair",
+                        "old_condition": "Good",
+                        "new_condition": "Needs service",
+                        "notes": "Service scheduled",
+                        "updated_by": "sai",
+                        "updated_at": "2026-02-01T00:00:00Z",
+                    }
+                ]
+            if "FROM fixed_asset_useful_life_master" in sql:
+                return [{"id": "life-1", "name": "Plant - Machinery", "useful_life_years": "5", "depreciation_rate": "19"}]
+            if "FROM fixed_asset_class_master" in sql and "INNER JOIN" not in sql:
+                return [{"id": "class-1", "class_name": "Plant"}]
+            if "FROM fixed_asset_group_master" in sql and "INNER JOIN fixed_asset_class_master" in sql:
+                return [{"id": "item-1", "class_id": "class-1", "group_name": "Machinery", "status": "Active", "class_name": "Plant"}]
+            if "FROM fixed_asset_vendor_master" in sql:
+                return [{"id": "vendor-1", "vendor_code": "vendor 1", "vendor_name": "Vendor One"}]
+            if "FROM fixed_asset_location_master" in sql:
+                return [{"id": "loc-1", "location_name": "Bengaluru"}]
+            if "FROM fixed_asset_cost_centre_master" in sql:
+                return [{"id": "cc-1", "cost_centre_name": "Factory"}]
+            return None
+
+        client = self.make_client(FakeDb(handler))
+
+        history = client.get(f"/api/tracker/fixed-assets/tracker-status/{ASSET_ID}/history?entity_id={ENTITY_ID}")
+        useful_life = client.get(f"/api/tracker/fixed-assets/masters/useful-life?entity_id={ENTITY_ID}")
+        groups = client.get(f"/api/tracker/fixed-assets/masters/groups?entity_id={ENTITY_ID}")
+        items = client.get(f"/api/tracker/fixed-assets/masters/items?entity_id={ENTITY_ID}")
+        vendors = client.get(f"/api/tracker/fixed-assets/masters/vendors?entity_id={ENTITY_ID}")
+        locations = client.get(f"/api/tracker/fixed-assets/masters/locations?entity_id={ENTITY_ID}")
+        cost_centres = client.get(f"/api/tracker/fixed-assets/masters/cost-centres?entity_id={ENTITY_ID}")
+
+        self.assertEqual(history.status_code, 200, history.text)
+        self.assertEqual(history.json()["data"][0]["newStatus"], "Repair")
+        self.assertEqual(useful_life.json()[0]["usefulLife"], 5)
+        self.assertEqual(groups.json()[0]["groupName"], "Plant")
+        self.assertEqual(items.json()[0]["itemName"], "Machinery")
+        self.assertEqual(vendors.json()[0]["vendorCode"], "VENDOR-1")
+        self.assertEqual(locations.json()[0]["locationName"], "Bengaluru")
+        self.assertEqual(cost_centres.json()[0]["costCentreName"], "Factory")
+
+    def test_fixed_asset_write_routes_still_fall_back_to_sidecar_proxy(self):
+        FakeAsyncClient.instances = []
+        client = self.make_client()
+        settings = SimpleNamespace(
+            TRACKER_BASE_URL="http://127.0.0.1:5201/api",
+            TRACKER_GATEWAY_TOKEN="server-token",
+            TRACKER_TIMEOUT_SECONDS=9.0,
+        )
+
+        with (
+            patch.object(tracker_proxy, "get_settings", return_value=settings),
+            patch.object(tracker_proxy.httpx, "AsyncClient", FakeAsyncClient),
+        ):
+            response = client.post(
+                f"/api/tracker/fixed-assets/assets?entity_id={ENTITY_ID}",
+                headers={"x-platform-gateway-token": "client-token", "authorization": "Bearer user-token"},
+                json={"assetCode": "FA-002"},
+            )
+
+        self.assertEqual(response.status_code, 202)
+        self.assertEqual(response.json(), {"proxied": True})
+        call = FakeAsyncClient.instances[0].calls[0]
+        self.assertEqual(call["method"], "POST")
+        self.assertEqual(call["url"], "http://127.0.0.1:5201/api/fixed-assets/assets")
+        self.assertEqual(call["params"], [("entity_id", ENTITY_ID)])
+        self.assertEqual(call["headers"]["x-platform-gateway-token"], "server-token")
 
     def test_write_routes_still_fall_back_to_sidecar_proxy(self):
         FakeAsyncClient.instances = []
