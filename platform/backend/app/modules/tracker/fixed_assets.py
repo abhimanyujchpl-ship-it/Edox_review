@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import date, datetime, timedelta
 from decimal import Decimal
+import json
 import math
 import re
 from typing import Any
@@ -99,8 +100,29 @@ def _payload_value(payload: dict[str, Any] | None, *keys: str) -> Any:
     return ""
 
 
+def _payload_has_key(payload: dict[str, Any] | None, key: str) -> bool:
+    return isinstance(payload, dict) and key in payload and payload.get(key) is not None
+
+
 def _new_uuid() -> str:
     return str(uuid4())
+
+
+def _attachment_list(value: Any) -> list[dict[str, Any]]:
+    if isinstance(value, list):
+        return [item for item in value if isinstance(item, dict)]
+    if isinstance(value, str):
+        try:
+            parsed = json.loads(value)
+        except ValueError:
+            return []
+        if isinstance(parsed, list):
+            return [item for item in parsed if isinstance(item, dict)]
+    return []
+
+
+def _current_user_actor(user: LocalAuthUser) -> str:
+    return _normalize_text(getattr(user, "username", None) or getattr(user, "email", None) or "system") or "system"
 
 
 def _to_float(value: Any, fallback: float = 0) -> float:
@@ -880,6 +902,192 @@ def get_fixed_asset_cost_centres(db: Session, user: LocalAuthUser, *, entity_id:
         )
     )
     return [{"id": row.get("id"), "costCentreName": _normalize_text(row.get("cost_centre_name"))} for row in rows]
+
+
+def delete_fixed_asset_asset(db: Session, user: LocalAuthUser, *, entity_id: str | None, asset_id: str) -> bool:
+    normalized_entity_id = _require_asset_entity_access(db, user, entity_id)
+    result = db.execute(
+        text(
+            """
+            DELETE FROM fixed_assets
+            WHERE entity_id = :entity_id
+              AND id = :asset_id
+            """
+        ),
+        {"entity_id": normalized_entity_id, "asset_id": asset_id},
+    )
+    _commit(db)
+    return _rowcount(result) > 0
+
+
+def add_fixed_asset_attachment(
+    db: Session,
+    user: LocalAuthUser,
+    *,
+    entity_id: str | None,
+    asset_id: str,
+    payload: dict[str, Any] | None,
+) -> dict[str, Any] | None:
+    normalized_entity_id = _require_asset_entity_access(db, user, entity_id)
+    file_url = _normalize_text(_payload_value(payload, "fileUrl", "file_url"))
+    if not file_url:
+        raise FixedAssetServiceError("fileUrl is required")
+    filename = _normalize_text(_payload_value(payload, "filename")) or "attachment"
+
+    rows = _rows(
+        db.execute(
+            text(
+                """
+                SELECT *
+                FROM fixed_assets
+                WHERE entity_id = :entity_id
+                  AND id = :asset_id
+                LIMIT 1
+                """
+            ),
+            {"entity_id": normalized_entity_id, "asset_id": asset_id},
+        )
+    )
+    if not rows:
+        return None
+
+    current = _attachment_list(rows[0].get("attachments"))
+    next_attachments = [
+        *current,
+        {
+            "id": _new_uuid(),
+            "filename": filename,
+            "file_url": file_url,
+        },
+    ]
+    updated_rows = _rows(
+        db.execute(
+            text(
+                """
+                UPDATE fixed_assets
+                SET attachments = CAST(:attachments AS jsonb),
+                    updated_at = NOW()
+                WHERE entity_id = :entity_id
+                  AND id = :asset_id
+                RETURNING *
+                """
+            ),
+            {
+                "entity_id": normalized_entity_id,
+                "asset_id": asset_id,
+                "attachments": json.dumps(next_attachments),
+            },
+        )
+    )
+    _commit(db)
+    return _map_asset_row(updated_rows[0]) if updated_rows else None
+
+
+def update_fixed_asset_tracker_status(
+    db: Session,
+    user: LocalAuthUser,
+    *,
+    entity_id: str | None,
+    asset_id: str,
+    payload: dict[str, Any] | None,
+) -> dict[str, Any] | None:
+    normalized_entity_id = _require_asset_entity_access(db, user, entity_id)
+    rows = _rows(
+        db.execute(
+            text(
+                """
+                SELECT *
+                FROM fixed_assets
+                WHERE entity_id = :entity_id
+                  AND id = :asset_id
+                LIMIT 1
+                """
+            ),
+            {"entity_id": normalized_entity_id, "asset_id": asset_id},
+        )
+    )
+    if not rows:
+        return None
+
+    existing = rows[0]
+    status_value = _normalize_text(_payload_value(payload, "status")) or _normalize_text(existing.get("status")) or "Active"
+    condition_value = (
+        _normalize_text(payload.get("assetCondition") if isinstance(payload, dict) and "assetCondition" in payload else None)
+        or _normalize_text(payload.get("condition") if isinstance(payload, dict) and "condition" in payload else None)
+        or _normalize_text(existing.get("asset_condition"))
+        or "Good"
+    )
+    location_value = (
+        _normalize_text(payload.get("location") if _payload_has_key(payload, "location") else None)
+        if _payload_has_key(payload, "location")
+        else _normalize_text(existing.get("location"))
+    )
+    assigned_to_value = (
+        _normalize_text(payload.get("assignedTo") if _payload_has_key(payload, "assignedTo") else None)
+        if _payload_has_key(payload, "assignedTo")
+        else _normalize_text(existing.get("assigned_to"))
+    )
+    notes_value = (
+        _normalize_text(payload.get("notes") if _payload_has_key(payload, "notes") else None)
+        if _payload_has_key(payload, "notes")
+        else _normalize_text(existing.get("notes"))
+    )
+
+    updated_rows = _rows(
+        db.execute(
+            text(
+                """
+                UPDATE fixed_assets
+                SET status = :status,
+                    asset_condition = :asset_condition,
+                    location = :location,
+                    assigned_to = :assigned_to,
+                    notes = :notes,
+                    updated_at = NOW()
+                WHERE entity_id = :entity_id
+                  AND id = :asset_id
+                RETURNING *
+                """
+            ),
+            {
+                "entity_id": normalized_entity_id,
+                "asset_id": asset_id,
+                "status": status_value,
+                "asset_condition": condition_value,
+                "location": location_value,
+                "assigned_to": assigned_to_value,
+                "notes": notes_value,
+            },
+        )
+    )
+    if not updated_rows:
+        return None
+
+    updated = _map_asset_row(updated_rows[0])
+    db.execute(
+        text(
+            """
+            INSERT INTO fixed_asset_status_history (
+              id, asset_id, entity_id, old_status, new_status, old_condition, new_condition, notes, updated_by, updated_at
+            ) VALUES (
+              :id, :asset_id, :entity_id, :old_status, :new_status, :old_condition, :new_condition, :notes, :updated_by, NOW()
+            )
+            """
+        ),
+        {
+            "id": _new_uuid(),
+            "asset_id": asset_id,
+            "entity_id": normalized_entity_id,
+            "old_status": existing.get("status") or "",
+            "new_status": updated.get("status") or "",
+            "old_condition": existing.get("asset_condition") or "",
+            "new_condition": updated.get("assetCondition") or "",
+            "notes": _normalize_text(payload.get("notes") if isinstance(payload, dict) else ""),
+            "updated_by": _current_user_actor(user),
+        },
+    )
+    _commit(db)
+    return updated
 
 
 def add_fixed_asset_useful_life(

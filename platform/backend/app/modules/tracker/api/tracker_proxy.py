@@ -4,6 +4,7 @@ from urllib.parse import urlparse
 
 import httpx
 from fastapi import APIRouter, Body, Depends, Query, Request, Response, status
+from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 
@@ -12,12 +13,14 @@ from app.core.config import get_settings
 from app.core.security import LocalAuthUser, get_current_user
 from app.modules.tracker.fixed_assets import (
     FixedAssetServiceError,
+    add_fixed_asset_attachment,
     add_fixed_asset_cost_centre,
     add_fixed_asset_group,
     add_fixed_asset_item,
     add_fixed_asset_location,
     add_fixed_asset_useful_life,
     add_fixed_asset_vendor,
+    delete_fixed_asset_asset,
     delete_fixed_asset_group,
     delete_fixed_asset_item,
     delete_fixed_asset_useful_life,
@@ -37,6 +40,7 @@ from app.modules.tracker.fixed_assets import (
     get_fixed_asset_vendors,
     get_fixed_assets,
     get_fixed_assets_export,
+    update_fixed_asset_tracker_status,
     update_fixed_asset_group,
     update_fixed_asset_item,
     update_fixed_asset_useful_life,
@@ -107,6 +111,10 @@ def _fixed_asset_service_error_response(error: FixedAssetServiceError) -> JSONRe
         status_code=error.status_code,
         content={"success": False, "message": error.message},
     )
+
+
+def _json_response(content: object, *, status_code: int = status.HTTP_200_OK) -> JSONResponse:
+    return JSONResponse(status_code=status_code, content=jsonable_encoder(content))
 
 
 def _build_forward_headers(request: Request) -> dict[str, str]:
@@ -232,6 +240,36 @@ def tracker_fixed_assets(
     return get_fixed_assets(db, current_user, entity_id=entity_id, method=method)
 
 
+@router.delete("/fixed-assets/assets/{asset_id}")
+def tracker_delete_fixed_asset_asset(
+    asset_id: str,
+    entity_id: str | None = None,
+    db: Session = Depends(get_db),
+    current_user: LocalAuthUser = Depends(get_current_user),
+) -> Response:
+    deleted = delete_fixed_asset_asset(db, current_user, entity_id=entity_id, asset_id=asset_id)
+    if not deleted:
+        return JSONResponse(status_code=status.HTTP_404_NOT_FOUND, content={"success": False, "message": "Asset not found"})
+    return _json_response({"success": True, "message": "Asset deleted"})
+
+
+@router.post("/fixed-assets/assets/{asset_id}/attachments")
+def tracker_add_fixed_asset_attachment(
+    asset_id: str,
+    entity_id: str | None = None,
+    payload: dict | None = Body(default=None),
+    db: Session = Depends(get_db),
+    current_user: LocalAuthUser = Depends(get_current_user),
+) -> Response:
+    try:
+        updated = add_fixed_asset_attachment(db, current_user, entity_id=entity_id, asset_id=asset_id, payload=payload)
+    except FixedAssetServiceError as exc:
+        return _fixed_asset_service_error_response(exc)
+    if not updated:
+        return JSONResponse(status_code=status.HTTP_404_NOT_FOUND, content={"success": False, "message": "Asset not found"})
+    return _json_response({"success": True, "data": updated})
+
+
 @router.get("/fixed-assets/export")
 def tracker_fixed_assets_export(
     entity_id: str | None = None,
@@ -353,6 +391,20 @@ def tracker_fixed_asset_status(
         condition=condition,
         assigned_to=assigned_to,
     )
+
+
+@router.put("/fixed-assets/tracker-status/{asset_id}")
+def tracker_update_fixed_asset_status(
+    asset_id: str,
+    entity_id: str | None = None,
+    payload: dict | None = Body(default=None),
+    db: Session = Depends(get_db),
+    current_user: LocalAuthUser = Depends(get_current_user),
+) -> Response:
+    updated = update_fixed_asset_tracker_status(db, current_user, entity_id=entity_id, asset_id=asset_id, payload=payload)
+    if not updated:
+        return JSONResponse(status_code=status.HTTP_404_NOT_FOUND, content={"success": False, "message": "Asset not found"})
+    return _json_response({"success": True, "data": updated})
 
 
 @router.get("/fixed-assets/tracker-status/{asset_id}/history")

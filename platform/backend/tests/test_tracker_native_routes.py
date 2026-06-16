@@ -1,3 +1,4 @@
+import json
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -522,7 +523,89 @@ class TrackerNativeRoutesTests(unittest.TestCase):
         self.assertEqual(cost_centre_create.json()["data"]["costCentreName"], "Factory")
         self.assertGreaterEqual(db.commits, 12)
 
-    def test_fixed_asset_asset_and_import_write_routes_still_fall_back_to_sidecar_proxy(self):
+    def test_fixed_asset_low_risk_writes_are_served_natively(self):
+        asset = fixed_asset_row()
+        attached_asset = {
+            **asset,
+            "attachments": [
+                *asset["attachments"],
+                {"id": "att-2", "filename": "status.pdf", "file_url": "data:application/pdf;base64,abc"},
+            ],
+        }
+        status_asset = {
+            **asset,
+            "status": "Under Repair",
+            "asset_condition": "Average",
+            "location": "Mysuru",
+            "assigned_to": "Ravi",
+            "notes": "Service scheduled",
+        }
+
+        def handler(sql, params):
+            if "FROM tracker_entities" in sql and "LIMIT 1" in sql:
+                self.assertEqual(params, {"entity_id": ENTITY_ID, "license_id": 101})
+                return [{"exists": 1}]
+            if "DELETE FROM fixed_assets" in sql:
+                self.assertEqual(params, {"entity_id": ENTITY_ID, "asset_id": ASSET_ID})
+                return ([], 1)
+            if "SELECT * FROM fixed_assets" in sql and "id = :asset_id" in sql:
+                self.assertEqual(params, {"entity_id": ENTITY_ID, "asset_id": ASSET_ID})
+                return [asset]
+            if "SET attachments = CAST" in sql:
+                self.assertEqual(params["entity_id"], ENTITY_ID)
+                self.assertEqual(params["asset_id"], ASSET_ID)
+                attachments = json.loads(params["attachments"])
+                self.assertEqual(attachments[-1]["filename"], "status.pdf")
+                self.assertEqual(attachments[-1]["file_url"], "data:application/pdf;base64,abc")
+                return [attached_asset]
+            if "SET status = :status" in sql:
+                self.assertEqual(params["status"], "Under Repair")
+                self.assertEqual(params["asset_condition"], "Average")
+                self.assertEqual(params["location"], "Mysuru")
+                self.assertEqual(params["assigned_to"], "Ravi")
+                self.assertEqual(params["notes"], "Service scheduled")
+                return [status_asset]
+            if "INSERT INTO fixed_asset_status_history" in sql:
+                self.assertEqual(params["old_status"], "Active")
+                self.assertEqual(params["new_status"], "Under Repair")
+                self.assertEqual(params["old_condition"], "Good")
+                self.assertEqual(params["new_condition"], "Average")
+                self.assertEqual(params["notes"], "Service scheduled")
+                self.assertEqual(params["updated_by"], "sai")
+                return []
+            return None
+
+        db = FakeDb(handler)
+        client = self.make_client(db)
+
+        delete_response = client.delete(f"/api/tracker/fixed-assets/assets/{ASSET_ID}?entity_id={ENTITY_ID}")
+        attachment_response = client.post(
+            f"/api/tracker/fixed-assets/assets/{ASSET_ID}/attachments?entity_id={ENTITY_ID}",
+            json={"filename": "status.pdf", "fileUrl": "data:application/pdf;base64,abc"},
+        )
+        status_response = client.put(
+            f"/api/tracker/fixed-assets/tracker-status/{ASSET_ID}?entity_id={ENTITY_ID}",
+            json={
+                "status": "Under Repair",
+                "assetCondition": "Average",
+                "location": "Mysuru",
+                "assignedTo": "Ravi",
+                "notes": "Service scheduled",
+            },
+        )
+
+        self.assertEqual(delete_response.status_code, 200, delete_response.text)
+        self.assertEqual(delete_response.json(), {"success": True, "message": "Asset deleted"})
+        self.assertEqual(attachment_response.status_code, 200, attachment_response.text)
+        self.assertTrue(attachment_response.json()["success"])
+        self.assertEqual(attachment_response.json()["data"]["attachments"][-1]["filename"], "status.pdf")
+        self.assertEqual(status_response.status_code, 200, status_response.text)
+        self.assertEqual(status_response.json()["data"]["status"], "Under Repair")
+        self.assertEqual(status_response.json()["data"]["assetCondition"], "Average")
+        self.assertEqual(status_response.json()["data"]["assignedTo"], "Ravi")
+        self.assertGreaterEqual(db.commits, 3)
+
+    def test_fixed_asset_asset_create_update_and_import_still_fall_back_to_sidecar_proxy(self):
         FakeAsyncClient.instances = []
         client = self.make_client()
         settings = SimpleNamespace(
@@ -540,6 +623,11 @@ class TrackerNativeRoutesTests(unittest.TestCase):
                 headers={"x-platform-gateway-token": "client-token", "authorization": "Bearer user-token"},
                 json={"assetCode": "FA-002"},
             )
+            update_response = client.put(
+                f"/api/tracker/fixed-assets/assets/{ASSET_ID}?entity_id={ENTITY_ID}",
+                headers={"x-platform-gateway-token": "client-token", "authorization": "Bearer user-token"},
+                json={"assetCode": "FA-002", "status": "Active"},
+            )
             import_response = client.post(
                 f"/api/tracker/fixed-assets/import?entity_id={ENTITY_ID}",
                 headers={"x-platform-gateway-token": "client-token", "authorization": "Bearer user-token"},
@@ -548,15 +636,20 @@ class TrackerNativeRoutesTests(unittest.TestCase):
 
         self.assertEqual(asset_response.status_code, 202)
         self.assertEqual(asset_response.json(), {"proxied": True})
+        self.assertEqual(update_response.status_code, 202)
+        self.assertEqual(update_response.json(), {"proxied": True})
         self.assertEqual(import_response.status_code, 202)
         self.assertEqual(import_response.json(), {"proxied": True})
-        self.assertEqual(len(FakeAsyncClient.instances), 2)
+        self.assertEqual(len(FakeAsyncClient.instances), 3)
         call = FakeAsyncClient.instances[0].calls[0]
         self.assertEqual(call["method"], "POST")
         self.assertEqual(call["url"], "http://127.0.0.1:5201/api/fixed-assets/assets")
         self.assertEqual(call["params"], [("entity_id", ENTITY_ID)])
         self.assertEqual(call["headers"]["x-platform-gateway-token"], "server-token")
-        import_call = FakeAsyncClient.instances[1].calls[0]
+        update_call = FakeAsyncClient.instances[1].calls[0]
+        self.assertEqual(update_call["method"], "PUT")
+        self.assertEqual(update_call["url"], f"http://127.0.0.1:5201/api/fixed-assets/assets/{ASSET_ID}")
+        import_call = FakeAsyncClient.instances[2].calls[0]
         self.assertEqual(import_call["method"], "POST")
         self.assertEqual(import_call["url"], "http://127.0.0.1:5201/api/fixed-assets/import")
 

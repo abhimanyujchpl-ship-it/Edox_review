@@ -585,3 +585,107 @@ test("fixed-assets master mutation routes return expected payload shapes", async
   assert.equal(item.json.data.itemName, "Machinery");
   assert.equal(item.json.data.groupName, "Plant");
 });
+
+test("fixed-assets delete, attachment, and tracker status writes return expected payloads", async (t) => {
+  const asset = fixedAssetRow();
+  const attachedAsset = {
+    ...asset,
+    attachments: [
+      ...asset.attachments,
+      { id: "att-2", filename: "status.pdf", file_url: "data:application/pdf;base64,abc" }
+    ]
+  };
+  const statusAsset = {
+    ...asset,
+    status: "Under Repair",
+    asset_condition: "Average",
+    location: "Mysuru",
+    assigned_to: "Ravi",
+    notes: "Service scheduled"
+  };
+
+  installPoolQueryMock(t, (text, params) => {
+    if (text.includes("DELETE FROM fixed_assets WHERE entity_id = $1 AND id = $2")) {
+      assert.deepEqual(params, [ENTITY_ID, ASSET_ID]);
+      return { rowCount: 1, rows: [] };
+    }
+    if (text.includes("SELECT * FROM fixed_assets WHERE entity_id = $1 AND id = $2 LIMIT 1")) {
+      assert.deepEqual(params, [ENTITY_ID, ASSET_ID]);
+      return { rows: [asset] };
+    }
+    if (text.includes("SET attachments = $3::jsonb")) {
+      assert.equal(params[0], ENTITY_ID);
+      assert.equal(params[1], ASSET_ID);
+      const attachments = JSON.parse(params[2]);
+      assert.equal(attachments.at(-1).filename, "status.pdf");
+      assert.equal(attachments.at(-1).file_url, "data:application/pdf;base64,abc");
+      return { rows: [attachedAsset] };
+    }
+    if (text.includes("SELECT 1 FROM fixed_assets") && text.includes("LOWER(asset_no)")) {
+      return { rows: [] };
+    }
+    if (text.includes("FROM information_schema.columns") && text.includes("gst_claimed")) {
+      return { rows: [{ count: 6 }] };
+    }
+    if (text.includes("FROM information_schema.columns") && text.includes("asset_condition")) {
+      return { rows: [{ count: 4 }] };
+    }
+    if (text.includes("UPDATE fixed_assets") && text.includes("asset_condition = $31")) {
+      assert.equal(params[0], ENTITY_ID);
+      assert.equal(params[1], ASSET_ID);
+      assert.equal(params[8], "Mysuru");
+      assert.equal(params[23], "Under Repair");
+      assert.equal(params[30], "Average");
+      assert.equal(params[31], "Ravi");
+      assert.equal(params[32], "Service scheduled");
+      return { rows: [statusAsset] };
+    }
+    if (text.includes("INSERT INTO fixed_asset_status_history")) {
+      assert.equal(params[1], ASSET_ID);
+      assert.equal(params[2], ENTITY_ID);
+      assert.equal(params[3], "Active");
+      assert.equal(params[4], "Under Repair");
+      assert.equal(params[5], "Good");
+      assert.equal(params[6], "Average");
+      assert.equal(params[7], "Service scheduled");
+      assert.equal(params[8], "sai");
+      return { rows: [] };
+    }
+    return null;
+  });
+
+  const deleted = await requestJson(trackerApp(), `/api/fixed-assets/assets/${ASSET_ID}?entity_id=${ENTITY_ID}`, {
+    method: "DELETE",
+    headers: AUTH_HEADERS
+  });
+  const attachment = await requestJson(trackerApp(), `/api/fixed-assets/assets/${ASSET_ID}/attachments?entity_id=${ENTITY_ID}`, {
+    method: "POST",
+    headers: AUTH_HEADERS,
+    body: {
+      filename: "status.pdf",
+      fileUrl: "data:application/pdf;base64,abc"
+    }
+  });
+  const statusUpdate = await requestJson(trackerApp(), `/api/fixed-assets/tracker-status/${ASSET_ID}?entity_id=${ENTITY_ID}`, {
+    method: "PUT",
+    headers: AUTH_HEADERS,
+    body: {
+      status: "Under Repair",
+      assetCondition: "Average",
+      location: "Mysuru",
+      assignedTo: "Ravi",
+      notes: "Service scheduled"
+    }
+  });
+
+  assert.equal(deleted.status, 200, JSON.stringify(deleted.json));
+  assert.deepEqual(deleted.json, { success: true, message: "Asset deleted" });
+
+  assert.equal(attachment.status, 200, JSON.stringify(attachment.json));
+  assert.equal(attachment.json.data.attachments.at(-1).filename, "status.pdf");
+
+  assert.equal(statusUpdate.status, 200, JSON.stringify(statusUpdate.json));
+  assert.equal(statusUpdate.json.data.status, "Under Repair");
+  assert.equal(statusUpdate.json.data.assetCondition, "Average");
+  assert.equal(statusUpdate.json.data.assignedTo, "Ravi");
+});
