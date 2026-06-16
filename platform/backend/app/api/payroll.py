@@ -32,6 +32,8 @@ from app.modules.payroll.master_records import (
     BUSINESS_SETTINGS_MASTER_ROUTES,
     EMPLOYEE_MANAGEMENT_MASTER_DEFINITIONS,
     EMPLOYEE_MANAGEMENT_MASTER_ROUTES,
+    LEAVE_MANAGEMENT_MASTER_DEFINITIONS,
+    LEAVE_MANAGEMENT_MASTER_ROUTES,
     delete_master_record,
     get_master_record,
     list_master_records,
@@ -1167,6 +1169,143 @@ def _employee_management_master_delete_handler(master_route: str):
     return handler
 
 
+def _leave_management_master_list_handler(master_route: str):
+    def handler(
+        request: Request,
+        db: Session = Depends(get_db),
+        user: LocalAuthUser = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        return list_master_records(
+            db,
+            user,
+            master_route=master_route,
+            entity_id=_parse_positive_int(request.query_params.get("entity_id")),
+            definitions=LEAVE_MANAGEMENT_MASTER_DEFINITIONS,
+            route_group_label="Payroll leave management",
+        )
+
+    handler.__name__ = f"payroll_leave_management_{master_route.replace('-', '_')}_list"
+    return handler
+
+
+def _leave_management_master_get_handler(master_route: str):
+    def handler(
+        record_id: str,
+        request: Request,
+        db: Session = Depends(get_db),
+        user: LocalAuthUser = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        parsed_record_id = _parse_positive_int(record_id)
+        if not parsed_record_id:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Valid record id is required.")
+        return get_master_record(
+            db,
+            user,
+            master_route=master_route,
+            entity_id=_parse_positive_int(request.query_params.get("entity_id")),
+            record_id=parsed_record_id,
+            definitions=LEAVE_MANAGEMENT_MASTER_DEFINITIONS,
+            route_group_label="Payroll leave management",
+        )
+
+    handler.__name__ = f"payroll_leave_management_{master_route.replace('-', '_')}_get"
+    return handler
+
+
+def _leave_management_master_post_handler(master_route: str):
+    def handler(
+        payload: dict[str, Any] = Body(default_factory=dict),
+        db: Session = Depends(get_db),
+        user: LocalAuthUser = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        return save_master_record(
+            db,
+            user,
+            master_route=master_route,
+            payload=payload,
+            definitions=LEAVE_MANAGEMENT_MASTER_DEFINITIONS,
+            route_group_label="Payroll leave management",
+        )
+
+    handler.__name__ = f"payroll_leave_management_{master_route.replace('-', '_')}_post"
+    return handler
+
+
+def _leave_management_master_put_handler(master_route: str):
+    def handler(
+        record_id: str,
+        payload: dict[str, Any] = Body(default_factory=dict),
+        db: Session = Depends(get_db),
+        user: LocalAuthUser = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        parsed_record_id = _parse_positive_int(record_id)
+        if not parsed_record_id:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Valid record id is required.")
+        return save_master_record(
+            db,
+            user,
+            master_route=master_route,
+            payload=payload,
+            record_id=parsed_record_id,
+            definitions=LEAVE_MANAGEMENT_MASTER_DEFINITIONS,
+            route_group_label="Payroll leave management",
+        )
+
+    handler.__name__ = f"payroll_leave_management_{master_route.replace('-', '_')}_put"
+    return handler
+
+
+def _leave_management_master_status_handler(master_route: str):
+    def handler(
+        record_id: str,
+        request: Request,
+        payload: dict[str, Any] = Body(default_factory=dict),
+        db: Session = Depends(get_db),
+        user: LocalAuthUser = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        parsed_record_id = _parse_positive_int(record_id)
+        if not parsed_record_id:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Valid record id is required.")
+        return update_master_record_status(
+            db,
+            user,
+            master_route=master_route,
+            entity_id=_parse_positive_int(payload.get("entity_id")) or _parse_positive_int(request.query_params.get("entity_id")),
+            record_id=parsed_record_id,
+            is_active=payload.get("is_active"),
+            definitions=LEAVE_MANAGEMENT_MASTER_DEFINITIONS,
+            route_group_label="Payroll leave management",
+        )
+
+    handler.__name__ = f"payroll_leave_management_{master_route.replace('-', '_')}_status"
+    return handler
+
+
+def _leave_management_master_delete_handler(master_route: str):
+    def handler(
+        record_id: str,
+        request: Request,
+        payload: dict[str, Any] = Body(default_factory=dict),
+        db: Session = Depends(get_db),
+        user: LocalAuthUser = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        parsed_record_id = _parse_positive_int(record_id)
+        if not parsed_record_id:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Valid record id is required.")
+        return delete_master_record(
+            db,
+            user,
+            master_route=master_route,
+            entity_id=_parse_positive_int(request.query_params.get("entity_id")) or _parse_positive_int(payload.get("entity_id")),
+            record_id=parsed_record_id,
+            definitions=LEAVE_MANAGEMENT_MASTER_DEFINITIONS,
+            route_group_label="Payroll leave management",
+        )
+
+    handler.__name__ = f"payroll_leave_management_{master_route.replace('-', '_')}_delete"
+    return handler
+
+
 for _business_master_route in BUSINESS_SETTINGS_MASTER_ROUTES:
     _business_master_path = f"/business-settings/{_business_master_route}"
     router.add_api_route(_business_master_path, _business_master_list_handler(_business_master_route), methods=["GET"])
@@ -1207,6 +1346,40 @@ for _employee_management_master_route in EMPLOYEE_MANAGEMENT_MASTER_ROUTES:
     router.add_api_route(
         f"{_employee_management_master_path}/{{record_id}}",
         _employee_management_master_delete_handler(_employee_management_master_route),
+        methods=["DELETE"],
+    )
+
+
+for _leave_management_master_route in LEAVE_MANAGEMENT_MASTER_ROUTES:
+    _leave_management_master_path = f"/leave-management/{_leave_management_master_route}"
+    router.add_api_route(
+        _leave_management_master_path,
+        _leave_management_master_list_handler(_leave_management_master_route),
+        methods=["GET"],
+    )
+    router.add_api_route(
+        _leave_management_master_path,
+        _leave_management_master_post_handler(_leave_management_master_route),
+        methods=["POST"],
+    )
+    router.add_api_route(
+        f"{_leave_management_master_path}/{{record_id}}",
+        _leave_management_master_get_handler(_leave_management_master_route),
+        methods=["GET"],
+    )
+    router.add_api_route(
+        f"{_leave_management_master_path}/{{record_id}}",
+        _leave_management_master_put_handler(_leave_management_master_route),
+        methods=["PUT"],
+    )
+    router.add_api_route(
+        f"{_leave_management_master_path}/{{record_id}}/status",
+        _leave_management_master_status_handler(_leave_management_master_route),
+        methods=["PATCH"],
+    )
+    router.add_api_route(
+        f"{_leave_management_master_path}/{{record_id}}",
+        _leave_management_master_delete_handler(_leave_management_master_route),
         methods=["DELETE"],
     )
 

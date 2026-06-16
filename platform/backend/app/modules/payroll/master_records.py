@@ -203,6 +203,120 @@ EMPLOYEE_MANAGEMENT_MASTER_DEFINITIONS: dict[str, MasterDefinition] = {
 
 EMPLOYEE_MANAGEMENT_MASTER_ROUTES = tuple(EMPLOYEE_MANAGEMENT_MASTER_DEFINITIONS)
 
+LEAVE_MANAGEMENT_MASTER_DEFINITIONS: dict[str, MasterDefinition] = {
+    "leave-templates": MasterDefinition(
+        route="leave-templates",
+        master_type="leave_template",
+        label="Leave Template",
+        name_field="template_name",
+        code_field="template_code",
+        required_fields=("template_name", "template_code", "leave_year_type"),
+    ),
+    "general-settings": MasterDefinition(
+        route="general-settings",
+        master_type="leave_general_settings",
+        label="Leave General Settings",
+        singleton=True,
+        name_field="settings_name",
+        code_field=None,
+        required_fields=("settings_name",),
+    ),
+    "holiday-settings": MasterDefinition(
+        route="holiday-settings",
+        master_type="holiday",
+        label="Holiday",
+        name_field="holiday_name",
+        code_field="holiday_code",
+        required_fields=("holiday_name", "holiday_code", "holiday_date", "holiday_type"),
+    ),
+    "leave-types": MasterDefinition(
+        route="leave-types",
+        master_type="leave_type",
+        label="Leave Type",
+        name_field="leave_type_name",
+        code_field="leave_type_code",
+        required_fields=("leave_type_name", "leave_type_code", "paid_unpaid"),
+    ),
+    "weekly-off-rules": MasterDefinition(
+        route="weekly-off-rules",
+        master_type="weekly_off_rule",
+        label="Weekly Off Rule",
+        name_field="rule_name",
+        code_field="rule_code",
+        required_fields=("rule_name", "rule_code"),
+        default_records=(
+            {
+                "rule_name": "Saturday & Sunday",
+                "rule_code": "SAT_SUN",
+                "description": "Weekly off on Saturday and Sunday.",
+            },
+            {"rule_name": "Sunday Only", "rule_code": "SUN_ONLY", "description": "Weekly off on Sunday only."},
+            {
+                "rule_name": "Friday & Saturday",
+                "rule_code": "FRI_SAT",
+                "description": "Weekly off on Friday and Saturday.",
+            },
+            {
+                "rule_name": "Rotational Shift",
+                "rule_code": "ROTATIONAL",
+                "description": "Weekly off changes based on roster or shift rotation.",
+            },
+            {
+                "rule_name": "Alternate Saturdays",
+                "rule_code": "ALT_SAT",
+                "description": "Weekly off on Sunday and alternate Saturdays.",
+            },
+            {
+                "rule_name": "No Fixed Weekly Off",
+                "rule_code": "NO_FIXED",
+                "description": "No fixed weekly off rule.",
+            },
+        ),
+    ),
+    "employee-categories": MasterDefinition(
+        route="employee-categories",
+        master_type="employee_category",
+        label="Employee Category",
+        name_field="category_name",
+        code_field="category_code",
+        required_fields=("category_name", "category_code"),
+        default_records=(
+            {
+                "category_name": "Permanent Employee",
+                "category_code": "PERMANENT_EMPLOYEE",
+                "description": "Permanent employees.",
+            },
+            {
+                "category_name": "Contract Employee",
+                "category_code": "CONTRACT_EMPLOYEE",
+                "description": "Contract employees.",
+            },
+            {"category_name": "Consultant", "category_code": "CONSULTANT", "description": "Consultants."},
+            {"category_name": "Intern", "category_code": "INTERN", "description": "Interns."},
+            {"category_name": "Trainee", "category_code": "TRAINEE", "description": "Trainees."},
+            {"category_name": "Worker", "category_code": "WORKER", "description": "Workers."},
+        ),
+    ),
+    "states": MasterDefinition(
+        route="states",
+        master_type="state_master",
+        label="State",
+        name_field="state_name",
+        code_field="state_code",
+        required_fields=("state_name", "state_code"),
+        default_records=(
+            {"state_name": "Karnataka", "state_code": "KA", "description": "Karnataka"},
+            {"state_name": "Tamil Nadu", "state_code": "TN", "description": "Tamil Nadu"},
+            {"state_name": "Maharashtra", "state_code": "MH", "description": "Maharashtra"},
+            {"state_name": "Telangana", "state_code": "TS", "description": "Telangana"},
+            {"state_name": "Kerala", "state_code": "KL", "description": "Kerala"},
+            {"state_name": "Andhra Pradesh", "state_code": "AP", "description": "Andhra Pradesh"},
+        ),
+    ),
+}
+
+LEAVE_MANAGEMENT_MASTER_ROUTES = tuple(LEAVE_MANAGEMENT_MASTER_DEFINITIONS)
+
 
 def _rows(result: Any) -> list[dict[str, Any]]:
     return [dict(row) for row in result.mappings().all()]

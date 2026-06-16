@@ -8,7 +8,7 @@ This document tracks the Payroll move into the single platform backend after Tra
 | --- | --- | --- |
 | Frontend route | `platform/frontend/src/modules/PayRoll/*` | Browser routes stay under `/module/payroll/*`. |
 | Platform API | `platform/backend/app/api/payroll.py` | Public API stays under `/api/payroll/*`. |
-| Native platform routes | `platform/backend/app/api/payroll.py` | Shell/access routes, `business-settings/company-details`, `business-settings/payout-date`, business-settings master/user routes, salary-structure setup routes, salary-assignment routes, and employee-management master routes are served without starting the Node sidecar. |
+| Native platform routes | `platform/backend/app/api/payroll.py` | Shell/access routes, `business-settings/company-details`, `business-settings/payout-date`, business-settings master/user routes, salary-structure setup routes, salary-assignment routes, employee-management master routes, and leave-management master routes are served without starting the Node sidecar. |
 | Internal sidecar | `modules/PayRoll/backend/src/server.js` | Remaining Payroll business routes are still proxied through the platform backend to the localhost-only Node service. |
 | Auth boundary | Platform permission dependency plus Payroll access context | Platform validates module access and entity access before forwarding requests with a gateway token. |
 
@@ -28,9 +28,10 @@ All public routes remain under `/api/payroll/*`.
 | `/business-settings/salary-structures*` | Platform-native | Salary structure lifecycle, full-structure component replacement, component shortcut actions, duplicate, import/export/preview, statutory-rule persistence, status, default, and soft delete. |
 | `/business-settings/salary-assignments*` | Platform-native | Employee salary assignment options, list/detail, create/update/delete, import, export, duplicate-period validation, and payroll-processing delete guard. |
 | `/employee-management/employees`, `/employee-management/tds`, `/employee-management/asset-master`, `/employee-management/document-master`, `/employee-management/policies` | Platform-native | Generic Employee Management masters backed by `payroll_master_records`, including employee normalization, duplicate-email validation, status, and soft delete. |
+| `/leave-management/leave-templates`, `/leave-management/general-settings`, `/leave-management/holiday-settings`, `/leave-management/leave-types`, `/leave-management/weekly-off-rules`, `/leave-management/employee-categories`, `/leave-management/states` | Platform-native | Generic Leave Management masters backed by `payroll_master_records`, including singleton settings and default seeds for weekly off rules, employee categories, and states. |
 | Other `/business-settings/*` | Node sidecar through platform proxy | Remaining business settings workflows outside salary setup. |
 | Other `/employee-management/*` | Node sidecar through platform proxy | Future Employee Management routes outside the current master setup pages, if added. |
-| `/leave-management/*`, `/leave-dashboard`, `/leave-balances/*` | Node sidecar through platform proxy | Leave masters, applications, balances, and ledger. |
+| Other `/leave-management/*`, `/leave-dashboard`, `/leave-balances/*` | Node sidecar through platform proxy | Leave applications, balances, dashboard, and ledger workflows. |
 | `/attendance-management/*`, `/attendance/*`, `/checkin/self`, `/checkout/self` | Node sidecar through platform proxy | Attendance masters, attendance operations, imports, and self check-in/out. |
 | `/approvals/*` | Node sidecar through platform proxy | Voucher, reimbursement, missed-punch, comp-off, and WFH approvals. |
 | `/payouts/*` | Node sidecar through platform proxy | Payout batches, payout lines, and payment records. |
@@ -61,18 +62,19 @@ Payroll schema is currently created by `ensurePayrollSchema()` in `modules/PayRo
 7. Move Payroll users separately because they synchronize employee links and business user assignments. Completed.
 8. Move salary setup and processing route groups after the low-risk masters. Completed for salary-structure setup and employee salary assignments.
 9. Move Employee Management master setup pages backed by `payroll_master_records`. Completed for employees, TDS, asset master, document master, and policies.
-10. Draft Payroll Flyway migrations only after the route/table inventory is stable.
-11. Remove Payroll sidecar startup from `platform/backend` after all proxied routes are replaced.
+10. Move Leave Management master setup pages backed by `payroll_master_records`. Completed for leave templates, general settings, holidays, leave types, weekly off rules, employee categories, and states.
+11. Draft Payroll Flyway migrations only after the route/table inventory is stable.
+12. Remove Payroll sidecar startup from `platform/backend` after all proxied routes are replaced.
 
 ## Behavior Lock Coverage
 
 | Coverage | Test |
 | --- | --- |
-| Platform-native Payroll shell routes, access context, leave approver filtering, company details, payout-date settings, business-settings masters/users, salary setup, employee-management masters, validation, sync behavior, and entity/access denial | `platform/backend/tests/test_payroll_native_routes.py` |
+| Platform-native Payroll shell routes, access context, leave approver filtering, company details, payout-date settings, business-settings masters/users, salary setup, employee-management masters, leave-management masters, validation, sync behavior, and entity/access denial | `platform/backend/tests/test_payroll_native_routes.py` |
 | Browser/platform boundary and direct sidecar gateway-token protection | `platform/frontend/tests/edox-jw-payroll-proxy.smoke.spec.ts` |
 
 ## Open Checks Before Native Business Routes
 
 - Confirm whether Payroll `entity_id` should always use platform `Company.id`.
-- Inventory required seed/default master records before moving leave and attendance master setup routes.
+- Inventory required seed/default master records before moving attendance master setup routes.
 - Decide Payroll Flyway baseline strategy after Tracker DB validation is complete.

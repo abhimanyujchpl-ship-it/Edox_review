@@ -1176,6 +1176,208 @@ class PayrollNativeRoutesTests(unittest.TestCase):
         self.assertEqual(response.json()["message"], "Document Master deleted successfully.")
         self.assertEqual(db.commits, 1)
 
+    def test_leave_management_weekly_off_list_seeds_defaults_natively(self):
+        inserted_codes = []
+
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row()]
+            if "SELECT 1 FROM companies" in sql:
+                return [{"exists": 1}]
+            if "lower(record_code) = lower(:record_code)" in sql:
+                self.assertEqual(params["master_type"], "weekly_off_rule")
+                inserted_codes.append(params["record_code"])
+                return []
+            if "INSERT INTO payroll_master_records" in sql and "RETURNING" not in sql:
+                payload = json.loads(params["payload"])
+                self.assertEqual(params["entity_id"], 42)
+                self.assertEqual(params["master_type"], "weekly_off_rule")
+                self.assertEqual(params["setup_status"], "completed")
+                self.assertEqual(payload["rule_code"], params["record_code"])
+                return []
+            if "FROM payroll_master_records" in sql and "ORDER BY is_active DESC" in sql:
+                self.assertEqual(params, {"entity_id": 42, "master_type": "weekly_off_rule"})
+                return [
+                    self.master_record_row(
+                        record_id=510,
+                        master_type="weekly_off_rule",
+                        record_code="SAT_SUN",
+                        display_name="Saturday & Sunday",
+                        payload={
+                            "rule_name": "Saturday & Sunday",
+                            "rule_code": "SAT_SUN",
+                            "description": "Weekly off on Saturday and Sunday.",
+                        },
+                    )
+                ]
+            return None
+
+        db = FakeDb(handler)
+        response = self.make_client(db=db).get("/api/payroll/leave-management/weekly-off-rules?entity_id=42")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            inserted_codes,
+            ["SAT_SUN", "SUN_ONLY", "FRI_SAT", "ROTATIONAL", "ALT_SAT", "NO_FIXED"],
+        )
+        self.assertEqual(response.json()["data"][0]["master_type"], "weekly_off_rule")
+        self.assertEqual(db.commits, 1)
+
+    def test_leave_management_general_settings_singleton_updates_natively(self):
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row()]
+            if "SELECT 1 FROM companies" in sql:
+                return [{"exists": 1}]
+            if "ORDER BY id DESC" in sql and "master_type = :master_type" in sql:
+                self.assertEqual(params, {"entity_id": 42, "master_type": "leave_general_settings"})
+                return [
+                    self.master_record_row(
+                        record_id=520,
+                        master_type="leave_general_settings",
+                        record_code="DEFAULT",
+                        display_name="Default Leave Settings",
+                        payload={"settings_name": "Default Leave Settings"},
+                    )
+                ]
+            if "UPDATE payroll_master_records" in sql and "RETURNING" in sql:
+                saved_payload = json.loads(params["payload"])
+                self.assertEqual(params["record_id"], 520)
+                self.assertEqual(params["master_type"], "leave_general_settings")
+                self.assertEqual(params["record_code"], "DEFAULT")
+                self.assertEqual(params["display_name"], "Default Leave Settings")
+                self.assertEqual(saved_payload["settings_name"], "Default Leave Settings")
+                self.assertTrue(saved_payload["allow_half_day_leave"])
+                return [
+                    self.master_record_row(
+                        record_id=520,
+                        master_type="leave_general_settings",
+                        record_code=params["record_code"],
+                        display_name=params["display_name"],
+                        payload=saved_payload,
+                    )
+                ]
+            return None
+
+        db = FakeDb(handler)
+        response = self.make_client(db=db).post(
+            "/api/payroll/leave-management/general-settings",
+            json={
+                "entity_id": 42,
+                "save_mode": "completed",
+                "settings_name": "Default Leave Settings",
+                "allow_half_day_leave": True,
+                "require_manager_approval": True,
+            },
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["message"], "Leave General Settings saved successfully.")
+        self.assertEqual(response.json()["data"]["record_code"], "DEFAULT")
+        self.assertEqual(db.commits, 1)
+
+    def test_leave_management_leave_type_rejects_negative_quota_natively(self):
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row()]
+            if "SELECT 1 FROM companies" in sql:
+                return [{"exists": 1}]
+            return None
+
+        response = self.make_client(db=FakeDb(handler)).post(
+            "/api/payroll/leave-management/leave-types",
+            json={
+                "entity_id": 42,
+                "save_mode": "completed",
+                "leave_type_name": "Casual Leave",
+                "leave_type_code": "CL",
+                "paid_unpaid": "Paid",
+                "annual_quota": -1,
+            },
+        )
+
+        self.assertEqual(response.status_code, 422)
+        detail = response.json()["detail"]
+        self.assertEqual(detail["message"], "Please fix the validation errors.")
+        self.assertEqual(detail["errors"]["annual_quota"], "Enter a valid non-negative number.")
+
+    def test_leave_management_holiday_status_runs_natively(self):
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row()]
+            if "SELECT * FROM payroll_master_records" in sql:
+                self.assertEqual(params["record_id"], 530)
+                self.assertEqual(params["entity_id"], 42)
+                self.assertEqual(params["master_type"], "holiday")
+                return [
+                    self.master_record_row(
+                        record_id=530,
+                        master_type="holiday",
+                        record_code="HOL",
+                        display_name="Holiday",
+                    )
+                ]
+            if "UPDATE payroll_master_records SET is_active" in sql:
+                self.assertFalse(params["is_active"])
+                self.assertEqual(params["master_type"], "holiday")
+                return [
+                    self.master_record_row(
+                        record_id=530,
+                        master_type="holiday",
+                        record_code="HOL",
+                        display_name="Holiday",
+                        is_active=False,
+                    )
+                ]
+            return None
+
+        db = FakeDb(handler)
+        response = self.make_client(db=db).patch(
+            "/api/payroll/leave-management/holiday-settings/530/status",
+            json={"entity_id": 42, "is_active": False},
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["message"], "Holiday deactivated successfully.")
+        self.assertFalse(response.json()["data"]["is_active"])
+        self.assertEqual(db.commits, 1)
+
+    def test_leave_management_state_delete_runs_natively(self):
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row()]
+            if "SELECT * FROM payroll_master_records" in sql:
+                self.assertEqual(params["record_id"], 540)
+                self.assertEqual(params["entity_id"], 42)
+                self.assertEqual(params["master_type"], "state_master")
+                return [
+                    self.master_record_row(
+                        record_id=540,
+                        master_type="state_master",
+                        record_code="KA",
+                        display_name="Karnataka",
+                    )
+                ]
+            if "UPDATE payroll_master_records SET deleted_at = NOW()" in sql:
+                self.assertEqual(params["master_type"], "state_master")
+                return [
+                    self.master_record_row(
+                        record_id=540,
+                        master_type="state_master",
+                        record_code="KA",
+                        display_name="Karnataka",
+                        is_active=False,
+                    )
+                ]
+            return None
+
+        db = FakeDb(handler)
+        response = self.make_client(db=db).delete("/api/payroll/leave-management/states/540?entity_id=42")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["message"], "State deleted successfully.")
+        self.assertEqual(db.commits, 1)
+
     def test_salary_structures_list_returns_native_rows(self):
         def handler(sql, params):
             if "lower(payload->>'email')" in sql:
