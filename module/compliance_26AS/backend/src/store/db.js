@@ -77,6 +77,8 @@ function createDefaultDb() {
     tdsReceivablesFinalRows: [],
     tdsReceivablesSectionMaps: [],
     reconHubSavedSnapshots: [],
+    taxBridgeMappings: [],
+    taxBridgeSplitAllocations: [],
     reportArtifacts: []
   };
 }

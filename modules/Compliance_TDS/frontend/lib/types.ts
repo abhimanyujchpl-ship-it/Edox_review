@@ -153,7 +153,10 @@ export type TdsLedgerSummary = {
 
 export type TdsAccountedDeductedRow = {
   voucher_key: string;
+  source_voucher_key?: string;
   branch: string;
+  edox_id?: string;
+  transaction_section_edox_id?: string;
   accounting_date: string;
   voucher_type: string;
   voucher_no: string;
@@ -212,7 +215,10 @@ export type TdsAccountedWithoutExpenseRow = TdsAccountedDeductedRow & {
 
 export type TdsAccountedPaidRow = {
   voucher_key: string;
+  source_voucher_key?: string;
   branch: string;
+  edox_id?: string;
+  transaction_section_edox_id?: string;
   accounting_date: string;
   voucher_type: string;
   voucher_no: string;

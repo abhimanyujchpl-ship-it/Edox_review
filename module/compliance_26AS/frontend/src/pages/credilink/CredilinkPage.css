@@ -1,119 +1,1305 @@
 .credilink-screen {
+  --credilink-ink: #17212b;
+  --credilink-soft-ink: #324356;
+  --credilink-muted: #6b7d78;
+  --credilink-line: rgba(34, 84, 76, 0.16);
+  --credilink-line-soft: rgba(34, 84, 76, 0.09);
+  --credilink-blue: #3178f6;
+  --credilink-teal: #00a8a4;
+  --credilink-green: #27ae60;
+  --credilink-amber: #f4a62a;
+  --credilink-rose: #e55366;
+  --credilink-lagoon: #7b61ff;
+  --credilink-surface: rgba(251, 255, 253, 0.88);
+  --credilink-surface-solid: #fbfffd;
+  --credilink-surface-soft: linear-gradient(135deg, rgba(255, 255, 255, 0.92) 0%, rgba(237, 250, 246, 0.84) 100%);
+  --credilink-warm-surface: linear-gradient(135deg, #fff8e6 0%, #ffedbd 100%);
+  --credilink-rose-surface: linear-gradient(135deg, #fff1f4 0%, #ffe3e9 100%);
+  --credilink-aqua-surface: linear-gradient(135deg, #eafffb 0%, #eef5ff 100%);
+  --credilink-green-surface: linear-gradient(135deg, #effff6 0%, #e3f8eb 100%);
+  --credilink-violet-surface: linear-gradient(135deg, #f5f2ff 0%, #eeeaff 100%);
+  --credilink-on-accent: #fbfffd;
+  --credilink-primary-gradient: linear-gradient(135deg, #3178f6 0%, #00a8a4 100%);
+  --credilink-action-gradient: linear-gradient(135deg, #17212b 0%, #22585e 100%);
+  --credilink-success-chip: linear-gradient(180deg, #e9fff3 0%, #c9f3dc 100%);
+  --credilink-info-chip: linear-gradient(180deg, #e7f8ff 0%, #d4f0ff 100%);
+  --credilink-warn-chip: linear-gradient(180deg, #fff6d8 0%, #ffe39d 100%);
+  --credilink-risk-chip: linear-gradient(180deg, #ffeef1 0%, #ffd5dc 100%);
+  --credilink-muted-chip: linear-gradient(180deg, #f7faf8 0%, #edf4f0 100%);
+  --credilink-success-text: #146c43;
+  --credilink-info-text: #075985;
+  --credilink-warn-text: #8a5100;
+  --credilink-risk-text: #b42344;
+  --credilink-bevel: inset 0 1px 0 rgba(255, 255, 255, 0.72);
+  --credilink-bevel-shadow: var(--credilink-bevel), 0 18px 34px rgba(21, 56, 52, 0.10), 0 2px 7px rgba(49, 120, 246, 0.08);
+  --credilink-control-bevel: inset 0 1px 0 rgba(255, 255, 255, 0.82), 0 4px 12px rgba(21, 56, 52, 0.06);
+  background: #ffffff;
+  color: var(--credilink-ink);
   display: grid;
-  gap: 14px;
+  gap: 12px;
+  min-height: 100vh;
   width: 100%;
 }
 
-.credilink-header {
-  align-items: flex-end;
-  background: linear-gradient(135deg, rgba(14, 116, 144, 0.1), rgba(22, 163, 74, 0.07));
-  border: 1px solid rgba(15, 23, 42, 0.08);
+.credilink-dashboard-header {
+  background:
+    linear-gradient(135deg, rgba(255, 255, 255, 0.94) 0%, rgba(238, 255, 249, 0.9) 45%, rgba(242, 247, 255, 0.92) 100%),
+    linear-gradient(90deg, rgba(49, 120, 246, 0.16), rgba(0, 168, 164, 0.16), rgba(244, 166, 42, 0.12));
+  border: 0;
   border-radius: 8px;
-  display: flex;
+  box-shadow: var(--credilink-bevel), 0 18px 42px rgba(21, 56, 52, 0.13), 0 3px 10px rgba(49, 120, 246, 0.08);
+  display: grid;
   gap: 12px;
-  justify-content: space-between;
+  overflow: hidden;
   padding: 14px;
+  position: sticky;
+  top: 0;
+  z-index: 10;
 }
 
-.credilink-kicker {
-  color: #0e7490;
+.credilink-dashboard-header::before {
+  background: linear-gradient(90deg, var(--credilink-blue), var(--credilink-teal), var(--credilink-amber), var(--credilink-rose));
+  content: "";
+  height: 4px;
+  left: 0;
+  position: absolute;
+  right: 0;
+  top: 0;
+}
+
+.credilink-brand-row {
+  align-items: start;
+  display: grid;
+  gap: 12px;
+  grid-template-columns: minmax(260px, 0.8fr) minmax(520px, 1.4fr);
+}
+
+.credilink-brand-block {
+  display: grid;
+  gap: 6px;
+}
+
+.credilink-kicker,
+.credilink-panel-eyebrow {
+  color: var(--credilink-teal);
   font-size: 11px;
   font-weight: 800;
   letter-spacing: 0;
   text-transform: uppercase;
 }
 
-.credilink-header h1 {
-  color: #0f172a;
+.credilink-brand-block h1 {
+  color: var(--credilink-ink);
   font-size: 22px;
   line-height: 1.15;
-  margin: 3px 0 0;
+  margin: 0;
 }
 
-.credilink-actions,
-.credilink-badges,
-.credilink-toolbar {
+.credilink-badges {
   align-items: center;
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
 }
 
-.credilink-actions button,
-.credilink-toolbar button {
-  background: #0f172a;
-  border: 1px solid #0f172a;
+.credilink-badges .badge {
+  border: 1px solid transparent;
+  border-radius: 999px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.72), 0 2px 6px rgba(21, 56, 52, 0.05);
+  font-size: 10px;
+  font-weight: 900;
+  padding: 3px 8px;
+  white-space: normal;
+}
+
+.credilink-badges .badge.ok {
+  background: var(--credilink-success-chip);
+  border-color: rgba(39, 174, 96, 0.24);
+  color: var(--credilink-success-text);
+}
+
+.credilink-badges .badge.warn {
+  background: var(--credilink-warn-chip);
+  border-color: rgba(244, 166, 42, 0.34);
+  color: var(--credilink-warn-text);
+}
+
+.credilink-badges .badge.risk {
+  background: var(--credilink-risk-chip);
+  border-color: rgba(229, 83, 102, 0.26);
+  color: var(--credilink-risk-text);
+}
+
+.credilink-badges .badge.info {
+  background: var(--credilink-info-chip);
+  border-color: rgba(49, 120, 246, 0.22);
+  color: var(--credilink-info-text);
+}
+
+.credilink-selection-grid {
+  align-items: end;
+  display: grid;
+  gap: 8px;
+  grid-template-columns: repeat(5, minmax(120px, 1fr));
+}
+
+.credilink-control-field {
+  display: grid;
+  gap: 5px;
+}
+
+.credilink-control-field label {
+  color: var(--credilink-muted);
+  font-size: 11px;
+  font-weight: 800;
+}
+
+.credilink-control-field select,
+.credilink-control-field input {
+  background: rgba(251, 255, 253, 0.94);
+  border: 1px solid var(--credilink-line);
   border-radius: 7px;
-  color: #fff;
+  box-shadow: var(--credilink-control-bevel);
+  color: var(--credilink-ink);
+  font-size: 12px;
+  height: 34px;
+  min-width: 0;
+  padding: 6px 8px;
+}
+
+.credilink-control-field select:focus-visible,
+.credilink-control-field input:focus-visible,
+.credilink-filter-field input:focus-visible,
+.credilink-filter-field select:focus-visible,
+.credilink-filter-control-grid input:focus-visible,
+.credilink-filter-control-grid select:focus-visible,
+.credilink-selected-summary select:focus-visible,
+.credilink-allocation-row input:focus-visible {
+  border-color: rgba(0, 168, 164, 0.58);
+  box-shadow: 0 0 0 3px rgba(0, 168, 164, 0.14), var(--credilink-control-bevel);
+  outline: 0;
+}
+
+.credilink-primary-button,
+.credilink-secondary-button,
+.credilink-actions-row button {
+  align-items: center;
+  background: var(--credilink-action-gradient);
+  border: 0;
+  border-radius: 7px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18), 0 10px 20px rgba(23, 33, 43, 0.18), 0 2px 5px rgba(0, 168, 164, 0.12);
+  color: var(--credilink-on-accent);
+  cursor: pointer;
+  display: inline-flex;
+  font-size: 12px;
+  font-weight: 800;
+  height: 34px;
+  justify-content: center;
+  padding: 0 12px;
+  transition: box-shadow 140ms ease, filter 140ms ease, transform 140ms ease;
+}
+
+.credilink-secondary-button {
+  background: linear-gradient(180deg, rgba(251, 255, 253, 0.96), rgba(239, 250, 245, 0.94));
+  border: 1px solid var(--credilink-line);
+  box-shadow: var(--credilink-control-bevel);
+  color: var(--credilink-ink);
+}
+
+.credilink-primary-button:active,
+.credilink-secondary-button:active,
+.credilink-actions-row button:active,
+.credilink-report-tabs button:active,
+.credilink-pagination button:active {
+  box-shadow: inset 0 2px 5px rgba(23, 33, 43, 0.18);
+  transform: translateY(1px);
+}
+
+.credilink-primary-button:not(:disabled):hover,
+.credilink-secondary-button:not(:disabled):hover,
+.credilink-actions-row button:not(:disabled):hover,
+.credilink-report-tabs button:hover,
+.credilink-pagination button:not(:disabled):hover {
+  filter: brightness(1.02);
+  transform: translateY(-1px);
+}
+
+.credilink-primary-button:focus-visible,
+.credilink-secondary-button:focus-visible,
+.credilink-actions-row button:focus-visible,
+.credilink-report-tabs button:focus-visible,
+.credilink-pagination button:focus-visible,
+.credilink-column-filter-title button:focus-visible,
+.credilink-column-filter-actions button:focus-visible {
+  box-shadow: 0 0 0 3px rgba(49, 120, 246, 0.18), var(--credilink-control-bevel);
+  outline: 0;
+}
+
+.credilink-primary-button:disabled,
+.credilink-secondary-button:disabled,
+.credilink-actions-row button:disabled {
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.46);
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.credilink-kpi-grid {
+  display: grid;
+  gap: 10px;
+  grid-template-columns: repeat(5, minmax(140px, 1fr));
+}
+
+.credilink-kpi-card {
+  background: var(--credilink-surface);
+  border: 0;
+  border-left: 4px solid var(--credilink-blue);
+  border-radius: 8px;
+  box-shadow: var(--credilink-bevel), 0 12px 26px rgba(21, 56, 52, 0.09), 0 2px 6px rgba(49, 120, 246, 0.08);
+  display: grid;
+  gap: 5px;
+  min-height: 74px;
+  padding: 10px;
+}
+
+.credilink-kpi-card.connected {
+  background: var(--credilink-green-surface);
+  border-left-color: var(--credilink-green);
+}
+
+.credilink-kpi-card.pending {
+  background: var(--credilink-warm-surface);
+  border-left-color: var(--credilink-amber);
+}
+
+.credilink-kpi-card.exception {
+  background: var(--credilink-rose-surface);
+  border-left-color: var(--credilink-rose);
+}
+
+.credilink-kpi-card:nth-child(1) {
+  background: var(--credilink-aqua-surface);
+}
+
+.credilink-kpi-card:nth-child(2) {
+  background: var(--credilink-surface-soft);
+  border-left-color: var(--credilink-teal);
+}
+
+.credilink-kpi-card span,
+.credilink-progress-meta span,
+.credilink-selected-summary span,
+.credilink-match-card span,
+.credilink-match-card small,
+.credilink-suggestion small,
+.credilink-data-table td span {
+  color: var(--credilink-muted);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.credilink-kpi-card strong {
+  color: var(--credilink-ink);
+  font-size: 18px;
+  line-height: 1.1;
+}
+
+.credilink-progress-shell {
+  background: var(--credilink-surface-soft);
+  border: 0;
+  border-radius: 8px;
+  box-shadow: var(--credilink-bevel), 0 8px 18px rgba(21, 56, 52, 0.07);
+  display: grid;
+  gap: 8px;
+  padding: 10px;
+}
+
+.credilink-progress-meta {
+  align-items: center;
+  display: flex;
+  gap: 10px;
+  justify-content: space-between;
+}
+
+.credilink-progress-meta strong {
+  color: var(--credilink-ink);
+  font-size: 12px;
+}
+
+.credilink-progress-track {
+  background: linear-gradient(180deg, rgba(34, 84, 76, 0.14) 0%, rgba(34, 84, 76, 0.08) 100%);
+  border-radius: 999px;
+  box-shadow: inset 0 1px 2px rgba(23, 33, 43, 0.12), inset 0 -1px 0 rgba(255, 255, 255, 0.84);
+  height: 9px;
+  overflow: hidden;
+}
+
+.credilink-progress-fill {
+  background: linear-gradient(90deg, var(--credilink-green), var(--credilink-teal), var(--credilink-blue));
+  border-radius: inherit;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.38), 0 0 16px rgba(0, 168, 164, 0.22);
+  height: 100%;
+}
+
+.credilink-workspace {
+  align-items: start;
+  display: grid;
+  gap: 12px;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.08fr) minmax(0, 1fr);
+}
+
+.credilink-panel {
+  --panel-accent: var(--credilink-lagoon);
+  background: var(--credilink-surface);
+  border: 0;
+  border-radius: 8px;
+  box-shadow: var(--credilink-bevel-shadow);
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  overflow: hidden;
+  padding: 12px;
+  position: relative;
+}
+
+.credilink-panel::before {
+  background: linear-gradient(90deg, var(--panel-accent), rgba(255, 255, 255, 0));
+  content: "";
+  height: 4px;
+  left: 0;
+  position: absolute;
+  right: 0;
+  top: 0;
+}
+
+.credilink-books-panel {
+  --panel-accent: var(--credilink-blue);
+}
+
+.credilink-match-panel {
+  --panel-accent: var(--credilink-teal);
+  background:
+    linear-gradient(180deg, rgba(251, 255, 253, 0.94), rgba(240, 255, 249, 0.86)),
+    linear-gradient(135deg, rgba(0, 168, 164, 0.10), rgba(49, 120, 246, 0.07));
+  box-shadow: var(--credilink-bevel), 0 20px 38px rgba(0, 168, 164, 0.14), 0 3px 8px rgba(23, 33, 43, 0.05);
+}
+
+.credilink-dock-panel {
+  --panel-accent: var(--credilink-lagoon);
+}
+
+.credilink-report-panel {
+  --panel-accent: var(--credilink-green);
+}
+
+.credilink-audit-panel {
+  --panel-accent: var(--credilink-amber);
+}
+
+.credilink-panel-header {
+  align-items: center;
+  display: flex;
+  gap: 10px;
+  justify-content: space-between;
+}
+
+.credilink-panel-header h2 {
+  color: var(--credilink-ink);
+  font-size: 15px;
+  line-height: 1.2;
+  margin: 2px 0 0;
+}
+
+.credilink-count-pill,
+.credilink-confidence {
+  border-radius: 999px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.72), 0 2px 7px rgba(21, 56, 52, 0.07);
+  font-size: 12px;
+  font-weight: 900;
+  padding: 5px 9px;
+}
+
+.credilink-count-pill {
+  background: var(--credilink-info-chip);
+  color: var(--credilink-info-text);
+}
+
+.credilink-confidence.perfect {
+  background: var(--credilink-success-chip);
+  color: var(--credilink-success-text);
+}
+
+.credilink-confidence.suggested {
+  background: var(--credilink-warn-chip);
+  color: var(--credilink-warn-text);
+}
+
+.credilink-confidence.mismatch {
+  background: var(--credilink-risk-chip);
+  color: var(--credilink-risk-text);
+}
+
+.credilink-table-shell {
+  background: var(--credilink-surface);
+  border: 0;
+  border-radius: 8px;
+  box-shadow: var(--credilink-bevel), 0 12px 24px rgba(21, 56, 52, 0.08);
+  max-height: 560px;
+  overflow: auto;
+}
+
+.credilink-data-table {
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: 12px;
+  min-width: 720px;
+  width: 100%;
+}
+
+.credilink-books-panel .credilink-data-table {
+  min-width: 1480px;
+}
+
+.credilink-dock-panel .credilink-data-table {
+  min-width: 920px;
+}
+
+.credilink-data-table th {
+  background: linear-gradient(180deg, #fbfffd 0%, #f0faf5 100%);
+  border-bottom: 1px solid var(--credilink-line);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.94), 0 2px 5px rgba(21, 56, 52, 0.04);
+  color: var(--credilink-soft-ink);
+  font-size: 11px;
+  font-weight: 900;
+  padding: 8px;
+  position: sticky;
+  text-align: left;
+  top: 0;
+  z-index: 2;
+}
+
+.credilink-data-table th.party-col {
+  min-width: 220px;
+}
+
+.credilink-th-button {
+  align-items: center;
+  background: transparent;
+  border: 0;
+  color: inherit;
+  cursor: pointer;
+  display: flex;
+  font: inherit;
+  font-size: 11px;
+  font-weight: 900;
+  gap: 6px;
+  justify-content: space-between;
+  line-height: 1.2;
+  min-height: 22px;
+  padding: 0;
+  text-align: left;
+  width: 100%;
+}
+
+.credilink-th-button.number {
+  justify-content: flex-end;
+  text-align: right;
+}
+
+.credilink-th-button.active,
+.credilink-th-button:hover {
+  color: var(--credilink-teal);
+}
+
+.credilink-filter-icon {
+  align-items: center;
+  color: var(--credilink-muted);
+  display: inline-flex;
+  flex: 0 0 auto;
+}
+
+.credilink-filter-icon.active,
+.credilink-th-button:hover .credilink-filter-icon {
+  color: var(--credilink-teal);
+}
+
+.credilink-filter-icon svg {
+  fill: currentColor;
+  height: 13px;
+  width: 13px;
+}
+
+.credilink-column-filter-backdrop {
+  background: transparent;
+  border: 0;
+  inset: 0;
+  padding: 0;
+  position: fixed;
+  z-index: 90;
+}
+
+.credilink-column-filter-popover {
+  background: var(--credilink-surface-solid);
+  border: 1px solid var(--credilink-line);
+  border-radius: 8px;
+  box-shadow: var(--credilink-bevel), 0 18px 45px rgba(21, 56, 52, 0.16);
+  color: var(--credilink-ink);
+  display: grid;
+  max-height: calc(100vh - 24px);
+  overflow: hidden;
+  position: fixed;
+  z-index: 100;
+}
+
+.credilink-column-filter-title {
+  align-items: center;
+  border-bottom: 1px solid var(--credilink-line-soft);
+  display: flex;
+  gap: 8px;
+  justify-content: space-between;
+  padding: 10px 12px;
+}
+
+.credilink-column-filter-title strong {
+  font-size: 12px;
+  font-weight: 900;
+}
+
+.credilink-column-filter-title button,
+.credilink-column-filter-actions button {
+  background: linear-gradient(180deg, rgba(251, 255, 253, 0.96), rgba(239, 250, 245, 0.94));
+  border: 1px solid var(--credilink-line);
+  border-radius: 7px;
+  box-shadow: var(--credilink-control-bevel);
+  color: var(--credilink-ink);
   cursor: pointer;
   font-size: 12px;
-  font-weight: 700;
+  font-weight: 800;
+  min-height: 30px;
+  padding: 5px 9px;
+}
+
+.credilink-column-filter-body {
+  display: grid;
+  gap: 10px;
+  overflow: auto;
+  padding: 12px;
+}
+
+.credilink-filter-field,
+.credilink-filter-control-grid label {
+  color: var(--credilink-soft-ink);
+  display: grid;
+  font-size: 11px;
+  font-weight: 900;
+  gap: 5px;
+}
+
+.credilink-filter-field input,
+.credilink-filter-field select,
+.credilink-filter-control-grid input,
+.credilink-filter-control-grid select {
+  background: rgba(251, 255, 253, 0.94);
+  border: 1px solid var(--credilink-line);
+  border-radius: 7px;
+  box-shadow: var(--credilink-control-bevel);
+  color: var(--credilink-ink);
+  font-size: 12px;
+  height: 34px;
+  min-width: 0;
+  padding: 6px 8px;
+}
+
+.credilink-filter-control-grid {
+  display: grid;
+  gap: 10px;
+}
+
+.credilink-filter-control-grid.two {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.credilink-column-filter-actions {
+  border-top: 1px solid var(--credilink-line-soft);
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+  padding: 10px 12px;
+}
+
+.credilink-column-filter-actions button.primary {
+  background: var(--credilink-action-gradient);
+  border-color: transparent;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18), 0 8px 16px rgba(23, 33, 43, 0.16);
+  color: var(--credilink-on-accent);
+}
+
+.credilink-data-table td {
+  border-bottom: 1px solid var(--credilink-line-soft);
+  color: var(--credilink-ink);
+  padding: 8px;
+  vertical-align: middle;
+}
+
+.credilink-data-table tbody tr {
+  cursor: pointer;
+}
+
+.credilink-data-table tbody tr:hover td {
+  background: rgba(234, 255, 251, 0.64);
+}
+
+.credilink-data-table tbody tr.selected-row td {
+  background: rgba(255, 246, 216, 0.68);
+  box-shadow: inset 3px 0 0 var(--credilink-amber), inset 0 -1px 0 rgba(244, 166, 42, 0.16);
+}
+
+.credilink-data-table td strong {
+  color: var(--credilink-ink);
+  display: block;
+  font-size: 12px;
+  line-height: 1.2;
+}
+
+.select-col {
+  text-align: center;
+  width: 34px;
+}
+
+.number-cell {
+  text-align: right;
+  white-space: nowrap;
+}
+
+.credilink-status-chip,
+.credilink-dock-status {
+  border: 1px solid transparent;
+  border-radius: 999px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.74), 0 2px 5px rgba(21, 56, 52, 0.05);
+  display: inline-flex;
+  font-size: 10px;
+  font-weight: 900;
+  margin-top: 3px;
+  padding: 3px 7px;
+  white-space: nowrap;
+}
+
+.credilink-status-chip.unlinked {
+  background: var(--credilink-info-chip);
+  border-color: rgba(49, 120, 246, 0.22);
+  color: var(--credilink-info-text);
+}
+
+.credilink-status-chip.connected,
+.credilink-dock-status.linked {
+  background: var(--credilink-success-chip);
+  border-color: rgba(39, 174, 96, 0.24);
+  color: var(--credilink-success-text);
+}
+
+.credilink-status-chip.partial,
+.credilink-dock-status.available {
+  background: var(--credilink-warn-chip);
+  border-color: rgba(244, 166, 42, 0.34);
+  color: var(--credilink-warn-text);
+}
+
+.credilink-status-chip.review-required,
+.credilink-dock-status.exception {
+  background: var(--credilink-risk-chip);
+  border-color: rgba(229, 83, 102, 0.26);
+  color: var(--credilink-risk-text);
+}
+
+.credilink-status-chip.ignored,
+.credilink-dock-status.ignored {
+  background: var(--credilink-muted-chip);
+  border-color: var(--credilink-line);
+  color: var(--credilink-muted);
+}
+
+.credilink-selected-summary {
+  display: grid;
+  gap: 8px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.credilink-selected-summary > div {
+  background: var(--credilink-surface-soft);
+  border: 0;
+  border-left: 4px solid var(--credilink-blue);
+  border-radius: 8px;
+  box-shadow: var(--credilink-bevel), 0 8px 16px rgba(21, 56, 52, 0.07);
+  display: grid;
+  gap: 4px;
+  min-height: 68px;
+  padding: 9px;
+}
+
+.credilink-selected-summary > div:nth-child(2) {
+  background: var(--credilink-violet-surface);
+  border-left-color: var(--credilink-lagoon);
+}
+
+.credilink-selected-summary > div:nth-child(3) {
+  background: var(--credilink-aqua-surface);
+  border-left-color: var(--credilink-teal);
+}
+
+.credilink-selected-summary strong {
+  color: var(--credilink-ink);
+  font-size: 13px;
+}
+
+.credilink-selected-summary select {
+  background: rgba(251, 255, 253, 0.94);
+  border: 1px solid var(--credilink-line);
+  border-radius: 7px;
+  box-shadow: var(--credilink-control-bevel);
+  color: var(--credilink-ink);
+  font-size: 12px;
+  font-weight: 800;
+  height: 32px;
+  min-width: 0;
+  padding: 5px 8px;
+  width: 100%;
+}
+
+.credilink-match-canvas {
+  align-items: stretch;
+  background:
+    linear-gradient(135deg, rgba(255, 255, 255, 0.76), rgba(234, 255, 251, 0.58)),
+    linear-gradient(90deg, rgba(49, 120, 246, 0.08), rgba(0, 168, 164, 0.10));
+  border: 0;
+  border-radius: 8px;
+  box-shadow: var(--credilink-bevel), inset 0 0 0 1px rgba(34, 84, 76, 0.07);
+  display: grid;
+  gap: 10px;
+  grid-template-columns: minmax(0, 1fr) 86px minmax(0, 1fr);
+  min-height: 186px;
+  padding: 10px;
+}
+
+.credilink-match-stack {
+  display: grid;
+  gap: 8px;
+}
+
+.credilink-match-card {
+  border: 0;
+  border-left: 4px solid var(--credilink-blue);
+  border-radius: 8px;
+  box-shadow: var(--credilink-bevel), 0 10px 20px rgba(21, 56, 52, 0.08);
+  display: grid;
+  gap: 4px;
+  padding: 9px;
+}
+
+.credilink-match-card.books {
+  background: var(--credilink-aqua-surface);
+}
+
+.credilink-match-card.dock {
+  background: var(--credilink-green-surface);
+  border-left-color: var(--credilink-teal);
+}
+
+.credilink-match-card strong {
+  color: var(--credilink-ink);
+  font-size: 13px;
+}
+
+.credilink-connection-column {
+  align-items: center;
+  color: var(--credilink-muted);
+  display: grid;
+  font-size: 10px;
+  font-weight: 900;
+  justify-items: center;
+  text-align: center;
+  text-transform: uppercase;
+}
+
+.credilink-connection-arrow {
+  height: 22px;
+  position: relative;
+  width: 72px;
+}
+
+.credilink-connection-arrow::before {
+  background: var(--credilink-green);
+  content: "";
+  height: 3px;
+  left: 8px;
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 56px;
+}
+
+.credilink-connection-arrow::after {
+  border-bottom: 7px solid transparent;
+  border-right: 10px solid var(--credilink-green);
+  border-top: 7px solid transparent;
+  content: "";
+  left: 0;
+  position: absolute;
+  top: 4px;
+}
+
+.credilink-connection-arrow span {
+  border-bottom: 7px solid transparent;
+  border-left: 10px solid var(--credilink-green);
+  border-top: 7px solid transparent;
+  position: absolute;
+  right: 0;
+  top: 4px;
+}
+
+.credilink-connection-arrow.suggested::before {
+  background: var(--credilink-amber);
+}
+
+.credilink-connection-arrow.suggested::after {
+  border-right-color: var(--credilink-amber);
+}
+
+.credilink-connection-arrow.suggested span {
+  border-left-color: var(--credilink-amber);
+}
+
+.credilink-connection-arrow.mismatch::before {
+  background: var(--credilink-rose);
+}
+
+.credilink-connection-arrow.mismatch::after {
+  border-right-color: var(--credilink-rose);
+}
+
+.credilink-connection-arrow.mismatch span {
+  border-left-color: var(--credilink-rose);
+}
+
+.credilink-indicator-row,
+.credilink-actions-row {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.credilink-indicator {
+  border: 1px solid transparent;
+  border-radius: 999px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.74), 0 2px 5px rgba(21, 56, 52, 0.05);
+  font-size: 11px;
+  font-weight: 900;
+  padding: 5px 8px;
+}
+
+.credilink-indicator.perfect {
+  background: var(--credilink-success-chip);
+  border-color: rgba(39, 174, 96, 0.24);
+  color: var(--credilink-success-text);
+}
+
+.credilink-indicator.mismatch {
+  background: var(--credilink-risk-chip);
+  border-color: rgba(229, 83, 102, 0.26);
+  color: var(--credilink-risk-text);
+}
+
+.credilink-actions-row button:nth-child(2) {
+  background: linear-gradient(135deg, var(--credilink-green) 0%, var(--credilink-teal) 100%);
+  border-color: var(--credilink-teal);
+}
+
+.credilink-actions-row button:nth-child(3) {
+  background: var(--credilink-primary-gradient);
+  border-color: var(--credilink-blue);
+}
+
+.credilink-actions-row button:nth-child(4) {
+  background: var(--credilink-warm-surface);
+  border-color: var(--credilink-amber);
+  color: var(--credilink-warn-text);
+}
+
+.credilink-actions-row button:nth-child(5) {
+  background: var(--credilink-surface-soft);
+  border-color: var(--credilink-line);
+  color: var(--credilink-soft-ink);
+}
+
+.credilink-suggestion-list {
+  display: grid;
+  gap: 8px;
+}
+
+.credilink-suggestion-header {
+  align-items: center;
+  display: flex;
+  justify-content: space-between;
+}
+
+.credilink-suggestion-header strong {
+  font-size: 13px;
+}
+
+.credilink-suggestion-header span {
+  color: var(--credilink-muted);
+  font-size: 11px;
+  font-weight: 800;
+}
+
+.credilink-suggestion {
+  align-items: center;
+  background: var(--credilink-surface);
+  border: 0;
+  border-left: 5px solid var(--credilink-green);
+  border-radius: 8px;
+  box-shadow: var(--credilink-bevel), 0 10px 20px rgba(21, 56, 52, 0.07);
+  color: var(--credilink-ink);
+  cursor: pointer;
+  display: flex;
+  justify-content: space-between;
+  padding: 8px 10px;
+  text-align: left;
+}
+
+.credilink-suggestion.suggested {
+  background: var(--credilink-warm-surface);
+  border-left-color: var(--credilink-amber);
+}
+
+.credilink-suggestion.mismatch {
+  background: var(--credilink-rose-surface);
+  border-left-color: var(--credilink-rose);
+}
+
+.credilink-suggestion span {
+  display: grid;
+  gap: 2px;
+}
+
+.credilink-suggestion strong {
+  font-size: 13px;
+}
+
+.credilink-workspace-message {
+  background: var(--credilink-surface-soft);
+  border: 0;
+  border-radius: 8px;
+  box-shadow: var(--credilink-bevel), inset 0 0 0 1px rgba(34, 84, 76, 0.07);
+  color: var(--credilink-soft-ink);
+  font-size: 12px;
+  font-weight: 800;
+  padding: 9px;
+}
+
+.credilink-audit-panel {
+  margin-top: -2px;
+}
+
+.credilink-report-panel {
+  gap: 12px;
+}
+
+.credilink-report-actions {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: flex-end;
+}
+
+.credilink-report-stat-grid {
+  display: grid;
+  gap: 10px;
+  grid-template-columns: repeat(5, minmax(120px, 1fr));
+}
+
+.credilink-report-stat-grid > div {
+  background: var(--credilink-surface-soft);
+  border: 0;
+  border-left: 4px solid var(--credilink-blue);
+  border-radius: 8px;
+  box-shadow: var(--credilink-bevel), 0 10px 20px rgba(21, 56, 52, 0.07);
+  display: grid;
+  gap: 4px;
+  min-height: 72px;
+  padding: 10px;
+}
+
+.credilink-report-stat-grid > div:nth-child(2) {
+  background: var(--credilink-warm-surface);
+  border-left-color: var(--credilink-amber);
+}
+
+.credilink-report-stat-grid > div:nth-child(3) {
+  background: var(--credilink-green-surface);
+  border-left-color: var(--credilink-green);
+}
+
+.credilink-report-stat-grid > div:nth-child(4) {
+  background: var(--credilink-violet-surface);
+  border-left-color: var(--credilink-lagoon);
+}
+
+.credilink-report-stat-grid > div:nth-child(5) {
+  background: var(--credilink-rose-surface);
+  border-left-color: var(--credilink-rose);
+}
+
+.credilink-report-stat-grid span,
+.credilink-report-stat-grid small {
+  color: var(--credilink-muted);
+  font-size: 11px;
+  font-weight: 800;
+}
+
+.credilink-report-stat-grid strong {
+  color: var(--credilink-ink);
+  font-size: 18px;
+  line-height: 1.1;
+}
+
+.credilink-report-tabs {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.credilink-report-tabs button {
+  background: linear-gradient(180deg, rgba(251, 255, 253, 0.96), rgba(239, 250, 245, 0.94));
+  border: 1px solid var(--credilink-line);
+  border-radius: 7px;
+  box-shadow: var(--credilink-control-bevel);
+  color: var(--credilink-soft-ink);
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 900;
   min-height: 32px;
   padding: 6px 10px;
 }
 
-.credilink-stat-grid {
+.credilink-report-tabs button.active {
+  background: linear-gradient(135deg, var(--credilink-teal) 0%, var(--credilink-blue) 100%);
+  border-color: var(--credilink-teal);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 8px 16px rgba(0, 168, 164, 0.22);
+  color: var(--credilink-on-accent);
+}
+
+.credilink-report-table-shell {
+  max-height: 430px;
+}
+
+.credilink-report-table {
+  min-width: 1080px;
+}
+
+.credilink-report-empty-cell {
+  color: var(--credilink-muted);
+  font-size: 12px;
+  font-weight: 800;
+  padding: 20px;
+  text-align: center;
+}
+
+.credilink-audit-list {
   display: grid;
-  gap: 10px;
+  gap: 8px;
   grid-template-columns: repeat(4, minmax(0, 1fr));
 }
 
-.credilink-toolbar {
+.credilink-audit-item {
+  background: var(--credilink-surface-soft);
+  border: 0;
+  border-left: 3px solid rgba(123, 97, 255, 0.42);
+  border-radius: 8px;
+  box-shadow: var(--credilink-bevel), 0 8px 16px rgba(21, 56, 52, 0.06);
+  display: grid;
+  gap: 4px;
+  padding: 9px;
+}
+
+.credilink-audit-item strong {
+  color: var(--credilink-ink);
+  font-size: 12px;
+}
+
+.credilink-audit-item span {
+  color: var(--credilink-muted);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.credilink-pagination {
+  align-items: center;
+  color: var(--credilink-muted);
+  display: flex;
+  font-size: 11px;
+  font-weight: 800;
+  gap: 10px;
   justify-content: space-between;
 }
 
-.credilink-filter-row {
-  align-items: center;
+.credilink-pagination > div {
   display: flex;
-  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.credilink-pagination button {
+  background: linear-gradient(180deg, rgba(251, 255, 253, 0.96), rgba(239, 250, 245, 0.94));
+  border: 1px solid var(--credilink-line);
+  border-radius: 7px;
+  box-shadow: var(--credilink-control-bevel);
+  color: var(--credilink-ink);
+  cursor: pointer;
+  font-size: 11px;
+  font-weight: 800;
+  height: 28px;
+  padding: 0 9px;
+}
+
+.credilink-pagination button:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.credilink-modal-backdrop {
+  align-items: center;
+  background: rgba(23, 33, 43, 0.46);
+  bottom: 0;
+  display: flex;
+  justify-content: center;
+  left: 0;
+  padding: 16px;
+  position: fixed;
+  right: 0;
+  top: 0;
+  z-index: 40;
+}
+
+.credilink-modal {
+  background: var(--credilink-surface-solid);
+  border: 0;
+  border-radius: 8px;
+  box-shadow: var(--credilink-bevel), 0 26px 70px rgba(23, 33, 43, 0.28);
+  display: grid;
+  gap: 12px;
+  max-width: 560px;
+  padding: 14px;
+  width: min(560px, 100%);
+}
+
+.credilink-allocation-list {
+  display: grid;
   gap: 8px;
 }
 
-.credilink-filter-row input,
-.credilink-filter-row select {
-  background: #fff;
-  border: 1px solid #cbd5e1;
+.credilink-allocation-row {
+  align-items: center;
+  display: grid;
+  gap: 8px;
+  grid-template-columns: minmax(0, 1fr) 150px;
+}
+
+.credilink-allocation-row span {
+  color: var(--credilink-soft-ink);
+  font-size: 12px;
+  font-weight: 800;
+}
+
+.credilink-allocation-row input {
+  background: rgba(251, 255, 253, 0.94);
+  border: 1px solid var(--credilink-line);
   border-radius: 7px;
-  color: #0f172a;
+  box-shadow: var(--credilink-control-bevel);
+  color: var(--credilink-ink);
   font-size: 12px;
   height: 34px;
-  min-width: 180px;
   padding: 6px 8px;
+  text-align: right;
 }
 
-.credilink-flow-grid {
-  display: grid;
-  gap: 10px;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+.credilink-modal-actions {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
 }
 
-.credilink-flow-item {
-  background: #f8fafc;
-  border: 1px solid #e2e8f0;
-  border-radius: 8px;
-  display: grid;
-  gap: 6px;
-  padding: 10px;
-}
-
-.credilink-flow-item strong {
-  color: #0f172a;
+.credilink-empty-state {
+  align-items: center;
+  color: var(--credilink-muted);
+  display: flex;
   font-size: 12px;
+  font-weight: 800;
+  justify-content: center;
+  min-height: 72px;
+  padding: 12px;
+  text-align: center;
 }
 
-.credilink-flow-item span {
-  color: #64748b;
-  font-size: 12px;
+@media (max-width: 1400px) {
+  .credilink-workspace {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr);
+  }
+
+  .credilink-dock-panel {
+    grid-column: 1 / -1;
+  }
 }
 
-@media (max-width: 900px) {
-  .credilink-header {
+@media (max-width: 1100px) {
+  .credilink-brand-row,
+  .credilink-workspace {
+    grid-template-columns: 1fr;
+  }
+
+  .credilink-kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .credilink-audit-list,
+  .credilink-report-stat-grid,
+  .credilink-selection-grid,
+  .credilink-selected-summary {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 700px) {
+  .credilink-dashboard-header {
+    position: static;
+  }
+
+  .credilink-kpi-grid,
+  .credilink-report-stat-grid,
+  .credilink-selection-grid,
+  .credilink-selected-summary,
+  .credilink-match-canvas {
+    grid-template-columns: 1fr;
+  }
+
+  .credilink-progress-meta,
+  .credilink-panel-header,
+  .credilink-pagination,
+  .credilink-modal-actions {
     align-items: flex-start;
     flex-direction: column;
   }
 
-  .credilink-stat-grid,
-  .credilink-flow-grid {
+  .credilink-audit-list,
+  .credilink-allocation-row {
     grid-template-columns: 1fr;
+  }
+
+  .credilink-connection-column {
+    min-height: 54px;
+  }
+
+  .credilink-connection-arrow {
+    transform: rotate(90deg);
   }
 }

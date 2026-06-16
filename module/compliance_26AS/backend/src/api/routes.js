@@ -8,7 +8,7 @@ import { form26asZipService } from '../services/form26asZipService.js';
 import { tracesTdsService } from '../services/tracesTdsService.js';
 import { tdsReceivablesRouter } from './tdsReceivablesRoutes.js';
 import { tdsReceivablesService } from '../services/tdsReceivablesService.js';
-import { createRuleConfig, normalize26ASForMatch, normalizeBooksForMatch } from '../utils/matching.js';
+import { createRuleConfig, normalize26ASForMatch, normalizeBooksForMatch, scoreMatch } from '../utils/matching.js';
 
 const upload = multer({ storage: multer.memoryStorage() });
 export const router = express.Router();
@@ -250,7 +250,16 @@ function booksRowMatchesSource(row = {}, requestedSource = '') {
 }
 
 function isTdsReceivablesBooksSource(source) {
-  return normalizeBooksSourceValue(source) === 'edox_connector';
+  return [
+    'edox_connector',
+    'edox_books',
+    'tally',
+    'tally_ledger',
+    'tally_transaction',
+    'zoho',
+    'zoho_ledger',
+    'zoho_transaction'
+  ].includes(normalizeBooksSourceValue(source));
 }
 
 function buildBooksRecordKey(row = {}) {
@@ -543,14 +552,14 @@ async function persistProfileStoreOrThrow() {
 
 function resolveClientYearScope({ clientId = '', clientYearId = '', financialYear = '' }) {
   const selectedYear = db.clientYears.find((row) => String(row.id || '') === String(clientYearId || ''));
-  const scopedClientId = String(clientId || selectedYear?.clientId || '');
-  const scopedFinancialYear = normalizeFinancialYear(financialYear || selectedYear?.financialYear || '');
+  const scopedClientId = String(clientId || selectedYear?.clientId || selectedYear?.client_id || '');
+  const scopedFinancialYear = normalizeFinancialYear(financialYear || selectedYear?.financialYear || selectedYear?.financial_year || '');
   const clientYearIds = new Set();
   if (clientYearId) clientYearIds.add(String(clientYearId));
   if (scopedClientId && scopedFinancialYear) {
     db.clientYears.forEach((row) => {
-      if (String(row.clientId || '') !== scopedClientId) return;
-      if (normalizeFinancialYear(row.financialYear) !== scopedFinancialYear) return;
+      if (String(row.clientId || row.client_id || '') !== scopedClientId) return;
+      if (normalizeFinancialYear(row.financialYear || row.financial_year || '') !== scopedFinancialYear) return;
       clientYearIds.add(String(row.id || ''));
     });
   }
@@ -623,23 +632,782 @@ function sumReconciliationTaxTotals(metric) {
   return { total26AS, totalBooks };
 }
 
+const TAXBRIDGE_ACTIONS = new Set(['connect', 'auto_connect', 'split_connect', 'review', 'ignore', 'bulk_connect']);
+const TAXBRIDGE_CONNECT_ACTIONS = new Set(['connect', 'auto_connect', 'split_connect', 'bulk_connect']);
+
+function toIsoDateKey(value) {
+  if (!value) return '';
+  if (value instanceof Date && !Number.isNaN(value.getTime())) return value.toISOString().slice(0, 10);
+  const text = String(value || '').trim();
+  if (!text || text === '-') return '';
+  if (/^\d{4}-\d{2}-\d{2}$/.test(text)) return text;
+  const dateMatch = text.match(/^(\d{1,2})[-/](\d{1,2}|[A-Za-z]{3,9})[-/](\d{2,4})$/i);
+  if (dateMatch) {
+    const months = {
+      jan: '01', january: '01', feb: '02', february: '02', mar: '03', march: '03', apr: '04', april: '04',
+      may: '05', jun: '06', june: '06', jul: '07', july: '07', aug: '08', august: '08', sep: '09', sept: '09',
+      september: '09', oct: '10', october: '10', nov: '11', november: '11', dec: '12', december: '12'
+    };
+    const monthToken = String(dateMatch[2] || '').toLowerCase();
+    const month = months[monthToken] || (/^\d{1,2}$/.test(monthToken) ? monthToken.padStart(2, '0') : '');
+    if (!month) return '';
+    const year = dateMatch[3].length === 2 ? `20${dateMatch[3]}` : dateMatch[3];
+    return `${year}-${month}-${dateMatch[1].padStart(2, '0')}`;
+  }
+  const parsed = new Date(text);
+  if (Number.isNaN(parsed.getTime())) return '';
+  return parsed.toISOString().slice(0, 10);
+}
+
+function dateKeyToMs(value) {
+  const iso = toIsoDateKey(value);
+  if (!iso) return null;
+  const date = new Date(`${iso}T00:00:00.000Z`);
+  return Number.isNaN(date.getTime()) ? null : date.getTime();
+}
+
+function taxBridgeAssessmentYear(financialYear = '') {
+  const start = Number(String(financialYear || '').split('-')[0]);
+  if (!Number.isFinite(start)) return '';
+  const ayStart = start + 1;
+  return `${ayStart}-${String((ayStart + 1) % 100).padStart(2, '0')}`;
+}
+
+function normalizeTaxBridgeText(value) {
+  return String(value ?? '').trim();
+}
+
+function normalizeTaxBridgeSearch(value) {
+  return normalizeTaxBridgeText(value).toLowerCase();
+}
+
+function findTaxBridgeClientReference(...values) {
+  const candidates = values.map((value) => normalizeTaxBridgeText(value)).filter(Boolean);
+  if (!candidates.length) return null;
+  return db.clients.find((row) => candidates.some((candidate) => (
+    String(row.id || '') === candidate
+    || String(row.externalEntityId || row.external_entity_id || '') === candidate
+    || normalizeTaxBridgeText(row.pan || row.entity_pan || '').toUpperCase() === candidate.toUpperCase()
+  ))) || null;
+}
+
+function normalizeTaxBridgeAmount(value) {
+  const parsed = Number(String(value ?? '').replace(/,/g, '').replace(/[^\d.-]/g, '').trim());
+  return Number.isFinite(parsed) ? Number(parsed.toFixed(2)) : 0;
+}
+
+function resolveTaxBridgeAmount(storedValue, normalizedValue) {
+  const stored = normalizeTaxBridgeAmount(storedValue);
+  const normalized = normalizeTaxBridgeAmount(normalizedValue);
+  const storedAbs = Math.abs(stored);
+  const normalizedAbs = Math.abs(normalized);
+  if (storedAbs > 0 && normalizedAbs > 0) {
+    if (storedAbs <= 500 && normalizedAbs >= 5000) return normalized;
+    if (normalizedAbs / storedAbs >= 25) return normalized;
+    return stored;
+  }
+  if (storedAbs > 0) return stored;
+  return normalized;
+}
+
+function uniqueSorted(values = []) {
+  return Array.from(new Set(values.map((value) => normalizeTaxBridgeText(value)).filter(Boolean)))
+    .sort((left, right) => left.localeCompare(right));
+}
+
+function resolveTaxBridgeScope(input = {}) {
+  const selectedYear = db.clientYears.find((row) => String(row.id || '') === String(input.client_year_id || input.clientYearId || ''));
+  const requestedEntityId = normalizeTaxBridgeText(input.entity_id || input.entityId || input.client_id || input.clientId || selectedYear?.clientId || selectedYear?.client_id || '');
+  const selectedClient = findTaxBridgeClientReference(requestedEntityId, input.pan || input.entity_pan || input.entityPan || '');
+  const externalEntityId = normalizeTaxBridgeText(selectedClient?.externalEntityId || selectedClient?.external_entity_id || '');
+  const entityId = externalEntityId || requestedEntityId;
+  const clientId = normalizeTaxBridgeText(input.client_id || input.clientId || selectedYear?.clientId || selectedYear?.client_id || selectedClient?.id || entityId);
+  const clientYearId = normalizeTaxBridgeText(input.client_year_id || input.clientYearId || selectedYear?.id || '');
+  const financialYear = normalizeFinancialYear(input.financial_year || input.financialYear || selectedYear?.financialYear || selectedYear?.financial_year || '');
+  const assessmentYear = normalizeTaxBridgeText(input.assessment_year || input.assessmentYear || taxBridgeAssessmentYear(financialYear));
+  const booksSource = normalizeBooksSourceValue(input.books_source || input.booksSource || 'edox_connector');
+  return { entityId, clientId, clientYearId, financialYear, assessmentYear, booksSource };
+}
+
+function taxBridgeMappingMatchesScope(row = {}, scope = {}) {
+  if (scope.entityId && String(row.entity_id || row.entityId || row.client_id || '') !== String(scope.entityId)) return false;
+  if (scope.clientYearId && String(row.client_year_id || row.clientYearId || '') && String(row.client_year_id || row.clientYearId || '') !== String(scope.clientYearId)) return false;
+  if (scope.financialYear && normalizeFinancialYear(row.financial_year || row.financialYear || '') !== scope.financialYear) return false;
+  if (scope.booksSource && normalizeBooksSourceValue(row.books_source || row.booksSource || '') && normalizeBooksSourceValue(row.books_source || row.booksSource || '') !== scope.booksSource) return false;
+  return true;
+}
+
+function latestTaxBridgeMappings(scope = {}) {
+  const rows = Array.isArray(db.taxBridgeMappings) ? db.taxBridgeMappings : [];
+  return rows
+    .filter((row) => taxBridgeMappingMatchesScope(row, scope))
+    .sort((left, right) => String(right.updatedAt || right.createdAt || '').localeCompare(String(left.updatedAt || left.createdAt || '')));
+}
+
+function buildTaxBridgeStatusMaps(mappings = []) {
+  const books = new Map();
+  const dock = new Map();
+  mappings.forEach((mapping) => {
+    const status = String(mapping.status || '');
+    const action = String(mapping.action || '');
+    const mappedAt = String(mapping.updatedAt || mapping.createdAt || '');
+    (Array.isArray(mapping.books_ids) ? mapping.books_ids : []).forEach((id) => {
+      if (!id || books.has(String(id))) return;
+      books.set(String(id), { status, action, mapping_id: mapping.id, mappedAt });
+    });
+    (Array.isArray(mapping.data_dock_ids) ? mapping.data_dock_ids : []).forEach((id) => {
+      if (!id || dock.has(String(id))) return;
+      dock.set(String(id), { status, action, mapping_id: mapping.id, mappedAt });
+    });
+  });
+  return { books, dock };
+}
+
+function taxBridgeBookStatus(row, mappingState) {
+  if (!mappingState) return 'Unlinked';
+  if (mappingState.action === 'review') return 'Review Required';
+  if (mappingState.action === 'ignore') return 'Ignored';
+  if (mappingState.action === 'split_connect') return 'Partial';
+  return 'Connected';
+}
+
+function taxBridgeDockStatus(row, mappingState) {
+  if (!mappingState) return 'Available';
+  if (mappingState.action === 'review') return 'Exception';
+  if (mappingState.action === 'ignore') return 'Ignored';
+  return 'Linked';
+}
+
+function taxBridgeSourceRowKey(importBatchId, part, rawRow) {
+  return `${String(importBatchId || '')}|${String(part || '')}|${String(rawRow || '')}`;
+}
+
+function normalizeTaxBridgeRowDataJson(value) {
+  if (value && typeof value === 'object') return value;
+  if (typeof value !== 'string' || !value.trim()) return {};
+  try {
+    const parsed = JSON.parse(value);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch (_error) {
+    return {};
+  }
+}
+
+function buildTaxBridge26asSourceIndex() {
+  const partNameById = new Map(db.form26ASPart.map((part) => [String(part.id || ''), String(part.part_name || '')]));
+  const buckets = new Map();
+  db.form26ASRow.forEach((sourceRow) => {
+    const part = partNameById.get(String(sourceRow.part_id || '')) || '';
+    if (part !== 'PART-I' && part !== 'PART-VI') return;
+    const rowData = normalizeTaxBridgeRowDataJson(sourceRow.row_data_json);
+    const rawRow = String(sourceRow.raw_row || rowData.raw_row || '');
+    if (!sourceRow.import_batch_id || !rawRow) return;
+    const key = taxBridgeSourceRowKey(sourceRow.import_batch_id, part, rawRow);
+    if (!buckets.has(key)) buckets.set(key, []);
+    buckets.get(key).push(rowData);
+  });
+  return { buckets, cursor: new Map() };
+}
+
+function consumeTaxBridge26asSourceData(sourceIndex, row, part) {
+  if (!sourceIndex) return {};
+  const key = taxBridgeSourceRowKey(row.import_batch_id, part, row.raw_row);
+  const bucket = sourceIndex.buckets.get(key);
+  if (!bucket?.length) return {};
+  const cursor = sourceIndex.cursor.get(key) || 0;
+  sourceIndex.cursor.set(key, cursor + 1);
+  return bucket[Math.min(cursor, bucket.length - 1)] || {};
+}
+
+function pickTaxBridgeDockValue(row, keys) {
+  for (const key of keys) {
+    const value = row?.[key];
+    if (value !== null && value !== undefined && String(value).trim() !== '') return value;
+  }
+  return '';
+}
+
+function looksLikeTaxBridgeDate(value) {
+  return /^(\d{1,2})[-/](\d{1,2}|[A-Za-z]{3,9})[-/](\d{2,4})$|^\d{4}-\d{2}-\d{2}$/i.test(String(value || '').trim());
+}
+
+function normalizeTaxBridgePartyName(value) {
+  const text = normalizeTaxBridgeText(value);
+  if (!text || text === '-' || looksLikeTaxBridgeDate(text) || TAN_RE.test(text.toUpperCase())) return '';
+  return text;
+}
+
+function mapTaxBridge26asRow(row, scope = {}, sourceData = {}) {
+  const config = createRuleConfig();
+  const normalized = normalize26ASForMatch(row, config, {
+    financialYear: scope.financialYear,
+    assessmentYear: scope.assessmentYear
+  });
+  const isTcs = Boolean(row.collector_name || row.tax_collected || row.amount_paid_or_debited);
+  const partyName = normalizeTaxBridgePartyName(pickTaxBridgeDockValue(sourceData, isTcs
+    ? ['name_of_collector', 'collector_name', 'collectorName', 'Name Of Collector']
+    : ['name_of_deductor', 'deductor_name', 'deductorName', 'Name Of Deductor']))
+    || normalizeTaxBridgePartyName(row.deductor_name || row.collector_name || row.deductorName || row.name_of_deductor || row.name_of_collector)
+    || normalizeTaxBridgePartyName(normalized.raw?.deductor_name || normalized.name);
+  const partyTan = normalizeTaxBridgeText(pickTaxBridgeDockValue(sourceData, isTcs
+    ? ['tan_of_collector', 'collector_tan', 'collectorTan', 'Tan Of Collector', 'tan']
+    : ['tan_of_deductor', 'deductor_tan', 'deductorTan', 'Tan Of Deductor', 'tan'])
+    || row.tan
+    || normalized.tan).toUpperCase();
+  const grossAmount = resolveTaxBridgeAmount(
+    pickTaxBridgeDockValue(sourceData, isTcs
+      ? ['amount_paid_debited_rs', 'amount_paid_debited', 'amount_paid_or_debited', 'Amount Paid Debited Rs']
+      : ['amount_paid_credited_rs', 'amount_paid_credited', 'amount_paid_or_credited', 'Amount Paid Credited Rs'])
+      || row.amount_paid_or_credited
+      || row.amount_paid_or_debited
+      || row.taxableAmount
+      || row.amountPaidCredited,
+    normalized.grossAmount
+  );
+  const tdsAmount = resolveTaxBridgeAmount(
+    pickTaxBridgeDockValue(sourceData, isTcs
+      ? ['tax_collected_rs', 'tax_collected', 'Tax Collected Rs']
+      : ['tax_deducted_rs', 'tax_deducted', 'tds_deducted', 'Tax Deducted Rs'])
+      || row.tds_deducted
+      || row.tax_collected
+      || row.tdsDeducted
+      || row.tax,
+    normalized.tdsAmount || normalized.depositedAmount
+  );
+  const transactionDate = toIsoDateKey(pickTaxBridgeDockValue(sourceData, ['transaction_date', 'transactionDate', 'Transaction Date']) || row.transaction_date || row.date || normalized.date);
+  return {
+    id: String(row.id || row.record_key || row.raw_row || `${normalized.tan}-${transactionDate}-${tdsAmount}`),
+    source_id: String(row.id || ''),
+    source_type: isTcs ? 'PART-VI' : 'PART-I',
+    deductorName: partyName || '-',
+    tan: partyTan,
+    section: normalizeTaxBridgeText(pickTaxBridgeDockValue(sourceData, ['section', 'section_code', 'Section', 'Section No']) || row.section_code || row.section || normalized.section || '-').toUpperCase(),
+    transactionDate,
+    grossAmount,
+    tdsAmount,
+    assessmentYear: normalizeTaxBridgeText(row.assessment_year || row.assessmentYear || normalized.assessmentYear || scope.assessmentYear),
+    financialYear: normalizeFinancialYear(row.financial_year || row.financialYear || normalized.financialYear || scope.financialYear),
+    importBatch: normalizeTaxBridgeText(row.import_batch_id || row.importBatchId || ''),
+    pan: normalizeTaxBridgeText(row.pan || normalized.pan).toUpperCase(),
+    raw: row
+  };
+}
+
+function mapTaxBridgeBooksRow(row, scope = {}) {
+  const config = createRuleConfig();
+  const normalized = normalizeBooksForMatch(row, config, {
+    financialYear: scope.financialYear,
+    assessmentYear: scope.assessmentYear
+  });
+  const date = toIsoDateKey(row.accounting_date || row.transaction_date || row.invoice_date || row.date || normalized.date);
+  const partyName = normalizeTaxBridgeText(row.party_name || row.deductorName || row.deductor_name || normalized.raw?.party_name || normalized.name);
+  const tdsAmount = normalizeTaxBridgeAmount(row.tds_receivable_amount ?? row.tds_accounted ?? row.tds_tcs_accounted ?? row.tdsDeducted ?? normalized.tdsAmount);
+  const grossAmount = normalizeTaxBridgeAmount(row.taxable_value ?? row.taxableAmount ?? row.total_invoice_amount ?? row.amount_paid_or_credited ?? normalized.grossAmount);
+  return {
+    id: String(row.id || row.record_key || row.receivable_record_key || `${normalized.tan}-${date}-${tdsAmount}`),
+    source_id: String(row.id || ''),
+    date,
+    partyName: partyName || '-',
+    tan: normalizeTaxBridgeText(row.party_tan || row.tan || normalized.tan).toUpperCase(),
+    pan: normalizeTaxBridgeText(row.party_pan || row.pan || normalized.pan).toUpperCase(),
+    section: normalizeTaxBridgeText(row.section || row.section_code || normalized.section || '-').toUpperCase(),
+    grossAmount,
+    tdsAmount,
+    status: 'Unlinked',
+    voucherNo: normalizeTaxBridgeText(row.voucher_no || row.voucherNo || row.ref_no || row.invoice_no || ''),
+    voucherType: normalizeTaxBridgeText(row.voucher_type || row.voucherType || row.manual_voucher_type || ''),
+    refNo: normalizeTaxBridgeText(row.ref_no || row.refNo || row.reference_no || row.referenceNo || ''),
+    refType: normalizeTaxBridgeText(row.ref_type || row.refType || row.reference_type || row.referenceType || ''),
+    edoxId: normalizeTaxBridgeText(row.edox_id || row.edoxId || row.edoxID || row['EDOX ID'] || ''),
+    branch: normalizeTaxBridgeText(row.branch || row.Branch || ''),
+    financialYear: normalizeFinancialYear(row.financial_year || row.financialYear || normalized.financialYear || scope.financialYear),
+    assessmentYear: normalizeTaxBridgeText(row.assessment_year || row.assessmentYear || normalized.assessmentYear || scope.assessmentYear),
+    booksSource: normalizeBooksSourceValue(row.books_source || row.data_source || row.source || scope.booksSource),
+    raw: row
+  };
+}
+
+function filterRowsByTaxBridgePeriod(rows, dateKey, period = {}) {
+  const from = dateKeyToMs(period.from_date || period.fromDate || '');
+  const to = dateKeyToMs(period.to_date || period.toDate || '');
+  if (from === null && to === null) return rows;
+  return rows.filter((row) => {
+    const time = dateKeyToMs(row[dateKey]);
+    if (time === null) return false;
+    if (from !== null && time < from) return false;
+    if (to !== null && time > to) return false;
+    return true;
+  });
+}
+
+async function buildTaxBridgeSourceRows(req, scope, period = {}) {
+  const backendScope = resolveClientYearScope({
+    clientId: scope.clientId,
+    clientYearId: scope.clientYearId,
+    financialYear: scope.financialYear
+  });
+  const inScope = (row) => matchesScope({
+    clientId: row.client_id || row.clientId,
+    clientYearId: row.client_year_id || row.clientYearId,
+    financialYear: row.financial_year || row.financialYear,
+    entity_id: row.entity_id
+  }, backendScope, scope.entityId);
+
+  const sourceIndex = buildTaxBridge26asSourceIndex();
+  const dataDockRows = [
+    ...db.form26ASData.filter(inScope).map((row) => mapTaxBridge26asRow(row, scope, consumeTaxBridge26asSourceData(sourceIndex, row, 'PART-I'))),
+    ...db.form26ASTCSData.filter(inScope).map((row) => mapTaxBridge26asRow(row, scope, consumeTaxBridge26asSourceData(sourceIndex, row, 'PART-VI')))
+  ]
+    .filter((row) => row.tdsAmount > 0);
+
+  let booksRows = tdsReceivablesService.buildReconBooksRows({
+    clientId: scope.clientId,
+    clientYearId: scope.clientYearId,
+    entityId: scope.entityId,
+    financialYear: scope.financialYear,
+    assessmentYear: scope.assessmentYear,
+    form26asRows: dataDockRows,
+    booksSource: scope.booksSource
+  }).map((row) => mapTaxBridgeBooksRow(row, scope));
+
+  if (!booksRows.length) {
+    booksRows = db.booksDataEntries
+      .filter((row) => matchesScope({
+        clientId: row.clientId,
+        clientYearId: row.clientYearId,
+        financialYear: row.financial_year,
+        entity_id: row.entity_id
+      }, backendScope, scope.entityId))
+      .filter((row) => booksRowMatchesSource(row, scope.booksSource))
+      .map((row) => mapTaxBridgeBooksRow(row, scope))
+      .filter((row) => row.tdsAmount > 0);
+  }
+
+  if (!booksRows.length && isTdsReceivablesBooksSource(scope.booksSource)) {
+    try {
+      const live = await tdsReceivablesService.fetchReconBooksResult(req, {
+        clientId: scope.clientId,
+        clientYearId: scope.clientYearId,
+        entityId: scope.entityId,
+        financialYear: scope.financialYear,
+        assessmentYear: scope.assessmentYear,
+        form26asRows: dataDockRows,
+        booksSource: scope.booksSource,
+        timeoutMs: Number(process.env.COMPLIANCE_26AS_CREDILINK_TDS_TIMEOUT_MS || 12000)
+      });
+      booksRows = (Array.isArray(live.rows) ? live.rows : []).map((row) => mapTaxBridgeBooksRow(row, scope)).filter((row) => row.tdsAmount > 0);
+    } catch (_error) {
+      booksRows = [];
+    }
+  }
+
+  return {
+    booksRows: filterRowsByTaxBridgePeriod(booksRows, 'date', period),
+    dataDockRows: filterRowsByTaxBridgePeriod(dataDockRows, 'transactionDate', period)
+  };
+}
+
+function buildTaxBridgeIndicators(bookRows = [], dockRows = []) {
+  const bookTds = bookRows.reduce((sum, row) => sum + Number(row.tdsAmount || 0), 0);
+  const dockTds = dockRows.reduce((sum, row) => sum + Number(row.tdsAmount || 0), 0);
+  const bookGross = bookRows.reduce((sum, row) => sum + Number(row.grossAmount || 0), 0);
+  const dockGross = dockRows.reduce((sum, row) => sum + Number(row.grossAmount || 0), 0);
+  const taxableAmountMatch = Math.abs(bookGross - dockGross) <= 1;
+  const tdsAmountMatch = Math.abs(bookTds - dockTds) <= 1;
+  const sectionMatch = Boolean(bookRows.length && dockRows.length && dockRows.every((dock) => bookRows.some((book) => book.section && book.section === dock.section)));
+  const tanMatch = Boolean(bookRows.length && dockRows.length && dockRows.every((dock) => bookRows.some((book) => book.tan && book.tan === dock.tan)));
+  const dateMatch = Boolean(
+    bookRows.length
+    && dockRows.length
+    && bookRows.every((book) => dockRows.some((dock) => dateKeyToMs(book.date) !== null && dateKeyToMs(book.date) === dateKeyToMs(dock.transactionDate)))
+    && dockRows.every((dock) => bookRows.some((book) => dateKeyToMs(book.date) !== null && dateKeyToMs(book.date) === dateKeyToMs(dock.transactionDate)))
+  );
+  return {
+    amountMatch: taxableAmountMatch && tdsAmountMatch,
+    taxableAmountMatch,
+    tdsAmountMatch,
+    sectionMatch,
+    tanMatch,
+    dateMatch
+  };
+}
+
+function taxBridgeMappingType(bookCount, dockCount) {
+  if (bookCount > 1 && dockCount > 1) return 'Many-to-Many Mapping';
+  if (bookCount > 1 && dockCount === 1) return 'Many-to-One Mapping';
+  if (bookCount === 1 && dockCount > 1) return 'One-to-Many Mapping';
+  return 'One-to-One Mapping';
+}
+
+function buildTaxBridgeSuggestion(bookRows, dockRows, booksIds, dockIds, forcedType = '') {
+  const books = booksIds.map((id) => bookRows.find((row) => row.id === id)).filter(Boolean);
+  const docks = dockIds.map((id) => dockRows.find((row) => row.id === id)).filter(Boolean);
+  if (!books.length || !docks.length) return null;
+
+  const indicators = buildTaxBridgeIndicators(books, docks);
+  let confidence = 0;
+  if (books.length === 1 && docks.length === 1) {
+    const score = scoreMatch({
+      ...docks[0],
+      name: docks[0].deductorName,
+      tdsAmount: docks[0].tdsAmount,
+      grossAmount: docks[0].grossAmount,
+      date: docks[0].transactionDate
+    }, {
+      ...books[0],
+      name: books[0].partyName,
+      tdsAmount: books[0].tdsAmount,
+      grossAmount: books[0].grossAmount,
+      date: books[0].date
+    }, createRuleConfig({ tdsTolerance: 10, amountTolerance: 10 }));
+    confidence = Math.round(score.confidence || 0);
+  } else {
+    confidence += indicators.amountMatch ? 35 : 8;
+    confidence += indicators.tanMatch ? 25 : 0;
+    confidence += indicators.sectionMatch ? 20 : 0;
+    confidence += indicators.dateMatch ? 15 : 0;
+    confidence += Math.max(0, 5 - Math.abs(books.length - docks.length));
+  }
+
+  const booksTds = books.reduce((sum, row) => sum + Number(row.tdsAmount || 0), 0);
+  const dockTds = docks.reduce((sum, row) => sum + Number(row.tdsAmount || 0), 0);
+  const variance = Number(Math.abs(booksTds - dockTds).toFixed(2));
+  const mappingType = forcedType || taxBridgeMappingType(books.length, docks.length);
+
+  return {
+    id: `suggestion-${booksIds.join('_')}-${dockIds.join('_')}`,
+    booksIds,
+    dataDockIds: dockIds,
+    confidence: Math.max(0, Math.min(99, confidence)),
+    mappingType,
+    ...indicators,
+    variance,
+    booksAmount: Number(booksTds.toFixed(2)),
+    dataDockAmount: Number(dockTds.toFixed(2))
+  };
+}
+
+function buildTaxBridgeSuggestions(bookRows = [], dockRows = [], mappings = []) {
+  const mappedBooks = new Set();
+  const mappedDock = new Set();
+  mappings.forEach((mapping) => {
+    if (!TAXBRIDGE_CONNECT_ACTIONS.has(String(mapping.action || ''))) return;
+    (mapping.books_ids || []).forEach((id) => mappedBooks.add(String(id)));
+    (mapping.data_dock_ids || []).forEach((id) => mappedDock.add(String(id)));
+  });
+
+  const suggestions = [];
+  bookRows
+    .filter((book) => !mappedBooks.has(book.id))
+    .forEach((book) => {
+      const candidates = dockRows
+        .filter((dock) => !mappedDock.has(dock.id))
+        .map((dock) => buildTaxBridgeSuggestion(bookRows, dockRows, [book.id], [dock.id]))
+        .filter(Boolean)
+        .sort((left, right) => right.confidence - left.confidence)
+        .slice(0, 3);
+      suggestions.push(...candidates);
+
+      const groupCandidates = dockRows
+        .filter((dock) => !mappedDock.has(dock.id) && dock.tan === book.tan && dock.section === book.section)
+        .sort((left, right) => Math.abs(book.tdsAmount - left.tdsAmount) - Math.abs(book.tdsAmount - right.tdsAmount));
+      for (let index = 0; index < groupCandidates.length; index += 1) {
+        for (let next = index + 1; next < Math.min(groupCandidates.length, index + 4); next += 1) {
+          const pair = [groupCandidates[index], groupCandidates[next]];
+          const pairTds = pair.reduce((sum, row) => sum + Number(row.tdsAmount || 0), 0);
+          if (Math.abs(pairTds - book.tdsAmount) <= 10) {
+            const grouped = buildTaxBridgeSuggestion(bookRows, dockRows, [book.id], pair.map((row) => row.id), 'One-to-Many Mapping');
+            if (grouped) suggestions.push(grouped);
+          }
+        }
+      }
+    });
+
+  dockRows
+    .filter((dock) => !mappedDock.has(dock.id))
+    .forEach((dock) => {
+      const candidates = bookRows.filter((book) => !mappedBooks.has(book.id) && book.tan === dock.tan && book.section === dock.section);
+      for (let index = 0; index < candidates.length; index += 1) {
+        for (let next = index + 1; next < Math.min(candidates.length, index + 4); next += 1) {
+          const pair = [candidates[index], candidates[next]];
+          const pairTds = pair.reduce((sum, row) => sum + Number(row.tdsAmount || 0), 0);
+          if (Math.abs(pairTds - dock.tdsAmount) <= 10) {
+            const grouped = buildTaxBridgeSuggestion(bookRows, dockRows, pair.map((row) => row.id), [dock.id], 'Many-to-One Mapping');
+            if (grouped) suggestions.push(grouped);
+          }
+        }
+      }
+    });
+
+  const unique = new Map();
+  suggestions.forEach((suggestion) => {
+    if (!suggestion) return;
+    const key = `${suggestion.booksIds.join('|')}::${suggestion.dataDockIds.join('|')}`;
+    const existing = unique.get(key);
+    if (!existing || suggestion.confidence > existing.confidence) unique.set(key, suggestion);
+  });
+  return [...unique.values()].sort((left, right) => right.confidence - left.confidence).slice(0, 80);
+}
+
+function applyTaxBridgeFilters(rows, filters = {}, type = 'books') {
+  const search = normalizeTaxBridgeSearch(filters.search || '');
+  const section = normalizeTaxBridgeText(filters.section || 'all');
+  return rows.filter((row) => {
+    if (section && section !== 'all' && row.section !== section) return false;
+    if (type === 'books') {
+      if (filters.party && filters.party !== 'all' && row.partyName !== filters.party) return false;
+      if (filters.status && filters.status !== 'all' && row.status !== filters.status) return false;
+      const minAmount = filters.amount_min === undefined ? null : normalizeTaxBridgeAmount(filters.amount_min);
+      const maxAmount = filters.amount_max === undefined ? null : normalizeTaxBridgeAmount(filters.amount_max);
+      if (filters.amount_min !== undefined && String(filters.amount_min).trim() && row.tdsAmount < minAmount) return false;
+      if (filters.amount_max !== undefined && String(filters.amount_max).trim() && row.tdsAmount > maxAmount) return false;
+      if (filters.date_from && String(row.date || '') < String(filters.date_from)) return false;
+      if (filters.date_to && String(row.date || '') > String(filters.date_to)) return false;
+      if (filters.voucher_no && !normalizeTaxBridgeSearch(row.voucherNo).includes(normalizeTaxBridgeSearch(filters.voucher_no))) return false;
+      if (filters.voucher_type && !normalizeTaxBridgeSearch(row.voucherType).includes(normalizeTaxBridgeSearch(filters.voucher_type))) return false;
+      if (filters.ref_no && !normalizeTaxBridgeSearch(row.refNo).includes(normalizeTaxBridgeSearch(filters.ref_no))) return false;
+      if (filters.ref_type && !normalizeTaxBridgeSearch(row.refType).includes(normalizeTaxBridgeSearch(filters.ref_type))) return false;
+      if (filters.edox_id && !normalizeTaxBridgeSearch(row.edoxId).includes(normalizeTaxBridgeSearch(filters.edox_id))) return false;
+      if (filters.branch && !normalizeTaxBridgeSearch(row.branch).includes(normalizeTaxBridgeSearch(filters.branch))) return false;
+      if (!search) return true;
+      return normalizeTaxBridgeSearch([
+        row.partyName,
+        row.tan,
+        row.pan,
+        row.section,
+        row.voucherNo,
+        row.voucherType,
+        row.refNo,
+        row.refType,
+        row.edoxId,
+        row.branch,
+        row.status
+      ].join(' ')).includes(search);
+    }
+    if (!search) return true;
+    return normalizeTaxBridgeSearch([row.deductorName, row.tan, row.section, row.financialYear, row.importBatch, row.status].join(' ')).includes(search);
+  });
+}
+
+function sortTaxBridgeDockRows(rows, sort = 'date-desc') {
+  return [...rows].sort((a, b) => {
+    if (sort === 'amount-asc') return a.tdsAmount - b.tdsAmount;
+    if (sort === 'amount-desc') return b.tdsAmount - a.tdsAmount;
+    const aTime = dateKeyToMs(a.transactionDate) || 0;
+    const bTime = dateKeyToMs(b.transactionDate) || 0;
+    return sort === 'date-asc' ? aTime - bTime : bTime - aTime;
+  });
+}
+
+function paginateTaxBridgeRows(rows, pageRaw, pageSizeRaw) {
+  const page = Math.max(1, Number(pageRaw || 1) || 1);
+  const pageSize = Math.min(500, Math.max(10, Number(pageSizeRaw || 100) || 100));
+  const start = (page - 1) * pageSize;
+  return {
+    rows: rows.slice(start, start + pageSize),
+    page,
+    page_size: pageSize,
+    total: rows.length,
+    total_pages: Math.max(1, Math.ceil(rows.length / pageSize))
+  };
+}
+
+function buildTaxBridgeDashboard(booksRows = [], dockRows = [], mappings = []) {
+  const connectedBookIds = new Set();
+  const reviewedBookIds = new Set();
+  mappings.forEach((mapping) => {
+    const action = String(mapping.action || '');
+    if (TAXBRIDGE_CONNECT_ACTIONS.has(action)) (mapping.books_ids || []).forEach((id) => connectedBookIds.add(String(id)));
+    if (action === 'review') (mapping.books_ids || []).forEach((id) => reviewedBookIds.add(String(id)));
+  });
+  const totalBooksTds = booksRows.reduce((sum, row) => sum + Number(row.tdsAmount || 0), 0);
+  const total26asTds = dockRows.reduce((sum, row) => sum + Number(row.tdsAmount || 0), 0);
+  const connectedAmount = booksRows.filter((row) => connectedBookIds.has(row.id)).reduce((sum, row) => sum + Number(row.tdsAmount || 0), 0);
+  const pendingAmount = Math.max(0, totalBooksTds - connectedAmount);
+  const exceptions = booksRows.filter((row) => row.status === 'Partial' || row.status === 'Review Required' || reviewedBookIds.has(row.id)).length;
+  const progress = totalBooksTds > 0 ? Number(((connectedAmount / totalBooksTds) * 100).toFixed(2)) : 0;
+  return {
+    totalBooksTds: Number(totalBooksTds.toFixed(2)),
+    total26asTds: Number(total26asTds.toFixed(2)),
+    connectedAmount: Number(connectedAmount.toFixed(2)),
+    pendingAmount: Number(pendingAmount.toFixed(2)),
+    exceptions,
+    progress
+  };
+}
+
+async function buildTaxBridgeWorkspace(req, scope, options = {}) {
+  const period = {
+    from_date: options.from_date || options.fromDate || '',
+    to_date: options.to_date || options.toDate || ''
+  };
+  const { booksRows, dataDockRows } = await buildTaxBridgeSourceRows(req, scope, period);
+  const mappings = latestTaxBridgeMappings(scope);
+  const statusMaps = buildTaxBridgeStatusMaps(mappings);
+  const decoratedBooks = booksRows.map((row) => {
+    const mappingState = statusMaps.books.get(row.id);
+    return {
+      ...row,
+      status: taxBridgeBookStatus(row, mappingState),
+      mappingId: mappingState?.mapping_id || null
+    };
+  });
+  const decoratedDock = dataDockRows.map((row) => {
+    const mappingState = statusMaps.dock.get(row.id);
+    return {
+      ...row,
+      status: taxBridgeDockStatus(row, mappingState),
+      mappingId: mappingState?.mapping_id || null
+    };
+  });
+  const suggestions = buildTaxBridgeSuggestions(decoratedBooks, decoratedDock, mappings);
+  const dashboard = buildTaxBridgeDashboard(decoratedBooks, decoratedDock, mappings);
+  return { booksRows: decoratedBooks, dataDockRows: decoratedDock, mappings, suggestions, dashboard };
+}
+
+function normalizeTaxBridgeAction(value) {
+  const action = normalizeTaxBridgeText(value || 'connect').toLowerCase().replace(/[\s-]+/g, '_');
+  return TAXBRIDGE_ACTIONS.has(action) ? action : 'connect';
+}
+
+function normalizeTaxBridgeIdList(value) {
+  if (!Array.isArray(value)) return [];
+  return value.map((id) => String(id)).filter(Boolean);
+}
+
+function validateTaxBridgeAllocations(allocations = [], dataDockRows = []) {
+  if (!Array.isArray(allocations) || !allocations.length) return [];
+  const dockIds = new Set(dataDockRows.map((row) => row.id));
+  return allocations
+    .filter((row) => dockIds.has(String(row.data_dock_id || row.dataDockId || row.id || '')))
+    .map((row) => ({
+      data_dock_id: String(row.data_dock_id || row.dataDockId || row.id || ''),
+      amount: normalizeTaxBridgeAmount(row.amount),
+      notes: normalizeTaxBridgeText(row.notes || '')
+    }));
+}
+
+function csvCell(value) {
+  return `"${String(value ?? '').replace(/"/g, '""')}"`;
+}
+
+function addDashboardScopeId(target, value) {
+  const text = normalizeTaxBridgeText(value);
+  if (text) target.add(text);
+}
+
+function dashboardIsolatedEntityId(value) {
+  const parsed = Number(value || 0);
+  if (Number.isFinite(parsed) && parsed > 0 && parsed < 260000000) return String(260000000 + parsed);
+  return '';
+}
+
+function resolveDashboardScope(req) {
+  const entityId = normalizeTaxBridgeText(req.query.entity_id || req.query.entityId || req.headers['x-selected-company-id'] || req.headers['x-company-id']);
+  const clientId = normalizeTaxBridgeText(req.query.client_id || req.query.clientId);
+  const clientYearId = normalizeTaxBridgeText(req.query.client_year_id || req.query.clientYearId);
+  const pan = normalizeTaxBridgeText(req.query.pan || req.query.entity_pan || req.headers['x-company-pan']).toUpperCase();
+  const name = normalizeTaxBridgeText(req.query.entity_name || req.query.entityName || req.headers['x-company-name']);
+  const entityIds = new Set();
+  const clientIds = new Set();
+  const clientYearIds = new Set();
+
+  addDashboardScopeId(entityIds, entityId);
+  addDashboardScopeId(entityIds, dashboardIsolatedEntityId(entityId));
+  addDashboardScopeId(clientIds, clientId);
+  addDashboardScopeId(clientYearIds, clientYearId);
+
+  const requestedIds = new Set([...entityIds, ...clientIds]);
+  const nameKey = name.toLowerCase();
+  const matchedClients = db.clients.filter((client) => {
+    const clientIdentity = [
+      client.id,
+      client.externalEntityId,
+      client.external_entity_id
+    ].map(normalizeTaxBridgeText).filter(Boolean);
+    if (clientIdentity.some((id) => requestedIds.has(id))) return true;
+    if (pan && normalizeTaxBridgeText(client.pan || client.entity_pan).toUpperCase() === pan) return true;
+    return Boolean(nameKey && normalizeTaxBridgeText(client.name || client.entity_name).toLowerCase() === nameKey);
+  });
+
+  matchedClients.forEach((client) => {
+    addDashboardScopeId(clientIds, client.id);
+    addDashboardScopeId(entityIds, client.id);
+    addDashboardScopeId(entityIds, client.externalEntityId || client.external_entity_id);
+    addDashboardScopeId(entityIds, dashboardIsolatedEntityId(client.externalEntityId || client.external_entity_id));
+  });
+
+  db.clientYears.forEach((year) => {
+    if (clientIds.has(normalizeTaxBridgeText(year.clientId || year.client_id))) {
+      addDashboardScopeId(clientYearIds, year.id);
+    }
+  });
+
+  return {
+    scoped: Boolean(entityId || clientId || clientYearId || pan || name),
+    entityIds,
+    clientIds,
+    clientYearIds,
+    pan,
+    nameKey
+  };
+}
+
+function dashboardRowMatchesScope(row, scope) {
+  if (!scope.scoped) return true;
+  const rowIds = [
+    row.id,
+    row.externalEntityId,
+    row.external_entity_id,
+    row.entity_id,
+    row.entityId,
+    row.company_id,
+    row.companyId,
+    row.clientId,
+    row.client_id
+  ].map(normalizeTaxBridgeText).filter(Boolean);
+  if (rowIds.some((id) => scope.entityIds.has(id) || scope.clientIds.has(id))) return true;
+
+  const rowClientYearId = normalizeTaxBridgeText(row.clientYearId || row.client_year_id);
+  if (rowClientYearId && scope.clientYearIds.has(rowClientYearId)) return true;
+
+  const rowPan = normalizeTaxBridgeText(row.entity_pan || row.entityPan || row.company_pan || row.companyPan).toUpperCase();
+  if (scope.pan && rowPan === scope.pan) return true;
+
+  const rowName = normalizeTaxBridgeText(row.entity_name || row.entityName || row.company_name || row.companyName).toLowerCase();
+  return Boolean(scope.nameKey && rowName === scope.nameKey);
+}
+
 router.get('/health', (_req, res) => res.json({ module: 'TaxLens 26AS', ok: true }));
 router.use('/tds-receivables', tdsReceivablesRouter);
 
-router.get('/dashboard', (_req, res) => {
+router.get('/dashboard', (req, res) => {
   const readConfig = createRuleConfig();
-  const totalClients = db.clients.filter((x) => !x.archived).length;
-  const inProgress = db.clientYears.filter((y) => y.status === 'Matching').length;
-  const completed = db.clientYears.filter((y) => y.status === 'Completed').length;
-  const highRisk = db.mismatches.filter((m) => m.riskLevel === 'High' || m.riskLevel === 'Critical').length;
-  const total26AS = db.form26ASData.reduce((sum, row) => sum + Number(normalize26ASForMatch(row, readConfig).tdsAmount || 0), 0);
-  const reconBooksRows = tdsReceivablesService.buildReconBooksRows();
-  const dashboardBooksRows = reconBooksRows.length ? reconBooksRows : db.booksDataEntries;
+  const dashboardScope = resolveDashboardScope(req);
+  const clients = db.clients.filter((row) => dashboardRowMatchesScope(row, dashboardScope));
+  const clientYears = db.clientYears.filter((row) => dashboardRowMatchesScope(row, dashboardScope));
+  const runsById = new Map(db.reconciliationRuns.map((row) => [String(row.id || ''), row]));
+  const reconciliationRuns = db.reconciliationRuns.filter((row) => dashboardRowMatchesScope(row, dashboardScope));
+  const runIds = new Set(reconciliationRuns.map((row) => String(row.id || '')));
+  const mismatches = db.mismatches.filter((row) => (
+    dashboardRowMatchesScope(row, dashboardScope)
+    || runIds.has(String(row.runId || ''))
+    || dashboardRowMatchesScope(runsById.get(String(row.runId || '')) || {}, dashboardScope)
+  ));
+  const form26asRows = db.form26ASData.filter((row) => dashboardRowMatchesScope(row, dashboardScope));
+  const reconBooksRows = tdsReceivablesService.buildReconBooksRows().filter((row) => dashboardRowMatchesScope(row, dashboardScope));
+  const savedBooksRows = db.booksDataEntries.filter((row) => dashboardRowMatchesScope(row, dashboardScope));
+  const dashboardBooksRows = reconBooksRows.length ? reconBooksRows : savedBooksRows;
+  const totalClients = clients.filter((x) => !x.archived).length;
+  const inProgress = clientYears.filter((y) => y.status === 'Matching').length;
+  const completed = clientYears.filter((y) => y.status === 'Completed').length;
+  const highRisk = mismatches.filter((m) => m.riskLevel === 'High' || m.riskLevel === 'Critical').length;
+  const total26AS = form26asRows.reduce((sum, row) => sum + Number(normalize26ASForMatch(row, readConfig).tdsAmount || 0), 0);
   const totalBooks = dashboardBooksRows.reduce((sum, row) => sum + Number(normalizeBooksForMatch(row, readConfig).tdsAmount || 0), 0);
   res.json({
     totalClients,
-    clientsPending26AS: db.clientYears.filter((y) => y.status === 'Portal Pending').length,
-    clientsPendingBooks: db.clientYears.filter((y) => y.status === 'Data Pending').length,
+    clientsPending26AS: clientYears.filter((y) => y.status === 'Portal Pending').length,
+    clientsPendingBooks: clientYears.filter((y) => y.status === 'Data Pending').length,
     reconciliationInProgress: inProgress,
     completed,
     highRiskMismatches: highRisk,
@@ -647,9 +1415,9 @@ router.get('/dashboard', (_req, res) => {
     totalBooks,
     totalMismatch: Math.abs(total26AS - totalBooks),
     blockedTDS: Math.max(0, total26AS - totalBooks),
-    pendingClientQueries: db.clientQueries.filter((q) => q.status === 'Open').length,
-    pendingReviewerApprovals: db.clientYears.filter((y) => y.status === 'Under Review').length,
-    recentActivity: db.auditLogs.slice(-10).reverse()
+    pendingClientQueries: db.clientQueries.filter((q) => q.status === 'Open' && dashboardRowMatchesScope(q, dashboardScope)).length,
+    pendingReviewerApprovals: clientYears.filter((y) => y.status === 'Under Review').length,
+    recentActivity: db.auditLogs.filter((row) => dashboardRowMatchesScope(row, dashboardScope)).slice(-10).reverse()
   });
 });
 
@@ -733,6 +1501,286 @@ router.post('/recon-hub/saved-table', async (req, res) => {
   }
 });
 
+router.get('/credilink/workspace', async (req, res) => {
+  try {
+    const scope = resolveTaxBridgeScope(req.query || {});
+    const workspace = await buildTaxBridgeWorkspace(req, scope, {
+      from_date: req.query.from_date,
+      to_date: req.query.to_date
+    });
+
+    const booksFiltered = applyTaxBridgeFilters(workspace.booksRows, {
+      search: req.query.books_search,
+      section: req.query.books_section,
+      party: req.query.books_party,
+      status: req.query.books_status,
+      amount_min: req.query.amount_min,
+      amount_max: req.query.amount_max,
+      date_from: req.query.books_date_from,
+      date_to: req.query.books_date_to,
+      voucher_no: req.query.books_voucher_no,
+      voucher_type: req.query.books_voucher_type,
+      ref_no: req.query.books_ref_no,
+      ref_type: req.query.books_ref_type,
+      edox_id: req.query.books_edox_id,
+      branch: req.query.books_branch
+    }, 'books');
+    const dockFiltered = sortTaxBridgeDockRows(
+      applyTaxBridgeFilters(workspace.dataDockRows, {
+        search: req.query.dock_search,
+        section: req.query.dock_section
+      }, 'dock'),
+      String(req.query.dock_sort || 'date-desc')
+    );
+
+    return res.json({
+      scope,
+      dashboard: workspace.dashboard,
+      books: {
+        ...paginateTaxBridgeRows(booksFiltered, req.query.books_page, req.query.books_page_size),
+        total_unfiltered: workspace.booksRows.length
+      },
+      dataDock: {
+        ...paginateTaxBridgeRows(dockFiltered, req.query.dock_page, req.query.dock_page_size),
+        total_unfiltered: workspace.dataDockRows.length
+      },
+      suggestions: workspace.suggestions,
+      mappings: workspace.mappings,
+      filters: {
+        books_sections: uniqueSorted(workspace.booksRows.map((row) => row.section)),
+        books_parties: uniqueSorted(workspace.booksRows.map((row) => row.partyName)),
+        books_branches: uniqueSorted(workspace.booksRows.map((row) => row.branch)),
+        books_voucher_types: uniqueSorted(workspace.booksRows.map((row) => row.voucherType)),
+        books_ref_types: uniqueSorted(workspace.booksRows.map((row) => row.refType)),
+        dock_sections: uniqueSorted(workspace.dataDockRows.map((row) => row.section))
+      }
+    });
+  } catch (error) {
+    return res.status(400).json({ error: error.message || 'Unable to load Credit Link workspace' });
+  }
+});
+
+router.get('/credilink/report', async (req, res) => {
+  try {
+    const scope = resolveTaxBridgeScope(req.query || {});
+    const workspace = await buildTaxBridgeWorkspace(req, scope, {
+      from_date: req.query.from_date,
+      to_date: req.query.to_date
+    });
+    const booksMapped = workspace.booksRows.filter((row) => ['Connected', 'Partial'].includes(String(row.status || '')));
+    const booksUnmapped = workspace.booksRows.filter((row) => String(row.status || '') === 'Unlinked');
+    const booksExceptions = workspace.booksRows.filter((row) => ['Review Required', 'Ignored'].includes(String(row.status || '')));
+    const dockMapped = workspace.dataDockRows.filter((row) => String(row.status || '') === 'Linked');
+    const dockUnmapped = workspace.dataDockRows.filter((row) => String(row.status || '') === 'Available');
+    const dockExceptions = workspace.dataDockRows.filter((row) => ['Exception', 'Ignored'].includes(String(row.status || '')));
+    const sumTds = (rows) => Number(rows.reduce((sum, row) => sum + Number(row.tdsAmount || 0), 0).toFixed(2));
+
+    return res.json({
+      scope,
+      summary: {
+        booksMapped: booksMapped.length,
+        booksUnmapped: booksUnmapped.length,
+        booksExceptions: booksExceptions.length,
+        dataDockMapped: dockMapped.length,
+        dataDockUnmapped: dockUnmapped.length,
+        dataDockExceptions: dockExceptions.length,
+        booksMappedTds: sumTds(booksMapped),
+        booksUnmappedTds: sumTds(booksUnmapped),
+        dataDockMappedTds: sumTds(dockMapped),
+        dataDockUnmappedTds: sumTds(dockUnmapped)
+      },
+      books: {
+        mapped: booksMapped,
+        unmapped: booksUnmapped,
+        exceptions: booksExceptions
+      },
+      dataDock: {
+        mapped: dockMapped,
+        unmapped: dockUnmapped,
+        exceptions: dockExceptions
+      },
+      mappings: workspace.mappings
+    });
+  } catch (error) {
+    return res.status(400).json({ error: error.message || 'Unable to load Credit Link mapped/unmapped report' });
+  }
+});
+
+router.post('/credilink/mappings', async (req, res) => {
+  try {
+    const scope = resolveTaxBridgeScope(req.body || {});
+    if (!scope.entityId && !scope.clientId) return res.status(400).json({ error: 'entity_id or client_id is required' });
+
+    const action = normalizeTaxBridgeAction(req.body.action);
+    const booksIds = normalizeTaxBridgeIdList(Array.isArray(req.body.books_ids) ? req.body.books_ids : req.body.booksIds);
+    const dataDockIds = normalizeTaxBridgeIdList(Array.isArray(req.body.data_dock_ids) ? req.body.data_dock_ids : req.body.dataDockIds);
+    if (!booksIds.length) return res.status(400).json({ error: 'At least one Books transaction is required' });
+    if (TAXBRIDGE_CONNECT_ACTIONS.has(action) && !dataDockIds.length) return res.status(400).json({ error: 'At least one 26AS transaction is required' });
+
+    const workspace = await buildTaxBridgeWorkspace(req, scope, req.body.period || {});
+    const selectedBooks = booksIds.map((id) => workspace.booksRows.find((row) => row.id === id)).filter(Boolean);
+    const selectedDock = dataDockIds.map((id) => workspace.dataDockRows.find((row) => row.id === id)).filter(Boolean);
+    if (selectedBooks.length !== booksIds.length) return res.status(404).json({ error: 'One or more Books transactions were not found for the selected scope' });
+    if (dataDockIds.length && selectedDock.length !== dataDockIds.length) return res.status(404).json({ error: 'One or more 26AS transactions were not found for the selected scope' });
+
+    const suggestion = selectedDock.length
+      ? buildTaxBridgeSuggestion(workspace.booksRows, workspace.dataDockRows, booksIds, dataDockIds)
+      : null;
+    const indicators = selectedDock.length ? buildTaxBridgeIndicators(selectedBooks, selectedDock) : {
+      amountMatch: false,
+      taxableAmountMatch: false,
+      tdsAmountMatch: false,
+      sectionMatch: false,
+      tanMatch: false,
+      dateMatch: false
+    };
+    const mappingType = normalizeTaxBridgeText(req.body.mapping_type || req.body.mappingType || suggestion?.mappingType || taxBridgeMappingType(selectedBooks.length, selectedDock.length));
+    const confidence = Number(req.body.confidence || suggestion?.confidence || 0);
+    const booksAmount = selectedBooks.reduce((sum, row) => sum + Number(row.tdsAmount || 0), 0);
+    const dataDockAmount = selectedDock.reduce((sum, row) => sum + Number(row.tdsAmount || 0), 0);
+    const variance = Number(Math.abs(booksAmount - dataDockAmount).toFixed(2));
+    const status = action === 'review'
+      ? 'Review Required'
+      : action === 'ignore'
+        ? 'Ignored'
+        : action === 'split_connect'
+          ? 'Partial'
+          : 'Connected';
+    let allocations = validateTaxBridgeAllocations(req.body.allocations, selectedDock);
+    if (action === 'split_connect' && selectedDock.length && !allocations.length) {
+      allocations = selectedDock.map((row) => ({
+        data_dock_id: row.id,
+        amount: Number(row.tdsAmount || 0),
+        notes: 'Auto allocation from selected 26AS row amount'
+      }));
+    }
+
+    if (!Array.isArray(db.taxBridgeMappings)) db.taxBridgeMappings = [];
+    if (!Array.isArray(db.taxBridgeSplitAllocations)) db.taxBridgeSplitAllocations = [];
+
+    const actorId = req.headers['x-user-id'] || 'taxbridge';
+    const record = createEntity({
+      entity_id: scope.entityId || scope.clientId,
+      client_id: scope.clientId || scope.entityId,
+      client_year_id: scope.clientYearId,
+      financial_year: scope.financialYear,
+      assessment_year: scope.assessmentYear,
+      books_source: scope.booksSource,
+      action,
+      status,
+      mapping_type: mappingType,
+      confidence,
+      indicators,
+      books_ids: booksIds,
+      data_dock_ids: dataDockIds,
+      books_amount: Number(booksAmount.toFixed(2)),
+      data_dock_amount: Number(dataDockAmount.toFixed(2)),
+      variance,
+      allocations,
+      notes: normalizeTaxBridgeText(req.body.notes || '')
+    });
+    db.taxBridgeMappings.push(record);
+
+    allocations.forEach((allocation) => {
+      db.taxBridgeSplitAllocations.push(createEntity({
+        mapping_id: record.id,
+        entity_id: record.entity_id,
+        financial_year: record.financial_year,
+        ...allocation
+      }));
+    });
+
+    pushAudit(actorId, 'TAXBRIDGE_MAPPING_SAVE', 'TaxBridgeMapping', record.id, null, record, {
+      clientId: record.client_id,
+      clientYearId: record.client_year_id
+    });
+    const persisted = await flushDbToDatabase(true);
+    return res.status(201).json({ saved: true, persisted: Boolean(persisted), mapping: record });
+  } catch (error) {
+    return res.status(400).json({ error: error.message || 'Unable to save Credit Link mapping' });
+  }
+});
+
+router.delete('/credilink/mappings/:id', async (req, res) => {
+  try {
+    if (!Array.isArray(db.taxBridgeMappings)) db.taxBridgeMappings = [];
+    const index = db.taxBridgeMappings.findIndex((row) => String(row.id || '') === String(req.params.id || ''));
+    if (index < 0) return res.status(404).json({ error: 'Mapping not found' });
+    const before = db.taxBridgeMappings[index];
+    db.taxBridgeMappings.splice(index, 1);
+    if (Array.isArray(db.taxBridgeSplitAllocations)) {
+      db.taxBridgeSplitAllocations = db.taxBridgeSplitAllocations.filter((row) => String(row.mapping_id || '') !== String(before.id || ''));
+    }
+    pushAudit(req.headers['x-user-id'] || 'taxbridge', 'TAXBRIDGE_MAPPING_DELETE', 'TaxBridgeMapping', before.id, before, null, {
+      clientId: before.client_id,
+      clientYearId: before.client_year_id
+    });
+    const persisted = await flushDbToDatabase(true);
+    return res.json({ deleted: true, persisted: Boolean(persisted), mapping: before });
+  } catch (error) {
+    return res.status(400).json({ error: error.message || 'Unable to delete Credit Link mapping' });
+  }
+});
+
+router.get('/credilink/audit', (req, res) => {
+  try {
+    const scope = resolveTaxBridgeScope(req.query || {});
+    const mappings = latestTaxBridgeMappings(scope);
+    const mappingIds = new Set(mappings.map((row) => String(row.id || '')));
+    const audit = db.auditLogs
+      .filter((row) => String(row.entityName || row.entityType || '') === 'TaxBridgeMapping')
+      .filter((row) => !mappingIds.size || mappingIds.has(String(row.entityId || '')))
+      .sort((left, right) => String(right.timestamp || right.createdAt || '').localeCompare(String(left.timestamp || left.createdAt || '')))
+      .slice(0, Number(req.query.limit || 100));
+    return res.json({ audit, mappings });
+  } catch (error) {
+    return res.status(400).json({ error: error.message || 'Unable to load Credit Link audit' });
+  }
+});
+
+router.get('/credilink/export', async (req, res) => {
+  try {
+    const scope = resolveTaxBridgeScope(req.query || {});
+    const workspace = await buildTaxBridgeWorkspace(req, scope, {
+      from_date: req.query.from_date,
+      to_date: req.query.to_date
+    });
+    const statusMaps = buildTaxBridgeStatusMaps(workspace.mappings);
+    const rows = workspace.booksRows.map((book) => {
+      const mappingState = statusMaps.books.get(book.id);
+      const mapping = mappingState?.mapping_id ? workspace.mappings.find((item) => item.id === mappingState.mapping_id) : null;
+      return {
+        date: book.date,
+        branch: book.branch,
+        edox_id: book.edoxId,
+        voucher_type: book.voucherType,
+        voucher_no: book.voucherNo,
+        ref_type: book.refType,
+        ref_no: book.refNo,
+        party: book.partyName,
+        tan: book.tan,
+        section: book.section,
+        gross: book.grossAmount,
+        books_tds: book.tdsAmount,
+        status: book.status,
+        mapping_type: mapping?.mapping_type || '',
+        confidence: mapping?.confidence || '',
+        mapped_26as_ids: (mapping?.data_dock_ids || []).join('|'),
+        variance: mapping?.variance || ''
+      };
+    });
+    const csv = [
+      ['Date', 'Branch', 'EDOX ID', 'Vch Type', 'Vch No', 'Ref Type', 'Ref No', 'Party Name', 'TAN', 'Section', 'Gross Amount', 'Books TDS', 'Status', 'Mapping Type', 'Confidence', 'Mapped 26AS IDs', 'Variance'].map(csvCell).join(','),
+      ...rows.map((row) => [row.date, row.branch, row.edox_id, row.voucher_type, row.voucher_no, row.ref_type, row.ref_no, row.party, row.tan, row.section, row.gross, row.books_tds, row.status, row.mapping_type, row.confidence, row.mapped_26as_ids, row.variance].map(csvCell).join(','))
+    ].join('\n');
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="taxbridge-creditlink-${scope.financialYear || 'export'}.csv"`);
+    return res.send(csv);
+  } catch (error) {
+    return res.status(400).json({ error: error.message || 'Unable to export Credit Link report' });
+  }
+});
+
 router.get('/clients', (_req, res) => res.json(service.listClients()));
 router.get('/years', (_req, res) => res.json(db.clientYears));
 router.post('/clients', (req, res) => res.status(201).json(service.addClient(req.body, req.headers['x-user-id'])));
@@ -775,6 +1823,11 @@ router.post('/profile/upload-config/commit', async (req, res) => {
     const actorId = req.headers['x-user-id'] || 'system';
     const counts = { created: 0, updated: 0, deleted: 0, skipped: 0 };
     const existingRows = db.profileUploadConfigs.filter((row) => String(row.entity_id || '') === entityId);
+    if (!inputRows.length && existingRows.length) {
+      return res.status(400).json({
+        error: 'No upload config rows were submitted. Existing upload configuration was left unchanged.'
+      });
+    }
     const existingByKey = new Map(existingRows.map((row) => [String(row.record_key || ''), row]));
     const nextRows = [];
     const usedKeys = new Set();
@@ -830,6 +1883,13 @@ router.post('/profile/upload-config/commit', async (req, res) => {
       nextRows.push(created);
       pushAudit(actorId, 'PROFILE_UPLOAD_CONFIG_CREATE', 'ProfileUploadConfig', created.id, null, created, { entityId });
       counts.created += 1;
+    });
+
+    existingRows.forEach((row) => {
+      const recordKey = String(row.record_key || '');
+      if (usedKeys.has(recordKey)) return;
+      pushAudit(actorId, 'PROFILE_UPLOAD_CONFIG_DELETE', 'ProfileUploadConfig', row.id, row, null, { entityId, reason: 'omitted_from_replace_request' });
+      counts.deleted += 1;
     });
 
     db.profileUploadConfigs = db.profileUploadConfigs

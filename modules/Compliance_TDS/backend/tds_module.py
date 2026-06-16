@@ -59,6 +59,8 @@ COMPUTED_ROWS_CACHE: dict[tuple[int, str, bool], dict[str, Any]] = {}
 COMPUTED_SIGNATURE_CACHE_TTL_SECONDS = max(1, int(os.getenv("TDS_COMPUTED_SIGNATURE_CACHE_TTL_SECONDS", "10")))
 COMPUTED_SIGNATURE_CACHE_LOCK = threading.Lock()
 COMPUTED_SIGNATURE_CACHE: dict[tuple[int, str, bool], dict[str, Any]] = {}
+LEDGER_COMPUTE_SNAPSHOT_RECORD_TYPE = "ledger_compute_snapshot"
+LEDGER_COMPUTE_SNAPSHOT_SCHEMA_VERSION = 1
 EXCEL_ILLEGAL_CHARACTERS_RE = re.compile(r"[\x00-\x08\x0B\x0C\x0E-\x1F]")
 EXCEL_MAX_CELL_CHARACTERS = 32767
 
@@ -73,6 +75,7 @@ ACCOUNTED_RESPONSE_CACHE_TTL_SECONDS = max(5, int(os.getenv("TDS_ACCOUNTED_RESPO
 ACCOUNTED_RESPONSE_CACHE_MAX_ENTRIES = max(8, int(os.getenv("TDS_ACCOUNTED_RESPONSE_CACHE_MAX_ENTRIES", "32")))
 ACCOUNTED_RESPONSE_CACHE_LOCK = threading.Lock()
 ACCOUNTED_RESPONSE_CACHE: dict[tuple[Any, ...], dict[str, Any]] = {}
+ACCOUNTED_CACHE_SCHEMA_VERSION = 5
 TDS_ACCOUNTED_MAPPING_REQUIRED_MESSAGE = (
     "TDS payable ledger is not mapped. Go to Data Ingestion > Ledger Mapping and map at least one "
     "ledger as TDS payable to load TDS Accounted."
@@ -2185,6 +2188,46 @@ def _is_valid_pan(value: str) -> bool:
     return bool(PAN_REGEX.match(value))
 
 
+PAN_VALUE_ALIASES = [
+    "party_pan",
+    "Party PAN",
+    "vendor_pan",
+    "Vendor PAN",
+    "deductee_pan",
+    "Deductee PAN",
+    "pan",
+    "PAN",
+    "pan_as_per_traces",
+    "PAN as per TRACES",
+    "coa_pan",
+    "COA PAN",
+]
+
+
+def _resolve_pan_value(source: Any) -> str:
+    if not isinstance(source, dict):
+        return ""
+
+    raw = _payload_find_value(source, PAN_VALUE_ALIASES, "")
+    normalized = _normalize_pan(raw)
+    if normalized and normalized not in {"UNKNOWN", "NA", "N/A", "-"}:
+        return normalized
+
+    for nested_key in ("payload", "source_data", "row_data", "raw_payload", "original_payload", "coa_payload"):
+        nested = source.get(nested_key)
+        if not isinstance(nested, dict):
+            continue
+        nested_pan = _resolve_pan_value(nested)
+        if nested_pan:
+            return nested_pan
+
+    for value in source.values():
+        text = _normalize_pan(value)
+        if _is_valid_pan(text):
+            return text
+    return ""
+
+
 def _has_value(value: Any) -> bool:
     if value is None:
         return False
@@ -3729,6 +3772,39 @@ def _normalize_accounted_transaction_effect(value: Any) -> str:
     return canonical
 
 
+def _accounted_first_level_edox_id(value: Any) -> str:
+    normalized = _ledger_transaction_first_level_edox_id(value)
+    if normalized:
+        return normalized
+    text = str(value or "").strip().upper()
+    if not text:
+        return ""
+    merge_match = re.search(r"M[_-]?EDOX#(\d+)(?:\.\d+)*", text)
+    if merge_match:
+        return f"M_EDOX#{merge_match.group(1)}"
+    split_match = re.search(r"EDOX#(\d+)(?:\.\d+)*", text)
+    if split_match:
+        return f"EDOX#{split_match.group(1)}"
+    return ""
+
+
+def _accounted_payload_edox_id(payload: dict[str, Any], fallback: Any = "") -> str:
+    if not isinstance(payload, dict):
+        payload = {}
+    candidates = [
+        _payload_find_value(payload, ["split_first_level_edox_id", "first_level_edox_id", "First Level EDOX ID"], ""),
+        _payload_find_value(payload, ["edox_id", "EDOX ID", "edox id", "edoxid"], ""),
+        _payload_find_value(payload, ["split_source_edox_id", "split_parent_edox_id", "merge_source_edox_id"], ""),
+        _payload_find_value(payload, ["transaction_id", "transaction"], ""),
+        fallback,
+    ]
+    for candidate in candidates:
+        normalized = _accounted_first_level_edox_id(candidate)
+        if normalized:
+            return normalized
+    return ""
+
+
 def _is_probable_tds_payable_ledger_without_mapping(
     *,
     ledger_name: str,
@@ -3911,6 +3987,7 @@ def _normalize_accounted_ledger_entry(
     if not ledger_mapping_category and treat_as_tds_payable:
         ledger_mapping_category = "tds_payable"
     transaction_map = str(_payload_find_value(payload, ["transaction_map", "Transaction Map", "transaction map", "transaction_mapping"], "") or "").strip()
+    edox_id = _accounted_payload_edox_id(payload, fallback=getattr(row, "record_key", ""))
     fallback_tds_payable = False
     if not tds_mapping_payload:
         fallback_tds_payable = _is_probable_tds_payable_ledger_without_mapping(
@@ -3945,6 +4022,7 @@ def _normalize_accounted_ledger_entry(
         "record_key": str(row.record_key or ""),
         "payload": payload,
         "branch": branch,
+        "edox_id": edox_id,
         "accounting_date": accounting_date,
         "voucher_type": voucher_type,
         "voucher_no": voucher_no,
@@ -4035,6 +4113,14 @@ def _compose_accounted_voucher_key(branch: Any, accounting_date: Any, voucher_ty
             str(voucher_no or "").strip(),
         ]
     )
+
+
+def _compose_accounted_voucher_bucket_key(voucher_key: Any, edox_id: Any) -> str:
+    base_key = str(voucher_key or "").strip()
+    first_level_edox_id = _accounted_first_level_edox_id(edox_id)
+    if base_key and first_level_edox_id:
+        return f"{base_key} | {first_level_edox_id}"
+    return base_key
 
 
 def _accounted_tx_compose_key(*parts: Any) -> str:
@@ -4139,10 +4225,7 @@ def _normalize_accounted_transaction_entry(row: TdsRecord) -> dict[str, Any]:
         )
         or ""
     ).strip().upper()
-    edox_id = str(
-        _payload_find_value(payload, ["edox_id", "EDOX ID", "edox id", "edoxid"], "")
-        or ""
-    ).strip()
+    edox_id = _accounted_payload_edox_id(payload, fallback=getattr(row, "record_key", ""))
     narration = str(_payload_find_value(payload, ["narration", "Narration", "description", "remarks"], "") or "").strip()
     nature_name = str(
         _payload_find_value(
@@ -4638,7 +4721,13 @@ def _build_tds_accounted_snapshot(
             }
         )
     )
-    cache_key = (company_id, bool(fast_mode), mapped_scope_signature, mapping_category_signature)
+    cache_key = (
+        company_id,
+        bool(fast_mode),
+        mapped_scope_signature,
+        mapping_category_signature,
+        ACCOUNTED_CACHE_SCHEMA_VERSION,
+    )
     snapshot_signature = _accounted_snapshot_signature(db, company_id)
     with ACCOUNTED_SNAPSHOT_CACHE_LOCK:
         cached_entry = ACCOUNTED_SNAPSHOT_CACHE.get(cache_key)
@@ -4667,6 +4756,22 @@ def _build_tds_accounted_snapshot(
     unique_transaction_rows = [] if fast_mode else _unique_accounted_transactions_from_index(transaction_index)
     transaction_by_party = {} if fast_mode else _build_accounted_transaction_party_lookup(unique_transaction_rows)
     ledger_entries = _list_records(db, company_id, "ledger_entry", order_desc=False)
+    ledger_transaction_section_by_edox: dict[str, list[dict[str, Any]]] = {}
+    if not receivable_accounted_mode:
+        voucher_status_by_key = _ledger_compute_voucher_status_by_key(db, company_id) if db is not None else {}
+        included_ledger_rows = [
+            row
+            for row in ledger_entries
+            if _is_ledger_row_included_for_compute(row, voucher_status_by_key)
+            and _ledger_row_has_transaction_section_signal(row)
+        ]
+        for section_row in _derive_ledger_transaction_section_records(included_ledger_rows):
+            if not _is_active_record(section_row):
+                continue
+            section_item = _normalize_accounted_transaction_entry(section_row)
+            first_level_edox_id = _accounted_first_level_edox_id(section_item.get("edox_id"))
+            if first_level_edox_id:
+                ledger_transaction_section_by_edox.setdefault(first_level_edox_id, []).append(section_item)
     vouchers: dict[str, dict[str, Any]] = {}
 
     candidate_voucher_keys: set[str] | None = None
@@ -4721,19 +4826,22 @@ def _build_tds_accounted_snapshot(
             payload_override=payload_override,
             tds_mapping_categories=tds_mapping_categories,
         )
-        voucher_key = _compose_accounted_voucher_key(
+        source_voucher_key = _compose_accounted_voucher_key(
             normalized.get("branch"),
             normalized.get("accounting_date"),
             normalized.get("voucher_type"),
             normalized.get("voucher_no"),
         )
+        voucher_key = _compose_accounted_voucher_bucket_key(source_voucher_key, normalized.get("edox_id"))
         if not voucher_key.strip():
             continue
         bucket = vouchers.setdefault(
             voucher_key,
             {
                 "voucher_key": voucher_key,
+                "source_voucher_key": source_voucher_key,
                 "branch": normalized["branch"],
+                "edox_id": normalized.get("edox_id") or "",
                 "accounting_date": normalized["accounting_date"],
                 "voucher_type": normalized["voucher_type"],
                 "voucher_no": normalized["voucher_no"],
@@ -4747,6 +4855,8 @@ def _build_tds_accounted_snapshot(
             },
         )
         bucket["rows"].append(normalized)
+        if not str(bucket.get("edox_id") or "").strip() and str(normalized.get("edox_id") or "").strip():
+            bucket["edox_id"] = str(normalized.get("edox_id") or "").strip()
         if not str(bucket.get("ref_type") or "").strip() and str(normalized.get("ref_type") or "").strip():
             bucket["ref_type"] = str(normalized.get("ref_type") or "").strip()
         if not str(bucket.get("ref_no") or "").strip() and str(normalized.get("ref_no") or "").strip():
@@ -4803,14 +4913,30 @@ def _build_tds_accounted_snapshot(
         skip_deducted_for_payment_receipt = is_payment_or_receipt and not non_tds_non_cash_rows
         display_ref_type = _first_non_empty(*[item.get("ref_type") for item in payable_rows], voucher.get("ref_type"))
         display_ref_no = _first_non_empty(*[item.get("ref_no") for item in payable_rows], voucher.get("ref_no"), voucher.get("voucher_no"))
-        matched_transactions = [] if fast_mode else _find_accounted_transactions_for_voucher(transaction_index, voucher)
+        matched_transactions = [] if fast_mode else list(_find_accounted_transactions_for_voucher(transaction_index, voucher))
         ledger_transaction_section_matches = [
             item
             for item in matched_transactions
             if str(item.get("source_record_type") or "").strip() == "ledger_transaction_section"
         ]
+        voucher_edox_id = _accounted_first_level_edox_id(voucher.get("edox_id"))
+        if voucher_edox_id and ledger_transaction_section_by_edox:
+            seen_section_keys = {
+                str(item.get("record_key") or "").strip()
+                for item in ledger_transaction_section_matches
+                if str(item.get("record_key") or "").strip()
+            }
+            for section_item in ledger_transaction_section_by_edox.get(voucher_edox_id, []):
+                section_key = str(section_item.get("record_key") or "").strip()
+                if section_key and section_key in seen_section_keys:
+                    continue
+                ledger_transaction_section_matches.append(section_item)
+                matched_transactions.append(section_item)
+                if section_key:
+                    seen_section_keys.add(section_key)
         transaction_section_edox_id = _first_non_empty(
-            *[item.get("edox_id") for item in ledger_transaction_section_matches]
+            *[item.get("edox_id") for item in ledger_transaction_section_matches],
+            voucher.get("edox_id"),
         )
         transaction_section_source = _first_non_empty(
             *[_accounted_transaction_source_label(item) for item in ledger_transaction_section_matches]
@@ -4828,21 +4954,21 @@ def _build_tds_accounted_snapshot(
             if receivable_accounted_mode
             else round(sum(abs(_safe_float(item.get("taxable_value"))) for item in ledger_transaction_section_matches), 2)
         )
-        transaction_section_gst_matches = (
-            [
-                item
-                for item in ledger_transaction_section_matches
-                if bool(item.get("ledger_transaction_has_gst_rows"))
-            ]
-            if receivable_accounted_mode
-            else ledger_transaction_section_matches
-        )
+        transaction_section_gst_matches = [
+            item
+            for item in ledger_transaction_section_matches
+            if bool(item.get("ledger_transaction_has_gst_rows"))
+        ]
         transaction_section_gst_signed = round(
             sum(_safe_float(item.get("gst_amount")) for item in transaction_section_gst_matches),
             2,
         )
         transaction_section_tds_receivable_signed = round(
             sum(_safe_float(item.get("tds_receivable_amount")) for item in ledger_transaction_section_matches),
+            2,
+        )
+        transaction_section_tds_payable = round(
+            sum(abs(_safe_float(item.get("tds_payable_amount"))) for item in ledger_transaction_section_matches),
             2,
         )
         transaction_section_ledger_names = sorted(
@@ -4853,6 +4979,11 @@ def _build_tds_accounted_snapshot(
                 and not (receivable_accounted_mode and _is_receivable_tds_nature_name(item.get("nature_name")))
             }
         )
+        transaction_section_party_names = [
+            str(item.get("party_name") or "").strip()
+            for item in ledger_transaction_section_matches
+            if str(item.get("party_name") or "").strip()
+        ]
         tx_party_names = [
             str(item.get("party_name") or "").strip()
             for item in matched_transactions
@@ -4868,16 +4999,12 @@ def _build_tds_accounted_snapshot(
         if receivable_accounted_mode:
             tx_nature_names = [name for name in tx_nature_names if not _is_receivable_tds_nature_name(name)]
         tx_taxable_value = round(sum(_safe_float(item.get("taxable_value")) for item in matched_transactions), 2)
-        tx_gst_source_rows = (
-            [
-                item
-                for item in matched_transactions
-                if str(item.get("source_record_type") or "").strip() != "ledger_transaction_section"
-                or bool(item.get("ledger_transaction_has_gst_rows"))
-            ]
-            if receivable_accounted_mode
-            else matched_transactions
-        )
+        tx_gst_source_rows = [
+            item
+            for item in matched_transactions
+            if str(item.get("source_record_type") or "").strip() != "ledger_transaction_section"
+            or bool(item.get("ledger_transaction_has_gst_rows"))
+        ]
         tx_gst_total = round(sum(_safe_float(item.get("gst_amount")) for item in tx_gst_source_rows), 2)
         tx_invoice_value = round(sum(_safe_float(item.get("invoice_value")) for item in matched_transactions), 2)
         if abs(tx_invoice_value) <= 1e-9 and (abs(tx_taxable_value) > 1e-9 or abs(tx_gst_total) > 1e-9):
@@ -4897,6 +5024,20 @@ def _build_tds_accounted_snapshot(
                 return -credit_value
             return _safe_float(item.get("amount"))
 
+        transaction_section_party_amount_values: list[float] = []
+        for section_item in ledger_transaction_section_matches:
+            explicit_party_amount = section_item.get("party_amount")
+            has_party_name = bool(str(section_item.get("party_name") or "").strip())
+            if explicit_party_amount is None and not has_party_name:
+                continue
+            section_party_amount = abs(_tx_party_amount_value(section_item))
+            if section_party_amount > 1e-9:
+                transaction_section_party_amount_values.append(section_party_amount)
+        transaction_section_party_amount_actual = (
+            round(max(transaction_section_party_amount_values), 2)
+            if transaction_section_party_amount_values
+            else 0.0
+        )
 
         # Strict party rule: only Asset or Liabilities category.
         # Exclude mapped GST/Cash/TDS ledgers from party resolution.
@@ -5041,7 +5182,10 @@ def _build_tds_accounted_snapshot(
         tds_deducted = round(sum(_accounted_tds_line_signed_amount(item) for item in payable_rows), 2)
 
         fallback_remarks: list[str] = []
-        if not party_name and tx_party_names:
+        if not receivable_accounted_mode and transaction_section_party_names:
+            party_name = transaction_section_party_names[0]
+            fallback_remarks.append("Party taken from ledger upload transaction section")
+        elif not party_name and tx_party_names:
             party_name = tx_party_names[0]
             fallback_remarks.append("Party derived from transaction upload fallback")
         normalized_party_name = _normalize_key(party_name)
@@ -5106,9 +5250,13 @@ def _build_tds_accounted_snapshot(
             elif not nature_ledger_names and tx_nature_names:
                 nature_ledger_names = tx_nature_names
                 fallback_remarks.append("Nature derived from transaction upload fallback")
-        elif not nature_ledger_names and tx_nature_names:
-            nature_ledger_names = tx_nature_names
-            fallback_remarks.append("Nature derived from transaction upload fallback")
+        else:
+            if transaction_section_ledger_names:
+                nature_ledger_names = transaction_section_ledger_names
+                fallback_remarks.append("Ledger name taken from ledger upload transaction section")
+            elif not nature_ledger_names and tx_nature_names:
+                nature_ledger_names = tx_nature_names
+                fallback_remarks.append("Nature derived from transaction upload fallback")
 
         receivable_positive_group = False
         has_receivable_nature_ledger = False
@@ -5154,13 +5302,22 @@ def _build_tds_accounted_snapshot(
                 taxable_value if abs(transaction_section_taxable_signed) > 1e-9 else ""
             )
         else:
-            if not strict_nature_rows and abs(tx_taxable_value) > 1e-9:
+            if abs(transaction_section_taxable_value) > 1e-9:
+                taxable_value = transaction_section_taxable_value
+                fallback_remarks.append("Taxable value taken from ledger upload transaction section")
+            elif not strict_nature_rows and abs(tx_taxable_value) > 1e-9:
                 taxable_value = tx_taxable_value
                 fallback_remarks.append("Taxable value derived from transaction upload fallback")
-            if not gst_rows and abs(tx_gst_total) > 1e-9:
+            if abs(transaction_section_gst_signed) > 1e-9:
+                gst_total = round(abs(transaction_section_gst_signed), 2)
+                fallback_remarks.append("GST taken from ledger upload transaction section")
+            elif not gst_rows and abs(tx_gst_total) > 1e-9:
                 gst_total = tx_gst_total
                 fallback_remarks.append("GST derived from transaction upload fallback")
-            if abs(tds_deducted) <= 1e-9 and abs(tx_tds_deducted) > 1e-9:
+            if abs(transaction_section_tds_payable) > 1e-9:
+                tds_deducted = transaction_section_tds_payable
+                fallback_remarks.append("TDS deducted taken from ledger upload transaction section")
+            elif abs(tds_deducted) <= 1e-9 and abs(tx_tds_deducted) > 1e-9:
                 tds_deducted = tx_tds_deducted
                 fallback_remarks.append("TDS deducted derived from transaction upload fallback")
 
@@ -5199,7 +5356,10 @@ def _build_tds_accounted_snapshot(
         party_from_unmapped_asset_liability = selected_party_mapping_category in {"", "unmapped"}
         if party_amount_actual <= 1e-9 and party_source_rows:
             party_amount_actual = round(max((_accounted_row_line_amount(item) for item in party_source_rows), default=0.0), 2)
-        if not party_from_unmapped_asset_liability and abs(tx_party_amount_actual) > 1e-9:
+        if abs(transaction_section_party_amount_actual) > 1e-9:
+            party_amount_actual = transaction_section_party_amount_actual
+            fallback_remarks.append("Party amount taken from ledger upload transaction section")
+        elif not party_from_unmapped_asset_liability and abs(tx_party_amount_actual) > 1e-9:
             party_amount_actual = tx_party_amount_actual
         elif party_from_unmapped_asset_liability and party_amount_actual > 1e-9:
             fallback_remarks.append("Party amount taken from unmapped Asset/Liabilities ledger row")
@@ -5265,6 +5425,7 @@ def _build_tds_accounted_snapshot(
             deducted_rows.append(
                 {
                     "voucher_key": voucher["voucher_key"],
+                    "source_voucher_key": voucher.get("source_voucher_key") or voucher["voucher_key"],
                     "edox_id": transaction_section_edox_id,
                     "transaction_section_edox_id": transaction_section_edox_id,
                     "source": transaction_section_source,
@@ -5395,6 +5556,9 @@ def _build_tds_accounted_snapshot(
             paid_rows.append(
                 {
                     "voucher_key": voucher["voucher_key"],
+                    "source_voucher_key": voucher.get("source_voucher_key") or voucher["voucher_key"],
+                    "edox_id": transaction_section_edox_id,
+                    "transaction_section_edox_id": transaction_section_edox_id,
                     "branch": voucher["branch"],
                     "accounting_date": voucher["accounting_date"],
                     "voucher_type": voucher["voucher_type"],
@@ -9945,20 +10109,25 @@ def _compute_transactions(
     if not transaction_keys:
         deductee_person_by_pan = _build_deductee_person_lookup(_list_records(db, company_id, "deductee_master"))
         applicability_rules_by_key = _build_applicability_rule_payload_lookup(db, company_id)
+        serialized_rows = [
+            _serialize_computed_transaction_row(
+                tx,
+                deductee_person_by_pan=deductee_person_by_pan,
+                applicability_rules_by_key=applicability_rules_by_key,
+            )
+            for tx in transactions
+        ]
+        signature = _computed_rows_signature(db, company_id, source_mode, include_deleted=False)
         _set_computed_rows_cache(
             db=db,
             company_id=company_id,
             source_mode=source_mode,
             include_deleted=False,
-            rows=[
-                _serialize_computed_transaction_row(
-                    tx,
-                    deductee_person_by_pan=deductee_person_by_pan,
-                    applicability_rules_by_key=applicability_rules_by_key,
-                )
-                for tx in transactions
-            ],
+            rows=serialized_rows,
+            signature=signature,
         )
+        if source_mode == "ledger":
+            _replace_ledger_compute_snapshot(db, company_id, serialized_rows, signature)
     return {
         "count": len(transactions),
         "summary": {k: round(v, 2) if isinstance(v, float) else v for k, v in summary.items()},
@@ -17270,6 +17439,49 @@ def _ledger_transaction_category(payload: dict[str, Any]) -> str:
     return _normalize_ledger_mapping_category(_classify_ledger_entry(payload))
 
 
+def _ledger_row_has_transaction_section_signal(row: TdsRecord) -> bool:
+    payload = dict(getattr(row, "payload", None) or {})
+    source_marker = _normalize_key(
+        _payload_find_value(payload, ["data_ingestion_source", "source_record_type"], "")
+    )
+    if source_marker in {"ledger_transaction_section", "ledger transaction section"}:
+        return True
+    source_columns = payload.get("source_columns")
+    if isinstance(source_columns, list) and any(
+        _normalize_key(column) in {
+            "taxable amount",
+            "taxable value",
+            "tds deduction",
+            "tds payable amount",
+            "party ledger name",
+            "books ledger name",
+        }
+        for column in source_columns
+    ):
+        return True
+    signal_fields = (
+        "ledger_mapping_category",
+        "taxable_amount",
+        "taxable_value",
+        "tds_deduction",
+        "tds_payable_amount",
+        "party_ledger_name",
+        "party_amount",
+        "split_source_edox_id",
+    )
+    if any(str(payload.get(field) or "").strip() for field in signal_fields):
+        return True
+    books_ledger_name = str(payload.get("books_ledger_name") or "").strip()
+    ledger_name = str(payload.get("ledger_name") or "").strip()
+    return bool(
+        books_ledger_name
+        and (
+            not ledger_name
+            or _normalize_key(books_ledger_name) != _normalize_key(ledger_name)
+        )
+    )
+
+
 def _ledger_transaction_ledger_name(payload: dict[str, Any]) -> str:
     return str(
         _payload_find_value(payload, ["books_ledger_name", "Books Ledger Name", "ledger_name", "ledger name", "Ledger name"], "")
@@ -17323,8 +17535,8 @@ def _derive_ledger_transaction_section_records(rows: list[TdsRecord]) -> list[An
     prepared: list[tuple[TdsRecord, dict[str, Any], str, str]] = []
     for row in rows:
         payload = dict(row.payload or {})
-        edox_id = str(_payload_find_value(payload, ["edox_id", "EDOX ID", "edox id", "edoxid"], "") or "").strip()
-        first_level = _ledger_transaction_first_level_edox_id(edox_id)
+        edox_id = _accounted_payload_edox_id(payload, fallback=str(row.record_key or ""))
+        first_level = _accounted_first_level_edox_id(edox_id)
         scope_key = _ledger_transaction_scope_key(payload, fallback=str(row.record_key or ""))
         if first_level:
             first_level_by_key[str(row.record_key)] = first_level
@@ -17351,11 +17563,11 @@ def _derive_ledger_transaction_section_records(rows: list[TdsRecord]) -> list[An
         bucket_explicit_edox_ids: list[str] = []
         bucket_first_level_edox_ids: list[str] = []
         for _, payload, _ in bucket:
-            explicit_edox = str(_payload_find_value(payload, ["edox_id", "EDOX ID", "edox id", "edoxid"], "") or "").strip()
+            explicit_edox = _accounted_payload_edox_id(payload)
             if not explicit_edox:
                 continue
             bucket_explicit_edox_ids.append(explicit_edox)
-            normalized_first_level = _ledger_transaction_first_level_edox_id(explicit_edox)
+            normalized_first_level = _accounted_first_level_edox_id(explicit_edox)
             if normalized_first_level:
                 bucket_first_level_edox_ids.append(normalized_first_level)
         if not first_level and bucket_first_level_edox_ids:
@@ -17474,7 +17686,7 @@ def _derive_ledger_transaction_section_records(rows: list[TdsRecord]) -> list[An
             "branch": str(_payload_find_value(representative_payload, ["branch", "Branch", "branch_name", "Branch Name"], "") or "").strip(),
             "edox_id": first_level
             or (bucket_explicit_edox_ids[0] if bucket_explicit_edox_ids else "")
-            or str(_payload_find_value(representative_payload, ["edox_id", "EDOX ID", "edox id", "edoxid"], "") or "").strip(),
+            or _accounted_payload_edox_id(representative_payload, fallback=representative_record_key),
             "ref_type": str(_payload_find_value(representative_payload, ["ref_type", "Ref type", "Ref Type"], "") or "").strip(),
             "ref_data": str(_payload_find_value(representative_payload, ["ref_data", "Ref date", "Ref Date", "ref_date", "reference_date", "reference date"], "") or "").strip(),
             "ref_no": str(_payload_find_value(representative_payload, ["ref_no", "Ref no", "Ref No"], "") or "").strip(),
@@ -17739,6 +17951,95 @@ def _computed_rows_signature(db: Session, company_id: int, source_mode: ComputeS
     return signature
 
 
+def _computed_rows_signature_digest(signature: tuple[Any, ...]) -> str:
+    encoded = json.dumps(signature, sort_keys=True, default=str, separators=(",", ":"))
+    return sha1(encoded.encode("utf-8")).hexdigest()
+
+
+def _ledger_compute_snapshot_record_key(transaction_key: Any) -> str:
+    text = str(transaction_key or "").strip()
+    digest = sha1(text.encode("utf-8")).hexdigest()
+    return f"ledger_compute:{digest}"
+
+
+def _load_ledger_compute_snapshot_rows(
+    db: Session,
+    company_id: int,
+    include_deleted: bool,
+    signature: tuple[Any, ...],
+) -> list[dict[str, Any]]:
+    digest = _computed_rows_signature_digest(signature)
+    snapshot_rows: list[tuple[int, dict[str, Any]]] = []
+    for record in _list_records(db, company_id, LEDGER_COMPUTE_SNAPSHOT_RECORD_TYPE, order_desc=False):
+        if not include_deleted and str(record.status or "").strip().lower() == "deleted":
+            continue
+        payload = dict(record.payload or {})
+        if int(_safe_float(payload.get("_snapshot_schema_version"), 0)) != LEDGER_COMPUTE_SNAPSHOT_SCHEMA_VERSION:
+            continue
+        if str(payload.get("_source_signature_digest") or "").strip() != digest:
+            continue
+        row_payload = payload.get("row")
+        if not isinstance(row_payload, dict):
+            continue
+        snapshot_rows.append((int(_safe_float(payload.get("_snapshot_order"), len(snapshot_rows))), dict(row_payload)))
+    snapshot_rows.sort(key=lambda item: item[0])
+    return [row for _, row in snapshot_rows]
+
+
+def _replace_ledger_compute_snapshot(
+    db: Session,
+    company_id: int,
+    rows: list[dict[str, Any]],
+    signature: tuple[Any, ...],
+) -> None:
+    scoped_company_id = _resolve_company_scope_for_record_type(db, company_id, LEDGER_COMPUTE_SNAPSHOT_RECORD_TYPE)
+    digest = _computed_rows_signature_digest(signature)
+    existing_by_key = {
+        str(record.record_key or "").strip(): record
+        for record in _list_records(db, company_id, LEDGER_COMPUTE_SNAPSHOT_RECORD_TYPE, order_desc=False)
+        if str(record.record_key or "").strip()
+    }
+    active_keys: set[str] = set()
+    now = datetime.utcnow()
+    for index, row in enumerate(rows):
+        transaction_key = str(row.get("transaction") or row.get("record_key") or "").strip()
+        if not transaction_key:
+            continue
+        record_key = _ledger_compute_snapshot_record_key(transaction_key)
+        active_keys.add(record_key)
+        payload = {
+            "_snapshot_schema_version": LEDGER_COMPUTE_SNAPSHOT_SCHEMA_VERSION,
+            "_source_signature_digest": digest,
+            "_transaction_key": transaction_key,
+            "_snapshot_order": index,
+            "row": dict(row),
+        }
+        amount = _safe_float(row.get("tds_amount"), _safe_float(row.get("computed_amount")))
+        existing = existing_by_key.get(record_key)
+        if existing:
+            existing.payload = payload
+            existing.amount = amount
+            existing.status = "active"
+            existing.updated_at = now
+            continue
+        db.add(
+            TdsRecord(
+                company_id=scoped_company_id,
+                record_type=LEDGER_COMPUTE_SNAPSHOT_RECORD_TYPE,
+                record_key=record_key,
+                payload=payload,
+                amount=amount,
+                status="active",
+            )
+        )
+
+    for record_key, record in existing_by_key.items():
+        if record_key in active_keys or str(record.status or "").strip().lower() == "deleted":
+            continue
+        record.status = "deleted"
+        record.updated_at = now
+
+
 def _prune_computed_rows_cache_locked() -> None:
     overflow = len(COMPUTED_ROWS_CACHE) - COMPUTED_ROWS_CACHE_MAX_ENTRIES
     if overflow <= 0:
@@ -17829,6 +18130,11 @@ def _get_cached_computed_rows(
     if cached_rows is not None:
         return cached_rows
     signature = _computed_rows_signature(db, company_id, source_mode, include_deleted)
+    if source_mode == "ledger":
+        snapshot_rows = _load_ledger_compute_snapshot_rows(db, company_id, include_deleted, signature)
+        if snapshot_rows:
+            _set_computed_rows_cache(db, company_id, source_mode, include_deleted, snapshot_rows, signature=signature)
+            return snapshot_rows
     rows = _build_computed_serialized_rows(
         db=db,
         company_id=company_id,
@@ -18273,6 +18579,12 @@ def _collect_cached_compute_page(
     reverse_sort = str(sort_dir or "desc").strip().lower() != "asc"
 
     cached_rows = _peek_cached_computed_rows(db, company_id, source_mode, include_deleted)
+    if cached_rows is None and source_mode == "ledger":
+        signature = _computed_rows_signature(db, company_id, source_mode, include_deleted)
+        snapshot_rows = _load_ledger_compute_snapshot_rows(db, company_id, include_deleted, signature)
+        if snapshot_rows:
+            _set_computed_rows_cache(db, company_id, source_mode, include_deleted, snapshot_rows, signature=signature)
+            cached_rows = snapshot_rows
     if cached_rows is not None:
         total = len(cached_rows)
         ordered_rows = sorted(
@@ -19709,7 +20021,7 @@ def _reconciliation_pan_left_vs_traces(
             if quarter_filter and row_quarter != quarter_filter:
                 continue
             row_name = str(row.get("party_name") or row.get("deductee_name") or "").strip()
-            bucket_key, row_pan = _pan_bucket_key(row.get("party_pan") or row.get("pan"), row_name)
+            bucket_key, row_pan = _pan_bucket_key(_resolve_pan_value(row), row_name)
             if pan_filter and pan_filter not in _normalize_key(row_pan):
                 continue
             # TRACES deduction amount is taxable-base oriented; prefer taxable value
@@ -19777,7 +20089,7 @@ def _reconciliation_pan_left_vs_traces(
                 or row.get("vendor")
                 or ""
             ).strip()
-            bucket_key, row_pan = _pan_bucket_key(row.get("pan") or row.get("party_pan"), row_name)
+            bucket_key, row_pan = _pan_bucket_key(_resolve_pan_value(row), row_name)
             if pan_filter and pan_filter not in _normalize_key(row_pan):
                 continue
             row_amount = round(
@@ -19841,7 +20153,7 @@ def _reconciliation_pan_left_vs_traces(
                 or payload.get("vendor_code")
                 or ""
             ).strip()
-            row_pan_source = payload.get("party_pan") or payload.get("vendor_pan") or payload.get("pan") or payload.get("vendor_code")
+            row_pan_source = _resolve_pan_value(payload) or payload.get("vendor_code")
             bucket_key, row_pan = _pan_bucket_key(row_pan_source, row_name)
             if pan_filter and pan_filter not in _normalize_key(row_pan):
                 continue
@@ -20037,7 +20349,7 @@ def _reconciliation_pan_accounted_vs_computed(
         if quarter_filter and row_quarter != quarter_filter:
             continue
         row_name = str(row.get("party_name") or row.get("deductee_name") or "").strip()
-        bucket_key, row_pan = _pan_bucket_key(row.get("party_pan") or row.get("pan"), row_name)
+        bucket_key, row_pan = _pan_bucket_key(_resolve_pan_value(row), row_name)
         if pan_filter and pan_filter not in _normalize_key(row_pan):
             continue
         row_amount = round(
@@ -20068,7 +20380,7 @@ def _reconciliation_pan_accounted_vs_computed(
     computed_rows = _get_cached_computed_rows(
         db=db,
         company_id=cid,
-        source_mode="transaction",
+        source_mode="ledger",
         include_deleted=False,
     )
     for row in computed_rows:
@@ -20103,7 +20415,7 @@ def _reconciliation_pan_accounted_vs_computed(
             or row.get("vendor")
             or ""
         ).strip()
-        bucket_key, row_pan = _pan_bucket_key(row.get("pan") or row.get("party_pan"), row_name)
+        bucket_key, row_pan = _pan_bucket_key(_resolve_pan_value(row), row_name)
         if pan_filter and pan_filter not in _normalize_key(row_pan):
             continue
         row_amount = round(
@@ -20199,7 +20511,7 @@ def _reconciliation_pan_accounted_vs_computed(
         "summary": summary,
         "source": {
             "left": "tds_accounted_deducted",
-            "right": "transaction_compute",
+            "right": "ledger_compute",
             "difference_formula": "left - right",
         },
         "options": {
@@ -21783,6 +22095,7 @@ def _accounted_response_cache_key(
         table if table in {"deducted", "paid", "reconciliation", "all"} else "all",
         deducted_subview if deducted_subview in {"all", "with_expense_party", "with_expense_without_party", "without_expense", "final"} else "all",
         signature,
+        ACCOUNTED_CACHE_SCHEMA_VERSION,
     )
 
 
@@ -22267,8 +22580,20 @@ def _build_tds_accounted_response(
         normalized_row = dict(row)
         merged = normalized_row
         voucher_key = str(normalized_row.get("voucher_key") or "").strip()
+        source_voucher_key = str(normalized_row.get("source_voucher_key") or "").strip()
+        normalized_has_expense_mapping = bool(str(normalized_row.get("nature_of_transaction_ledger_name") or "").strip())
+        normalized_has_party_name = bool(str(normalized_row.get("party_name") or "").strip())
+        normalized_is_mismatch_row = _is_accounted_deducted_mismatch_row(normalized_row, tolerance)
+        should_apply_without_expense_tag = (
+            include_without_expense_tags
+            and (
+                not normalized_has_expense_mapping
+                or not normalized_has_party_name
+                or normalized_is_mismatch_row
+            )
+        )
 
-        if include_without_expense_tags:
+        if should_apply_without_expense_tag:
             computed_record_key = _accounted_without_expense_tag_record_key(
                 {
                     "voucher_key": voucher_key,
@@ -22286,6 +22611,8 @@ def _build_tds_accounted_response(
             saved_tag = without_tag_by_record_key.get(_normalize_key(computed_record_key))
             if not saved_tag and voucher_key:
                 saved_tag = without_tag_by_voucher_key.get(_normalize_key(voucher_key))
+            if not saved_tag and source_voucher_key:
+                saved_tag = without_tag_by_voucher_key.get(_normalize_key(source_voucher_key))
             without_expense_candidates = [
                 dict(item)
                 for item in (normalized_row.get("without_expense_candidates") or [])
@@ -22869,6 +23196,7 @@ def export_tds_accounted(
         rows = list(data.get("paid_rows") or [])
         headers: list[tuple[str, str]] = [
             ("Branch", "branch"),
+            ("EDOX ID", "edox_id"),
             ("Accounting Date", "accounting_date"),
             ("Voucher Type", "voucher_type"),
             ("Voucher Number", "voucher_no"),
@@ -22899,6 +23227,7 @@ def export_tds_accounted(
         rows = list(data.get("deducted_final_rows") or data.get("deducted_rows") or [])
         headers = [
             ("Branch", "branch"),
+            ("EDOX ID", "edox_id"),
             ("Accounting Date", "accounting_date"),
             ("Voucher Type", "voucher_type"),
             ("Voucher Number", "voucher_no"),
