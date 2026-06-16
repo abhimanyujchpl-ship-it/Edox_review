@@ -989,6 +989,131 @@ class PayrollNativeRoutesTests(unittest.TestCase):
         self.assertEqual(response.status_code, 400)
         self.assertEqual(response.json(), {"detail": "entity_id is required."})
 
+    def test_payout_batch_approve_runs_natively(self):
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row()]
+            if "SELECT 1 FROM companies" in sql:
+                return [{"exists": 1}]
+            if "UPDATE payroll_payout_batches" in sql and "SET status = 'approved'" in sql:
+                self.assertEqual(params, {"user_id": 7, "batch_id": 1200, "entity_id": 42})
+                return [self.payout_batch_row(record_id=1200, status="approved")]
+            if "UPDATE payroll_payout_lines" in sql and "CASE WHEN status = 'held'" in sql:
+                self.assertEqual(params, {"user_id": 7, "batch_id": 1200, "entity_id": 42})
+                return []
+            if "FROM payroll_payout_batches" in sql and "WHERE id = :batch_id" in sql:
+                return [self.payout_batch_row(record_id=1200, status="approved")]
+            if "FROM payroll_payout_lines" in sql:
+                return [
+                    self.payout_line_row(record_id=1210, payout_batch_id=1200, status="approved"),
+                    self.payout_line_row(record_id=1211, payout_batch_id=1200, status="held"),
+                ]
+            return None
+
+        db = FakeDb(handler)
+        response = self.make_client(db=db).post("/api/payroll/payouts/1200/approve", json={"entity_id": 42})
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertEqual(payload["message"], "Payout approved successfully.")
+        self.assertEqual(payload["data"]["status"], "approved")
+        self.assertEqual(len(payload["data"]["lines"]), 2)
+        self.assertEqual(db.commits, 1)
+
+    def test_payout_batch_approve_returns_not_found_for_paid_batch(self):
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row()]
+            if "SELECT 1 FROM companies" in sql:
+                return [{"exists": 1}]
+            if "UPDATE payroll_payout_batches" in sql and "SET status = 'approved'" in sql:
+                return []
+            return None
+
+        db = FakeDb(handler)
+        response = self.make_client(db=db).post("/api/payroll/payouts/1200/approve", json={"entity_id": 42})
+
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(response.json(), {"detail": "Payout batch not found or cannot be approved."})
+        self.assertEqual(db.commits, 0)
+
+    def test_payout_batch_hold_runs_natively_and_recalculates(self):
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row()]
+            if "SELECT 1 FROM companies" in sql:
+                return [{"exists": 1}]
+            if "UPDATE payroll_payout_lines" in sql and "payment_remarks = COALESCE" in sql:
+                self.assertEqual(
+                    params,
+                    {"status": "held", "payment_remarks": "Bank issue", "user_id": 7, "batch_id": 1200, "entity_id": 42, "line_id": 1210},
+                )
+                return []
+            if "COUNT(*)::integer AS total_employees" in sql:
+                self.assertEqual(params, {"batch_id": 1200, "entity_id": 42})
+                return [{"total_employees": 2, "total_net_payable": 125000, "paid_count": 0, "held_count": 1, "failed_count": 0}]
+            if "UPDATE payroll_payout_batches" in sql and "total_employees = :total_employees" in sql:
+                self.assertEqual(
+                    params,
+                    {"total_employees": 2, "total_net_payable": 125000.0, "status": "held", "batch_id": 1200, "entity_id": 42},
+                )
+                return []
+            if "FROM payroll_payout_batches" in sql and "WHERE id = :batch_id" in sql:
+                return [self.payout_batch_row(record_id=1200, status="held")]
+            if "FROM payroll_payout_lines" in sql:
+                return [
+                    self.payout_line_row(record_id=1210, payout_batch_id=1200, status="held", payment_remarks="Bank issue"),
+                    self.payout_line_row(record_id=1211, payout_batch_id=1200, status="approved"),
+                ]
+            return None
+
+        db = FakeDb(handler)
+        response = self.make_client(db=db).post(
+            "/api/payroll/payouts/1200/hold",
+            json={"entity_id": 42, "line_id": 1210, "remarks": "Bank issue"},
+        )
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertEqual(payload["message"], "Payout hold updated successfully.")
+        self.assertEqual(payload["data"]["status"], "held")
+        self.assertEqual(payload["data"]["lines"][0]["payment_remarks"], "Bank issue")
+        self.assertEqual(db.commits, 1)
+
+    def test_payout_batch_release_hold_runs_natively(self):
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row()]
+            if "SELECT 1 FROM companies" in sql:
+                return [{"exists": 1}]
+            if "UPDATE payroll_payout_lines" in sql and "payment_remarks = COALESCE" in sql:
+                self.assertEqual(
+                    params,
+                    {"status": "approved", "payment_remarks": None, "user_id": 7, "batch_id": 1200, "entity_id": 42, "line_id": 1210},
+                )
+                return []
+            if "COUNT(*)::integer AS total_employees" in sql:
+                return [{"total_employees": 2, "total_net_payable": 125000, "paid_count": 0, "held_count": 0, "failed_count": 0}]
+            if "UPDATE payroll_payout_batches" in sql and "total_employees = :total_employees" in sql:
+                self.assertEqual(params["status"], "approved")
+                return []
+            if "FROM payroll_payout_batches" in sql and "WHERE id = :batch_id" in sql:
+                return [self.payout_batch_row(record_id=1200, status="approved")]
+            if "FROM payroll_payout_lines" in sql:
+                return [self.payout_line_row(record_id=1210, payout_batch_id=1200, status="approved")]
+            return None
+
+        db = FakeDb(handler)
+        response = self.make_client(db=db).post(
+            "/api/payroll/payouts/1200/release-hold",
+            json={"entity_id": 42, "line_id": 1210},
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["message"], "Payout hold released successfully.")
+        self.assertEqual(response.json()["data"]["status"], "approved")
+        self.assertEqual(db.commits, 1)
+
     def payroll_user_row(self, *, role: str = "Payroll Admin") -> dict:
         return {
             "id": 11,

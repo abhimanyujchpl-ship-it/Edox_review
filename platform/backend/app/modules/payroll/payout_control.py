@@ -146,6 +146,57 @@ def _load_batch_with_lines(db: Session, entity_id: int, batch_id: int) -> dict[s
     return _serialize_batch(batch_rows[0], [_serialize_line(row) for row in line_rows])
 
 
+def _recalculate_batch(db: Session, entity_id: int, batch_id: int) -> None:
+    rows = _rows(
+        db.execute(
+            text(
+                """
+                SELECT COUNT(*)::integer AS total_employees,
+                       COALESCE(SUM(net_payable), 0)::numeric AS total_net_payable,
+                       COUNT(*) FILTER (WHERE status = 'paid')::integer AS paid_count,
+                       COUNT(*) FILTER (WHERE status = 'held')::integer AS held_count,
+                       COUNT(*) FILTER (WHERE status = 'failed')::integer AS failed_count
+                FROM payroll_payout_lines
+                WHERE payout_batch_id = :batch_id
+                  AND entity_id = :entity_id
+                """
+            ),
+            {"batch_id": batch_id, "entity_id": entity_id},
+        )
+    )
+    summary = rows[0] if rows else {}
+    total_employees = _integer(summary.get("total_employees"))
+    total_net_payable = _number(summary.get("total_net_payable"))
+    status_value = "approved"
+    if total_employees > 0 and _integer(summary.get("paid_count")) == total_employees:
+        status_value = "paid"
+    elif _integer(summary.get("held_count")) > 0:
+        status_value = "held"
+    elif _integer(summary.get("failed_count")) > 0:
+        status_value = "failed"
+
+    db.execute(
+        text(
+            """
+            UPDATE payroll_payout_batches
+            SET total_employees = :total_employees,
+                total_net_payable = :total_net_payable,
+                status = CASE WHEN status IN ('approved', 'held', 'paid', 'failed') THEN :status ELSE status END,
+                updated_at = NOW()
+            WHERE id = :batch_id
+              AND entity_id = :entity_id
+            """
+        ),
+        {
+            "total_employees": total_employees,
+            "total_net_payable": total_net_payable,
+            "status": status_value,
+            "batch_id": batch_id,
+            "entity_id": entity_id,
+        },
+    )
+
+
 def list_payout_batches(
     db: Session,
     user: LocalAuthUser,
@@ -177,3 +228,97 @@ def list_payout_batches(
     batches = [_serialize_batch(row) for row in batch_rows]
     active_batch = _load_batch_with_lines(db, normalized_entity_id, int(batch_rows[0]["id"])) if batch_rows else None
     return {"success": True, "data": {"batches": batches, "active_batch": active_batch}}
+
+
+def approve_payout_batch(
+    db: Session,
+    user: LocalAuthUser,
+    *,
+    entity_id: int | None,
+    batch_id: int,
+) -> dict[str, Any]:
+    normalized_entity_id = _require_payout_admin(db, user, entity_id)
+    _assert_entity_exists(db, normalized_entity_id)
+    updated_rows = _rows(
+        db.execute(
+            text(
+                """
+                UPDATE payroll_payout_batches
+                SET status = 'approved',
+                    updated_by = :user_id,
+                    updated_at = NOW()
+                WHERE id = :batch_id
+                  AND entity_id = :entity_id
+                  AND deleted_at IS NULL
+                  AND status NOT IN ('paid', 'cancelled')
+                RETURNING *
+                """
+            ),
+            {"user_id": _parse_positive_int(getattr(user, "id", None)), "batch_id": batch_id, "entity_id": normalized_entity_id},
+        )
+    )
+    if not updated_rows:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Payout batch not found or cannot be approved.")
+
+    db.execute(
+        text(
+            """
+            UPDATE payroll_payout_lines
+            SET status = CASE WHEN status = 'held' THEN status ELSE 'approved' END,
+                updated_by = :user_id,
+                updated_at = NOW()
+            WHERE payout_batch_id = :batch_id
+              AND entity_id = :entity_id
+            """
+        ),
+        {"user_id": _parse_positive_int(getattr(user, "id", None)), "batch_id": batch_id, "entity_id": normalized_entity_id},
+    )
+    db.commit()
+    return {"success": True, "data": _load_batch_with_lines(db, normalized_entity_id, batch_id), "message": "Payout approved successfully."}
+
+
+def update_payout_hold_status(
+    db: Session,
+    user: LocalAuthUser,
+    *,
+    entity_id: int | None,
+    batch_id: int,
+    line_id: int | None = None,
+    release: bool = False,
+    remarks: str | None = None,
+) -> dict[str, Any]:
+    normalized_entity_id = _require_payout_admin(db, user, entity_id)
+    _assert_entity_exists(db, normalized_entity_id)
+    target_status = "approved" if release else "held"
+    params: dict[str, Any] = {
+        "status": target_status,
+        "payment_remarks": str(remarks).strip() if remarks is not None and str(remarks).strip() else None,
+        "user_id": _parse_positive_int(getattr(user, "id", None)),
+        "batch_id": batch_id,
+        "entity_id": normalized_entity_id,
+    }
+    where = ["payout_batch_id = :batch_id", "entity_id = :entity_id", "status <> 'paid'"]
+    if line_id:
+        params["line_id"] = line_id
+        where.append("id = :line_id")
+
+    db.execute(
+        text(
+            f"""
+            UPDATE payroll_payout_lines
+            SET status = :status,
+                payment_remarks = COALESCE(:payment_remarks, payment_remarks),
+                updated_by = :user_id,
+                updated_at = NOW()
+            WHERE {" AND ".join(where)}
+            """
+        ),
+        params,
+    )
+    _recalculate_batch(db, normalized_entity_id, batch_id)
+    db.commit()
+    return {
+        "success": True,
+        "data": _load_batch_with_lines(db, normalized_entity_id, batch_id),
+        "message": "Payout hold released successfully." if release else "Payout hold updated successfully.",
+    }
