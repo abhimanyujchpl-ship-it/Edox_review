@@ -74,10 +74,14 @@ async function syncSequence(db, tableName, columnName) {
 }
 
 function supportsWorkspaceOnlyContext(req) {
-  const path = String(req.path || req.originalUrl || '')
-    .toLowerCase()
-    .replace(/\/+$/, '');
-  return path.endsWith('/platform/entities');
+  const paths = [req.path, req.originalUrl, req.baseUrl, `${req.baseUrl || ''}${req.path || ''}`]
+    .map((value) =>
+      String(value || '')
+        .toLowerCase()
+        .replace(/\/+$/, '')
+    )
+    .filter(Boolean);
+  return paths.some((path) => path.endsWith('/platform/entities'));
 }
 
 async function ensureGatewayTenantContext(req) {

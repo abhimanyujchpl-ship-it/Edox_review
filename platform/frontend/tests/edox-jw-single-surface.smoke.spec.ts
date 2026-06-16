@@ -44,6 +44,28 @@ test("GST Portal browser traffic stays on the platform surface", async ({ page, 
   expect(sidecarRequests).toEqual([]);
 });
 
+test("Compliance GST browser traffic stays on the platform surface", async ({ page, baseURL }) => {
+  const sidecarRequests: string[] = [];
+  const expectedOrigin = new URL(baseURL || "http://127.0.0.1:5513").origin;
+
+  page.on("request", (request) => {
+    const url = new URL(request.url());
+    const isLoopback = url.hostname === "127.0.0.1" || url.hostname === "localhost";
+    if (isLoopback && SIDECAR_PORTS.has(url.port)) {
+      sidecarRequests.push(request.url());
+    }
+  });
+
+  await login(page);
+  await page.goto("/module/compliance/gst/dashboard");
+  await page.waitForLoadState("domcontentloaded");
+  await expect(page.locator("#root")).toBeVisible();
+  await page.waitForTimeout(1_500);
+
+  expect(new URL(page.url()).origin).toBe(expectedOrigin);
+  expect(sidecarRequests).toEqual([]);
+});
+
 test("Master Admin browser traffic stays on the platform surface", async ({ page, baseURL }) => {
   const sidecarRequests: string[] = [];
   const expectedOrigin = new URL(baseURL || "http://127.0.0.1:5513").origin;
