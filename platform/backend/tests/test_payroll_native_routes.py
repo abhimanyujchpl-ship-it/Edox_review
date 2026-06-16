@@ -334,6 +334,113 @@ class PayrollNativeRoutesTests(unittest.TestCase):
             "payload": payload,
         }
 
+    def salary_structure_row(
+        self,
+        *,
+        record_id: int = 300,
+        structure_code: str = "PERM",
+        setup_status: str = "completed",
+        is_active: bool = True,
+        is_default: bool = False,
+        **overrides,
+    ) -> dict:
+        row = {
+            "id": record_id,
+            "entity_id": 42,
+            "structure_name": "Permanent Staff",
+            "structure_code": structure_code,
+            "description": "Default permanent staff salary structure",
+            "employee_category": "permanent_employee",
+            "salary_frequency": "monthly",
+            "salary_input_basis": "fixed_monthly_salary",
+            "fixed_monthly_salary": 50000,
+            "annual_ctc_reference": 600000,
+            "payable_days_basis": "fixed_30_days",
+            "default_monthly_days": 30,
+            "round_off_rule": "nearest_rupee",
+            "decimal_precision": 0,
+            "effective_from_month": "2026-04",
+            "effective_to_month": None,
+            "is_default": is_default,
+            "is_active": is_active,
+            "show_ctc_in_payslip": False,
+            "show_employer_contributions_in_payslip": False,
+            "show_ytd_values_in_payslip": True,
+            "show_leave_balance_in_payslip": True,
+            "show_attendance_days_in_payslip": True,
+            "payslip_component_grouping": "earnings_deductions",
+            "setup_status": setup_status,
+            "created_at": "2026-01-01T00:00:00Z",
+            "updated_at": "2026-01-01T00:00:00Z",
+            "deleted_at": None,
+            "created_by": 7,
+            "updated_by": 7,
+        }
+        row.update(overrides)
+        return row
+
+    def salary_component_row(self, *, component_id: int = 401, **overrides) -> dict:
+        row = {
+            "id": component_id,
+            "salary_structure_id": 300,
+            "entity_id": 42,
+            "component_name": "Basic",
+            "component_code": "BASIC",
+            "component_type": "earning",
+            "calculation_method": "percentage_of_fixed_monthly_salary",
+            "calculation_value": 50,
+            "statutory_mapping": None,
+            "taxable": True,
+            "included_in_gross": True,
+            "included_in_ctc": True,
+            "affect_pf_wages": True,
+            "affect_esi_wages": True,
+            "deduct_from_net_pay": False,
+            "show_in_payslip": True,
+            "display_order": 1,
+            "is_active": True,
+            "created_at": "2026-01-01T00:00:00Z",
+            "updated_at": "2026-01-01T00:00:00Z",
+        }
+        row.update(overrides)
+        return row
+
+    def salary_statutory_rules_row(self, **overrides) -> dict:
+        row = {
+            "id": 501,
+            "salary_structure_id": 300,
+            "entity_id": 42,
+            "pf_applicable": True,
+            "existing_pf_member": True,
+            "pf_wage_limit": 15000,
+            "pf_deduct_on": "wage_ceiling",
+            "pf_employee_rate": 12,
+            "pf_employer_rate": 12,
+            "esi_applicable": False,
+            "esi_wage_limit": 21000,
+            "esi_disabled_wage_limit": 25000,
+            "esi_employee_rate": 0.75,
+            "esi_employer_rate": 3.25,
+            "esi_continue_until_period_end": True,
+            "pt_applicable": False,
+            "pt_work_state": "Karnataka",
+            "pt_salary_slab": "",
+            "pt_deduction_amount": 200,
+            "tds_applicable": False,
+            "tds_pan_available": True,
+            "tds_tax_regime": "new",
+            "tds_annual_salary_estimate": None,
+            "tds_previous_employer_income": 0,
+            "tds_previous_tax_paid": 0,
+            "tds_monthly_override": None,
+            "created_at": "2026-01-01T00:00:00Z",
+            "updated_at": "2026-01-01T00:00:00Z",
+            "created_by": 7,
+            "updated_by": 7,
+        }
+        row.update(overrides)
+        return row
+
     def test_company_details_get_returns_native_empty_payload(self):
         def handler(sql, params):
             if "lower(payload->>'email')" in sql:
@@ -825,6 +932,168 @@ class PayrollNativeRoutesTests(unittest.TestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["message"], "Payroll Department deleted successfully.")
+        self.assertEqual(db.commits, 1)
+
+    def test_salary_structures_list_returns_native_rows(self):
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row()]
+            if "SELECT 1 FROM companies" in sql:
+                self.assertEqual(params, {"entity_id": 42})
+                return [{"exists": 1}]
+            if "FROM payroll_salary_structures" in sql and "ORDER BY is_default DESC" in sql:
+                self.assertEqual(params, {"entity_id": 42})
+                return [self.salary_structure_row(is_default=True)]
+            return None
+
+        response = self.make_client(db=FakeDb(handler)).get("/api/payroll/business-settings/salary-structures?entity_id=42")
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertTrue(payload["success"])
+        self.assertEqual(payload["data"][0]["structure_code"], "PERM")
+        self.assertTrue(payload["data"][0]["is_default"])
+        self.assertEqual(payload["data"][0]["components"], [])
+        self.assertEqual(payload["data"][0]["statutory_rules"]["pf_wage_limit"], 15000)
+
+    def test_salary_structure_save_replaces_components_and_statutory_rules(self):
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row()]
+            if "SELECT 1 FROM companies" in sql:
+                return [{"exists": 1}]
+            if "lower(structure_code) = lower(:structure_code)" in sql:
+                self.assertEqual(params["structure_code"], "PERM")
+                return []
+            if "UPDATE payroll_salary_structures SET is_default = FALSE" in sql:
+                self.assertEqual(params["employee_category"], "permanent_employee")
+                return []
+            if "INSERT INTO payroll_salary_structures" in sql:
+                self.assertEqual(params["entity_id"], 42)
+                self.assertEqual(params["structure_code"], "PERM")
+                self.assertEqual(params["setup_status"], "completed")
+                self.assertTrue(params["is_default"])
+                return [self.salary_structure_row(**params)]
+            if "DELETE FROM payroll_salary_components" in sql:
+                self.assertEqual(params, {"structure_id": 300, "entity_id": 42})
+                return []
+            if "INSERT INTO payroll_salary_components" in sql:
+                self.assertEqual(params["component_code"], "BASIC")
+                self.assertEqual(params["calculation_value"], 50.0)
+                self.assertTrue(params["affect_pf_wages"])
+                return [self.salary_component_row(**params)]
+            if "INSERT INTO payroll_salary_statutory_rules" in sql:
+                self.assertEqual(params["pf_deduct_on"], "wage_ceiling")
+                self.assertTrue(params["pf_applicable"])
+                return [self.salary_statutory_rules_row(**params)]
+            return None
+
+        db = FakeDb(handler)
+        response = self.make_client(db=db).post(
+            "/api/payroll/business-settings/salary-structures",
+            json={
+                "entity_id": 42,
+                "save_mode": "completed",
+                "structure_name": "Permanent Staff",
+                "structure_code": "perm",
+                "employee_category": "permanent_employee",
+                "salary_frequency": "monthly",
+                "salary_input_basis": "fixed_monthly_salary",
+                "fixed_monthly_salary": 50000,
+                "annual_ctc_reference": 600000,
+                "payable_days_basis": "fixed_30_days",
+                "default_monthly_days": 30,
+                "round_off_rule": "nearest_rupee",
+                "decimal_precision": 0,
+                "effective_from_month": "2026-04",
+                "is_default": True,
+                "components": [
+                    {
+                        "component_name": "Basic",
+                        "component_code": "basic",
+                        "component_type": "earning",
+                        "calculation_method": "percentage_of_fixed_monthly_salary",
+                        "calculation_value": 50,
+                        "affect_pf_wages": True,
+                        "affect_esi_wages": True,
+                    }
+                ],
+                "statutory_rules": {
+                    "pf_applicable": True,
+                    "existing_pf_member": True,
+                    "pf_deduct_on": "wage_ceiling",
+                },
+            },
+        )
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertEqual(payload["message"], "Salary structure setup completed successfully.")
+        self.assertEqual(payload["data"]["setup_status"], "completed")
+        self.assertEqual(payload["data"]["structure_code"], "PERM")
+        self.assertEqual(payload["data"]["components"][0]["component_code"], "BASIC")
+        self.assertTrue(payload["data"]["statutory_rules"]["pf_applicable"])
+        self.assertEqual(db.commits, 1)
+
+    def test_salary_structure_completed_requires_earning_component(self):
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row()]
+            if "SELECT 1 FROM companies" in sql:
+                return [{"exists": 1}]
+            return None
+
+        response = self.make_client(db=FakeDb(handler)).post(
+            "/api/payroll/business-settings/salary-structures",
+            json={
+                "entity_id": 42,
+                "save_mode": "completed",
+                "structure_name": "Permanent Staff",
+                "structure_code": "PERM",
+                "employee_category": "permanent_employee",
+                "salary_frequency": "monthly",
+                "salary_input_basis": "fixed_monthly_salary",
+                "payable_days_basis": "calendar_days",
+                "round_off_rule": "nearest_rupee",
+                "decimal_precision": 0,
+                "effective_from_month": "2026-04",
+            },
+        )
+
+        self.assertEqual(response.status_code, 422)
+        detail = response.json()["detail"]
+        self.assertEqual(detail["message"], "Please fix the validation errors.")
+        self.assertEqual(detail["errors"]["components"], "At least one earning component is required to mark setup completed.")
+
+    def test_salary_structure_status_update_runs_natively(self):
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row()]
+            if "SELECT 1 FROM companies" in sql:
+                return [{"exists": 1}]
+            if "FROM payroll_salary_structures" in sql and "WHERE id = :record_id" in sql:
+                self.assertEqual(params["record_id"], 300)
+                return [self.salary_structure_row(is_default=True)]
+            if "FROM payroll_salary_components" in sql:
+                return [self.salary_component_row()]
+            if "FROM payroll_salary_statutory_rules" in sql:
+                return [self.salary_statutory_rules_row()]
+            if "UPDATE payroll_salary_structures SET is_active" in sql:
+                self.assertFalse(params["is_active"])
+                return [self.salary_structure_row(is_active=False, is_default=False)]
+            return None
+
+        db = FakeDb(handler)
+        response = self.make_client(db=db).patch(
+            "/api/payroll/business-settings/salary-structures/300/status",
+            json={"entity_id": 42, "is_active": False},
+        )
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertEqual(payload["message"], "Salary structure deactivated successfully.")
+        self.assertFalse(payload["data"]["is_active"])
+        self.assertFalse(payload["data"]["is_default"])
         self.assertEqual(db.commits, 1)
 
 
