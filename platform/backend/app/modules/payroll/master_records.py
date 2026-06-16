@@ -55,6 +55,22 @@ BUSINESS_SETTINGS_MASTER_DEFINITIONS: dict[str, MasterDefinition] = {
         code_field="unit_code",
         required_fields=("unit_type", "unit_name", "unit_code"),
     ),
+    "users": MasterDefinition(
+        route="users",
+        master_type="payroll_user",
+        label="Payroll User",
+        name_field="user_name",
+        code_field="email",
+        required_fields=(
+            "linked_employee_id",
+            "user_name",
+            "email",
+            "payroll_role",
+            "entity_access",
+            "department_access",
+            "status",
+        ),
+    ),
     "roles": MasterDefinition(
         route="roles",
         master_type="payroll_role",
@@ -213,6 +229,10 @@ def _json_dumps(payload: dict[str, Any]) -> str:
     return json.dumps(payload, ensure_ascii=True, default=str)
 
 
+def _json_value_dumps(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=True, default=str)
+
+
 def _json_dict(raw: Any) -> dict[str, Any]:
     if isinstance(raw, dict):
         return raw
@@ -223,6 +243,57 @@ def _json_dict(raw: Any) -> dict[str, Any]:
             return {}
         return parsed if isinstance(parsed, dict) else {}
     return {}
+
+
+def _json_list(raw: Any) -> list[Any]:
+    if isinstance(raw, list):
+        return raw
+    if isinstance(raw, str):
+        try:
+            parsed = json.loads(raw)
+        except Exception:
+            return []
+        return parsed if isinstance(parsed, list) else []
+    return []
+
+
+def _parse_jsonish(raw: Any) -> Any:
+    if not isinstance(raw, str):
+        return raw
+    value = raw.strip()
+    if not value or (not value.startswith("[") and not value.startswith("{")):
+        return raw
+    try:
+        return json.loads(value)
+    except Exception:
+        return raw
+
+
+def _normalize_int_list(raw: Any) -> list[int]:
+    parsed = _parse_jsonish(raw)
+    source = parsed if isinstance(parsed, list) else str(parsed or "").split(",")
+    values: list[int] = []
+    for item in source:
+        value = _parse_positive_int(item)
+        if value and value not in values:
+            values.append(value)
+    return values
+
+
+def _normalize_string_list(raw: Any) -> list[str]:
+    parsed = _parse_jsonish(raw)
+    source = parsed if isinstance(parsed, list) else str(parsed or "").split(",")
+    values: list[str] = []
+    for item in source:
+        value = str(item or "").strip()
+        if value and value not in values:
+            values.append(value)
+    return values
+
+
+def _normalize_email(raw: Any) -> str | None:
+    value = _normalize_nullable_string(raw)
+    return value.lower() if value else None
 
 
 def _iso_datetime(value: Any) -> str | None:
@@ -458,10 +529,23 @@ def _validate_payload(
     entity_id: int,
     save_mode: str,
     record_id: int | None = None,
+    workspace_id: int | None = None,
 ) -> None:
     errors = _validate_general_payload(definition, payload, save_mode)
     if definition.master_type == "payroll_designation":
         errors.update(_validate_designation_payload(db, payload, entity_id=entity_id, record_id=record_id))
+    if definition.master_type == "payroll_user":
+        errors.update(_validate_payroll_user_mapping_payload(db, payload, entity_id=entity_id, record_id=record_id))
+        if payload.get("email"):
+            errors.pop("email", None)
+        errors.update(
+            _validate_payroll_user_access_payload(
+                db,
+                payload,
+                entity_id=entity_id,
+                workspace_id=workspace_id,
+            )
+        )
     _raise_validation(errors)
 
 
@@ -533,6 +617,481 @@ def _get_singleton_record(db: Session, definition: MasterDefinition, entity_id: 
 def _setup_status(definition: MasterDefinition, payload: dict[str, Any]) -> str:
     missing = [field_name for field_name in definition.required_fields if not _has_value(payload.get(field_name))]
     return "draft" if missing else "completed"
+
+
+def _employee_summary(row: dict[str, Any] | None) -> dict[str, Any] | None:
+    if not row:
+        return None
+    payload = _json_dict(row.get("payload"))
+    return {
+        "id": row.get("id"),
+        "employeeCode": _normalize_nullable_string(payload.get("employee_code") or row.get("record_code"), upper=True),
+        "employeeName": _normalize_nullable_string(payload.get("display_name") or payload.get("employee_name") or row.get("display_name")),
+        "workEmail": _normalize_email(payload.get("work_email") or payload.get("email") or payload.get("linked_user_email")),
+        "mobile": _normalize_nullable_string(payload.get("mobile_number") or payload.get("mobile")),
+        "department": _normalize_nullable_string(payload.get("department") or payload.get("department_name")),
+        "designation": _normalize_nullable_string(payload.get("designation") or payload.get("designation_name")),
+        "reportingManager": _normalize_nullable_string(payload.get("reporting_manager") or payload.get("reporting_manager_name")),
+        "linkedUserEmail": _normalize_email(payload.get("linked_user_email") or payload.get("user_email") or payload.get("login_email")),
+        "payrollRole": _normalize_nullable_string(payload.get("payroll_role")),
+        "isActive": row.get("is_active") is not False,
+    }
+
+
+def _load_employee_record(db: Session, entity_id: int, employee_id: int | None) -> dict[str, Any] | None:
+    if not entity_id or not employee_id:
+        return None
+    return _get_one(
+        db,
+        """
+        SELECT id, record_code, display_name, payload, is_active
+        FROM payroll_master_records
+        WHERE id = :employee_id
+          AND entity_id = :entity_id
+          AND master_type = 'employee'
+          AND deleted_at IS NULL
+        LIMIT 1
+        """,
+        {"employee_id": employee_id, "entity_id": entity_id},
+    )
+
+
+def _validate_payroll_user_mapping_payload(
+    db: Session,
+    payload: dict[str, Any],
+    *,
+    entity_id: int,
+    record_id: int | None = None,
+) -> dict[str, str]:
+    errors: dict[str, str] = {}
+    employee_id = _parse_positive_int(payload.get("linked_employee_id") or payload.get("employee_id"))
+    if not employee_id:
+        errors["linked_employee_id"] = "Employee selection is required."
+        return errors
+
+    employee = _employee_summary(_load_employee_record(db, entity_id, employee_id))
+    if not employee or not employee.get("isActive"):
+        errors["linked_employee_id"] = "Select a valid active employee."
+        return errors
+
+    email = _normalize_email(payload.get("email") or employee.get("workEmail"))
+    payload["linked_employee_id"] = str(employee["id"])
+    payload["employee_id"] = str(employee["id"])
+    payload["employee_code"] = employee.get("employeeCode")
+    payload["employee_name"] = employee.get("employeeName")
+    payload["linked_employee"] = employee.get("employeeName")
+    payload["email"] = email
+    payload["linked_user_email"] = email
+    payload["user_name"] = _normalize_nullable_string(payload.get("user_name")) or employee.get("employeeName")
+    payload["mobile"] = _normalize_nullable_string(payload.get("mobile")) or employee.get("mobile")
+    payload["department"] = _normalize_nullable_string(payload.get("department")) or employee.get("department")
+    payload["designation"] = _normalize_nullable_string(payload.get("designation")) or employee.get("designation")
+    payload["reporting_manager"] = _normalize_nullable_string(payload.get("reporting_manager")) or employee.get("reportingManager")
+    payload["user_account_linked"] = "Linked"
+    payload["is_login_enabled"] = _normalize_bool(payload.get("is_login_enabled"), True)
+
+    if not email:
+        errors["email"] = "Email is required."
+    if not _normalize_nullable_string(payload.get("payroll_role")):
+        errors["payroll_role"] = "Role is required."
+    if not _normalize_nullable_string(payload.get("user_name")):
+        errors["user_name"] = "User Name is required."
+    if not _normalize_nullable_string(payload.get("status")):
+        errors["status"] = "Status is required."
+
+    if employee.get("linkedUserEmail") and email and employee.get("linkedUserEmail") != email:
+        errors["linked_employee_id"] = "This employee is already linked to a user."
+
+    duplicate_user = _get_one(
+        db,
+        """
+        SELECT id
+        FROM payroll_master_records
+        WHERE master_type = 'payroll_user'
+          AND deleted_at IS NULL
+          AND (:record_id IS NULL OR id <> :record_id)
+          AND lower(payload->>'email') = lower(:email)
+        LIMIT 1
+        """,
+        {"record_id": record_id, "email": email or ""},
+    )
+    if duplicate_user:
+        errors["email"] = "This user is already linked to another employee."
+
+    duplicate_employee = _get_one(
+        db,
+        """
+        SELECT id
+        FROM payroll_master_records
+        WHERE master_type = 'payroll_user'
+          AND deleted_at IS NULL
+          AND (:record_id IS NULL OR id <> :record_id)
+          AND (
+            payload->>'linked_employee_id' = :employee_id
+            OR payload->>'employee_id' = :employee_id
+            OR lower(payload->>'employee_code') = lower(:employee_code)
+          )
+        LIMIT 1
+        """,
+        {"record_id": record_id, "employee_id": str(employee["id"]), "employee_code": employee.get("employeeCode") or ""},
+    )
+    if duplicate_employee:
+        errors["linked_employee_id"] = "This employee is already linked to a user."
+
+    return errors
+
+
+def _resolve_workspace_id_for_entities(db: Session, entity_ids: list[int], fallback_workspace_id: int | None = None) -> int | None:
+    if fallback_workspace_id:
+        return fallback_workspace_id
+    if not entity_ids:
+        return None
+    row = _get_one(
+        db,
+        "SELECT workspace_id FROM companies WHERE id = :entity_id LIMIT 1",
+        {"entity_id": entity_ids[0]},
+    )
+    return _parse_positive_int((row or {}).get("workspace_id"))
+
+
+def _resolve_business_license_id(db: Session, workspace_id: int | None) -> int | None:
+    if not workspace_id:
+        return None
+    row = _get_one(
+        db,
+        """
+        SELECT id
+        FROM licenses
+        WHERE workspace_id = :workspace_id
+        ORDER BY CASE WHEN status = 'active' THEN 0 ELSE 1 END, id DESC
+        LIMIT 1
+        """,
+        {"workspace_id": workspace_id},
+    )
+    return _parse_positive_int((row or {}).get("id"))
+
+
+def _validate_payroll_user_access_payload(
+    db: Session,
+    payload: dict[str, Any],
+    *,
+    entity_id: int,
+    workspace_id: int | None,
+) -> dict[str, str]:
+    errors: dict[str, str] = {}
+    entity_ids = _normalize_int_list(payload.get("entity_access"))
+    department_values = _normalize_string_list(payload.get("department_access"))
+    department_ids = [_parse_positive_int(value) for value in department_values]
+    department_ids = [value for value in department_ids if value]
+    payload["entity_access"] = [str(value) for value in entity_ids]
+    payload["department_access"] = department_values
+
+    if not entity_ids:
+        errors["entity_access"] = "Select at least one entity."
+    if not department_values:
+        errors["department_access"] = "Select at least one department."
+
+    if entity_ids:
+        resolved_workspace_id = _resolve_workspace_id_for_entities(db, entity_ids, workspace_id)
+        if not resolved_workspace_id:
+            errors["entity_access"] = "Selected entity license could not be resolved."
+        else:
+            rows = _rows(
+                db.execute(
+                    text(
+                        """
+                        SELECT id
+                        FROM companies
+                        WHERE workspace_id = :workspace_id
+                          AND id = ANY(:entity_ids)
+                        """
+                    ),
+                    {"workspace_id": resolved_workspace_id, "entity_ids": entity_ids},
+                )
+            )
+            if len(rows) != len(entity_ids):
+                errors["entity_access"] = "One or more selected entities are invalid for this license."
+
+    if department_ids:
+        rows = _rows(
+            db.execute(
+                text(
+                    """
+                    SELECT id
+                    FROM payroll_master_records
+                    WHERE master_type = 'payroll_department'
+                      AND id = ANY(:department_ids)
+                      AND entity_id = ANY(:entity_ids)
+                      AND deleted_at IS NULL
+                    """
+                ),
+                {"department_ids": department_ids, "entity_ids": entity_ids or [int(entity_id or 0)]},
+            )
+        )
+        if len(rows) != len(department_ids):
+            errors["department_access"] = "One or more selected departments are invalid for the selected entity access."
+
+    return errors
+
+
+def _workspace_id_hint(user: LocalAuthUser, payload: dict[str, Any] | None = None) -> int | None:
+    return _parse_positive_int((payload or {}).get("workspace_id")) or _parse_positive_int(getattr(user, "workspace_id", None))
+
+
+def _normalize_payroll_role_to_workspace_role(raw: Any) -> str:
+    role = str(raw or "").strip().lower()
+    if "owner" in role:
+        return "owner"
+    if "admin" in role:
+        return "admin"
+    if "approver" in role or "reviewer" in role:
+        return "reviewer"
+    if "editor" in role or "hr" in role or "manager" in role:
+        return "editor"
+    return "viewer"
+
+
+def _permissions_for_workspace_role(role: str) -> dict[str, bool]:
+    if role in {"owner", "admin"}:
+        return {
+            "view": True,
+            "open": True,
+            "create": True,
+            "edit": True,
+            "delete": True,
+            "export": True,
+            "import": True,
+            "approve": True,
+            "reject": True,
+            "configure": True,
+        }
+    if role == "editor":
+        return {"view": True, "open": True, "create": True, "edit": True, "export": True, "import": True}
+    if role == "reviewer":
+        return {"view": True, "open": True, "export": True, "approve": True, "reject": True}
+    return {"view": True, "open": True, "export": True}
+
+
+def _sync_employee_payload(db: Session, employee_id: int | None, entity_id: int, updater) -> None:
+    row = _load_employee_record(db, entity_id, employee_id)
+    if not row:
+        return
+    payload = _json_dict(row.get("payload"))
+    updater(payload)
+    db.execute(
+        text(
+            """
+            UPDATE payroll_master_records
+            SET payload = CAST(:payload AS JSONB),
+                updated_at = NOW()
+            WHERE id = :employee_id
+              AND entity_id = :entity_id
+              AND master_type = 'employee'
+              AND deleted_at IS NULL
+            """
+        ),
+        {"payload": _json_dumps(payload), "employee_id": employee_id, "entity_id": entity_id},
+    )
+
+
+def _sync_payroll_user_employee_link(
+    db: Session,
+    *,
+    payload: dict[str, Any],
+    entity_id: int,
+    previous_payload: dict[str, Any] | None = None,
+) -> None:
+    employee_id = _parse_positive_int(payload.get("linked_employee_id") or payload.get("employee_id"))
+    previous_employee_id = _parse_positive_int((previous_payload or {}).get("linked_employee_id") or (previous_payload or {}).get("employee_id"))
+    email = _normalize_email(payload.get("email"))
+    status_text = str(payload.get("status") or "active").strip().lower()
+    login_enabled = status_text == "active" and _normalize_bool(payload.get("is_login_enabled"), True)
+
+    if previous_employee_id and previous_employee_id != employee_id:
+        def clear_previous(employee_payload: dict[str, Any]) -> None:
+            if not email or _normalize_email(employee_payload.get("linked_user_email")) == email:
+                employee_payload.pop("linked_user_email", None)
+                employee_payload.pop("login_user_name", None)
+                employee_payload["user_account_linked"] = "Not Linked"
+                employee_payload["is_login_enabled"] = False
+
+        _sync_employee_payload(db, previous_employee_id, entity_id, clear_previous)
+
+    if not employee_id:
+        return
+
+    def link_current(employee_payload: dict[str, Any]) -> None:
+        employee_payload["linked_user_email"] = email
+        employee_payload["login_user_name"] = _normalize_nullable_string(payload.get("user_name"))
+        employee_payload["user_account_linked"] = "Linked"
+        employee_payload["payroll_role"] = _normalize_nullable_string(payload.get("payroll_role"))
+        employee_payload["is_login_enabled"] = login_enabled
+
+    _sync_employee_payload(db, employee_id, entity_id, link_current)
+
+
+def _sync_payroll_user_license_assignment(
+    db: Session,
+    user: LocalAuthUser,
+    *,
+    payload: dict[str, Any],
+    entity_id: int,
+) -> None:
+    admin_user_id = _parse_positive_int(user.id)
+    email = _normalize_nullable_string(payload.get("email"))
+    entity_ids = _normalize_int_list(payload.get("entity_access"))
+    if not admin_user_id or not email or not entity_ids:
+        return
+
+    workspace_id = _resolve_workspace_id_for_entities(db, entity_ids, _workspace_id_hint(user, payload))
+    license_id = _resolve_business_license_id(db, workspace_id)
+    if not workspace_id or not license_id:
+        return
+
+    role = _normalize_payroll_role_to_workspace_role(payload.get("payroll_role"))
+    permissions = _permissions_for_workspace_role(role)
+    assignment_status = "active" if str(payload.get("status") or "active").strip().lower() == "active" else "disabled"
+
+    linked_user = _get_one(
+        db,
+        "SELECT id FROM global_users WHERE lower(email) = lower(:email) LIMIT 1",
+        {"email": email},
+    )
+    assigned_user_id = _parse_positive_int((linked_user or {}).get("id"))
+
+    existing = _get_one(
+        db,
+        """
+        SELECT id, module_keys, module_entities, group_ids, permissions
+        FROM business_user_assignments
+        WHERE lower(trim(assigned_email)) = lower(trim(:email))
+          AND workspace_id = :workspace_id
+          AND status IN ('pending', 'invited', 'active', 'disabled')
+        ORDER BY CASE WHEN status = 'active' THEN 0 WHEN status = 'pending' THEN 1 ELSE 2 END, updated_at DESC, id DESC
+        LIMIT 1
+        """,
+        {"email": email, "workspace_id": workspace_id},
+    )
+
+    module_keys = _json_list((existing or {}).get("module_keys"))
+    if "payroll" not in module_keys:
+        module_keys.append("payroll")
+    existing_permissions = _json_dict((existing or {}).get("permissions"))
+    sync_params = {
+        "admin_user_id": admin_user_id,
+        "license_id": license_id,
+        "workspace_id": workspace_id,
+        "email": email.lower(),
+        "name": _normalize_nullable_string(payload.get("user_name")),
+        "assigned_user_id": assigned_user_id,
+        "assignment_status": assignment_status,
+        "role": role,
+        "module_keys": _json_value_dumps(module_keys),
+        "module_entities": _json_dumps(_json_dict((existing or {}).get("module_entities"))),
+        "group_ids": _json_value_dumps(_json_list((existing or {}).get("group_ids"))),
+        "entity_ids": _json_value_dumps(entity_ids),
+        "permissions": _json_dumps({**existing_permissions, **permissions}),
+        "assignment_id": (existing or {}).get("id"),
+        "is_active_assignment": assignment_status == "active",
+        "is_disabled_assignment": assignment_status == "disabled",
+    }
+
+    if existing:
+        db.execute(
+            text(
+                """
+                UPDATE business_user_assignments
+                SET admin_user_id = :admin_user_id,
+                    license_id = :license_id,
+                    workspace_id = :workspace_id,
+                    assigned_email = :email,
+                    assigned_name = :name,
+                    assigned_user_id = COALESCE(:assigned_user_id, assigned_user_id),
+                    status = :assignment_status,
+                    workspace_role = :role,
+                    module_keys = CAST(:module_keys AS JSONB),
+                    module_entities = CAST(:module_entities AS JSONB),
+                    group_ids = CAST(:group_ids AS JSONB),
+                    entity_ids = CAST(:entity_ids AS JSONB),
+                    permissions = CAST(:permissions AS JSONB),
+                    activated_at = CASE WHEN :is_active_assignment THEN COALESCE(activated_at, NOW()) ELSE activated_at END,
+                    disabled_at = CASE WHEN :is_disabled_assignment THEN NOW() ELSE disabled_at END,
+                    updated_at = NOW()
+                WHERE id = :assignment_id
+                """
+            ),
+            sync_params,
+        )
+    else:
+        db.execute(
+            text(
+                """
+                INSERT INTO business_user_assignments (
+                    admin_user_id,
+                    license_id,
+                    workspace_id,
+                    assigned_email,
+                    assigned_name,
+                    assigned_user_id,
+                    status,
+                    workspace_role,
+                    module_keys,
+                    module_entities,
+                    group_ids,
+                    entity_ids,
+                    permissions,
+                    created_by,
+                    activated_at,
+                    created_at,
+                    updated_at
+                )
+                VALUES (
+                    :admin_user_id,
+                    :license_id,
+                    :workspace_id,
+                    :email,
+                    :name,
+                    :assigned_user_id,
+                    :assignment_status,
+                    :role,
+                    CAST(:module_keys AS JSONB),
+                    CAST(:module_entities AS JSONB),
+                    CAST(:group_ids AS JSONB),
+                    CAST(:entity_ids AS JSONB),
+                    CAST(:permissions AS JSONB),
+                    :admin_user_id,
+                    CASE WHEN :is_active_assignment THEN NOW() ELSE NULL END,
+                    NOW(),
+                    NOW()
+                )
+                """
+            ),
+            sync_params,
+        )
+
+    if assigned_user_id:
+        db.execute(
+            text(
+                """
+                INSERT INTO workspace_user_access (user_id, workspace_id, is_active, created_at, updated_at)
+                VALUES (:assigned_user_id, :workspace_id, :is_active_assignment, NOW(), NOW())
+                ON CONFLICT (user_id, workspace_id)
+                DO UPDATE SET is_active = EXCLUDED.is_active, updated_at = NOW()
+                """
+            ),
+            sync_params,
+        )
+        db.execute(
+            text(
+                """
+                INSERT INTO workspace_user_links (workspace_id, user_id, role, created_at)
+                VALUES (:workspace_id, :assigned_user_id, :role, NOW())
+                ON CONFLICT (workspace_id, user_id)
+                DO UPDATE SET role = EXCLUDED.role
+                """
+            ),
+            sync_params,
+        )
 
 
 def _ensure_default_master_records(db: Session, definition: MasterDefinition, entity_id: int) -> None:
@@ -677,6 +1236,7 @@ def save_master_record(
         entity_id=normalized_entity_id,
         save_mode=save_mode,
         record_id=record_id,
+        workspace_id=_workspace_id_hint(user, body),
     )
 
     singleton_row = None if record_id else _get_singleton_record(db, definition, normalized_entity_id)
@@ -691,6 +1251,7 @@ def save_master_record(
     ):
         _duplicate_code_validation(definition)
 
+    previous_payload: dict[str, Any] | None = None
     if record_id:
         current = _get_one(
             db,
@@ -707,6 +1268,7 @@ def save_master_record(
         )
         if not current:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"{definition.label} record not found.")
+        previous_payload = _json_dict(current.get("payload"))
 
     params = _payload_params(
         definition,
@@ -753,6 +1315,14 @@ def save_master_record(
         message = f"{definition.label} saved successfully."
     if not row:
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"Unable to save {definition.label.lower()}.")
+    if definition.master_type == "payroll_user":
+        _sync_payroll_user_license_assignment(db, user, payload=sanitized_payload, entity_id=normalized_entity_id)
+        _sync_payroll_user_employee_link(
+            db,
+            payload=sanitized_payload,
+            entity_id=normalized_entity_id,
+            previous_payload=previous_payload,
+        )
     db.commit()
     return {"success": True, "data": _serialize_row(row), "message": message}
 
@@ -808,6 +1378,14 @@ def update_master_record_status(
     )
     if not row:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"{definition.label} record not found.")
+    if definition.master_type == "payroll_user":
+        sync_payload = {
+            **_json_dict(row.get("payload")),
+            "status": (_json_dict(row.get("payload")).get("status") or "active") if active else "inactive",
+            "is_login_enabled": _json_dict(row.get("payload")).get("is_login_enabled") if active else False,
+        }
+        _sync_payroll_user_license_assignment(db, user, payload=sync_payload, entity_id=normalized_entity_id)
+        _sync_payroll_user_employee_link(db, payload=sync_payload, entity_id=normalized_entity_id)
     db.commit()
     return {
         "success": True,
@@ -841,6 +1419,11 @@ def delete_master_record(
     )
     if not current:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"{definition.label} record not found.")
+
+    if definition.master_type == "payroll_user":
+        sync_payload = {**_json_dict(current.get("payload")), "status": "inactive", "is_login_enabled": False}
+        _sync_payroll_user_license_assignment(db, user, payload=sync_payload, entity_id=normalized_entity_id)
+        _sync_payroll_user_employee_link(db, payload=sync_payload, entity_id=normalized_entity_id)
 
     row = _get_one(
         db,

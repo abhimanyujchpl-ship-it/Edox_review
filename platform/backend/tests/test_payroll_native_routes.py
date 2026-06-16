@@ -313,6 +313,27 @@ class PayrollNativeRoutesTests(unittest.TestCase):
             "updated_by": 7,
         }
 
+    def employee_record_row(self, *, linked_user_email: str | None = None) -> dict:
+        payload = {
+            "employee_code": "emp-21",
+            "display_name": "Payroll Employee",
+            "work_email": "payroll.employee@example.com",
+            "mobile_number": "9876543210",
+            "department": "Finance",
+            "designation": "Manager",
+            "reporting_manager": "Owner",
+        }
+        if linked_user_email:
+            payload["linked_user_email"] = linked_user_email
+        return {
+            "id": 21,
+            "entity_id": 42,
+            "record_code": "EMP-21",
+            "display_name": "Payroll Employee",
+            "is_active": True,
+            "payload": payload,
+        }
+
     def test_company_details_get_returns_native_empty_payload(self):
         def handler(sql, params):
             if "lower(payload->>'email')" in sql:
@@ -599,6 +620,167 @@ class PayrollNativeRoutesTests(unittest.TestCase):
         detail = response.json()["detail"]
         self.assertEqual(detail["message"], "Please fix the validation errors.")
         self.assertEqual(detail["errors"]["department_mapping"], "Select a valid active department from Department Master.")
+
+    def test_business_payroll_user_save_links_employee_and_assignment(self):
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql and "master_type = 'payroll_user'" in sql and "ORDER BY updated_at DESC" in sql:
+                return [self.payroll_user_row()]
+            if "SELECT 1 FROM companies" in sql:
+                return [{"exists": 1}]
+            if "WHERE id = :employee_id" in sql and "master_type = 'employee'" in sql:
+                return [self.employee_record_row()]
+            if "lower(payload->>'email') = lower(:email)" in sql and "SELECT id FROM payroll_master_records" in sql:
+                return []
+            if "payload->>'linked_employee_id'" in sql:
+                return []
+            if "FROM companies" in sql and "id = ANY(:entity_ids)" in sql:
+                self.assertEqual(params["workspace_id"], 101)
+                self.assertEqual(params["entity_ids"], [42])
+                return [{"id": 42}]
+            if "master_type = 'payroll_department'" in sql and "id = ANY(:department_ids)" in sql:
+                self.assertEqual(params["department_ids"], [5])
+                return [{"id": 5}]
+            if "lower(record_code) = lower(:record_code)" in sql:
+                self.assertEqual(params["master_type"], "payroll_user")
+                self.assertEqual(params["record_code"], "PAYROLL.EMPLOYEE@EXAMPLE.COM")
+                return []
+            if "INSERT INTO payroll_master_records" in sql and "RETURNING" in sql:
+                saved_payload = json.loads(params["payload"])
+                self.assertEqual(params["master_type"], "payroll_user")
+                self.assertEqual(params["record_code"], "PAYROLL.EMPLOYEE@EXAMPLE.COM")
+                self.assertEqual(saved_payload["employee_code"], "EMP-21")
+                self.assertEqual(saved_payload["email"], "payroll.employee@example.com")
+                self.assertEqual(saved_payload["entity_access"], ["42"])
+                self.assertEqual(saved_payload["department_access"], ["5"])
+                return [
+                    self.master_record_row(
+                        record_id=200,
+                        master_type="payroll_user",
+                        record_code=params["record_code"],
+                        display_name=params["display_name"],
+                        payload=saved_payload,
+                    )
+                ]
+            if "FROM licenses" in sql:
+                self.assertEqual(params, {"workspace_id": 101})
+                return [{"id": 700}]
+            if "FROM global_users" in sql:
+                return [{"id": 88}]
+            if "FROM business_user_assignments" in sql:
+                return []
+            if "INSERT INTO business_user_assignments" in sql:
+                self.assertEqual(params["assignment_status"], "active")
+                self.assertEqual(json.loads(params["module_keys"]), ["payroll"])
+                self.assertEqual(json.loads(params["entity_ids"]), [42])
+                self.assertTrue(json.loads(params["permissions"])["approve"])
+                return []
+            if "INSERT INTO workspace_user_access" in sql:
+                self.assertEqual(params["assigned_user_id"], 88)
+                self.assertTrue(params["is_active_assignment"])
+                return []
+            if "INSERT INTO workspace_user_links" in sql:
+                self.assertEqual(params["role"], "reviewer")
+                return []
+            if "UPDATE payroll_master_records SET payload = CAST(:payload AS JSONB)" in sql:
+                employee_payload = json.loads(params["payload"])
+                self.assertEqual(employee_payload["linked_user_email"], "payroll.employee@example.com")
+                self.assertEqual(employee_payload["login_user_name"], "Payroll Employee")
+                self.assertEqual(employee_payload["payroll_role"], "Payroll Approver")
+                self.assertTrue(employee_payload["is_login_enabled"])
+                return []
+            return None
+
+        db = FakeDb(handler)
+        response = self.make_client(db=db).post(
+            "/api/payroll/business-settings/users",
+            json={
+                "entity_id": 42,
+                "save_mode": "completed",
+                "linked_employee_id": 21,
+                "user_name": "Payroll Employee",
+                "email": "payroll.employee@example.com",
+                "payroll_role": "Payroll Approver",
+                "entity_access": [42],
+                "department_access": ["5"],
+                "status": "active",
+            },
+        )
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertEqual(payload["message"], "Payroll User saved successfully.")
+        self.assertEqual(payload["data"]["payload"]["linked_employee_id"], "21")
+        self.assertEqual(payload["data"]["payload"]["employee_code"], "EMP-21")
+        self.assertEqual(db.commits, 1)
+
+    def test_business_payroll_user_status_deactivates_assignment_and_employee_link(self):
+        user_payload = {
+            "linked_employee_id": "21",
+            "employee_id": "21",
+            "user_name": "Payroll Employee",
+            "email": "payroll.employee@example.com",
+            "payroll_role": "Payroll Approver",
+            "entity_access": ["42"],
+            "department_access": ["5"],
+            "status": "active",
+            "is_login_enabled": True,
+        }
+
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql and "master_type = 'payroll_user'" in sql and "ORDER BY updated_at DESC" in sql:
+                return [self.payroll_user_row()]
+            if "SELECT * FROM payroll_master_records" in sql:
+                return [
+                    self.master_record_row(
+                        record_id=200,
+                        master_type="payroll_user",
+                        record_code="PAYROLL.EMPLOYEE@EXAMPLE.COM",
+                        display_name="Payroll Employee",
+                        payload=user_payload,
+                    )
+                ]
+            if "UPDATE payroll_master_records SET is_active" in sql:
+                return [
+                    self.master_record_row(
+                        record_id=200,
+                        master_type="payroll_user",
+                        record_code="PAYROLL.EMPLOYEE@EXAMPLE.COM",
+                        display_name="Payroll Employee",
+                        payload=user_payload,
+                        is_active=False,
+                    )
+                ]
+            if "FROM licenses" in sql:
+                return [{"id": 700}]
+            if "FROM global_users" in sql:
+                return [{"id": 88}]
+            if "FROM business_user_assignments" in sql:
+                return [{"id": 500, "module_keys": ["payroll"], "module_entities": {}, "group_ids": [], "permissions": {}}]
+            if "UPDATE business_user_assignments" in sql:
+                self.assertEqual(params["assignment_status"], "disabled")
+                return []
+            if "INSERT INTO workspace_user_access" in sql:
+                self.assertFalse(params["is_active_assignment"])
+                return []
+            if "INSERT INTO workspace_user_links" in sql:
+                return []
+            if "WHERE id = :employee_id" in sql and "master_type = 'employee'" in sql:
+                return [self.employee_record_row(linked_user_email="payroll.employee@example.com")]
+            if "UPDATE payroll_master_records SET payload = CAST(:payload AS JSONB)" in sql:
+                employee_payload = json.loads(params["payload"])
+                self.assertFalse(employee_payload["is_login_enabled"])
+                return []
+            return None
+
+        db = FakeDb(handler)
+        response = self.make_client(db=db).patch(
+            "/api/payroll/business-settings/users/200/status",
+            json={"entity_id": 42, "is_active": False},
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["message"], "Payroll User deactivated successfully.")
+        self.assertEqual(db.commits, 1)
 
     def test_business_master_status_update_runs_natively(self):
         def handler(sql, params):
