@@ -1,9 +1,6 @@
 import json
 import unittest
-from types import SimpleNamespace
-from unittest.mock import patch
 
-import httpx
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -61,26 +58,6 @@ class FakeDb:
 
     def commit(self):
         self.commits += 1
-
-
-class FakeAsyncClient:
-    instances = []
-
-    def __init__(self, *, timeout, follow_redirects):
-        self.timeout = timeout
-        self.follow_redirects = follow_redirects
-        self.calls = []
-        FakeAsyncClient.instances.append(self)
-
-    async def __aenter__(self):
-        return self
-
-    async def __aexit__(self, exc_type, exc, traceback):
-        return False
-
-    async def request(self, **kwargs):
-        self.calls.append(kwargs)
-        return httpx.Response(status_code=202, json={"proxied": True})
 
 
 def fixed_asset_row():
@@ -262,18 +239,13 @@ class TrackerNativeRoutesTests(unittest.TestCase):
 
     def test_health_and_ping_are_served_natively_without_sidecar(self):
         client = self.make_client()
-        with patch.object(
-            tracker_proxy,
-            "get_settings",
-            return_value=SimpleNamespace(TRACKER_BASE_URL="http://127.0.0.1:5201/api"),
-        ):
-            health_response = client.get("/api/tracker/health")
-            ping_response = client.get("/api/tracker/ping")
+        health_response = client.get("/api/tracker/health")
+        ping_response = client.get("/api/tracker/ping")
 
         self.assertEqual(health_response.status_code, 200)
-        self.assertEqual(health_response.json(), {"status": "ok", "module": "tracker", "port": 5201})
+        self.assertEqual(health_response.json(), {"status": "ok", "module": "tracker", "port": 8116})
         self.assertEqual(ping_response.status_code, 200)
-        self.assertEqual(ping_response.json(), {"message": "Tracker backend reachable via platform proxy."})
+        self.assertEqual(ping_response.json(), {"message": "Tracker backend reachable via platform backend."})
 
     def test_entities_are_served_from_platform_database_with_status_alias(self):
         def handler(sql, params):
@@ -1344,34 +1316,16 @@ class TrackerNativeRoutesTests(unittest.TestCase):
         self.assertEqual(response.json(), {"success": True, "inserted": 1, "updated": 1, "skipped": 1})
         self.assertGreaterEqual(db.commits, 4)
 
-    def test_unknown_deep_routes_still_fall_back_to_sidecar_proxy(self):
-        FakeAsyncClient.instances = []
+    def test_unknown_deep_routes_return_not_found(self):
         client = self.make_client()
-        settings = SimpleNamespace(
-            TRACKER_BASE_URL="http://127.0.0.1:5201/api",
-            TRACKER_GATEWAY_TOKEN="server-token",
-            TRACKER_TIMEOUT_SECONDS=9.0,
+        response = client.post(
+            "/api/tracker/legacy-unknown/path/extra?mode=test",
+            headers={"x-platform-gateway-token": "client-token", "authorization": "Bearer user-token"},
+            json={"payload": True},
         )
 
-        with (
-            patch.object(tracker_proxy, "get_settings", return_value=settings),
-            patch.object(tracker_proxy.httpx, "AsyncClient", FakeAsyncClient),
-        ):
-            response = client.post(
-                "/api/tracker/legacy-unknown/path/extra?mode=test",
-                headers={"x-platform-gateway-token": "client-token", "authorization": "Bearer user-token"},
-                json={"payload": True},
-            )
-
-        self.assertEqual(response.status_code, 202)
-        self.assertEqual(response.json(), {"proxied": True})
-        self.assertEqual(len(FakeAsyncClient.instances), 1)
-        call = FakeAsyncClient.instances[0].calls[0]
-        self.assertEqual(call["method"], "POST")
-        self.assertEqual(call["url"], "http://127.0.0.1:5201/api/legacy-unknown/path/extra")
-        self.assertEqual(call["params"], [("mode", "test")])
-        self.assertEqual(call["headers"]["x-platform-gateway-token"], "server-token")
-        self.assertEqual(call["headers"]["authorization"], "Bearer user-token")
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(response.json(), {"detail": "Not Found"})
 
 
 if __name__ == "__main__":

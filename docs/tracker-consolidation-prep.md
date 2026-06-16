@@ -2,7 +2,7 @@
 
 This document captures the Tracker backend contract after moving known implementation routes from the Node sidecar into `platform/backend`.
 
-The goal is to retire the remaining legacy sidecar fallback without changing browser routes or public API URLs.
+The goal is to preserve browser routes and public API URLs while moving Tracker database ownership into Flyway.
 
 ## Current Runtime Shape
 
@@ -10,23 +10,9 @@ The goal is to retire the remaining legacy sidecar fallback without changing bro
 | --- | --- | --- |
 | Frontend route | `platform/frontend/src/App.tsx` and `platform/frontend/src/modules/tracker/*` | Browser routes stay under `/module/tracker/*`. |
 | Platform API | `platform/backend/app/modules/tracker/api/tracker_proxy.py` plus Tracker service modules | Public API stays under `/api/tracker/*`; known routes run natively. |
-| Legacy sidecar source | `modules/tracker/backend/src/server.js` | Retained for parity/reference and tests; no longer launched by platform scripts. |
+| Legacy sidecar source | `modules/tracker/backend/src/server.js` | Retained for parity/reference and sidecar contract tests; no longer launched or proxied by platform scripts. |
 | Auth boundary | Platform permission and user/license dependencies | Platform validates auth, license, and entity access for native Tracker routes. |
-| Temporary fallback boundary | `TRACKER_BASE_URL` / `TRACKER_GATEWAY_TOKEN` | Unknown legacy paths can still be proxied until final sidecar retirement. |
-
-## Temporary Proxy Contract
-
-Known Tracker routes are platform-native. The temporary fallback for unknown legacy paths still:
-
-- Uses `TRACKER_BASE_URL`, defaulting to `http://127.0.0.1:5201/api`.
-- Falls back from `127.0.0.1` to `localhost` and `host.docker.internal`.
-- Strips hop-by-hop headers and any client-supplied `x-platform-gateway-token`.
-- Injects the server-side `TRACKER_GATEWAY_TOKEN`.
-- Preserves user auth and license headers, including `Authorization` and `x-license-id`.
-- Preserves query parameters, HTTP method, path, and request body.
-- Forwards only selected response headers: `content-type`, `content-disposition`, `cache-control`, `etag`, and `last-modified`.
-
-This is covered by `platform/backend/tests/test_tracker_proxy_contract.py` and can be removed after final legacy fallback retirement.
+| Unknown paths | Platform router 404 | The platform backend no longer forwards unknown Tracker paths to the legacy sidecar. |
 
 ## Route Inventory
 
@@ -97,13 +83,12 @@ Tracker schema is currently created from Node startup via `ensureRentSchema()` a
 4. Move Tracker repositories/services into platform backend without changing URLs.
 5. Convert the SQL files above into Flyway migrations.
 6. Remove sidecar startup from `start-backends.ps1` after the platform-native Tracker implementation passes smoke tests. Completed for the platform launch scripts.
-7. Remove `TRACKER_BASE_URL` and `TRACKER_GATEWAY_TOKEN` only after no platform code depends on the sidecar.
+7. Remove the platform sidecar fallback and Tracker sidecar settings. Completed for the platform backend.
 
 ## Behavior Lock Coverage
 
 | Coverage | Test |
 | --- | --- |
-| Platform proxy header/path/query/body contract | `platform/backend/tests/test_tracker_proxy_contract.py` |
 | Platform-native health/ping/entities/dashboard/entity writes, validation TB mock, fixed-assets read routes, fixed-assets master mutations, asset create/update/import, lower-risk asset writes, core rent routes, rent import/upload batches, and generic module records/imports/upload batches | `platform/backend/tests/test_tracker_native_routes.py` |
 | Sidecar health and gateway-token boundary | `modules/tracker/backend/tests/tracker-api-contract.test.js` |
 | Entity list license scope and management header | `modules/tracker/backend/tests/tracker-api-contract.test.js` |
@@ -114,10 +99,8 @@ Tracker schema is currently created from Node startup via `ensureRentSchema()` a
 | Generic upload batch audit mapping | `modules/tracker/backend/tests/tracker-api-contract.test.js` |
 | Fixed-assets authenticated route availability, read/report/status response shape, master mutation payload shape, and lower-risk write payload shape | `modules/tracker/backend/tests/tracker-api-contract.test.js` |
 
-## Open Checks Before Final Retirement
+## Open Checks Before Flyway Ownership
 
-- Smoke the full Tracker browser workflow through `8116` now that platform scripts no longer launch `5201`.
-- Keep the unknown legacy proxy fallback only until final sidecar removal is approved by browser/API smoke results.
 - Confirm whether legacy tables such as `tracker_insurance`, `tracker_loans`, and similar LIKE tables contain production rows.
 - Confirm whether fixed-asset runtime setup in `fixedAssetService.js` overlaps with SQL files and remove duplication during Flyway conversion.
 - Confirm expected error payloads for expired sessions, missing entity access, missing `entity_id`, and invalid UUIDs.

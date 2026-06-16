@@ -95,7 +95,7 @@ def tracker_health_payload(port: int) -> dict[str, Any]:
 
 
 def tracker_ping_payload() -> dict[str, str]:
-    return {"message": "Tracker backend reachable via platform proxy."}
+    return {"message": "Tracker backend reachable via platform backend."}
 
 
 def list_tracker_entities(db: Session, user: LocalAuthUser, *, status_filter: str | None = None) -> list[dict[str, Any]]:
