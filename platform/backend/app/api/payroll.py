@@ -42,6 +42,11 @@ from app.modules.payroll.master_records import (
     save_master_record,
     update_master_record_status,
 )
+from app.modules.payroll.operation_records import (
+    get_attendance_operation_record,
+    list_attendance_import_batches,
+    list_attendance_operation_records,
+)
 from app.modules.payroll.salary_assignments import (
     delete_salary_assignment,
     export_salary_assignments,
@@ -1554,6 +1559,201 @@ for _attendance_management_master_route in ATTENDANCE_MANAGEMENT_MASTER_ROUTES:
         f"{_attendance_management_master_path}/{{record_id}}",
         _attendance_management_master_delete_handler(_attendance_management_master_route),
         methods=["DELETE"],
+    )
+
+
+@router.get("/attendance/bulk-import")
+def payroll_attendance_import_batches(
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return list_attendance_import_batches(
+        db,
+        user,
+        entity_id=_parse_positive_int(request.query_params.get("entity_id")),
+        month=request.query_params.get("month"),
+        status_value=request.query_params.get("status"),
+    )
+
+
+@router.get("/attendance/daily")
+def payroll_daily_attendance_records(
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return list_attendance_operation_records(
+        db,
+        user,
+        operation_route="daily",
+        entity_id=_parse_positive_int(request.query_params.get("entity_id")),
+        month=request.query_params.get("month"),
+        date_value=request.query_params.get("date"),
+        status_value=request.query_params.get("status"),
+    )
+
+
+@router.get("/attendance/checkins")
+def payroll_checkin_records(
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return list_attendance_operation_records(
+        db,
+        user,
+        operation_route="checkins",
+        entity_id=_parse_positive_int(request.query_params.get("entity_id")),
+        month=request.query_params.get("month"),
+        date_value=request.query_params.get("date"),
+        status_value=request.query_params.get("status"),
+    )
+
+
+@router.get("/attendance/reprocess")
+def payroll_attendance_reprocess_records(
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return list_attendance_operation_records(
+        db,
+        user,
+        operation_route="reprocess",
+        entity_id=_parse_positive_int(request.query_params.get("entity_id")),
+        month=request.query_params.get("month"),
+        date_value=request.query_params.get("date"),
+        status_value=request.query_params.get("status"),
+    )
+
+
+@router.get("/attendance/advanced-shifts")
+def payroll_advanced_shift_records(
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return list_attendance_operation_records(
+        db,
+        user,
+        operation_route="advanced-shifts",
+        entity_id=_parse_positive_int(request.query_params.get("entity_id")),
+        month=request.query_params.get("month"),
+        date_value=request.query_params.get("date"),
+        status_value=request.query_params.get("status"),
+    )
+
+
+@router.get("/attendance")
+def payroll_attendance_records(
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return list_attendance_operation_records(
+        db,
+        user,
+        operation_route="attendance",
+        entity_id=_parse_positive_int(request.query_params.get("entity_id")),
+        month=request.query_params.get("month"),
+        date_value=request.query_params.get("date"),
+        status_value=request.query_params.get("status"),
+    )
+
+
+@router.get("/attendance/daily/{record_id}")
+def payroll_daily_attendance_record(
+    record_id: str,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    parsed_record_id = _parse_positive_int(record_id)
+    if not parsed_record_id:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Valid record id is required.")
+    return get_attendance_operation_record(
+        db,
+        user,
+        operation_route="daily",
+        entity_id=_parse_positive_int(request.query_params.get("entity_id")),
+        record_id=parsed_record_id,
+    )
+
+
+@router.get("/attendance/checkins/{record_id}")
+def payroll_checkin_record(
+    record_id: str,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    parsed_record_id = _parse_positive_int(record_id)
+    if not parsed_record_id:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Valid record id is required.")
+    return get_attendance_operation_record(
+        db,
+        user,
+        operation_route="checkins",
+        entity_id=_parse_positive_int(request.query_params.get("entity_id")),
+        record_id=parsed_record_id,
+    )
+
+
+@router.get("/attendance/reprocess/{record_id}")
+def payroll_attendance_reprocess_record(
+    record_id: str,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    parsed_record_id = _parse_positive_int(record_id)
+    if not parsed_record_id:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Valid record id is required.")
+    return get_attendance_operation_record(
+        db,
+        user,
+        operation_route="reprocess",
+        entity_id=_parse_positive_int(request.query_params.get("entity_id")),
+        record_id=parsed_record_id,
+    )
+
+
+@router.get("/attendance/advanced-shifts/{record_id}")
+def payroll_advanced_shift_record(
+    record_id: str,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    parsed_record_id = _parse_positive_int(record_id)
+    if not parsed_record_id:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Valid record id is required.")
+    return get_attendance_operation_record(
+        db,
+        user,
+        operation_route="advanced-shifts",
+        entity_id=_parse_positive_int(request.query_params.get("entity_id")),
+        record_id=parsed_record_id,
+    )
+
+
+@router.get("/attendance/{record_id}")
+def payroll_attendance_record(
+    record_id: str,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    parsed_record_id = _parse_positive_int(record_id)
+    if not parsed_record_id:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Valid record id is required.")
+    return get_attendance_operation_record(
+        db,
+        user,
+        operation_route="attendance",
+        entity_id=_parse_positive_int(request.query_params.get("entity_id")),
+        record_id=parsed_record_id,
     )
 
 

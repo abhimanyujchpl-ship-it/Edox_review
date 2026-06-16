@@ -334,6 +334,85 @@ class PayrollNativeRoutesTests(unittest.TestCase):
             "payload": payload,
         }
 
+    def attendance_operation_row(
+        self,
+        *,
+        record_id: int = 800,
+        employee_id: int = 21,
+        employee_code: str = "EMP-21",
+        employee_name: str = "Payroll Employee",
+        status: str = "present",
+        attendance_date: str = "2026-01-05",
+        payload: dict | None = None,
+        **overrides,
+    ) -> dict:
+        row_payload = {
+            "employee_id": employee_id,
+            "employee_code": employee_code,
+            "employee_name": employee_name,
+            "attendance_date": attendance_date,
+            "attendance_status": status,
+        }
+        if payload:
+            row_payload.update(payload)
+        row = {
+            "id": record_id,
+            "entity_id": 42,
+            "employee_id": employee_id,
+            "employee_code": employee_code,
+            "employee_name": employee_name,
+            "payroll_month": attendance_date[:7],
+            "attendance_date": attendance_date,
+            "check_date": attendance_date,
+            "operation_date": attendance_date,
+            "status": status,
+            "attendance_status": status,
+            "final_attendance_status": status,
+            "work_hours": "08:00" if status != "absent" else "00:00",
+            "ot_hours": "00:00",
+            "late_by_minutes": 0,
+            "early_exit_minutes": 0,
+            "payload": row_payload,
+            "created_at": "2026-01-05T09:00:00Z",
+            "updated_at": "2026-01-05T18:00:00Z",
+            "deleted_at": None,
+        }
+        row.update(overrides)
+        return row
+
+    def attendance_import_batch_row(self, **overrides) -> dict:
+        row = {
+            "id": 910,
+            "entity_id": 42,
+            "payroll_month": "2026-01",
+            "status": "draft",
+            "total_rows": 3,
+            "valid_rows": 2,
+            "error_rows": 1,
+            "payload": {"file_name": "attendance.csv"},
+            "created_at": "2026-01-05T09:00:00Z",
+            "updated_at": "2026-01-05T09:05:00Z",
+            "deleted_at": None,
+        }
+        row.update(overrides)
+        return row
+
+    def attendance_approval_request_row(self, **overrides) -> dict:
+        row = {
+            "id": 920,
+            "entity_id": 42,
+            "payroll_month": "2026-01",
+            "operation_date": "2026-01-31",
+            "request_type": "attendance_reprocess",
+            "status": "draft",
+            "payload": {"from_date": "2026-01-01", "to_date": "2026-01-31"},
+            "created_at": "2026-01-05T09:00:00Z",
+            "updated_at": "2026-01-05T09:05:00Z",
+            "deleted_at": None,
+        }
+        row.update(overrides)
+        return row
+
     def salary_structure_row(
         self,
         *,
@@ -1655,6 +1734,146 @@ class PayrollNativeRoutesTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["message"], "Attendance Color Setting deleted successfully.")
         self.assertEqual(db.commits, 1)
+
+    def test_attendance_operation_list_runs_natively_with_summary(self):
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row()]
+            if "SELECT 1 FROM companies" in sql:
+                self.assertEqual(params, {"entity_id": 42})
+                return [{"exists": 1}]
+            if "FROM payroll_attendance_records" in sql and "ORDER BY updated_at DESC" in sql:
+                self.assertEqual(params, {"entity_id": 42, "month": "2026-01"})
+                self.assertIn("left( COALESCE(", sql)
+                return [
+                    self.attendance_operation_row(record_id=800, status="present"),
+                    self.attendance_operation_row(
+                        record_id=801,
+                        employee_id=22,
+                        employee_code="EMP-22",
+                        employee_name="Second Employee",
+                        status="absent",
+                    ),
+                ]
+            if "COUNT(*)::integer AS count" in sql:
+                self.assertEqual(params, {"entity_id": 42})
+                return [{"count": 2}]
+            return None
+
+        response = self.make_client(db=FakeDb(handler)).get("/api/payroll/attendance?entity_id=42&month=2026-01")
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertTrue(payload["success"])
+        self.assertEqual([row["id"] for row in payload["data"]], [800, 801])
+        self.assertEqual(payload["summary"]["present_today"], 1)
+        self.assertEqual(payload["summary"]["absent_today"], 1)
+        self.assertEqual(payload["summary"]["attendance_percentage"], 50)
+
+    def test_attendance_daily_detail_runs_natively(self):
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row()]
+            if "FROM payroll_attendance_records" in sql and "WHERE id = :record_id" in sql:
+                self.assertEqual(params, {"record_id": 700, "entity_id": 42})
+                return [self.attendance_operation_row(record_id=700, status="present")]
+            return None
+
+        response = self.make_client(db=FakeDb(handler)).get("/api/payroll/attendance/daily/700?entity_id=42")
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertTrue(payload["success"])
+        self.assertEqual(payload["data"]["id"], 700)
+        self.assertEqual(payload["data"]["attendance_date"], "2026-01-05")
+
+    def test_attendance_import_batch_list_runs_natively(self):
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row()]
+            if "SELECT 1 FROM companies" in sql:
+                self.assertEqual(params, {"entity_id": 42})
+                return [{"exists": 1}]
+            if "FROM payroll_attendance_import_batches" in sql:
+                self.assertEqual(params, {"entity_id": 42, "month": "2026-01", "status_value": "draft"})
+                self.assertIn("payroll_month = :month", sql)
+                self.assertIn("status = :status_value", sql)
+                return [self.attendance_import_batch_row()]
+            return None
+
+        response = self.make_client(db=FakeDb(handler)).get(
+            "/api/payroll/attendance/bulk-import?entity_id=42&month=2026-01&status=draft"
+        )
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertTrue(payload["success"])
+        self.assertEqual(payload["data"][0]["id"], 910)
+        self.assertEqual(payload["data"][0]["payload"]["file_name"], "attendance.csv")
+
+    def test_attendance_operation_user_scope_filters_to_mapped_employee(self):
+        payroll_user = self.payroll_user_row(role="Payroll User")
+        payroll_user["payload"].update(
+            {
+                "linked_employee_id": 21,
+                "employee_code": "EMP-21",
+                "employee_name": "Payroll Employee",
+            }
+        )
+
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql:
+                return [payroll_user]
+            if "WHERE id = :employee_id" in sql:
+                self.assertEqual(params, {"employee_id": 21, "entity_id": 42})
+                return [self.employee_record_row()]
+            if "SELECT 1 FROM companies" in sql:
+                self.assertEqual(params, {"entity_id": 42})
+                return [{"exists": 1}]
+            if "FROM payroll_attendance_records" in sql and "ORDER BY updated_at DESC" in sql:
+                self.assertEqual(params, {"entity_id": 42})
+                return [
+                    self.attendance_operation_row(record_id=810, employee_id=21, status="present"),
+                    self.attendance_operation_row(
+                        record_id=811,
+                        employee_id=22,
+                        employee_code="EMP-22",
+                        employee_name="Second Employee",
+                        status="present",
+                    ),
+                ]
+            if "COUNT(*)::integer AS count" in sql:
+                return [{"count": 2}]
+            return None
+
+        response = self.make_client(db=FakeDb(handler)).get("/api/payroll/attendance?entity_id=42")
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertEqual([row["id"] for row in payload["data"]], [810])
+        self.assertEqual(payload["data"][0]["employee_id"], 21)
+        self.assertEqual(payload["summary"]["present_today"], 1)
+
+    def test_attendance_reprocess_list_uses_approval_table_natively(self):
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row()]
+            if "SELECT 1 FROM companies" in sql:
+                self.assertEqual(params, {"entity_id": 42})
+                return [{"exists": 1}]
+            if "FROM payroll_approval_requests" in sql:
+                self.assertEqual(params, {"entity_id": 42, "status_value": "draft"})
+                self.assertIn("lower(status) = :status_value", sql)
+                return [self.attendance_approval_request_row()]
+            return None
+
+        response = self.make_client(db=FakeDb(handler)).get("/api/payroll/attendance/reprocess?entity_id=42&status=draft")
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertTrue(payload["success"])
+        self.assertEqual(payload["data"][0]["id"], 920)
+        self.assertNotIn("summary", payload)
 
     def test_salary_structures_list_returns_native_rows(self):
         def handler(sql, params):
