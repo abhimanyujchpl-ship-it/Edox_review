@@ -28,6 +28,11 @@ from app.modules.payroll.business_settings import (
     save_company_details,
     save_payout_settings,
 )
+from app.modules.payroll.leave_balances import (
+    get_leave_dashboard,
+    list_leave_balances,
+    list_leave_ledger,
+)
 from app.modules.payroll.master_records import (
     ATTENDANCE_MANAGEMENT_MASTER_DEFINITIONS,
     ATTENDANCE_MANAGEMENT_MASTER_ROUTES,
@@ -461,6 +466,48 @@ def payroll_leave_approvers(
         _parse_positive_int(request.query_params.get("entity_id")),
     )
     return {"success": True, "data": list_payroll_leave_approvers(db, entity_id)}
+
+
+@router.get("/leave-balances")
+def payroll_leave_balances(
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return list_leave_balances(
+        db,
+        user,
+        entity_id=_parse_positive_int(request.query_params.get("entity_id")),
+        employee_id=_parse_positive_int(request.query_params.get("employee_id")),
+    )
+
+
+@router.get("/leave-ledger")
+def payroll_leave_ledger(
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return list_leave_ledger(
+        db,
+        user,
+        entity_id=_parse_positive_int(request.query_params.get("entity_id")),
+        employee_id=_parse_positive_int(request.query_params.get("employee_id")),
+    )
+
+
+@router.get("/leave-dashboard")
+def payroll_leave_dashboard(
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return get_leave_dashboard(
+        db,
+        user,
+        entity_id=_parse_positive_int(request.query_params.get("entity_id")),
+        employee_id=_parse_positive_int(request.query_params.get("employee_id")),
+    )
 
 
 @router.get("/business-settings/company-details")

@@ -8,7 +8,7 @@ This document tracks the Payroll move into the single platform backend after Tra
 | --- | --- | --- |
 | Frontend route | `platform/frontend/src/modules/PayRoll/*` | Browser routes stay under `/module/payroll/*`. |
 | Platform API | `platform/backend/app/api/payroll.py` | Public API stays under `/api/payroll/*`. |
-| Native platform routes | `platform/backend/app/api/payroll.py` | Shell/access routes, `business-settings/company-details`, `business-settings/payout-date`, business-settings master/user routes, salary-structure setup routes, salary-assignment routes, employee-management master routes, leave-management master routes, attendance-management master routes, attendance operation reads, attendance record mutations, attendance bulk-import batch mutations, attendance approval-request mutations, and self check-in/out are served without starting the Node sidecar. |
+| Native platform routes | `platform/backend/app/api/payroll.py` | Shell/access routes, `business-settings/company-details`, `business-settings/payout-date`, business-settings master/user routes, salary-structure setup routes, salary-assignment routes, employee-management master routes, leave-management master routes, leave dashboard/balances/ledger, attendance-management master routes, attendance operation reads, attendance record mutations, attendance bulk-import batch mutations, attendance approval-request mutations, and self check-in/out are served without starting the Node sidecar. |
 | Internal sidecar | `modules/PayRoll/backend/src/server.js` | Remaining Payroll business routes are still proxied through the platform backend to the localhost-only Node service. |
 | Auth boundary | Platform permission dependency plus Payroll access context | Platform validates module access and entity access before forwarding requests with a gateway token. |
 
@@ -29,6 +29,7 @@ All public routes remain under `/api/payroll/*`.
 | `/business-settings/salary-assignments*` | Platform-native | Employee salary assignment options, list/detail, create/update/delete, import, export, duplicate-period validation, and payroll-processing delete guard. |
 | `/employee-management/employees`, `/employee-management/tds`, `/employee-management/asset-master`, `/employee-management/document-master`, `/employee-management/policies` | Platform-native | Generic Employee Management masters backed by `payroll_master_records`, including employee normalization, duplicate-email validation, status, and soft delete. |
 | `/leave-management/leave-templates`, `/leave-management/general-settings`, `/leave-management/holiday-settings`, `/leave-management/leave-types`, `/leave-management/weekly-off-rules`, `/leave-management/employee-categories`, `/leave-management/states` | Platform-native | Generic Leave Management masters backed by `payroll_master_records`, including singleton settings and default seeds for weekly off rules, employee categories, and states. |
+| `/leave-dashboard`, `/leave-balances`, `/leave-ledger` | Platform-native | Leave dashboard and balance/ledger reads backed by `payroll_leave_balances` and `payroll_leave_ledger`, including on-read recalculation from active leave types, employee setup, holidays, and leave applications. |
 | `/attendance-management/devices`, `/attendance-management/general-settings`, `/attendance-management/shifts`, `/attendance-management/employee-shift-mappings`, `/attendance-management/user-shift-specific-settings`, `/attendance-management/geofence-settings`, `/attendance-management/ot-rules`, `/attendance-management/rosters`, `/attendance-management/attendance-color-settings` | Platform-native | Generic Attendance Management masters backed by `payroll_master_records`, including singleton settings, shift time validation, and active employee-shift overlap validation. |
 | `/attendance`, `/attendance/:id`, `/attendance/daily*`, `/attendance/checkins*` | Platform-native | Attendance record list/detail/create/update/status/delete backed by `payroll_attendance_records`, including duplicate detection and typed attendance column sync. |
 | `/attendance/reprocess*`, `/attendance/advanced-shifts*` | Platform-native | Attendance approval-request list/detail/create/update/status/delete backed by `payroll_approval_requests`; mutations are Payroll-admin only. |
@@ -36,7 +37,8 @@ All public routes remain under `/api/payroll/*`.
 | `/checkin/self`, `/checkout/self` | Platform-native | Payroll user self-service check-in/out backed by `payroll_attendance_records`; normal Payroll users can write only their mapped employee's self-check row. |
 | Other `/business-settings/*` | Node sidecar through platform proxy | Remaining business settings workflows outside salary setup. |
 | Other `/employee-management/*` | Node sidecar through platform proxy | Future Employee Management routes outside the current master setup pages, if added. |
-| Other `/leave-management/*`, `/leave-dashboard`, `/leave-balances/*` | Node sidecar through platform proxy | Leave applications, balances, dashboard, and ledger workflows. |
+| `/leave-applications*` | Node sidecar through platform proxy | Leave application create/update/status/delete workflow remains proxied while approval ownership and balance-sync mutation rules are ported. |
+| Other `/leave-management/*` | Node sidecar through platform proxy | Future Leave Management routes outside the current master setup pages, if added. |
 | Other `/attendance-management/*` | Node sidecar through platform proxy | Remaining attendance side-effect engines not yet ported into platform-native routes. |
 | `/approvals/*` | Node sidecar through platform proxy | Voucher, reimbursement, missed-punch, comp-off, and WFH approvals. |
 | `/payouts/*` | Node sidecar through platform proxy | Payout batches, payout lines, and payment records. |
@@ -74,14 +76,15 @@ Payroll schema is currently created by `ensurePayrollSchema()` in `modules/PayRo
 14. Move attendance approval-request mutations. Completed for reprocess and advanced-shift create, update, status, and delete.
 15. Move attendance record mutations. Completed for attendance, daily attendance, and checkin create, update, status, and delete with duplicate detection and typed-column sync.
 16. Move self check-in/out. Completed for mapped Payroll user check-in, duplicate self-check prevention, checkout, and self-service employee validation.
-17. Draft Payroll Flyway migrations only after the route/table inventory is stable.
-18. Remove Payroll sidecar startup from `platform/backend` after all proxied routes are replaced.
+17. Move leave dashboard, balances, and ledger reads. Completed with native leave-balance recalculation and mapped-employee scoping.
+18. Draft Payroll Flyway migrations only after the route/table inventory is stable.
+19. Remove Payroll sidecar startup from `platform/backend` after all proxied routes are replaced.
 
 ## Behavior Lock Coverage
 
 | Coverage | Test |
 | --- | --- |
-| Platform-native Payroll shell routes, access context, leave approver filtering, company details, payout-date settings, business-settings masters/users, salary setup, employee-management masters, leave-management masters, attendance-management masters, attendance operation reads, attendance record mutations, attendance bulk-import mutations, attendance approval-request mutations, self check-in/out, validation, sync behavior, and entity/access denial | `platform/backend/tests/test_payroll_native_routes.py` |
+| Platform-native Payroll shell routes, access context, leave approver filtering, company details, payout-date settings, business-settings masters/users, salary setup, employee-management masters, leave-management masters, leave dashboard/balances/ledger, attendance-management masters, attendance operation reads, attendance record mutations, attendance bulk-import mutations, attendance approval-request mutations, self check-in/out, validation, sync behavior, and entity/access denial | `platform/backend/tests/test_payroll_native_routes.py` |
 | Browser/platform boundary and direct sidecar gateway-token protection | `platform/frontend/tests/edox-jw-payroll-proxy.smoke.spec.ts` |
 
 ## Open Checks Before Native Business Routes
