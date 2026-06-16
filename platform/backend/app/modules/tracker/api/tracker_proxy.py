@@ -41,6 +41,7 @@ from app.modules.tracker.fixed_assets import (
     get_fixed_asset_vendors,
     get_fixed_assets,
     get_fixed_assets_export,
+    import_fixed_asset_assets,
     update_fixed_asset_asset,
     update_fixed_asset_tracker_status,
     update_fixed_asset_group,
@@ -254,6 +255,21 @@ def tracker_add_fixed_asset_asset(
     except FixedAssetServiceError as exc:
         return _fixed_asset_service_error_response(exc)
     return _json_response({"message": "Asset added successfully", "data": saved}, status_code=status.HTTP_201_CREATED)
+
+
+@router.post("/fixed-assets/import")
+@router.post("/fixed-assets/assets/import")
+def tracker_import_fixed_asset_assets(
+    entity_id: str | None = None,
+    payload: dict | None = Body(default=None),
+    db: Session = Depends(get_db),
+    current_user: LocalAuthUser = Depends(get_current_user),
+) -> Response:
+    try:
+        result = import_fixed_asset_assets(db, current_user, entity_id=entity_id, payload=payload)
+    except FixedAssetServiceError as exc:
+        return _fixed_asset_service_error_response(exc)
+    return _json_response(result)
 
 
 @router.put("/fixed-assets/assets/{asset_id}")

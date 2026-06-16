@@ -717,33 +717,127 @@ class TrackerNativeRoutesTests(unittest.TestCase):
         self.assertEqual(update_response.json()["data"]["cost"], 1000)
         self.assertGreaterEqual(db.commits, 2)
 
-    def test_fixed_asset_import_still_falls_back_to_sidecar_proxy(self):
-        FakeAsyncClient.instances = []
-        client = self.make_client()
-        settings = SimpleNamespace(
-            TRACKER_BASE_URL="http://127.0.0.1:5201/api",
-            TRACKER_GATEWAY_TOKEN="server-token",
-            TRACKER_TIMEOUT_SECONDS=9.0,
+    def test_fixed_asset_import_is_served_natively(self):
+        asset = fixed_asset_row()
+
+        def row_from_params(params):
+            return {
+                **asset,
+                "id": params["id"],
+                "entity_id": params["entity_id"],
+                "asset_no": params["asset_no"],
+                "asset_code": params["asset_code"],
+                "category": params["category"],
+                "sub_category": params["sub_category"],
+                "description": params["description"],
+                "location": params["location"],
+                "person_in_charge": params["person_in_charge"],
+                "supplier_name": params["supplier_name"],
+                "invoice_number": params["invoice_number"],
+                "invoice_date": params["invoice_date"],
+                "cost": params["cost"],
+                "gst": params["gst"],
+                "total_value": params["total_value"],
+                "capitalisation_date": params["capitalisation_date"],
+                "purchase_date": params["purchase_date"],
+                "useful_life": params["useful_life"],
+                "useful_life_months": params["useful_life_months"],
+                "residual_value": params["residual_value"],
+                "depreciation_rate": params["depreciation_rate"],
+                "status": params["status"],
+                "gst_claimed": params["gst_claimed"],
+                "depreciation_method": params["depreciation_method"],
+                "uploaded_by": params.get("uploaded_by", "sai"),
+                "upload_mode": params.get("upload_mode", "UPLOAD"),
+                "attachments": [],
+            }
+
+        def handler(sql, params):
+            if "FROM tracker_entities" in sql and "LIMIT 1" in sql:
+                self.assertEqual(params, {"entity_id": ENTITY_ID, "license_id": 101})
+                return [{"exists": 1}]
+            if "INSERT INTO fixed_asset_class_master" in sql:
+                self.assertEqual(params["entity_id"], ENTITY_ID)
+                return [{"id": "55555555-5555-4555-8555-555555555555", "class_name": params["class_name"]}]
+            if "INSERT INTO fixed_asset_group_master" in sql:
+                self.assertEqual(params["entity_id"], ENTITY_ID)
+                self.assertEqual(params["class_id"], "55555555-5555-4555-8555-555555555555")
+                return [{"id": "group-1", "class_id": params["class_id"], "group_name": params["group_name"], "status": params["status"]}]
+            if "INSERT INTO fixed_asset_useful_life_master" in sql:
+                self.assertEqual(params["entity_id"], ENTITY_ID)
+                self.assertGreater(params["useful_life"], 0)
+                return [{"id": "life-1", "name": params["name"], "useful_life_years": params["useful_life"], "depreciation_rate": params["depreciation_rate"]}]
+            if "SELECT * FROM fixed_assets" in sql and "LOWER(asset_code)" in sql:
+                self.assertEqual(params["entity_id"], ENTITY_ID)
+                if params["asset_code"] == "fa-001":
+                    return [asset]
+                if params["asset_code"] == "fa-002":
+                    return []
+                return None
+            if "SELECT 1 FROM fixed_assets" in sql and "LOWER(asset_no)" in sql:
+                self.assertEqual(params["entity_id"], ENTITY_ID)
+                return []
+            if "FROM fixed_asset_vendor_master" in sql and "LOWER(vendor_name)" in sql:
+                return []
+            if "SELECT vendor_code FROM fixed_asset_vendor_master" in sql:
+                return []
+            if "INSERT INTO fixed_asset_vendor_master" in sql:
+                return [{"vendor_code": params["vendor_code"], "vendor_name": params["vendor_name"]}]
+            if "UPDATE fixed_assets SET asset_no" in sql:
+                self.assertEqual(params["id"], ASSET_ID)
+                self.assertEqual(params["asset_code"], "FA-001")
+                self.assertEqual(params["cost"], 2000)
+                self.assertEqual(params["total_value"], 2360)
+                return [row_from_params(params)]
+            if "INSERT INTO fixed_assets" in sql:
+                self.assertEqual(params["asset_code"], "FA-002")
+                self.assertEqual(params["uploaded_by"], "sai")
+                self.assertEqual(params["upload_mode"], "UPLOAD")
+                self.assertEqual(params["cost"], 1180)
+                self.assertEqual(params["total_value"], 1180)
+                return [row_from_params(params)]
+            return None
+
+        db = FakeDb(handler)
+        client = self.make_client(db)
+        response = client.post(
+            f"/api/tracker/fixed-assets/import?entity_id={ENTITY_ID}",
+            json={
+                "mode": "overwrite_insert",
+                "rows": [
+                    {
+                        "assetNo": "A-1",
+                        "assetCode": "FA-001",
+                        "category": "Plant",
+                        "subCategory": "Machinery",
+                        "description": "Updated cutting machine",
+                        "cost": 2000,
+                        "gst": 360,
+                        "totalValue": 2360,
+                        "usefulLife": 5,
+                        "depreciationRate": 19,
+                    },
+                    {
+                        "assetNo": "A-2",
+                        "assetCode": "FA-002",
+                        "category": "Building",
+                        "subCategory": "Office",
+                        "description": "Office building",
+                        "supplier": "Vendor Two",
+                        "cost": 1000,
+                        "gst": 180,
+                        "totalValue": 1180,
+                        "usefulLife": 10,
+                        "depreciationRate": 9.5,
+                    },
+                    {"description": "Missing code"},
+                ],
+            },
         )
 
-        with (
-            patch.object(tracker_proxy, "get_settings", return_value=settings),
-            patch.object(tracker_proxy.httpx, "AsyncClient", FakeAsyncClient),
-        ):
-            import_response = client.post(
-                f"/api/tracker/fixed-assets/import?entity_id={ENTITY_ID}",
-                headers={"x-platform-gateway-token": "client-token", "authorization": "Bearer user-token"},
-                json={"rows": [{"assetCode": "FA-003"}]},
-            )
-
-        self.assertEqual(import_response.status_code, 202)
-        self.assertEqual(import_response.json(), {"proxied": True})
-        self.assertEqual(len(FakeAsyncClient.instances), 1)
-        call = FakeAsyncClient.instances[0].calls[0]
-        self.assertEqual(call["method"], "POST")
-        self.assertEqual(call["url"], "http://127.0.0.1:5201/api/fixed-assets/import")
-        self.assertEqual(call["params"], [("entity_id", ENTITY_ID)])
-        self.assertEqual(call["headers"]["x-platform-gateway-token"], "server-token")
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json(), {"success": True, "inserted": 1, "updated": 1, "skipped": 1})
+        self.assertGreaterEqual(db.commits, 4)
 
     def test_write_routes_still_fall_back_to_sidecar_proxy(self):
         FakeAsyncClient.instances = []

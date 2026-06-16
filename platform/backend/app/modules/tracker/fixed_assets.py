@@ -80,6 +80,10 @@ def _normalize_code(value: Any) -> str:
     return re.sub(r"\s+", "-", _normalize_text(value)).upper()
 
 
+def _normalize_asset_code(value: Any) -> str:
+    return _normalize_text(value).lower()
+
+
 def _normalize_method(value: Any) -> str:
     return "WDV" if _normalize_text(value).upper() == "WDV" else "SLM"
 
@@ -919,6 +923,147 @@ def _prepare_asset_for_save(
     return _enrich_asset_accounting(normalized)
 
 
+def _get_asset_row_by_code(db: Session, entity_id: str, asset_code: Any) -> dict[str, Any] | None:
+    code = _normalize_asset_code(asset_code)
+    if not code:
+        return None
+    rows = _rows(
+        db.execute(
+            text(
+                """
+                SELECT *
+                FROM fixed_assets
+                WHERE entity_id = :entity_id
+                  AND LOWER(asset_code) = :asset_code
+                LIMIT 1
+                """
+            ),
+            {"entity_id": entity_id, "asset_code": code},
+        )
+    )
+    return rows[0] if rows else None
+
+
+def _upsert_import_class(db: Session, entity_id: str, class_name: str) -> dict[str, Any] | None:
+    clean = _normalize_text(class_name)
+    if not clean:
+        return None
+    rows = _rows(
+        db.execute(
+            text(
+                """
+                INSERT INTO fixed_asset_class_master (id, entity_id, class_name)
+                VALUES (:id, :entity_id, :class_name)
+                ON CONFLICT (entity_id, class_name)
+                DO UPDATE SET updated_at = NOW()
+                RETURNING id, class_name, created_at, updated_at
+                """
+            ),
+            {"id": _new_uuid(), "entity_id": entity_id, "class_name": clean},
+        )
+    )
+    return rows[0] if rows else None
+
+
+def _upsert_import_group(
+    db: Session,
+    entity_id: str,
+    *,
+    class_id: str | None,
+    group_name: str,
+    status_value: str = "Active",
+) -> dict[str, Any] | None:
+    clean = _normalize_text(group_name)
+    if not class_id or not clean:
+        return None
+    rows = _rows(
+        db.execute(
+            text(
+                """
+                INSERT INTO fixed_asset_group_master (id, entity_id, class_id, group_name, status)
+                VALUES (:id, :entity_id, :class_id, :group_name, :status)
+                ON CONFLICT (entity_id, class_id, group_name)
+                DO UPDATE SET status = EXCLUDED.status,
+                              updated_at = NOW()
+                RETURNING id, class_id, group_name, status, created_at, updated_at
+                """
+            ),
+            {
+                "id": _new_uuid(),
+                "entity_id": entity_id,
+                "class_id": class_id,
+                "group_name": clean,
+                "status": _normalize_text(status_value) or "Active",
+            },
+        )
+    )
+    return rows[0] if rows else None
+
+
+def _upsert_import_useful_life(
+    db: Session,
+    entity_id: str,
+    *,
+    name: str,
+    useful_life: Any,
+    depreciation_rate: Any,
+) -> dict[str, Any] | None:
+    clean = _normalize_text(name)
+    useful_life_years = _to_float(useful_life, 0)
+    if not clean or useful_life_years <= 0:
+        return None
+    rows = _rows(
+        db.execute(
+            text(
+                """
+                INSERT INTO fixed_asset_useful_life_master (id, entity_id, name, useful_life_years, depreciation_rate)
+                VALUES (:id, :entity_id, :name, :useful_life, :depreciation_rate)
+                ON CONFLICT (entity_id, name)
+                DO UPDATE SET useful_life_years = EXCLUDED.useful_life_years,
+                              depreciation_rate = EXCLUDED.depreciation_rate,
+                              updated_at = NOW()
+                RETURNING id, name, useful_life_years, depreciation_rate, created_at, updated_at
+                """
+            ),
+            {
+                "id": _new_uuid(),
+                "entity_id": entity_id,
+                "name": clean,
+                "useful_life": useful_life_years,
+                "depreciation_rate": _to_percent_float(depreciation_rate, 0),
+            },
+        )
+    )
+    return rows[0] if rows else None
+
+
+def _upsert_import_masters_from_asset_row(db: Session, entity_id: str, row: dict[str, Any]) -> None:
+    category = _normalize_text(_payload_value(row, "category", "asset_category", "Asset Category per CA 2013"))
+    sub_category = _normalize_text(_payload_value(row, "subCategory", "asset_sub_category", "Asset Sub Category"))
+    useful_life = _payload_value(row, "usefulLife", "Useful Life as per Schedule II")
+    depreciation_rate = _payload_value(row, "depreciationRate", "Rate of depreciation")
+
+    class_row = _upsert_import_class(db, entity_id, category)
+    class_id = _string_id(class_row.get("id")) if class_row else ""
+    if class_id:
+        _upsert_import_group(
+            db,
+            entity_id,
+            class_id=class_id,
+            group_name=sub_category,
+            status_value=_normalize_text(row.get("status")) or "Active",
+        )
+    if _to_float(useful_life, 0) > 0:
+        name = f"{category or 'Uncategorized'}{f' - {sub_category}' if sub_category else ''}"
+        _upsert_import_useful_life(
+            db,
+            entity_id,
+            name=name,
+            useful_life=useful_life,
+            depreciation_rate=depreciation_rate,
+        )
+
+
 def _get_all_assets(db: Session, entity_id: str, *, method: str | None = None) -> list[dict[str, Any]]:
     method_override = _normalize_method(method)
     rows = _rows(
@@ -1476,13 +1621,15 @@ def add_fixed_asset_asset(
     *,
     entity_id: str | None,
     payload: dict[str, Any] | None,
+    context: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     normalized_entity_id = _require_asset_entity_access(db, user, entity_id)
+    save_context = context if isinstance(context, dict) else {"uploadedBy": _current_user_actor(user), "uploadMode": "MANUAL"}
     asset = _prepare_asset_for_save(
         db,
         normalized_entity_id,
         payload,
-        context={"uploadedBy": _current_user_actor(user), "uploadMode": "MANUAL"},
+        context=save_context,
         is_create=True,
     )
     asset_id = _normalize_text(payload.get("id") if isinstance(payload, dict) else "") or _new_uuid()
@@ -1523,6 +1670,76 @@ def add_fixed_asset_asset(
     )
     _commit(db)
     return _map_asset_row(rows[0])
+
+
+def import_fixed_asset_assets(
+    db: Session,
+    user: LocalAuthUser,
+    *,
+    entity_id: str | None,
+    payload: dict[str, Any] | None,
+) -> dict[str, int | bool]:
+    normalized_entity_id = _require_asset_entity_access(db, user, entity_id)
+    source_rows = payload.get("rows") if isinstance(payload, dict) else []
+    valid_rows = [row for row in source_rows if isinstance(row, dict)] if isinstance(source_rows, list) else []
+    if not valid_rows:
+        raise FixedAssetServiceError("No rows provided for import.", 400)
+
+    raw_mode = _normalize_text(payload.get("mode") if isinstance(payload, dict) else "")
+    mode = raw_mode if raw_mode in {"overwrite_insert", "insert_only", "update_only"} else "overwrite_insert"
+    context = {"uploadedBy": _current_user_actor(user), "uploadMode": "UPLOAD"}
+
+    inserted = 0
+    updated = 0
+    skipped = 0
+
+    for row in valid_rows:
+        _upsert_import_masters_from_asset_row(db, normalized_entity_id, row)
+        _commit(db)
+
+        code = _normalize_asset_code(_payload_value(row, "assetCode", "asset_code"))
+        if not code:
+            skipped += 1
+            continue
+
+        existing_row = _get_asset_row_by_code(db, normalized_entity_id, code)
+        if existing_row:
+            if mode == "insert_only":
+                skipped += 1
+                continue
+            existing_asset = _map_asset_row(existing_row)
+            merged_payload = {**existing_asset, **row}
+            if _payload_has_key(row, "cost") and not _payload_has_key(row, "taxableAmount") and not _payload_has_key(row, "taxable_amount"):
+                merged_payload["taxableAmount"] = row.get("cost")
+            if _payload_has_key(row, "gst") and not _payload_has_key(row, "gstAmount") and not _payload_has_key(row, "gst_amount"):
+                merged_payload["gstAmount"] = row.get("gst")
+            if _payload_has_key(row, "totalValue") and not _payload_has_key(row, "invoiceValue") and not _payload_has_key(row, "invoice_value"):
+                merged_payload["invoiceValue"] = row.get("totalValue")
+            updated_asset = update_fixed_asset_asset(
+                db,
+                user,
+                entity_id=normalized_entity_id,
+                asset_id=_string_id(existing_asset.get("id")),
+                payload=merged_payload,
+            )
+            if updated_asset is not None:
+                updated += 1
+            continue
+
+        if mode == "update_only":
+            skipped += 1
+            continue
+
+        add_fixed_asset_asset(
+            db,
+            user,
+            entity_id=normalized_entity_id,
+            payload={**row, "assetCode": _normalize_text(row.get("assetCode") or row.get("asset_code") or code)},
+            context=context,
+        )
+        inserted += 1
+
+    return {"success": True, "inserted": inserted, "updated": updated, "skipped": skipped}
 
 
 def update_fixed_asset_asset(
