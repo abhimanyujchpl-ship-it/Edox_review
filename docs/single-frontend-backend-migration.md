@@ -42,3 +42,5 @@
 - Master Admin canonical URL moved to the platform frontend route `5513/master-admin/login`.
 - Tracker frontend defaults now call platform backend `/api/tracker/*`; Vite no longer proxies `/tracker-api` directly to `5201`.
 - Embedded 26AS frontend defaults now stay on platform backend `/api/compliance_26as`; direct browser fallback to `3310` was removed.
+- Legacy GST Finance Tool client now falls back to `/api/compliance/gst` when embedded under the platform module routes.
+- Added a Playwright single-surface smoke test to catch direct browser calls to sidecar ports.

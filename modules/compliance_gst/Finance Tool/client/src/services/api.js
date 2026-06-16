@@ -1,10 +1,20 @@
 import axios from 'axios';
 
-const normalizeApiBase = (value) => {
-  if (!value) return '/api';
+const getDefaultApiBase = () => {
+  if (typeof window === 'undefined') return '/api';
+  const pathname = window.location?.pathname || '';
+  const isPlatformEmbedded =
+    pathname.startsWith('/module/gst-portal') ||
+    pathname.startsWith('/module/compliance/gst');
+
+  return isPlatformEmbedded ? '/api/compliance/gst' : '/api';
+};
+
+const normalizeApiBase = (value, fallback = '/api') => {
+  if (!value) return fallback;
 
   const trimmed = String(value).trim().replace(/\/+$/, '');
-  if (!trimmed) return '/api';
+  if (!trimmed) return fallback;
 
   // Relative values (e.g. '/api') are used as-is.
   if (trimmed.startsWith('/')) {
@@ -24,7 +34,7 @@ const normalizeApiBase = (value) => {
   }
 };
 
-export const API_URL = normalizeApiBase(import.meta.env.VITE_API_URL);
+export const API_URL = normalizeApiBase(import.meta.env.VITE_API_URL, getDefaultApiBase());
 
 const api = axios.create({
   baseURL: API_URL,
