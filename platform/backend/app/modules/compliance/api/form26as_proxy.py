@@ -56,11 +56,13 @@ def _get_upstream_base_urls() -> list[str]:
 
 
 def _build_forward_headers(request: Request) -> dict[str, str]:
+    blocked = HOP_BY_HOP_HEADERS.union({"x-platform-gateway-token"})
     forwarded: dict[str, str] = {}
     for key, value in request.headers.items():
-        if key.lower() in HOP_BY_HOP_HEADERS:
+        if key.lower() in blocked:
             continue
         forwarded[key] = value
+    forwarded["x-platform-gateway-token"] = get_settings().COMPLIANCE_26AS_GATEWAY_TOKEN
     return forwarded
 
 

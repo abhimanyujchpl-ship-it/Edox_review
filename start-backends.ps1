@@ -307,6 +307,13 @@ if ([string]::IsNullOrWhiteSpace($platformDbUrl)) {
         Write-Warning "DATABASE_URL is missing in $platformEnvFile. Falling back to $platformEnvExampleFile."
     }
 }
+$compliance26AsGatewayToken = Get-EnvValueFromFile -FilePath $platformEnvFile -Key "COMPLIANCE_26AS_GATEWAY_TOKEN"
+if ([string]::IsNullOrWhiteSpace($compliance26AsGatewayToken)) {
+    $compliance26AsGatewayToken = $env:COMPLIANCE_26AS_GATEWAY_TOKEN
+}
+if ([string]::IsNullOrWhiteSpace($compliance26AsGatewayToken)) {
+    $compliance26AsGatewayToken = "change-me-26as-gateway-token"
+}
 
 New-Item -ItemType Directory -Path $runtimeDir -Force | Out-Null
 New-Item -ItemType Directory -Path $logsDir -Force | Out-Null
@@ -514,9 +521,19 @@ if ($StartCompliance26As) {
         }
 
         Write-Host "Starting 26AS backend from $compliance26AsDir ..."
+        $escapedCompliance26AsToken = $compliance26AsGatewayToken.Replace("'", "''")
+        $compliance26AsStartCommand = if ($Compliance26AsMode -eq "dev") {
+            "`$env:COMPLIANCE_26AS_GATEWAY_TOKEN='$escapedCompliance26AsToken'; `$env:PORT='$Compliance26AsPort'; npm.cmd run dev"
+        } else {
+            "`$env:COMPLIANCE_26AS_GATEWAY_TOKEN='$escapedCompliance26AsToken'; `$env:PORT='$Compliance26AsPort'; npm.cmd run start"
+        }
         $compliance26AsProc = Start-Process `
-            -FilePath "npm.cmd" `
-            -ArgumentList $(if ($Compliance26AsMode -eq "dev") { @("run", "dev") } else { @("run", "start") }) `
+            -FilePath "powershell" `
+            -ArgumentList @(
+                "-NoProfile",
+                "-Command",
+                $compliance26AsStartCommand
+            ) `
             -WorkingDirectory $compliance26AsDir `
             -WindowStyle Hidden `
             -RedirectStandardOutput $compliance26AsOutLog `
@@ -664,9 +681,29 @@ if ($Watch) {
             -PassThru | Out-Null
     }
     $restartCompliance26AsAction = {
+        if ([string]::IsNullOrWhiteSpace($compliance26AsGatewayToken)) {
+            $compliance26AsGatewayToken = Get-EnvValueFromFile -FilePath $platformEnvFile -Key "COMPLIANCE_26AS_GATEWAY_TOKEN"
+            if ([string]::IsNullOrWhiteSpace($compliance26AsGatewayToken)) {
+                $compliance26AsGatewayToken = $env:COMPLIANCE_26AS_GATEWAY_TOKEN
+            }
+            if ([string]::IsNullOrWhiteSpace($compliance26AsGatewayToken)) {
+                $compliance26AsGatewayToken = "change-me-26as-gateway-token"
+            }
+        }
+
+        $escapedCompliance26AsToken = $compliance26AsGatewayToken.Replace("'", "''")
+        $restartCompliance26AsCommand = if ($Compliance26AsMode -eq "dev") {
+            "`$env:COMPLIANCE_26AS_GATEWAY_TOKEN='$escapedCompliance26AsToken'; `$env:PORT='$Compliance26AsPort'; npm.cmd run dev"
+        } else {
+            "`$env:COMPLIANCE_26AS_GATEWAY_TOKEN='$escapedCompliance26AsToken'; `$env:PORT='$Compliance26AsPort'; npm.cmd run start"
+        }
         Start-Process `
-            -FilePath "npm.cmd" `
-            -ArgumentList $(if ($Compliance26AsMode -eq "dev") { @("run", "dev") } else { @("run", "start") }) `
+            -FilePath "powershell" `
+            -ArgumentList @(
+                "-NoProfile",
+                "-Command",
+                $restartCompliance26AsCommand
+            ) `
             -WorkingDirectory $compliance26AsDir `
             -WindowStyle Hidden `
             -RedirectStandardOutput $compliance26AsOutLog `
