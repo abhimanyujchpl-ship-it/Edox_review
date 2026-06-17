@@ -989,6 +989,132 @@ class PayrollNativeRoutesTests(unittest.TestCase):
         self.assertEqual(response.status_code, 400)
         self.assertEqual(response.json(), {"detail": "entity_id is required."})
 
+    def test_payout_create_from_salary_advice_runs_natively(self):
+        batch_inserts = 0
+        line_inserts = 0
+
+        def handler(sql, params):
+            nonlocal batch_inserts, line_inserts
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row()]
+            if "FROM payroll_salary_advice_batches" in sql:
+                self.assertEqual(params, {"entity_id": 42, "payroll_month": "2026-01"})
+                return [self.salary_advice_batch_row()]
+            if "FROM payroll_salary_advice_lines" in sql:
+                self.assertEqual(params, {"entity_id": 42, "batch_id": 1190})
+                return [
+                    self.salary_advice_line_row(record_id=1180, employee_name="A Employee", draft_net_payable_placeholder=60000),
+                    self.salary_advice_line_row(record_id=1181, employee_name="B Employee", draft_net_payable_placeholder=65000),
+                ]
+            if "INSERT INTO payroll_payout_batches" in sql:
+                batch_inserts += 1
+                self.assertEqual(
+                    params,
+                    {
+                        "entity_id": 42,
+                        "salary_advice_batch_id": 1190,
+                        "payroll_month": "2026-01",
+                        "total_employees": 2,
+                        "total_net_payable": 125000.0,
+                        "payload": json.dumps({"note": "Payout control batch only. No bank transfer is triggered."}),
+                        "user_id": 7,
+                    },
+                )
+                return [self.payout_batch_row(record_id=1200, status="draft", total_net_payable=125000)]
+            if "INSERT INTO payroll_payout_lines" in sql:
+                line_inserts += 1
+                saved_payload = json.loads(params["payload"])
+                self.assertEqual(params["payout_batch_id"], 1200)
+                self.assertEqual(params["entity_id"], 42)
+                self.assertIn(params["salary_advice_line_id"], {1180, 1181})
+                self.assertEqual(params["user_id"], 7)
+                self.assertEqual(saved_payload["salary_advice_line"]["id"], params["salary_advice_line_id"])
+                if params["salary_advice_line_id"] == 1180:
+                    self.assertEqual(params["net_payable"], 60000.0)
+                if params["salary_advice_line_id"] == 1181:
+                    self.assertEqual(params["net_payable"], 65000.0)
+                return []
+            if "SELECT * FROM payroll_payout_batches" in sql and "WHERE id = :batch_id" in sql:
+                return [self.payout_batch_row(record_id=1200, status="draft", total_net_payable=125000)]
+            if "FROM payroll_payout_lines" in sql:
+                return [
+                    self.payout_line_row(record_id=1210, payout_batch_id=1200, status="draft", employee_name="A Employee", net_payable=60000),
+                    self.payout_line_row(record_id=1211, payout_batch_id=1200, status="draft", employee_name="B Employee", net_payable=65000),
+                ]
+            return None
+
+        db = FakeDb(handler)
+        response = self.make_client(db=db).post(
+            "/api/payroll/payouts/create-from-salary-advice",
+            json={"entity_id": 42, "payroll_month": "2026-01"},
+        )
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertEqual(payload["message"], "Payout batch created from locked draft salary advice.")
+        self.assertEqual(payload["data"]["status"], "draft")
+        self.assertEqual(len(payload["data"]["lines"]), 2)
+        self.assertEqual(batch_inserts, 1)
+        self.assertEqual(line_inserts, 2)
+        self.assertEqual(db.commits, 1)
+
+    def test_payout_create_from_salary_advice_requires_valid_month(self):
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row()]
+            return None
+
+        db = FakeDb(handler)
+        response = self.make_client(db=db).post(
+            "/api/payroll/payouts/create-from-salary-advice",
+            json={"entity_id": 42, "payroll_month": "2026-13"},
+        )
+
+        self.assertEqual(response.status_code, 422)
+        self.assertEqual(
+            response.json()["detail"],
+            {"message": "Payroll month is required.", "errors": {"payroll_month": "Payroll month must be in YYYY-MM format."}},
+        )
+        self.assertEqual(db.commits, 0)
+
+    def test_payout_create_from_salary_advice_requires_locked_batch(self):
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row()]
+            if "FROM payroll_salary_advice_batches" in sql:
+                return []
+            return None
+
+        db = FakeDb(handler)
+        response = self.make_client(db=db).post(
+            "/api/payroll/payouts/create-from-salary-advice",
+            json={"entity_id": 42, "payroll_month": "2026-01"},
+        )
+
+        self.assertEqual(response.status_code, 422)
+        self.assertEqual(response.json(), {"detail": "Locked draft salary advice is required before payout creation."})
+        self.assertEqual(db.commits, 0)
+
+    def test_payout_create_from_salary_advice_requires_lines(self):
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row()]
+            if "FROM payroll_salary_advice_batches" in sql:
+                return [self.salary_advice_batch_row()]
+            if "FROM payroll_salary_advice_lines" in sql:
+                return []
+            return None
+
+        db = FakeDb(handler)
+        response = self.make_client(db=db).post(
+            "/api/payroll/payouts/create-from-salary-advice",
+            json={"entity_id": 42, "payroll_month": "2026-01"},
+        )
+
+        self.assertEqual(response.status_code, 422)
+        self.assertEqual(response.json(), {"detail": "Salary advice has no lines to create payout."})
+        self.assertEqual(db.commits, 0)
+
     def test_payout_batch_approve_runs_natively(self):
         def handler(sql, params):
             if "lower(payload->>'email')" in sql:
@@ -1518,6 +1644,51 @@ class PayrollNativeRoutesTests(unittest.TestCase):
             "updated_at": "2026-01-05T09:10:00Z",
             "created_by": 7,
             "updated_by": 7,
+        }
+        row.update(overrides)
+        return row
+
+    def salary_advice_batch_row(self, **overrides) -> dict:
+        record_id = overrides.pop("record_id", 1190)
+        row = {
+            "id": record_id,
+            "entity_id": 42,
+            "payroll_month": "2026-01",
+            "department": None,
+            "employee_group": None,
+            "status": "locked_for_review",
+            "payload": {"source": "salary_advice"},
+            "created_at": "2026-01-04T09:00:00Z",
+            "updated_at": "2026-01-04T09:10:00Z",
+            "created_by": 7,
+            "updated_by": 7,
+            "deleted_at": None,
+        }
+        row.update(overrides)
+        return row
+
+    def salary_advice_line_row(self, **overrides) -> dict:
+        record_id = overrides.pop("record_id", 1180)
+        row = {
+            "id": record_id,
+            "batch_id": 1190,
+            "entity_id": 42,
+            "employee_id": 21,
+            "employee_code": "EMP-21",
+            "employee_name": "Payroll Employee",
+            "department": "Finance",
+            "designation": "Manager",
+            "pay_days": 31,
+            "lop_days": 0,
+            "earnings_placeholder": 70000,
+            "deductions_placeholder": 10000,
+            "reimbursements": 0,
+            "loan_advance_recovery_placeholder": 0,
+            "draft_net_payable_placeholder": 60000,
+            "status": "draft_advice",
+            "payload": {"source": "salary_advice_line"},
+            "created_at": "2026-01-04T09:00:00Z",
+            "updated_at": "2026-01-04T09:10:00Z",
         }
         row.update(overrides)
         return row

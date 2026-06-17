@@ -77,7 +77,13 @@ from app.modules.payroll.operation_records import (
     update_attendance_import_batch_status,
     update_attendance_record_operation_status,
 )
-from app.modules.payroll.payout_control import approve_payout_batch, list_payout_batches, record_payout_payment, update_payout_hold_status
+from app.modules.payroll.payout_control import (
+    approve_payout_batch,
+    create_payout_from_salary_advice,
+    list_payout_batches,
+    record_payout_payment,
+    update_payout_hold_status,
+)
 from app.modules.payroll.salary_assignments import (
     delete_salary_assignment,
     export_salary_assignments,
@@ -2447,6 +2453,20 @@ def payroll_payout_batches(
         user,
         entity_id=_parse_positive_int(request.query_params.get("entity_id")),
         month=request.query_params.get("month"),
+    )
+
+
+@router.post("/payouts/create-from-salary-advice")
+def payroll_payout_batch_create_from_salary_advice(
+    payload: dict[str, Any] = Body(default_factory=dict),
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return create_payout_from_salary_advice(
+        db,
+        user,
+        entity_id=_parse_positive_int(payload.get("entity_id")),
+        payroll_month=payload.get("payroll_month"),
     )
 
 

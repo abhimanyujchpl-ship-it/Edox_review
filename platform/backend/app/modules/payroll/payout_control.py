@@ -16,6 +16,7 @@ from app.modules.payroll.access import require_payroll_access_context
 PAYOUT_FORBIDDEN_MESSAGE = "You do not have permission to access this payroll resource."
 INDIA_TIMEZONE = timezone(timedelta(hours=5, minutes=30))
 YYYY_MM_DD_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+YYYY_MM_RE = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
 
 
 def _rows(result: Any) -> list[dict[str, Any]]:
@@ -42,6 +43,10 @@ def _json_dict(raw: Any) -> dict[str, Any]:
             return {}
         return parsed if isinstance(parsed, dict) else {}
     return {}
+
+
+def _json_dumps(raw: Any) -> str:
+    return json.dumps(raw, default=str)
 
 
 def _iso_datetime(value: Any) -> str | None:
@@ -259,6 +264,132 @@ def list_payout_batches(
     return {"success": True, "data": {"batches": batches, "active_batch": active_batch}}
 
 
+def create_payout_from_salary_advice(
+    db: Session,
+    user: LocalAuthUser,
+    *,
+    entity_id: int | None,
+    payroll_month: Any,
+) -> dict[str, Any]:
+    normalized_entity_id = _require_payout_admin(db, user, entity_id)
+    payroll_month_text = _nullable_string(payroll_month)
+    if not payroll_month_text or not YYYY_MM_RE.match(payroll_month_text):
+        _raise_validation(
+            {"payroll_month": "Payroll month must be in YYYY-MM format."},
+            "Payroll month is required.",
+        )
+
+    advice_rows = _rows(
+        db.execute(
+            text(
+                """
+                SELECT *
+                FROM payroll_salary_advice_batches
+                WHERE entity_id = :entity_id
+                  AND payroll_month = :payroll_month
+                  AND status = 'locked_for_review'
+                  AND deleted_at IS NULL
+                ORDER BY updated_at DESC, id DESC
+                LIMIT 1
+                """
+            ),
+            {"entity_id": normalized_entity_id, "payroll_month": payroll_month_text},
+        )
+    )
+    if not advice_rows:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Locked draft salary advice is required before payout creation.",
+        )
+    advice_batch = advice_rows[0]
+    advice_batch_id = _parse_positive_int(advice_batch.get("id"))
+
+    line_rows = _rows(
+        db.execute(
+            text(
+                """
+                SELECT *
+                FROM payroll_salary_advice_lines
+                WHERE entity_id = :entity_id
+                  AND batch_id = :batch_id
+                ORDER BY employee_name ASC, id ASC
+                """
+            ),
+            {"entity_id": normalized_entity_id, "batch_id": advice_batch_id},
+        )
+    )
+    if not line_rows:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Salary advice has no lines to create payout.")
+
+    user_id = _parse_positive_int(getattr(user, "id", None))
+    total_net_payable = sum(_number(line.get("draft_net_payable_placeholder")) for line in line_rows)
+    inserted_batch_rows = _rows(
+        db.execute(
+            text(
+                """
+                INSERT INTO payroll_payout_batches (
+                  entity_id, salary_advice_batch_id, payroll_month, status, total_employees, total_net_payable,
+                  payload, created_by, updated_by
+                )
+                VALUES (
+                  :entity_id, :salary_advice_batch_id, :payroll_month, 'draft', :total_employees, :total_net_payable,
+                  CAST(:payload AS jsonb), :user_id, :user_id
+                )
+                RETURNING *
+                """
+            ),
+            {
+                "entity_id": normalized_entity_id,
+                "salary_advice_batch_id": advice_batch_id,
+                "payroll_month": payroll_month_text,
+                "total_employees": len(line_rows),
+                "total_net_payable": total_net_payable,
+                "payload": _json_dumps({"note": "Payout control batch only. No bank transfer is triggered."}),
+                "user_id": user_id,
+            },
+        )
+    )
+    payout_batch_id = _parse_positive_int(inserted_batch_rows[0].get("id") if inserted_batch_rows else None)
+    if not payout_batch_id:
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Payout batch could not be created.")
+
+    for line in line_rows:
+        db.execute(
+            text(
+                """
+                INSERT INTO payroll_payout_lines (
+                  payout_batch_id, entity_id, salary_advice_line_id, employee_id, employee_code, employee_name,
+                  department, designation, net_payable, status, payload, created_by, updated_by
+                )
+                VALUES (
+                  :payout_batch_id, :entity_id, :salary_advice_line_id, :employee_id, :employee_code, :employee_name,
+                  :department, :designation, :net_payable, 'draft', CAST(:payload AS jsonb), :user_id, :user_id
+                )
+                """
+            ),
+            {
+                "payout_batch_id": payout_batch_id,
+                "entity_id": normalized_entity_id,
+                "salary_advice_line_id": _parse_positive_int(line.get("id")),
+                "employee_id": _parse_positive_int(line.get("employee_id")),
+                "employee_code": _nullable_string(line.get("employee_code")),
+                "employee_name": _nullable_string(line.get("employee_name")),
+                "department": _nullable_string(line.get("department")),
+                "designation": _nullable_string(line.get("designation")),
+                "net_payable": _number(line.get("draft_net_payable_placeholder")),
+                "payload": _json_dumps({"salary_advice_line": line}),
+                "user_id": user_id,
+            },
+        )
+
+    db.commit()
+    return {
+        "success": True,
+        "data": _load_batch_with_lines(db, normalized_entity_id, payout_batch_id),
+        "message": "Payout batch created from locked draft salary advice.",
+    }
+
+
 def approve_payout_batch(
     db: Session,
     user: LocalAuthUser,
@@ -454,7 +585,7 @@ def record_payout_payment(
                 "payment_date": payment_date_text,
                 "payment_reference": payment_reference_text,
                 "amount": _number(line.get("net_payable")),
-                "payload": json.dumps({"payment_remarks": payment_remarks_text}),
+                "payload": _json_dumps({"payment_remarks": payment_remarks_text}),
                 "user_id": user_id,
             },
         )
