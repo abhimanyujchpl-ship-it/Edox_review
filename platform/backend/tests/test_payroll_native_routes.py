@@ -1114,6 +1114,141 @@ class PayrollNativeRoutesTests(unittest.TestCase):
         self.assertEqual(response.json()["data"]["status"], "approved")
         self.assertEqual(db.commits, 1)
 
+    def test_payout_record_payment_runs_natively_for_eligible_lines(self):
+        line_updates = 0
+        payment_inserts = 0
+        load_count = 0
+
+        def handler(sql, params):
+            nonlocal line_updates, payment_inserts, load_count
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row()]
+            if "SELECT * FROM payroll_payout_batches" in sql and "WHERE id = :batch_id" in sql:
+                load_count += 1
+                return [self.payout_batch_row(record_id=1200, status="approved")]
+            if "FROM payroll_payout_lines" in sql and "ORDER BY employee_name ASC" in sql:
+                if load_count == 1:
+                    return [
+                        self.payout_line_row(record_id=1210, payout_batch_id=1200, status="approved", net_payable=60000),
+                        self.payout_line_row(record_id=1211, payout_batch_id=1200, status="held", net_payable=65000),
+                    ]
+                return [
+                    self.payout_line_row(record_id=1210, payout_batch_id=1200, status="paid", payment_mode="NEFT", net_payable=60000),
+                    self.payout_line_row(record_id=1211, payout_batch_id=1200, status="held", net_payable=65000),
+                ]
+            if "UPDATE payroll_payout_lines" in sql and "SET status = 'paid'" in sql:
+                line_updates += 1
+                self.assertEqual(
+                    params,
+                    {
+                        "payment_mode": "NEFT",
+                        "payment_date": "2026-01-31",
+                        "payment_reference": "UTR123",
+                        "payment_remarks": "Paid January",
+                        "user_id": 7,
+                        "line_id": 1210,
+                        "entity_id": 42,
+                    },
+                )
+                return []
+            if "INSERT INTO payroll_payment_records" in sql:
+                payment_inserts += 1
+                saved_payload = json.loads(params["payload"])
+                self.assertEqual(params["entity_id"], 42)
+                self.assertEqual(params["batch_id"], 1200)
+                self.assertEqual(params["line_id"], 1210)
+                self.assertEqual(params["payroll_month"], "2026-01")
+                self.assertEqual(params["payment_mode"], "NEFT")
+                self.assertEqual(params["payment_date"], "2026-01-31")
+                self.assertEqual(params["payment_reference"], "UTR123")
+                self.assertEqual(params["amount"], 60000.0)
+                self.assertEqual(saved_payload, {"payment_remarks": "Paid January"})
+                return []
+            if "COUNT(*)::integer AS total_employees" in sql:
+                return [{"total_employees": 2, "total_net_payable": 125000, "paid_count": 1, "held_count": 1, "failed_count": 0}]
+            if "UPDATE payroll_payout_batches" in sql and "total_employees = :total_employees" in sql:
+                self.assertEqual(params["status"], "held")
+                return []
+            return None
+
+        db = FakeDb(handler)
+        response = self.make_client(db=db).post(
+            "/api/payroll/payouts/1200/record-payment",
+            json={
+                "entity_id": 42,
+                "payment_mode": "NEFT",
+                "payment_date": "2026-01-31",
+                "payment_reference": "UTR123",
+                "payment_remarks": "Paid January",
+            },
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["message"], "Payment status recorded successfully.")
+        self.assertEqual(response.json()["data"]["lines"][0]["status"], "paid")
+        self.assertEqual(line_updates, 1)
+        self.assertEqual(payment_inserts, 1)
+        self.assertEqual(db.commits, 1)
+
+    def test_payout_record_payment_requires_mode_and_date(self):
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row()]
+            return None
+
+        db = FakeDb(handler)
+        response = self.make_client(db=db).post("/api/payroll/payouts/1200/record-payment", json={"entity_id": 42})
+
+        self.assertEqual(response.status_code, 422)
+        self.assertEqual(
+            response.json()["detail"],
+            {
+                "message": "Payment mode and payment date are required.",
+                "errors": {"payment_mode": "Payment mode is required.", "payment_date": "Payment date is required."},
+            },
+        )
+        self.assertEqual(db.commits, 0)
+
+    def test_payout_record_payment_rejects_unapproved_batch(self):
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row()]
+            if "SELECT * FROM payroll_payout_batches" in sql and "WHERE id = :batch_id" in sql:
+                return [self.payout_batch_row(record_id=1200, status="draft")]
+            if "FROM payroll_payout_lines" in sql:
+                return [self.payout_line_row(record_id=1210, payout_batch_id=1200, status="draft")]
+            return None
+
+        db = FakeDb(handler)
+        response = self.make_client(db=db).post(
+            "/api/payroll/payouts/1200/record-payment",
+            json={"entity_id": 42, "payment_mode": "NEFT", "payment_date": "2026-01-31"},
+        )
+
+        self.assertEqual(response.status_code, 422)
+        self.assertEqual(response.json(), {"detail": "Payout must be approved before recording payment."})
+        self.assertEqual(db.commits, 0)
+
+    def test_payout_record_payment_rejects_when_no_eligible_lines(self):
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row()]
+            if "SELECT * FROM payroll_payout_batches" in sql and "WHERE id = :batch_id" in sql:
+                return [self.payout_batch_row(record_id=1200, status="held")]
+            if "FROM payroll_payout_lines" in sql:
+                return [self.payout_line_row(record_id=1210, payout_batch_id=1200, status="held")]
+            return None
+
+        db = FakeDb(handler)
+        response = self.make_client(db=db).post(
+            "/api/payroll/payouts/1200/record-payment",
+            json={"entity_id": 42, "payment_mode": "NEFT", "payment_date": "2026-01-31"},
+        )
+
+        self.assertEqual(response.status_code, 422)
+        self.assertEqual(response.json(), {"detail": "No eligible payout lines are available for payment. Release held lines before marking paid."})
+        self.assertEqual(db.commits, 0)
+
     def payroll_user_row(self, *, role: str = "Payroll Admin") -> dict:
         return {
             "id": 11,

@@ -1,7 +1,8 @@
 from __future__ import annotations
 
-from datetime import date, datetime
+from datetime import date, datetime, timedelta, timezone
 import json
+import re
 from typing import Any
 
 from fastapi import HTTPException, status
@@ -13,6 +14,8 @@ from app.modules.payroll.access import require_payroll_access_context
 
 
 PAYOUT_FORBIDDEN_MESSAGE = "You do not have permission to access this payroll resource."
+INDIA_TIMEZONE = timezone(timedelta(hours=5, minutes=30))
+YYYY_MM_DD_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
 def _rows(result: Any) -> list[dict[str, Any]]:
@@ -70,6 +73,32 @@ def _number(raw: Any) -> float:
 def _integer(raw: Any) -> int:
     value = _parse_positive_int(raw)
     return value or 0
+
+
+def _nullable_string(raw: Any) -> str | None:
+    if raw is None:
+        return None
+    value = str(raw).strip()
+    return value or None
+
+
+def _current_india_date() -> str:
+    return datetime.now(INDIA_TIMEZONE).date().isoformat()
+
+
+def _parse_int_list(raw: Any) -> list[int]:
+    values = raw if isinstance(raw, list) else []
+    result: list[int] = []
+    for item in values:
+        value = _parse_positive_int(item)
+        if value and value not in result:
+            result.append(value)
+    return result
+
+
+def _raise_validation(errors: dict[str, str], message: str = "Please fix the validation errors.") -> None:
+    if errors:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail={"message": message, "errors": errors})
 
 
 def _assert_entity_exists(db: Session, entity_id: int) -> None:
@@ -322,3 +351,114 @@ def update_payout_hold_status(
         "data": _load_batch_with_lines(db, normalized_entity_id, batch_id),
         "message": "Payout hold released successfully." if release else "Payout hold updated successfully.",
     }
+
+
+def record_payout_payment(
+    db: Session,
+    user: LocalAuthUser,
+    *,
+    entity_id: int | None,
+    batch_id: int,
+    payment_mode: Any,
+    payment_date: Any,
+    payment_reference: Any = None,
+    payment_remarks: Any = None,
+    line_ids: Any = None,
+) -> dict[str, Any]:
+    normalized_entity_id = _require_payout_admin(db, user, entity_id)
+    payment_mode_text = _nullable_string(payment_mode)
+    payment_date_text = _nullable_string(payment_date)
+    if not payment_mode_text or not payment_date_text:
+        _raise_validation(
+            {"payment_mode": "Payment mode is required.", "payment_date": "Payment date is required."},
+            "Payment mode and payment date are required.",
+        )
+    if not YYYY_MM_DD_RE.match(payment_date_text):
+        _raise_validation({"payment_date": "Enter a valid date."})
+    if payment_date_text > _current_india_date():
+        _raise_validation({"payment_date": "Future dates are not allowed."})
+
+    batch = _load_batch_with_lines(db, normalized_entity_id, batch_id)
+    if not batch:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Payout batch not found.")
+    if str(batch.get("status") or "").strip().lower() not in {"approved", "held", "failed"}:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Payout must be approved before recording payment.")
+
+    requested_line_ids = _parse_int_list(line_ids)
+    eligible_lines = [
+        line
+        for line in batch.get("lines", [])
+        if str(line.get("status") or "").strip().lower() not in {"paid", "held"}
+        and (not requested_line_ids or _parse_positive_int(line.get("id")) in requested_line_ids)
+    ]
+    if not eligible_lines:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="No eligible payout lines are available for payment. Release held lines before marking paid.",
+        )
+
+    user_id = _parse_positive_int(getattr(user, "id", None))
+    payment_reference_text = _nullable_string(payment_reference)
+    payment_remarks_text = _nullable_string(payment_remarks)
+    for line in eligible_lines:
+        line_id = _parse_positive_int(line.get("id"))
+        if not line_id:
+            continue
+        db.execute(
+            text(
+                """
+                UPDATE payroll_payout_lines
+                SET status = 'paid',
+                    payment_mode = :payment_mode,
+                    payment_date = :payment_date,
+                    payment_reference = :payment_reference,
+                    payment_remarks = :payment_remarks,
+                    updated_by = :user_id,
+                    updated_at = NOW()
+                WHERE id = :line_id
+                  AND entity_id = :entity_id
+                """
+            ),
+            {
+                "payment_mode": payment_mode_text,
+                "payment_date": payment_date_text,
+                "payment_reference": payment_reference_text,
+                "payment_remarks": payment_remarks_text,
+                "user_id": user_id,
+                "line_id": line_id,
+                "entity_id": normalized_entity_id,
+            },
+        )
+        db.execute(
+            text(
+                """
+                INSERT INTO payroll_payment_records (
+                  entity_id, payout_batch_id, payout_line_id, employee_id, employee_code, employee_name,
+                  payroll_month, payment_mode, payment_date, payment_reference, amount, status, payload, created_by, updated_by
+                )
+                VALUES (
+                  :entity_id, :batch_id, :line_id, :employee_id, :employee_code, :employee_name,
+                  :payroll_month, :payment_mode, :payment_date, :payment_reference, :amount, 'paid', CAST(:payload AS jsonb), :user_id, :user_id
+                )
+                """
+            ),
+            {
+                "entity_id": normalized_entity_id,
+                "batch_id": batch_id,
+                "line_id": line_id,
+                "employee_id": _parse_positive_int(line.get("employee_id")),
+                "employee_code": _nullable_string(line.get("employee_code")),
+                "employee_name": _nullable_string(line.get("employee_name")),
+                "payroll_month": batch.get("payroll_month"),
+                "payment_mode": payment_mode_text,
+                "payment_date": payment_date_text,
+                "payment_reference": payment_reference_text,
+                "amount": _number(line.get("net_payable")),
+                "payload": json.dumps({"payment_remarks": payment_remarks_text}),
+                "user_id": user_id,
+            },
+        )
+
+    _recalculate_batch(db, normalized_entity_id, batch_id)
+    db.commit()
+    return {"success": True, "data": _load_batch_with_lines(db, normalized_entity_id, batch_id), "message": "Payment status recorded successfully."}

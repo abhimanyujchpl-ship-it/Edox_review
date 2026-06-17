@@ -8,7 +8,7 @@ This document tracks the Payroll move into the single platform backend after Tra
 | --- | --- | --- |
 | Frontend route | `platform/frontend/src/modules/PayRoll/*` | Browser routes stay under `/module/payroll/*`. |
 | Platform API | `platform/backend/app/api/payroll.py` | Public API stays under `/api/payroll/*`. |
-| Native platform routes | `platform/backend/app/api/payroll.py` | Shell/access routes, `business-settings/company-details`, `business-settings/payout-date`, business-settings master/user routes, salary-structure setup routes, salary-assignment routes, employee-management master routes, leave-management master routes, leave dashboard/balances/ledger, leave applications, attendance-management master routes, attendance operation reads, attendance record mutations, attendance bulk-import batch mutations, attendance approval-request mutations, self check-in/out, voucher approvals, self-service approval routes, payout batch reads, and payout approve/hold/release mutations are served without starting the Node sidecar. |
+| Native platform routes | `platform/backend/app/api/payroll.py` | Shell/access routes, `business-settings/company-details`, `business-settings/payout-date`, business-settings master/user routes, salary-structure setup routes, salary-assignment routes, employee-management master routes, leave-management master routes, leave dashboard/balances/ledger, leave applications, attendance-management master routes, attendance operation reads, attendance record mutations, attendance bulk-import batch mutations, attendance approval-request mutations, self check-in/out, voucher approvals, self-service approval routes, payout batch reads, payout approve/hold/release mutations, and payout payment recording are served without starting the Node sidecar. |
 | Internal sidecar | `modules/PayRoll/backend/src/server.js` | Remaining Payroll business routes are still proxied through the platform backend to the localhost-only Node service. |
 | Auth boundary | Platform permission dependency plus Payroll access context | Platform validates module access and entity access before forwarding requests with a gateway token. |
 
@@ -38,12 +38,12 @@ All public routes remain under `/api/payroll/*`.
 | `/checkin/self`, `/checkout/self` | Platform-native | Payroll user self-service check-in/out backed by `payroll_attendance_records`; normal Payroll users can write only their mapped employee's self-check row. |
 | `/approvals/vouchers*` | Platform-native | Voucher approval list/detail/create/update/status/delete backed by `payroll_vouchers`; admin-only, with payroll-month validation. |
 | `/approvals/reimbursements*`, `/approvals/missed-punch*`, `/approvals/comp-off-request*`, `/approvals/wfh-approval*` | Platform-native | Self-service approval list/detail/create/update/status/delete backed by `payroll_reimbursements`, `payroll_missed_punch_requests`, `payroll_comp_off_requests`, and `payroll_wfh_requests`; normal Payroll users are scoped to their mapped employee, can self-create/update pending requests, and can cancel pending requests. Approved missed-punch and WFH requests sync attendance records. |
-| `/payouts`, `/payouts/:id/approve`, `/payouts/:id/hold`, `/payouts/:id/release-hold` | Platform-native | Payout batch list and active-batch line reads plus approve, hold, and release-hold mutations backed by `payroll_payout_batches` and `payroll_payout_lines`; admin-only. |
+| `/payouts`, `/payouts/:id/approve`, `/payouts/:id/hold`, `/payouts/:id/release-hold`, `/payouts/:id/record-payment` | Platform-native | Payout batch list and active-batch line reads plus approve, hold, release-hold, and payment-record mutations backed by `payroll_payout_batches`, `payroll_payout_lines`, and `payroll_payment_records`; admin-only. |
 | Other `/business-settings/*` | Node sidecar through platform proxy | Remaining business settings workflows outside salary setup. |
 | Other `/employee-management/*` | Node sidecar through platform proxy | Future Employee Management routes outside the current master setup pages, if added. |
 | Other `/leave-management/*` | Node sidecar through platform proxy | Future Leave Management routes outside the current master setup pages, if added. |
 | Other `/attendance-management/*` | Node sidecar through platform proxy | Remaining attendance side-effect engines not yet ported into platform-native routes. |
-| `/payouts/create-from-salary-advice`, `/payouts/:id/record-payment` | Node sidecar through platform proxy | Payout batch creation from locked salary advice and payment-record mutations. |
+| `/payouts/create-from-salary-advice` | Node sidecar through platform proxy | Payout batch creation from locked salary advice. |
 | `/advances-loans*`, `/payouts/reimbursements*` | Node sidecar through platform proxy | Payout operation forms backed by loans/advances and reimbursement payment states. |
 | `/salary-advice/*` | Node sidecar through platform proxy | Salary advice and monthly payroll processing. |
 | `/reports/*`, `/notifications/*`, `/tickets/*` | Node sidecar through platform proxy | Output/reporting and support workflows. |
@@ -85,14 +85,15 @@ Payroll schema is currently created by `ensurePayrollSchema()` in `modules/PayRo
 20. Move voucher approval workflow. Completed for admin-only voucher list/detail/create/update/status/delete with payroll-month validation.
 21. Move payout batch reads. Completed for admin-only payout batch list and active-batch lines.
 22. Move payout approve/hold/release mutations. Completed for admin-only batch approval, line/batch hold, release-hold, and batch summary recalculation.
-23. Draft Payroll Flyway migrations only after the route/table inventory is stable.
-24. Remove Payroll sidecar startup from `platform/backend` after all proxied routes are replaced.
+23. Move payout payment recording. Completed for admin-only payment validation, eligible-line payment updates, payment record inserts, and batch summary recalculation.
+24. Draft Payroll Flyway migrations only after the route/table inventory is stable.
+25. Remove Payroll sidecar startup from `platform/backend` after all proxied routes are replaced.
 
 ## Behavior Lock Coverage
 
 | Coverage | Test |
 | --- | --- |
-| Platform-native Payroll shell routes, access context, leave approver filtering, company details, payout-date settings, business-settings masters/users, salary setup, employee-management masters, leave-management masters, leave dashboard/balances/ledger, leave applications, attendance-management masters, attendance operation reads, attendance record mutations, attendance bulk-import mutations, attendance approval-request mutations, self check-in/out, voucher approvals, self-service approvals, payout batch reads, payout approve/hold/release mutations, validation, sync behavior, and entity/access denial | `platform/backend/tests/test_payroll_native_routes.py` |
+| Platform-native Payroll shell routes, access context, leave approver filtering, company details, payout-date settings, business-settings masters/users, salary setup, employee-management masters, leave-management masters, leave dashboard/balances/ledger, leave applications, attendance-management masters, attendance operation reads, attendance record mutations, attendance bulk-import mutations, attendance approval-request mutations, self check-in/out, voucher approvals, self-service approvals, payout batch reads, payout approve/hold/release mutations, payout payment recording, validation, sync behavior, and entity/access denial | `platform/backend/tests/test_payroll_native_routes.py` |
 | Browser/platform boundary and direct sidecar gateway-token protection | `platform/frontend/tests/edox-jw-payroll-proxy.smoke.spec.ts` |
 
 ## Open Checks Before Native Business Routes

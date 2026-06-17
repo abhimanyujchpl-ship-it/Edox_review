@@ -77,7 +77,7 @@ from app.modules.payroll.operation_records import (
     update_attendance_import_batch_status,
     update_attendance_record_operation_status,
 )
-from app.modules.payroll.payout_control import approve_payout_batch, list_payout_batches, update_payout_hold_status
+from app.modules.payroll.payout_control import approve_payout_batch, list_payout_batches, record_payout_payment, update_payout_hold_status
 from app.modules.payroll.salary_assignments import (
     delete_salary_assignment,
     export_salary_assignments,
@@ -2505,6 +2505,29 @@ def payroll_payout_batch_release_hold(
         batch_id=parsed_batch_id,
         line_id=_parse_positive_int(payload.get("line_id")),
         release=True,
+    )
+
+
+@router.post("/payouts/{batch_id}/record-payment")
+def payroll_payout_batch_record_payment(
+    batch_id: str,
+    payload: dict[str, Any] = Body(default_factory=dict),
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    parsed_batch_id = _parse_positive_int(batch_id)
+    if not parsed_batch_id:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="entity_id and payout batch id are required.")
+    return record_payout_payment(
+        db,
+        user,
+        entity_id=_parse_positive_int(payload.get("entity_id")),
+        batch_id=parsed_batch_id,
+        payment_mode=payload.get("payment_mode"),
+        payment_date=payload.get("payment_date"),
+        payment_reference=payload.get("payment_reference"),
+        payment_remarks=payload.get("payment_remarks"),
+        line_ids=payload.get("line_ids"),
     )
 
 
