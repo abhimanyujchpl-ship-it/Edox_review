@@ -18,6 +18,96 @@ YYYY_MM_RE = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
 PROCESSING_SETTING_CODE = "DEFAULT"
 LOP_BASIS_VALUES = {"calendar_days", "working_days"}
 MISSED_PUNCH_TREATMENT_VALUES = {"treat_as_lop", "hold", "present_until_approval"}
+PAYMENT_STATUS_VALUES = {"pending", "processed", "failed", "hold"}
+MONTHLY_PROCESSING_NUMERIC_FIELDS = (
+    "calendar_days",
+    "working_days",
+    "present_days",
+    "half_day_count",
+    "leave_days",
+    "paid_leave_days",
+    "unpaid_leave_days",
+    "lop_days",
+    "holiday_days",
+    "week_off_days",
+    "absent_days",
+    "missed_punch_days",
+    "not_recorded_days",
+    "payable_days",
+    "ot_hours",
+    "fixed_monthly_salary",
+    "gross_salary",
+    "basic",
+    "basic_da",
+    "hra",
+    "medical_allowance",
+    "travel_allowance",
+    "conveyance",
+    "special_allowance",
+    "bonus_incentive",
+    "ot_amount",
+    "gross_earnings",
+    "worked_days",
+    "basic_da_earned",
+    "basic_da_for_pf",
+    "per_day_salary",
+    "gross_earned",
+    "lop_deduction",
+    "pf_employee",
+    "pf_employer",
+    "employee_pf",
+    "employer_pf",
+    "esi_employee",
+    "esi_employer",
+    "professional_tax",
+    "tds",
+    "food_other_deduction",
+    "advance_deduction",
+    "loan_recovery",
+    "other_deduction",
+    "total_deductions",
+    "payable_after_deduction",
+    "total_earnings",
+    "net_payable",
+)
+MONTHLY_PROCESSING_EXPORT_COLUMNS = [
+    "SL No",
+    "Emp. Code",
+    "Emp. Name",
+    "Department",
+    "Designation",
+    "Salary Structure",
+    "Payroll Month",
+    "Gross Salary",
+    "Basic + DA",
+    "HRA",
+    "Medical Allowance",
+    "Travel Allowance",
+    "Special Allowance",
+    "Conveyance",
+    "Calendar Days",
+    "Payable Days",
+    "Basic + DA Earned",
+    "Basic + DA for PF",
+    "Per Day Salary",
+    "Gross Earned",
+    "Employee PF",
+    "Employer PF",
+    "ESI",
+    "PT",
+    "TDS",
+    "Food & Other Deduction",
+    "Advance",
+    "Total Deductions",
+    "Payable After Deduction",
+    "Total Earnings",
+    "Bonus / Incentive",
+    "OT Amount",
+    "Other Deductions",
+    "Net Payable",
+    "Payment Status",
+    "Remarks",
+]
 
 
 def _rows(result: Any) -> list[dict[str, Any]]:
@@ -87,6 +177,20 @@ def _number(raw: Any) -> float:
     return value if value == value and value not in {float("inf"), float("-inf")} else 0.0
 
 
+def _number_or_default(raw: Any, fallback: float = 0.0) -> float:
+    if raw is None or raw == "":
+        return fallback
+    try:
+        value = float(str(raw).strip())
+    except (TypeError, ValueError):
+        return fallback
+    return value if value == value and value not in {float("inf"), float("-inf")} else fallback
+
+
+def _round_money(raw: Any, precision: int = 2) -> float:
+    return round(_number(raw), precision)
+
+
 def _raise_month_validation(error: str) -> None:
     raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail={"message": error, "errors": {"payroll_month": error}})
 
@@ -106,11 +210,120 @@ def _assert_entity_exists(db: Session, entity_id: int) -> None:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Selected entity does not exist.")
 
 
+def _validate_payment_status(raw: Any) -> str | None:
+    payment_status = _nullable_string(raw)
+    if payment_status and payment_status not in PAYMENT_STATUS_VALUES:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail={"message": "Select a valid payment status.", "errors": {"payment_status": "Invalid payment status."}},
+        )
+    return payment_status
+
+
 def _require_salary_advice_admin(db: Session, user: LocalAuthUser, entity_id: int | None) -> int:
     normalized_entity_id, context = require_payroll_access_context(db, user, entity_id)
     if context.get("role_category") != "admin":
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=SALARY_ADVICE_FORBIDDEN_MESSAGE)
     return normalized_entity_id
+
+
+def _salary_register_payable_days(row: dict[str, Any], lop_basis: str | None) -> float:
+    basis = "working_days" if lop_basis == "working_days" else "calendar_days"
+    calendar_days = _number(row.get("calendar_days"))
+    worked_days = max(0.0, _number(row.get("working_days")) - _number(row.get("lop_days")))
+    week_off_days = _number(row.get("week_off_days"))
+    payable_days = worked_days + week_off_days if basis == "calendar_days" else worked_days
+    value = min(payable_days, calendar_days) if calendar_days > 0 else payable_days
+    return _round_money(value)
+
+
+def _processing_status_label(value: Any) -> str:
+    token = str(value or "pending")
+    if token == "hold":
+        return "Hold (Manually Paused)"
+    return " ".join(item.capitalize() for item in token.split("_") if item) or "Pending"
+
+
+def _recalculate_processing_row(row: dict[str, Any]) -> dict[str, Any]:
+    payload = _json_dict(row.get("payload"))
+    gross_salary = _round_money(_number_or_default(row.get("gross_salary"), _number(row.get("fixed_monthly_salary"))))
+    calendar_days = _number(row.get("calendar_days"))
+    working_days = _number(row.get("working_days"))
+    lop_days = _number(row.get("lop_days"))
+    lop_basis = "working_days" if row.get("lop_calculation_basis") == "working_days" else "calendar_days"
+    salary_divisor = working_days if lop_basis == "working_days" else calendar_days
+    salary_worked_days = _round_money(max(0.0, salary_divisor - lop_days))
+    payable_days = _salary_register_payable_days(row, lop_basis)
+    basic_da = _round_money(_number_or_default(row.get("basic_da"), _number(row.get("basic"))))
+    per_day_salary = _round_money(gross_salary / salary_divisor) if salary_divisor > 0 else _round_money(row.get("per_day_salary"))
+    basic_da_earned = _round_money(basic_da * salary_worked_days / salary_divisor) if salary_divisor > 0 else 0.0
+    pf_employee_rate = _number_or_default(payload.get("pf_employee_rate"), 12.0) / 100
+    pf_employer_rate = _number_or_default(payload.get("pf_employer_rate"), 12.0) / 100
+    pf_wage_limit = _number_or_default(payload.get("pf_wage_limit"), 15000.0)
+    pf_deduct_on = _normalize_token(payload.get("pf_deduct_on") or row.get("pf_deduct_on") or "wage_ceiling")
+    explicit_pf_applicable = payload.get("pf_applicable", row.get("pf_applicable"))
+    pf_applicable = (
+        _number_or_default(row.get("pf_employee"), _number(row.get("employee_pf"))) > 0
+        if explicit_pf_applicable is None
+        else bool(explicit_pf_applicable)
+    )
+    wage_ceiling_base = _round_money(pf_wage_limit * salary_worked_days / salary_divisor) if salary_divisor > 0 else 0.0
+    actual_salary_pf = pf_deduct_on in {"actual_salary", "actual_basic_da"}
+    basic_da_for_pf = _round_money(basic_da_earned if actual_salary_pf else wage_ceiling_base) if pf_applicable else 0.0
+    employee_pf = _round_money(basic_da_for_pf * pf_employee_rate) if pf_applicable else 0.0
+    employer_pf = _round_money(basic_da_for_pf * pf_employer_rate) if pf_applicable else 0.0
+    gross_earned = _round_money(per_day_salary * salary_worked_days)
+    bonus_incentive = _round_money(row.get("bonus_incentive"))
+    ot_amount = _round_money(row.get("ot_amount"))
+    food_other_deduction = _round_money(row.get("food_other_deduction"))
+    other_deduction = _round_money(row.get("other_deduction"))
+    total_deductions = _round_money(
+        employee_pf
+        + _number(row.get("esi_employee"))
+        + _number(row.get("professional_tax"))
+        + _number(row.get("tds"))
+        + food_other_deduction
+        + _number(row.get("advance_deduction"))
+        + _number(row.get("loan_recovery"))
+    )
+    payable_after_deduction = _round_money(gross_earned - total_deductions)
+    net_payable = _round_money(payable_after_deduction + bonus_incentive + ot_amount - other_deduction)
+    data = dict(row)
+    data.update(
+        {
+            "gross_salary": gross_salary,
+            "basic_da": basic_da,
+            "worked_days": payable_days,
+            "basic_da_earned": basic_da_earned,
+            "basic_da_for_pf": basic_da_for_pf,
+            "per_day_salary": per_day_salary,
+            "gross_earned": gross_earned,
+            "gross_earnings": _round_money(gross_earned + bonus_incentive + ot_amount),
+            "pf_employee": employee_pf,
+            "pf_employer": employer_pf,
+            "employee_pf": employee_pf,
+            "employer_pf": employer_pf,
+            "food_other_deduction": food_other_deduction,
+            "other_deduction": other_deduction,
+            "total_deductions": total_deductions,
+            "payable_after_deduction": payable_after_deduction,
+            "total_earnings": gross_earned,
+            "net_payable": net_payable,
+        }
+    )
+    return data
+
+
+def _serialize_processing_row(row: dict[str, Any] | None) -> dict[str, Any] | None:
+    if not row:
+        return None
+    data = dict(row)
+    data["payload"] = _json_dict(data.get("payload"))
+    for field in MONTHLY_PROCESSING_NUMERIC_FIELDS:
+        data[field] = _number(data.get(field))
+    data["created_at"] = _iso_datetime(data.get("created_at"))
+    data["updated_at"] = _iso_datetime(data.get("updated_at"))
+    return _recalculate_processing_row(data)
 
 
 def _processing_settings_from_row(row: dict[str, Any] | None) -> dict[str, Any]:
@@ -276,6 +489,106 @@ def _load_batch_with_lines(db: Session, entity_id: int, batch_id: int) -> dict[s
     return _serialize_batch(batch_rows[0], [_serialize_line(row) for row in line_rows])
 
 
+def _load_monthly_processing_rows(
+    db: Session,
+    *,
+    entity_id: int,
+    payroll_month: str,
+    department: str | None = None,
+    employee_category: str | None = None,
+    payment_status: str | None = None,
+) -> list[dict[str, Any]]:
+    params: dict[str, Any] = {"entity_id": entity_id, "payroll_month": payroll_month}
+    where = ["entity_id = :entity_id", "payroll_month = :payroll_month"]
+    if department:
+        params["department"] = f"%{department.lower()}%"
+        where.append("lower(COALESCE(department_name, '')) LIKE :department")
+    if employee_category:
+        params["employee_category"] = employee_category.lower()
+        where.append("lower(COALESCE(employee_category, '')) = :employee_category")
+    if payment_status:
+        params["payment_status"] = payment_status
+        where.append("payment_status = :payment_status")
+    rows = _rows(
+        db.execute(
+            text(
+                f"""
+                SELECT *
+                FROM payroll_monthly_processing
+                WHERE {" AND ".join(where)}
+                ORDER BY employee_name ASC, employee_code ASC, id ASC
+                """
+            ),
+            params,
+        )
+    )
+    return [_serialize_processing_row(row) for row in rows]
+
+
+def _load_monthly_processing_row(db: Session, *, entity_id: int, row_id: int) -> dict[str, Any] | None:
+    rows = _rows(
+        db.execute(
+            text(
+                """
+                SELECT *
+                FROM payroll_monthly_processing
+                WHERE id = :row_id
+                  AND entity_id = :entity_id
+                LIMIT 1
+                """
+            ),
+            {"row_id": row_id, "entity_id": entity_id},
+        )
+    )
+    return _serialize_processing_row(rows[0]) if rows else None
+
+
+def _export_processing_rows(rows: list[dict[str, Any]], lop_basis: str = "calendar_days") -> dict[str, Any]:
+    export_rows = []
+    for index, row in enumerate(rows, start=1):
+        export_rows.append(
+            {
+                "SL No": index,
+                "Emp. Code": row.get("employee_code") or "",
+                "Emp. Name": row.get("employee_name") or "",
+                "Department": row.get("department_name") or "",
+                "Designation": row.get("designation_name") or "",
+                "Salary Structure": row.get("salary_structure_name") or "",
+                "Payroll Month": row.get("payroll_month") or "",
+                "Gross Salary": row.get("gross_salary"),
+                "Basic + DA": row.get("basic_da"),
+                "HRA": row.get("hra"),
+                "Medical Allowance": row.get("medical_allowance"),
+                "Travel Allowance": row.get("travel_allowance"),
+                "Special Allowance": row.get("special_allowance"),
+                "Conveyance": row.get("conveyance"),
+                "Calendar Days": row.get("calendar_days"),
+                "Payable Days": _salary_register_payable_days(row, lop_basis or row.get("lop_calculation_basis")),
+                "Basic + DA Earned": row.get("basic_da_earned"),
+                "Basic + DA for PF": row.get("basic_da_for_pf"),
+                "Per Day Salary": row.get("per_day_salary"),
+                "Gross Earned": row.get("gross_earned"),
+                "Employee PF": row.get("employee_pf") or row.get("pf_employee"),
+                "Employer PF": row.get("employer_pf") or row.get("pf_employer"),
+                "ESI": row.get("esi_employee"),
+                "PT": row.get("professional_tax"),
+                "TDS": row.get("tds"),
+                "Food & Other Deduction": row.get("food_other_deduction"),
+                "Advance": row.get("advance_deduction"),
+                "Total Deductions": row.get("total_deductions"),
+                "Payable After Deduction": row.get("payable_after_deduction"),
+                "Total Earnings": row.get("total_earnings"),
+                "Bonus / Incentive": row.get("bonus_incentive"),
+                "OT Amount": row.get("ot_amount"),
+                "Other Deductions": row.get("other_deduction"),
+                "Net Payable": row.get("net_payable"),
+                "Payment Status": _processing_status_label(row.get("payment_status")),
+                "Remarks": row.get("remarks") or "",
+            }
+        )
+    return {"columns": MONTHLY_PROCESSING_EXPORT_COLUMNS, "rows": export_rows}
+
+
 def get_payroll_processing_settings(
     db: Session,
     user: LocalAuthUser,
@@ -312,6 +625,73 @@ def save_payroll_processing_settings(db: Session, user: LocalAuthUser, *, payloa
     )
     db.commit()
     return {"success": True, "data": saved, "message": "Payroll processing settings saved successfully."}
+
+
+def list_monthly_processing_rows(
+    db: Session,
+    user: LocalAuthUser,
+    *,
+    entity_id: int | None,
+    payroll_month: Any,
+    department: Any = None,
+    employee_category: Any = None,
+    payment_status: Any = None,
+) -> dict[str, Any]:
+    normalized_entity_id = _require_salary_advice_admin(db, user, entity_id)
+    _assert_entity_exists(db, normalized_entity_id)
+    month = _validate_month(payroll_month)
+    status_filter = _validate_payment_status(payment_status)
+    settings = _load_processing_settings(db, normalized_entity_id)
+    rows = _load_monthly_processing_rows(
+        db,
+        entity_id=normalized_entity_id,
+        payroll_month=month,
+        department=_nullable_string(department),
+        employee_category=_nullable_string(employee_category),
+        payment_status=status_filter,
+    )
+    return {"success": True, "data": rows, "settings": settings}
+
+
+def get_monthly_processing_row(
+    db: Session,
+    user: LocalAuthUser,
+    *,
+    entity_id: int | None,
+    row_id: int,
+) -> dict[str, Any]:
+    normalized_entity_id = _require_salary_advice_admin(db, user, entity_id)
+    _assert_entity_exists(db, normalized_entity_id)
+    row = _load_monthly_processing_row(db, entity_id=normalized_entity_id, row_id=row_id)
+    if not row:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Payroll row not found.")
+    return {"success": True, "data": row}
+
+
+def export_monthly_processing_rows(
+    db: Session,
+    user: LocalAuthUser,
+    *,
+    entity_id: int | None,
+    payroll_month: Any,
+    department: Any = None,
+    employee_category: Any = None,
+    payment_status: Any = None,
+) -> dict[str, Any]:
+    normalized_entity_id = _require_salary_advice_admin(db, user, entity_id)
+    _assert_entity_exists(db, normalized_entity_id)
+    month = _validate_month(payroll_month)
+    status_filter = _validate_payment_status(payment_status)
+    settings = _load_processing_settings(db, normalized_entity_id)
+    rows = _load_monthly_processing_rows(
+        db,
+        entity_id=normalized_entity_id,
+        payroll_month=month,
+        department=_nullable_string(department),
+        employee_category=_nullable_string(employee_category),
+        payment_status=status_filter,
+    )
+    return {"success": True, "data": _export_processing_rows(rows, settings.get("lop_calculation_basis") or "calendar_days")}
 
 
 def list_salary_advice_batches(

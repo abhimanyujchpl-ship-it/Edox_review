@@ -102,9 +102,12 @@ from app.modules.payroll.salary_assignments import (
     save_salary_assignment,
 )
 from app.modules.payroll.salary_advice import (
+    export_monthly_processing_rows,
     generate_draft_salary_advice,
+    get_monthly_processing_row,
     get_payroll_processing_settings,
     list_salary_advice_batches,
+    list_monthly_processing_rows,
     lock_draft_salary_advice,
     save_payroll_processing_settings,
     save_draft_salary_advice,
@@ -2723,6 +2726,58 @@ def payroll_salary_advice_processing_settings_save(
     user: LocalAuthUser = Depends(get_current_user),
 ) -> dict[str, Any]:
     return save_payroll_processing_settings(db, user, payload=payload)
+
+
+@router.get("/salary-advice/monthly-processing")
+def payroll_salary_advice_monthly_processing_rows(
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return list_monthly_processing_rows(
+        db,
+        user,
+        entity_id=_parse_positive_int(request.query_params.get("entity_id")),
+        payroll_month=request.query_params.get("month") or request.query_params.get("payroll_month"),
+        department=request.query_params.get("department"),
+        employee_category=request.query_params.get("employee_category"),
+        payment_status=request.query_params.get("payment_status"),
+    )
+
+
+@router.get("/salary-advice/monthly-processing/export")
+def payroll_salary_advice_monthly_processing_export(
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return export_monthly_processing_rows(
+        db,
+        user,
+        entity_id=_parse_positive_int(request.query_params.get("entity_id")),
+        payroll_month=request.query_params.get("month") or request.query_params.get("payroll_month"),
+        department=request.query_params.get("department"),
+        employee_category=request.query_params.get("employee_category"),
+        payment_status=request.query_params.get("payment_status"),
+    )
+
+
+@router.get("/salary-advice/monthly-processing/{row_id}")
+def payroll_salary_advice_monthly_processing_row(
+    row_id: str,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    parsed_row_id = _parse_positive_int(row_id)
+    if not parsed_row_id:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="entity_id and valid payroll row id are required.")
+    return get_monthly_processing_row(
+        db,
+        user,
+        entity_id=_parse_positive_int(request.query_params.get("entity_id")),
+        row_id=parsed_row_id,
+    )
 
 
 @router.post("/salary-advice/generate-draft")

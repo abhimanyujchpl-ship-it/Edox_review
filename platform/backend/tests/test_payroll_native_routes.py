@@ -1687,6 +1687,128 @@ class PayrollNativeRoutesTests(unittest.TestCase):
         self.assertEqual(response.status_code, 403)
         self.assertEqual(response.json(), {"detail": "You do not have permission to access this payroll resource."})
 
+    def test_salary_advice_monthly_processing_list_runs_natively(self):
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row()]
+            if "SELECT 1 FROM companies" in sql:
+                self.assertEqual(params, {"entity_id": 42})
+                return [{"exists": 1}]
+            if "FROM payroll_master_records" in sql and "master_type = 'payroll_processing_settings'" in sql:
+                self.assertEqual(params, {"entity_id": 42, "record_code": "DEFAULT"})
+                return [
+                    self.master_record_row(
+                        master_type="payroll_processing_settings",
+                        record_code="DEFAULT",
+                        payload={"lop_calculation_basis": "calendar_days", "missed_punch_payroll_treatment": "treat_as_lop"},
+                    )
+                ]
+            if "FROM payroll_monthly_processing" in sql and "ORDER BY employee_name ASC" in sql:
+                self.assertEqual(
+                    params,
+                    {
+                        "entity_id": 42,
+                        "payroll_month": "2026-01",
+                        "department": "%finance%",
+                        "employee_category": "staff",
+                        "payment_status": "pending",
+                    },
+                )
+                return [self.monthly_processing_row()]
+            return None
+
+        response = self.make_client(db=FakeDb(handler)).get(
+            "/api/payroll/salary-advice/monthly-processing?entity_id=42&payroll_month=2026-01&department=Finance&employee_category=Staff&payment_status=pending"
+        )
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertTrue(payload["success"])
+        self.assertEqual(payload["settings"]["lop_calculation_basis"], "calendar_days")
+        self.assertEqual(payload["data"][0]["id"], 1400)
+        self.assertEqual(payload["data"][0]["worked_days"], 31)
+        self.assertEqual(payload["data"][0]["net_payable"], 32250)
+
+    def test_salary_advice_monthly_processing_export_runs_natively(self):
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row()]
+            if "SELECT 1 FROM companies" in sql:
+                return [{"exists": 1}]
+            if "FROM payroll_master_records" in sql and "master_type = 'payroll_processing_settings'" in sql:
+                return [
+                    self.master_record_row(
+                        master_type="payroll_processing_settings",
+                        record_code="DEFAULT",
+                        payload={"lop_calculation_basis": "calendar_days", "missed_punch_payroll_treatment": "treat_as_lop"},
+                    )
+                ]
+            if "FROM payroll_monthly_processing" in sql and "ORDER BY employee_name ASC" in sql:
+                self.assertEqual(params, {"entity_id": 42, "payroll_month": "2026-01"})
+                return [self.monthly_processing_row()]
+            return None
+
+        response = self.make_client(db=FakeDb(handler)).get(
+            "/api/payroll/salary-advice/monthly-processing/export?entity_id=42&month=2026-01"
+        )
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()["data"]
+        self.assertIn("Net Payable", payload["columns"])
+        self.assertEqual(payload["rows"][0]["SL No"], 1)
+        self.assertEqual(payload["rows"][0]["Emp. Code"], "EMP-21")
+        self.assertEqual(payload["rows"][0]["Payable Days"], 31)
+        self.assertEqual(payload["rows"][0]["Net Payable"], 32250)
+        self.assertEqual(payload["rows"][0]["Payment Status"], "Pending")
+
+    def test_salary_advice_monthly_processing_detail_runs_natively(self):
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row()]
+            if "SELECT 1 FROM companies" in sql:
+                return [{"exists": 1}]
+            if "FROM payroll_monthly_processing" in sql and "WHERE id = :row_id" in sql:
+                self.assertEqual(params, {"row_id": 1400, "entity_id": 42})
+                return [self.monthly_processing_row()]
+            return None
+
+        response = self.make_client(db=FakeDb(handler)).get("/api/payroll/salary-advice/monthly-processing/1400?entity_id=42")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["data"]["id"], 1400)
+        self.assertEqual(response.json()["data"]["total_earnings"], 31000)
+
+    def test_salary_advice_monthly_processing_rejects_invalid_payment_status(self):
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row()]
+            if "SELECT 1 FROM companies" in sql:
+                return [{"exists": 1}]
+            return None
+
+        response = self.make_client(db=FakeDb(handler)).get(
+            "/api/payroll/salary-advice/monthly-processing?entity_id=42&payroll_month=2026-01&payment_status=bad"
+        )
+
+        self.assertEqual(response.status_code, 422)
+        self.assertEqual(
+            response.json()["detail"],
+            {"message": "Select a valid payment status.", "errors": {"payment_status": "Invalid payment status."}},
+        )
+
+    def test_salary_advice_monthly_processing_rejects_non_admin_payroll_user(self):
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row(role="Payroll User")]
+            return None
+
+        response = self.make_client(db=FakeDb(handler)).get(
+            "/api/payroll/salary-advice/monthly-processing?entity_id=42&payroll_month=2026-01"
+        )
+
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(response.json(), {"detail": "You do not have permission to access this payroll resource."})
+
     def test_salary_advice_list_runs_natively_for_admin(self):
         def handler(sql, params):
             if "lower(payload->>'email')" in sql:
@@ -2197,6 +2319,84 @@ class PayrollNativeRoutesTests(unittest.TestCase):
             "payload": {"source": "salary_advice_line"},
             "created_at": "2026-01-04T09:00:00Z",
             "updated_at": "2026-01-04T09:10:00Z",
+        }
+        row.update(overrides)
+        return row
+
+    def monthly_processing_row(self, **overrides) -> dict:
+        record_id = overrides.pop("record_id", 1400)
+        row = {
+            "id": record_id,
+            "entity_id": 42,
+            "payroll_month": "2026-01",
+            "employee_id": 21,
+            "employee_code": "EMP-21",
+            "employee_name": "Payroll Employee",
+            "department_id": None,
+            "department_name": "Finance",
+            "designation_id": None,
+            "designation_name": "Manager",
+            "salary_structure_id": 51,
+            "salary_structure_name": "Standard Salary",
+            "employee_category": "staff",
+            "calendar_days": 31,
+            "working_days": 26,
+            "present_days": 26,
+            "half_day_count": 0,
+            "leave_days": 0,
+            "paid_leave_days": 0,
+            "unpaid_leave_days": 0,
+            "lop_days": 0,
+            "holiday_days": 0,
+            "week_off_days": 5,
+            "absent_days": 0,
+            "missed_punch_days": 0,
+            "not_recorded_days": 0,
+            "payable_days": 31,
+            "ot_hours": 0,
+            "fixed_monthly_salary": 31000,
+            "gross_salary": 31000,
+            "basic": 15500,
+            "basic_da": 15500,
+            "hra": 8000,
+            "medical_allowance": 1000,
+            "travel_allowance": 500,
+            "conveyance": 1000,
+            "special_allowance": 5000,
+            "bonus_incentive": 1000,
+            "ot_amount": 500,
+            "gross_earnings": 32500,
+            "worked_days": 31,
+            "basic_da_earned": 15500,
+            "basic_da_for_pf": 0,
+            "per_day_salary": 1000,
+            "gross_earned": 31000,
+            "lop_deduction": 0,
+            "pf_employee": 0,
+            "pf_employer": 0,
+            "employee_pf": 0,
+            "employer_pf": 0,
+            "esi_employee": 0,
+            "esi_employer": 0,
+            "professional_tax": 0,
+            "tds": 0,
+            "food_other_deduction": 0,
+            "advance_deduction": 0,
+            "loan_recovery": 0,
+            "other_deduction": 250,
+            "total_deductions": 0,
+            "payable_after_deduction": 31000,
+            "total_earnings": 31000,
+            "net_payable": 32250,
+            "payment_status": "pending",
+            "processing_status": "generated",
+            "lop_calculation_basis": "calendar_days",
+            "remarks": "Ready",
+            "payload": {"pf_applicable": False},
+            "created_at": "2026-01-04T09:00:00Z",
+            "updated_at": "2026-01-04T09:10:00Z",
+            "created_by": 7,
+            "updated_by": 7,
         }
         row.update(overrides)
         return row
