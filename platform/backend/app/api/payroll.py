@@ -101,6 +101,12 @@ from app.modules.payroll.salary_assignments import (
     salary_assignment_options,
     save_salary_assignment,
 )
+from app.modules.payroll.salary_advice import (
+    generate_draft_salary_advice,
+    list_salary_advice_batches,
+    lock_draft_salary_advice,
+    save_draft_salary_advice,
+)
 from app.modules.payroll.salary_structures import (
     add_salary_component,
     delete_salary_structure,
@@ -2678,6 +2684,66 @@ def payroll_payout_batch_record_payment(
         payment_reference=payload.get("payment_reference"),
         payment_remarks=payload.get("payment_remarks"),
         line_ids=payload.get("line_ids"),
+    )
+
+
+@router.get("/salary-advice")
+def payroll_salary_advice_batches(
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return list_salary_advice_batches(
+        db,
+        user,
+        entity_id=_parse_positive_int(request.query_params.get("entity_id")),
+        month=request.query_params.get("month"),
+    )
+
+
+@router.post("/salary-advice/generate-draft")
+def payroll_salary_advice_generate_draft(
+    payload: dict[str, Any] = Body(default_factory=dict),
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return generate_draft_salary_advice(db, user, payload=payload)
+
+
+@router.post("/salary-advice/{batch_id}/save-draft")
+def payroll_salary_advice_save_draft(
+    batch_id: str,
+    payload: dict[str, Any] = Body(default_factory=dict),
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    parsed_batch_id = _parse_positive_int(batch_id)
+    if not parsed_batch_id:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Valid salary advice batch id is required.")
+    return save_draft_salary_advice(
+        db,
+        user,
+        entity_id=_parse_positive_int(payload.get("entity_id")),
+        batch_id=parsed_batch_id,
+        lines=payload.get("lines"),
+    )
+
+
+@router.post("/salary-advice/{batch_id}/lock-draft")
+def payroll_salary_advice_lock_draft(
+    batch_id: str,
+    payload: dict[str, Any] = Body(default_factory=dict),
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    parsed_batch_id = _parse_positive_int(batch_id)
+    if not parsed_batch_id:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Valid salary advice batch id is required.")
+    return lock_draft_salary_advice(
+        db,
+        user,
+        entity_id=_parse_positive_int(payload.get("entity_id")),
+        batch_id=parsed_batch_id,
     )
 
 

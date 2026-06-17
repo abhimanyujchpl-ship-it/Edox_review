@@ -1552,6 +1552,199 @@ class PayrollNativeRoutesTests(unittest.TestCase):
         self.assertEqual(response.status_code, 403)
         self.assertEqual(response.json(), {"detail": "You do not have permission to access this payroll resource."})
 
+    def test_salary_advice_list_runs_natively_for_admin(self):
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row()]
+            if "SELECT 1 FROM companies" in sql:
+                self.assertEqual(params, {"entity_id": 42})
+                return [{"exists": 1}]
+            if "FROM payroll_salary_advice_batches" in sql and "ORDER BY updated_at DESC" in sql:
+                self.assertEqual(params, {"entity_id": 42, "month": "2026-01"})
+                return [self.salary_advice_batch_row()]
+            if "FROM payroll_salary_advice_batches" in sql and "WHERE id = :batch_id" in sql:
+                self.assertEqual(params, {"batch_id": 1190, "entity_id": 42})
+                return [self.salary_advice_batch_row()]
+            if "FROM payroll_salary_advice_lines" in sql:
+                self.assertEqual(params, {"batch_id": 1190, "entity_id": 42})
+                return [self.salary_advice_line_row(record_id=1180, draft_net_payable_placeholder=60000)]
+            return None
+
+        response = self.make_client(db=FakeDb(handler)).get("/api/payroll/salary-advice?entity_id=42&month=2026-01")
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertTrue(payload["success"])
+        self.assertEqual(payload["data"]["batches"][0]["id"], 1190)
+        self.assertEqual(payload["data"]["active_batch"]["lines"][0]["draft_net_payable_placeholder"], 60000)
+
+    def test_salary_advice_generate_draft_runs_natively(self):
+        line_inserts = 0
+
+        def handler(sql, params):
+            nonlocal line_inserts
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row()]
+            if "SELECT 1 FROM companies" in sql:
+                return [{"exists": 1}]
+            if "FROM payroll_master_records" in sql and "master_type = 'employee'" in sql:
+                self.assertEqual(params, {"entity_id": 42, "department": "Finance"})
+                return [
+                    self.employee_record_row(),
+                    self.employee_record_row(record_id=22, record_code="EMP-22", display_name="Second Employee", payload={"department": "Finance", "designation": "Analyst"}),
+                ]
+            if "INSERT INTO payroll_salary_advice_batches" in sql:
+                saved_payload = json.loads(params["payload"])
+                self.assertEqual(params["entity_id"], 42)
+                self.assertEqual(params["payroll_month"], "2026-01")
+                self.assertEqual(params["department"], "Finance")
+                self.assertEqual(params["employee_group"], None)
+                self.assertEqual(params["user_id"], 7)
+                self.assertIn("employee_master", saved_payload["generated_from"])
+                return [self.salary_advice_batch_row(record_id=1190, status="draft")]
+            if "INSERT INTO payroll_salary_advice_lines" in sql:
+                line_inserts += 1
+                saved_payload = json.loads(params["payload"])
+                self.assertEqual(params["batch_id"], 1190)
+                self.assertEqual(params["entity_id"], 42)
+                self.assertIn(params["employee_id"], {21, 22})
+                self.assertEqual(saved_payload["draft_note"], "Values are editable placeholders. Salary calculation is intentionally not finalized in Phase 2.")
+                return []
+            if "FROM payroll_salary_advice_batches" in sql and "WHERE id = :batch_id" in sql:
+                return [self.salary_advice_batch_row(record_id=1190, status="draft")]
+            if "FROM payroll_salary_advice_lines" in sql:
+                return [
+                    self.salary_advice_line_row(record_id=1180, employee_id=21, employee_name="Payroll Employee"),
+                    self.salary_advice_line_row(record_id=1181, employee_id=22, employee_name="Second Employee"),
+                ]
+            return None
+
+        db = FakeDb(handler)
+        response = self.make_client(db=db).post(
+            "/api/payroll/salary-advice/generate-draft",
+            json={"entity_id": 42, "payroll_month": "2026-01", "department": "Finance"},
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["message"], "Draft salary advice generated successfully.")
+        self.assertEqual(response.json()["data"]["status"], "draft")
+        self.assertEqual(line_inserts, 2)
+        self.assertEqual(db.commits, 1)
+
+    def test_salary_advice_generate_draft_requires_valid_month(self):
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row()]
+            if "SELECT 1 FROM companies" in sql:
+                return [{"exists": 1}]
+            return None
+
+        db = FakeDb(handler)
+        response = self.make_client(db=db).post(
+            "/api/payroll/salary-advice/generate-draft",
+            json={"entity_id": 42, "payroll_month": "2026-13"},
+        )
+
+        self.assertEqual(response.status_code, 422)
+        self.assertEqual(
+            response.json()["detail"],
+            {"message": "Payroll month must be in YYYY-MM format.", "errors": {"payroll_month": "Payroll month must be in YYYY-MM format."}},
+        )
+        self.assertEqual(db.commits, 0)
+
+    def test_salary_advice_save_draft_runs_natively(self):
+        load_count = 0
+
+        def handler(sql, params):
+            nonlocal load_count
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row()]
+            if "FROM payroll_salary_advice_batches" in sql and "WHERE id = :batch_id" in sql:
+                load_count += 1
+                return [self.salary_advice_batch_row(record_id=1190, status="draft")]
+            if "FROM payroll_salary_advice_lines" in sql:
+                net_payable = 65000 if load_count > 1 else 60000
+                return [self.salary_advice_line_row(record_id=1180, draft_net_payable_placeholder=net_payable)]
+            if "UPDATE payroll_salary_advice_batches" in sql:
+                self.assertEqual(params["batch_id"], 1190)
+                self.assertEqual(params["entity_id"], 42)
+                self.assertEqual(params["user_id"], 7)
+                self.assertEqual(json.loads(params["payload"]), {"last_action": "save_draft"})
+                return []
+            if "UPDATE payroll_salary_advice_lines" in sql:
+                self.assertEqual(params["line_id"], 1180)
+                self.assertEqual(params["batch_id"], 1190)
+                self.assertEqual(params["pay_days"], 30.0)
+                self.assertEqual(params["draft_net_payable_placeholder"], 65000.0)
+                self.assertEqual(json.loads(params["payload"]), {"manual_adjustment_remarks": "Adjusted"})
+                return []
+            return None
+
+        db = FakeDb(handler)
+        response = self.make_client(db=db).post(
+            "/api/payroll/salary-advice/1190/save-draft",
+            json={
+                "entity_id": 42,
+                "lines": [
+                    {
+                        "id": 1180,
+                        "pay_days": 30,
+                        "lop_days": 1,
+                        "earnings_placeholder": 70000,
+                        "deductions_placeholder": 5000,
+                        "reimbursements": 0,
+                        "loan_advance_recovery_placeholder": 0,
+                        "draft_net_payable_placeholder": 65000,
+                        "manual_adjustment_remarks": "Adjusted",
+                    }
+                ],
+            },
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["message"], "Draft salary advice saved successfully.")
+        self.assertEqual(response.json()["data"]["lines"][0]["draft_net_payable_placeholder"], 65000)
+        self.assertEqual(db.commits, 1)
+
+    def test_salary_advice_lock_draft_runs_natively(self):
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row()]
+            if "UPDATE payroll_salary_advice_batches" in sql and "locked_for_review" in sql:
+                self.assertEqual(params["batch_id"], 1190)
+                self.assertEqual(params["entity_id"], 42)
+                self.assertEqual(params["user_id"], 7)
+                saved_payload = json.loads(params["payload"])
+                self.assertEqual(saved_payload["last_action"], "lock_draft_for_review")
+                return [self.salary_advice_batch_row(record_id=1190, status="locked_for_review")]
+            if "UPDATE payroll_salary_advice_lines" in sql and "locked_for_review" in sql:
+                self.assertEqual(params, {"batch_id": 1190, "entity_id": 42})
+                return []
+            if "FROM payroll_salary_advice_batches" in sql and "WHERE id = :batch_id" in sql:
+                return [self.salary_advice_batch_row(record_id=1190, status="locked_for_review")]
+            if "FROM payroll_salary_advice_lines" in sql:
+                return [self.salary_advice_line_row(record_id=1180, status="locked_for_review")]
+            return None
+
+        db = FakeDb(handler)
+        response = self.make_client(db=db).post("/api/payroll/salary-advice/1190/lock-draft", json={"entity_id": 42})
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["message"], "Draft salary advice locked for review successfully.")
+        self.assertEqual(response.json()["data"]["status"], "locked_for_review")
+        self.assertEqual(db.commits, 1)
+
+    def test_salary_advice_rejects_non_admin_payroll_user(self):
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row(role="Payroll User")]
+            return None
+
+        response = self.make_client(db=FakeDb(handler)).get("/api/payroll/salary-advice?entity_id=42")
+
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(response.json(), {"detail": "You do not have permission to access this payroll resource."})
+
     def payroll_user_row(self, *, role: str = "Payroll Admin") -> dict:
         return {
             "id": 11,
@@ -1595,7 +1788,7 @@ class PayrollNativeRoutesTests(unittest.TestCase):
             "updated_by": 7,
         }
 
-    def employee_record_row(self, *, linked_user_email: str | None = None) -> dict:
+    def employee_record_row(self, *, linked_user_email: str | None = None, **overrides) -> dict:
         payload = {
             "employee_code": "emp-21",
             "display_name": "Payroll Employee",
@@ -1605,9 +1798,10 @@ class PayrollNativeRoutesTests(unittest.TestCase):
             "designation": "Manager",
             "reporting_manager": "Owner",
         }
+        payload.update(overrides.pop("payload", {}) or {})
         if linked_user_email:
             payload["linked_user_email"] = linked_user_email
-        return {
+        row = {
             "id": 21,
             "entity_id": 42,
             "record_code": "EMP-21",
@@ -1615,6 +1809,8 @@ class PayrollNativeRoutesTests(unittest.TestCase):
             "is_active": True,
             "payload": payload,
         }
+        row.update(overrides)
+        return row
 
     def attendance_operation_row(
         self,
