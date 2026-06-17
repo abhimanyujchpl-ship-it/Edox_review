@@ -103,8 +103,10 @@ from app.modules.payroll.salary_assignments import (
 )
 from app.modules.payroll.salary_advice import (
     generate_draft_salary_advice,
+    get_payroll_processing_settings,
     list_salary_advice_batches,
     lock_draft_salary_advice,
+    save_payroll_processing_settings,
     save_draft_salary_advice,
 )
 from app.modules.payroll.salary_structures import (
@@ -2699,6 +2701,28 @@ def payroll_salary_advice_batches(
         entity_id=_parse_positive_int(request.query_params.get("entity_id")),
         month=request.query_params.get("month"),
     )
+
+
+@router.get("/salary-advice/processing-settings")
+def payroll_salary_advice_processing_settings(
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return get_payroll_processing_settings(
+        db,
+        user,
+        entity_id=_parse_positive_int(request.query_params.get("entity_id")),
+    )
+
+
+@router.put("/salary-advice/processing-settings")
+def payroll_salary_advice_processing_settings_save(
+    payload: dict[str, Any] = Body(default_factory=dict),
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return save_payroll_processing_settings(db, user, payload=payload)
 
 
 @router.post("/salary-advice/generate-draft")

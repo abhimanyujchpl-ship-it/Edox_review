@@ -15,6 +15,9 @@ from app.modules.payroll.access import require_payroll_access_context
 
 SALARY_ADVICE_FORBIDDEN_MESSAGE = "You do not have permission to access this payroll resource."
 YYYY_MM_RE = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
+PROCESSING_SETTING_CODE = "DEFAULT"
+LOP_BASIS_VALUES = {"calendar_days", "working_days"}
+MISSED_PUNCH_TREATMENT_VALUES = {"treat_as_lop", "hold", "present_until_approval"}
 
 
 def _rows(result: Any) -> list[dict[str, Any]]:
@@ -36,6 +39,10 @@ def _nullable_string(raw: Any) -> str | None:
         return None
     value = str(raw).strip()
     return value or None
+
+
+def _normalize_token(raw: Any) -> str:
+    return re.sub(r"(^_+|_+$)", "", re.sub(r"[^a-z0-9]+", "_", str(raw or "").strip().lower()))
 
 
 def _json_dict(raw: Any) -> dict[str, Any]:
@@ -106,6 +113,102 @@ def _require_salary_advice_admin(db: Session, user: LocalAuthUser, entity_id: in
     return normalized_entity_id
 
 
+def _processing_settings_from_row(row: dict[str, Any] | None) -> dict[str, Any]:
+    payload = _json_dict((row or {}).get("payload"))
+    basis = payload.get("lop_calculation_basis")
+    treatment = payload.get("missed_punch_payroll_treatment")
+    return {
+        "id": _parse_positive_int((row or {}).get("id")),
+        "lop_calculation_basis": basis if basis in LOP_BASIS_VALUES else "calendar_days",
+        "missed_punch_payroll_treatment": treatment if treatment in MISSED_PUNCH_TREATMENT_VALUES else "treat_as_lop",
+    }
+
+
+def _load_processing_settings(db: Session, entity_id: int) -> dict[str, Any]:
+    rows = _rows(
+        db.execute(
+            text(
+                """
+                SELECT id, payload
+                FROM payroll_master_records
+                WHERE entity_id = :entity_id
+                  AND master_type = 'payroll_processing_settings'
+                  AND lower(record_code) = lower(:record_code)
+                  AND deleted_at IS NULL
+                ORDER BY id DESC
+                LIMIT 1
+                """
+            ),
+            {"entity_id": entity_id, "record_code": PROCESSING_SETTING_CODE},
+        )
+    )
+    return _processing_settings_from_row(rows[0] if rows else None)
+
+
+def _save_processing_settings(
+    db: Session,
+    *,
+    entity_id: int,
+    lop_calculation_basis: str,
+    missed_punch_treatment: str,
+    user_id: int | None,
+) -> dict[str, Any]:
+    existing = _load_processing_settings(db, entity_id)
+    basis = lop_calculation_basis if lop_calculation_basis in LOP_BASIS_VALUES else "calendar_days"
+    treatment = (
+        missed_punch_treatment
+        if missed_punch_treatment in MISSED_PUNCH_TREATMENT_VALUES
+        else existing.get("missed_punch_payroll_treatment") or "treat_as_lop"
+    )
+    payload = _json_dumps({"lop_calculation_basis": basis, "missed_punch_payroll_treatment": treatment})
+    if existing.get("id"):
+        rows = _rows(
+            db.execute(
+                text(
+                    """
+                    UPDATE payroll_master_records
+                    SET display_name = 'Payroll Processing Settings',
+                        payload = CAST(:payload AS jsonb),
+                        setup_status = 'completed',
+                        is_active = TRUE,
+                        updated_by = :user_id,
+                        updated_at = NOW()
+                    WHERE id = :settings_id
+                      AND entity_id = :entity_id
+                    RETURNING id, payload
+                    """
+                ),
+                {"payload": payload, "user_id": user_id, "settings_id": existing["id"], "entity_id": entity_id},
+            )
+        )
+    else:
+        rows = _rows(
+            db.execute(
+                text(
+                    """
+                    INSERT INTO payroll_master_records (
+                      entity_id, master_type, record_code, display_name, payload, setup_status, is_active, created_by, updated_by
+                    )
+                    VALUES (
+                      :entity_id, 'payroll_processing_settings', :record_code, 'Payroll Processing Settings',
+                      CAST(:payload AS jsonb), 'completed', TRUE, :user_id, :user_id
+                    )
+                    RETURNING id, payload
+                    """
+                ),
+                {
+                    "entity_id": entity_id,
+                    "record_code": PROCESSING_SETTING_CODE,
+                    "payload": payload,
+                    "user_id": user_id,
+                },
+            )
+        )
+    if not rows:
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Payroll processing settings could not be saved.")
+    return _processing_settings_from_row(rows[0])
+
+
 def _serialize_line(row: dict[str, Any] | None) -> dict[str, Any] | None:
     if not row:
         return None
@@ -171,6 +274,44 @@ def _load_batch_with_lines(db: Session, entity_id: int, batch_id: int) -> dict[s
         )
     )
     return _serialize_batch(batch_rows[0], [_serialize_line(row) for row in line_rows])
+
+
+def get_payroll_processing_settings(
+    db: Session,
+    user: LocalAuthUser,
+    *,
+    entity_id: int | None,
+) -> dict[str, Any]:
+    normalized_entity_id = _require_salary_advice_admin(db, user, entity_id)
+    _assert_entity_exists(db, normalized_entity_id)
+    return {"success": True, "data": _load_processing_settings(db, normalized_entity_id)}
+
+
+def save_payroll_processing_settings(db: Session, user: LocalAuthUser, *, payload: dict[str, Any]) -> dict[str, Any]:
+    entity_id = _require_salary_advice_admin(db, user, _parse_positive_int(payload.get("entity_id")))
+    _assert_entity_exists(db, entity_id)
+    basis = _normalize_token(payload.get("lop_calculation_basis") or "calendar_days")
+    if basis not in LOP_BASIS_VALUES:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail={
+                "message": "Select a valid LOP Calculation Basis.",
+                "errors": {"lop_calculation_basis": "Select Calendar Days or Working Days."},
+            },
+        )
+    existing_settings = _load_processing_settings(db, entity_id)
+    treatment = _normalize_token(payload.get("missed_punch_payroll_treatment"))
+    if treatment not in MISSED_PUNCH_TREATMENT_VALUES:
+        treatment = existing_settings.get("missed_punch_payroll_treatment") or "treat_as_lop"
+    saved = _save_processing_settings(
+        db,
+        entity_id=entity_id,
+        lop_calculation_basis=basis,
+        missed_punch_treatment=treatment,
+        user_id=_parse_positive_int(getattr(user, "id", None)),
+    )
+    db.commit()
+    return {"success": True, "data": saved, "message": "Payroll processing settings saved successfully."}
 
 
 def list_salary_advice_batches(

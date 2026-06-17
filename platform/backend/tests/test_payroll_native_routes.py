@@ -1552,6 +1552,141 @@ class PayrollNativeRoutesTests(unittest.TestCase):
         self.assertEqual(response.status_code, 403)
         self.assertEqual(response.json(), {"detail": "You do not have permission to access this payroll resource."})
 
+    def test_salary_advice_processing_settings_defaults_run_natively(self):
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row()]
+            if "SELECT 1 FROM companies" in sql:
+                self.assertEqual(params, {"entity_id": 42})
+                return [{"exists": 1}]
+            if "FROM payroll_master_records" in sql and "master_type = 'payroll_processing_settings'" in sql:
+                self.assertEqual(params, {"entity_id": 42, "record_code": "DEFAULT"})
+                return []
+            return None
+
+        response = self.make_client(db=FakeDb(handler)).get("/api/payroll/salary-advice/processing-settings?entity_id=42")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.json(),
+            {
+                "success": True,
+                "data": {
+                    "id": None,
+                    "lop_calculation_basis": "calendar_days",
+                    "missed_punch_payroll_treatment": "treat_as_lop",
+                },
+            },
+        )
+
+    def test_salary_advice_processing_settings_update_runs_natively(self):
+        settings_reads = 0
+
+        def handler(sql, params):
+            nonlocal settings_reads
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row()]
+            if "SELECT 1 FROM companies" in sql:
+                self.assertEqual(params, {"entity_id": 42})
+                return [{"exists": 1}]
+            if "FROM payroll_master_records" in sql and "master_type = 'payroll_processing_settings'" in sql:
+                settings_reads += 1
+                self.assertEqual(params, {"entity_id": 42, "record_code": "DEFAULT"})
+                return [
+                    self.master_record_row(
+                        record_id=1300,
+                        master_type="payroll_processing_settings",
+                        record_code="DEFAULT",
+                        payload={"lop_calculation_basis": "calendar_days", "missed_punch_payroll_treatment": "treat_as_lop"},
+                    )
+                ]
+            if "UPDATE payroll_master_records" in sql and "Payroll Processing Settings" in sql:
+                saved_payload = json.loads(params["payload"])
+                self.assertEqual(params["settings_id"], 1300)
+                self.assertEqual(params["entity_id"], 42)
+                self.assertEqual(params["user_id"], 7)
+                self.assertEqual(saved_payload, {"lop_calculation_basis": "working_days", "missed_punch_payroll_treatment": "hold"})
+                return [{"id": 1300, "payload": saved_payload}]
+            return None
+
+        db = FakeDb(handler)
+        response = self.make_client(db=db).put(
+            "/api/payroll/salary-advice/processing-settings",
+            json={"entity_id": 42, "lop_calculation_basis": "Working Days", "missed_punch_payroll_treatment": "hold"},
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["message"], "Payroll processing settings saved successfully.")
+        self.assertEqual(response.json()["data"]["lop_calculation_basis"], "working_days")
+        self.assertEqual(response.json()["data"]["missed_punch_payroll_treatment"], "hold")
+        self.assertEqual(settings_reads, 2)
+        self.assertEqual(db.commits, 1)
+
+    def test_salary_advice_processing_settings_insert_runs_natively(self):
+        settings_reads = 0
+
+        def handler(sql, params):
+            nonlocal settings_reads
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row()]
+            if "SELECT 1 FROM companies" in sql:
+                return [{"exists": 1}]
+            if "FROM payroll_master_records" in sql and "master_type = 'payroll_processing_settings'" in sql:
+                settings_reads += 1
+                self.assertEqual(params, {"entity_id": 42, "record_code": "DEFAULT"})
+                return []
+            if "INSERT INTO payroll_master_records" in sql and "payroll_processing_settings" in sql:
+                saved_payload = json.loads(params["payload"])
+                self.assertEqual(params["entity_id"], 42)
+                self.assertEqual(params["record_code"], "DEFAULT")
+                self.assertEqual(params["user_id"], 7)
+                self.assertEqual(saved_payload, {"lop_calculation_basis": "calendar_days", "missed_punch_payroll_treatment": "treat_as_lop"})
+                return [{"id": 1301, "payload": saved_payload}]
+            return None
+
+        db = FakeDb(handler)
+        response = self.make_client(db=db).put(
+            "/api/payroll/salary-advice/processing-settings",
+            json={"entity_id": 42, "lop_calculation_basis": "calendar_days"},
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["data"]["id"], 1301)
+        self.assertEqual(settings_reads, 2)
+        self.assertEqual(db.commits, 1)
+
+    def test_salary_advice_processing_settings_rejects_invalid_lop_basis(self):
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row()]
+            if "SELECT 1 FROM companies" in sql:
+                return [{"exists": 1}]
+            return None
+
+        db = FakeDb(handler)
+        response = self.make_client(db=db).put(
+            "/api/payroll/salary-advice/processing-settings",
+            json={"entity_id": 42, "lop_calculation_basis": "invalid"},
+        )
+
+        self.assertEqual(response.status_code, 422)
+        self.assertEqual(
+            response.json()["detail"],
+            {"message": "Select a valid LOP Calculation Basis.", "errors": {"lop_calculation_basis": "Select Calendar Days or Working Days."}},
+        )
+        self.assertEqual(db.commits, 0)
+
+    def test_salary_advice_processing_settings_rejects_non_admin_payroll_user(self):
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row(role="Payroll User")]
+            return None
+
+        response = self.make_client(db=FakeDb(handler)).get("/api/payroll/salary-advice/processing-settings?entity_id=42")
+
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(response.json(), {"detail": "You do not have permission to access this payroll resource."})
+
     def test_salary_advice_list_runs_natively_for_admin(self):
         def handler(sql, params):
             if "lower(payload->>'email')" in sql:
