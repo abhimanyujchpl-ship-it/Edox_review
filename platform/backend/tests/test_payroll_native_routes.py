@@ -1375,6 +1375,183 @@ class PayrollNativeRoutesTests(unittest.TestCase):
         self.assertEqual(response.json(), {"detail": "No eligible payout lines are available for payment. Release held lines before marking paid."})
         self.assertEqual(db.commits, 0)
 
+    def test_payout_advances_loans_list_runs_natively_for_admin(self):
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row()]
+            if "SELECT 1 FROM companies" in sql:
+                return [{"exists": 1}]
+            if "FROM payroll_employee_loans_advances" in sql and "ORDER BY updated_at DESC" in sql:
+                self.assertEqual(params, {"entity_id": 42, "status_value": "disbursed"})
+                return [self.approval_operation_row(table="payroll_employee_loans_advances", record_id=1300, status="disbursed")]
+            return None
+
+        response = self.make_client(db=FakeDb(handler)).get("/api/payroll/advances-loans?entity_id=42&status=disbursed")
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertTrue(payload["success"])
+        self.assertEqual(payload["data"][0]["id"], 1300)
+        self.assertEqual(payload["data"][0]["status"], "disbursed")
+        self.assertEqual(payload["data"][0]["amount"], 50000)
+
+    def test_payout_advances_loans_save_runs_natively(self):
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row()]
+            if "SELECT 1 FROM companies" in sql:
+                return [{"exists": 1}]
+            if "INSERT INTO payroll_employee_loans_advances" in sql:
+                saved_payload = json.loads(params["payload"])
+                self.assertEqual(params["entity_id"], 42)
+                self.assertEqual(params["employee_id"], 21)
+                self.assertEqual(params["employee_code"], "EMP-21")
+                self.assertEqual(params["employee_name"], "Payroll Employee")
+                self.assertEqual(params["operation_key"], "ADV-1")
+                self.assertEqual(params["payroll_month"], "2026-01")
+                self.assertEqual(params["operation_date"], "2026-01-05")
+                self.assertEqual(params["amount"], 50000.0)
+                self.assertEqual(params["status"], "pending_disbursement")
+                self.assertEqual(saved_payload["request_type"], "salary_advance")
+                self.assertEqual(saved_payload["installments"], 5)
+                return [
+                    self.approval_operation_row(
+                        table="payroll_employee_loans_advances",
+                        record_id=1300,
+                        status="pending_disbursement",
+                        payload=saved_payload,
+                    )
+                ]
+            return None
+
+        db = FakeDb(handler)
+        response = self.make_client(db=db).post(
+            "/api/payroll/advances-loans",
+            json={
+                "entity_id": 42,
+                "employee_id": 21,
+                "employee_code": "emp-21",
+                "employee_name": "Payroll Employee",
+                "request_code": "adv-1",
+                "request_type": "salary_advance",
+                "amount": 50000,
+                "requested_date": "2026-01-05",
+                "repayment_start_month": "2026-01",
+                "installments": 5,
+                "status": "pending_disbursement",
+            },
+        )
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertEqual(payload["message"], "Advances and Loans saved successfully.")
+        self.assertEqual(payload["data"]["operation_key"], "ADV-1")
+        self.assertEqual(db.commits, 1)
+
+    def test_payout_advances_loans_rejects_invalid_installments(self):
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row()]
+            if "SELECT 1 FROM companies" in sql:
+                return [{"exists": 1}]
+            return None
+
+        db = FakeDb(handler)
+        response = self.make_client(db=db).post(
+            "/api/payroll/advances-loans",
+            json={
+                "entity_id": 42,
+                "employee_name": "Payroll Employee",
+                "request_type": "salary_advance",
+                "amount": 50000,
+                "requested_date": "2026-01-05",
+                "repayment_start_month": "2026-01",
+                "installments": 0,
+                "status": "pending_disbursement",
+            },
+        )
+
+        self.assertEqual(response.status_code, 422)
+        self.assertEqual(response.json()["detail"]["errors"], {"installments": "Installment count must be greater than zero."})
+        self.assertEqual(db.commits, 0)
+
+    def test_payout_reimbursement_status_runs_natively(self):
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row()]
+            if "FROM payroll_reimbursements" in sql and "WHERE id = :record_id" in sql:
+                return [
+                    self.approval_operation_row(
+                        table="payroll_reimbursements",
+                        record_id=1301,
+                        status="pending_payment",
+                        payload={"approved_amount": 1200, "status": "pending_payment"},
+                        amount=1200,
+                    )
+                ]
+            if "UPDATE payroll_reimbursements" in sql and "SET status = :status" in sql:
+                saved_payload = json.loads(params["payload"])
+                self.assertEqual(
+                    params,
+                    {
+                        "status": "paid",
+                        "payload": params["payload"],
+                        "user_id": 7,
+                        "record_id": 1301,
+                        "entity_id": 42,
+                    },
+                )
+                self.assertEqual(saved_payload["status"], "paid")
+                self.assertEqual(saved_payload["approver_remarks"], "Paid by bank")
+                return [
+                    self.approval_operation_row(
+                        table="payroll_reimbursements",
+                        record_id=1301,
+                        status="paid",
+                        payload=saved_payload,
+                        amount=1200,
+                    )
+                ]
+            return None
+
+        db = FakeDb(handler)
+        response = self.make_client(db=db).patch(
+            "/api/payroll/payouts/reimbursements/1301/status",
+            json={"entity_id": 42, "status": "paid", "remarks": "Paid by bank"},
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["message"], "Payout Reimbursement status updated successfully.")
+        self.assertEqual(response.json()["data"]["status"], "paid")
+        self.assertEqual(db.commits, 1)
+
+    def test_payout_advances_loans_delete_runs_natively(self):
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row()]
+            if "UPDATE payroll_employee_loans_advances" in sql and "deleted_at = NOW()" in sql:
+                self.assertEqual(params, {"record_id": 1300, "entity_id": 42, "user_id": 7})
+                return [self.approval_operation_row(table="payroll_employee_loans_advances", record_id=1300)]
+            return None
+
+        db = FakeDb(handler)
+        response = self.make_client(db=db).delete("/api/payroll/advances-loans/1300?entity_id=42")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["message"], "Advances and Loans deleted successfully.")
+        self.assertEqual(db.commits, 1)
+
+    def test_payout_operations_reject_non_admin_payroll_user(self):
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row(role="Payroll User")]
+            return None
+
+        response = self.make_client(db=FakeDb(handler)).get("/api/payroll/advances-loans?entity_id=42")
+
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(response.json(), {"detail": "You do not have permission to access this payroll resource."})
+
     def payroll_user_row(self, *, role: str = "Payroll Admin") -> dict:
         return {
             "id": 11,
@@ -1723,6 +1900,21 @@ class PayrollNativeRoutesTests(unittest.TestCase):
             base_payload.update({"expense_type": "Travel", "claim_date": "2026-01-05", "amount": 1250})
             operation_key = f"REIM-{record_id}"
             amount = base_payload["amount"]
+        elif table == "payroll_employee_loans_advances":
+            base_payload.update(
+                {
+                    "request_type": "salary_advance",
+                    "request_code": f"ADV-{record_id}",
+                    "amount": 50000,
+                    "requested_date": "2026-01-05",
+                    "repayment_start_month": "2026-01",
+                    "installments": 5,
+                    "emi_amount": 10000,
+                }
+            )
+            operation_key = f"ADV-{record_id}"
+            operation_date = base_payload["requested_date"]
+            amount = base_payload["amount"]
         elif table == "payroll_missed_punch_requests":
             base_payload.update({"punch_date": "2026-01-05", "reason": "Forgot punch", "requested_in_time": "09:15"})
             operation_key = f"MP-{record_id}"
@@ -1733,6 +1925,13 @@ class PayrollNativeRoutesTests(unittest.TestCase):
             base_payload.update({"from_date": "2026-01-05", "to_date": "2026-01-05", "reason": "Remote work"})
             operation_key = f"WFHREQ-{record_id}"
         base_payload.update(payload or {})
+        if table == "payroll_employee_loans_advances":
+            operation_key = str(base_payload.get("request_code") or operation_key).upper()
+            amount = base_payload.get("amount")
+            operation_date = base_payload.get("requested_date") or operation_date
+        elif table == "payroll_reimbursements":
+            operation_key = str(base_payload.get("claim_code") or operation_key).upper()
+            amount = base_payload.get("approved_amount") or base_payload.get("amount")
         row = {
             "id": record_id,
             "entity_id": 42,
