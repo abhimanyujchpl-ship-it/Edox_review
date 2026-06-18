@@ -1004,6 +1004,46 @@ GSTR1_ORIGINAL_DATE_KEYS = (
 )
 GSTR1_CURRENT_NUMBER_KEYS = ("inum", "nt_num", "doc_num", "invoice_number", "note_number")
 GSTR1_CURRENT_DATE_KEYS = ("idt", "nt_dt", "doc_dt", "invoice_date", "note_date")
+GSTR1_STATE_CODE_TO_NAME = {
+    "01": "Jammu and Kashmir",
+    "02": "Himachal Pradesh",
+    "03": "Punjab",
+    "04": "Chandigarh",
+    "05": "Uttarakhand",
+    "06": "Haryana",
+    "07": "Delhi",
+    "08": "Rajasthan",
+    "09": "Uttar Pradesh",
+    "10": "Bihar",
+    "11": "Sikkim",
+    "12": "Arunachal Pradesh",
+    "13": "Nagaland",
+    "14": "Manipur",
+    "15": "Mizoram",
+    "16": "Tripura",
+    "17": "Meghalaya",
+    "18": "Assam",
+    "19": "West Bengal",
+    "20": "Jharkhand",
+    "21": "Odisha",
+    "22": "Chhattisgarh",
+    "23": "Madhya Pradesh",
+    "24": "Gujarat",
+    "26": "Dadra and Nagar Haveli and Daman and Diu",
+    "27": "Maharashtra",
+    "28": "Andhra Pradesh (Old)",
+    "29": "Karnataka",
+    "30": "Goa",
+    "31": "Lakshadweep",
+    "32": "Kerala",
+    "33": "Tamil Nadu",
+    "34": "Puducherry",
+    "35": "Andaman and Nicobar Islands",
+    "36": "Telangana",
+    "37": "Andhra Pradesh",
+    "38": "Ladakh",
+    "97": "Other Territory",
+}
 
 
 def _gstr1_raw_data(row: dict[str, Any]) -> dict[str, Any]:
@@ -1025,6 +1065,763 @@ def _gstr1_first_value(source: dict[str, Any], keys: tuple[str, ...]) -> Any:
         if value is not None and str(value).strip():
             return value
     return ""
+
+
+def _gstr1_amount(value: Any) -> float:
+    parsed = _einvoice_parse_number(value, 0)
+    return float(parsed or 0)
+
+
+def _gstr1_parse_date(value: Any) -> str | None:
+    return _einvoice_parse_date_value(value)
+
+
+def _gstr1_state_value_to_name(value: Any) -> str:
+    text_value = str(value or "").strip()
+    return GSTR1_STATE_CODE_TO_NAME.get(text_value) or text_value
+
+
+def _gstr1_total_item_amounts(items: Any) -> dict[str, float]:
+    totals = {"taxable": 0.0, "igst": 0.0, "cgst": 0.0, "sgst": 0.0, "cess": 0.0, "rate": 0.0}
+    if not isinstance(items, list):
+        return totals
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        details = item.get("itm_det") if isinstance(item.get("itm_det"), dict) else item
+        totals["taxable"] += _gstr1_amount(details.get("txval") or details.get("ad_amt"))
+        totals["igst"] += _gstr1_amount(details.get("iamt"))
+        totals["cgst"] += _gstr1_amount(details.get("camt"))
+        totals["sgst"] += _gstr1_amount(details.get("samt"))
+        totals["cess"] += _gstr1_amount(details.get("csamt"))
+        if details.get("rt") not in (None, ""):
+            totals["rate"] = _gstr1_amount(details.get("rt"))
+    return totals
+
+
+def _gstr1_push_invoice_record(
+    records: list[dict[str, Any]],
+    *,
+    invoice_type: str,
+    filer_gstin: str,
+    receiver_gstin: str = "",
+    receiver_name: str = "",
+    invoice: dict[str, Any] | None = None,
+    place_of_supply: Any = "",
+    reverse_charge: Any = "N",
+    raw_data: dict[str, Any] | None = None,
+    note_type: str | None = None,
+) -> None:
+    invoice = invoice or {}
+    totals = _gstr1_total_item_amounts(invoice.get("itms") if isinstance(invoice.get("itms"), list) else [])
+    records.append(
+        {
+            "invoice_type": invoice_type,
+            "supplier_gstin": filer_gstin,
+            "receiver_gstin": receiver_gstin,
+            "receiver_name": receiver_name or receiver_gstin or "",
+            "invoice_number": invoice.get("inum") or invoice.get("nt_num") or invoice.get("doc_num") or "",
+            "invoice_date": _gstr1_parse_date(invoice.get("idt") or invoice.get("nt_dt") or invoice.get("doc_dt")),
+            "invoice_value": _gstr1_amount(invoice.get("val")),
+            "place_of_supply": _gstr1_state_value_to_name(place_of_supply or invoice.get("pos")),
+            "reverse_charge": reverse_charge or invoice.get("rchrg") or "N",
+            "taxable_value": totals["taxable"],
+            "igst": totals["igst"],
+            "cgst": totals["cgst"],
+            "sgst": totals["sgst"],
+            "cess": totals["cess"],
+            "rate": totals["rate"],
+            "note_type": note_type,
+            "raw_data": raw_data or invoice,
+        }
+    )
+
+
+def _gstr1_build_fingerprint(record: dict[str, Any]) -> str:
+    return _create_import_fingerprint(
+        [
+            record.get("invoice_type"),
+            record.get("receiver_gstin") or record.get("party_gstin") or "",
+            record.get("invoice_number"),
+            record.get("invoice_date") or "",
+            record.get("taxable_value") or 0,
+            record.get("igst") or 0,
+            record.get("cgst") or 0,
+            record.get("sgst") or 0,
+            record.get("cess") or 0,
+            record.get("invoice_value") or 0,
+            record.get("place_of_supply") or "",
+            record.get("note_type") or "",
+            record.get("hsn_code") or "",
+            record.get("description") or "",
+            record.get("uqc") or "",
+            record.get("quantity") or 0,
+            record.get("nil_rated") or 0,
+            record.get("exempted") or 0,
+            record.get("non_gst") or 0,
+        ]
+    )
+
+
+def _parse_gstr1_json(payload: dict[str, Any]) -> dict[str, Any]:
+    records: list[dict[str, Any]] = []
+    return_period = str(payload.get("fp") or "").strip()
+    filer_gstin = str(payload.get("gstin") or "").strip()
+    filing_date = _gstr1_parse_date(payload.get("fil_dt"))
+
+    for party in payload.get("b2b") if isinstance(payload.get("b2b"), list) else []:
+        if not isinstance(party, dict):
+            continue
+        receiver_gstin = str(party.get("ctin") or "")
+        for invoice in party.get("inv") if isinstance(party.get("inv"), list) else []:
+            if not isinstance(invoice, dict):
+                continue
+            totals = _gstr1_total_item_amounts(invoice.get("itms"))
+            records.append(
+                {
+                    "invoice_type": "B2B",
+                    "supplier_gstin": filer_gstin,
+                    "receiver_gstin": receiver_gstin,
+                    "receiver_name": receiver_gstin or "",
+                    "invoice_number": invoice.get("inum") or "",
+                    "invoice_date": _gstr1_parse_date(invoice.get("idt")),
+                    "invoice_value": _gstr1_amount(invoice.get("val")),
+                    "place_of_supply": _gstr1_state_value_to_name(invoice.get("pos")),
+                    "reverse_charge": invoice.get("rchrg") or "N",
+                    "taxable_value": totals["taxable"],
+                    "igst": totals["igst"],
+                    "cgst": totals["cgst"],
+                    "sgst": totals["sgst"],
+                    "cess": totals["cess"],
+                    "rate": totals["rate"],
+                    "raw_data": invoice,
+                }
+            )
+
+    for item in payload.get("b2cs") if isinstance(payload.get("b2cs"), list) else []:
+        if not isinstance(item, dict):
+            continue
+        records.append(
+            {
+                "invoice_type": "B2CS",
+                "supplier_gstin": filer_gstin,
+                "receiver_gstin": "",
+                "receiver_name": "B2C Consumers",
+                "invoice_number": "",
+                "invoice_date": None,
+                "invoice_value": 0,
+                "place_of_supply": _gstr1_state_value_to_name(item.get("pos")),
+                "reverse_charge": "N",
+                "taxable_value": _gstr1_amount(item.get("txval")),
+                "igst": _gstr1_amount(item.get("iamt")),
+                "cgst": _gstr1_amount(item.get("camt")),
+                "sgst": _gstr1_amount(item.get("samt")),
+                "cess": _gstr1_amount(item.get("csamt")),
+                "rate": _gstr1_amount(item.get("rt")),
+                "raw_data": item,
+            }
+        )
+
+    for state_row in payload.get("b2cl") if isinstance(payload.get("b2cl"), list) else []:
+        if not isinstance(state_row, dict):
+            continue
+        for invoice in state_row.get("inv") if isinstance(state_row.get("inv"), list) else []:
+            if not isinstance(invoice, dict):
+                continue
+            totals = _gstr1_total_item_amounts(invoice.get("itms"))
+            records.append(
+                {
+                    "invoice_type": "B2CL",
+                    "supplier_gstin": filer_gstin,
+                    "receiver_gstin": "",
+                    "receiver_name": "B2C Large Consumer",
+                    "invoice_number": invoice.get("inum") or "",
+                    "invoice_date": _gstr1_parse_date(invoice.get("idt")),
+                    "invoice_value": _gstr1_amount(invoice.get("val")),
+                    "place_of_supply": _gstr1_state_value_to_name(state_row.get("pos")),
+                    "reverse_charge": "N",
+                    "taxable_value": totals["taxable"],
+                    "igst": totals["igst"],
+                    "cgst": 0,
+                    "sgst": 0,
+                    "cess": totals["cess"],
+                    "rate": totals["rate"],
+                    "raw_data": invoice,
+                }
+            )
+
+    for party in payload.get("cdnr") if isinstance(payload.get("cdnr"), list) else []:
+        if not isinstance(party, dict):
+            continue
+        receiver_gstin = str(party.get("ctin") or "")
+        for note in party.get("nt") if isinstance(party.get("nt"), list) else []:
+            if not isinstance(note, dict):
+                continue
+            totals = _gstr1_total_item_amounts(note.get("itms"))
+            note_is_credit = str(note.get("ntty") or "").upper() == "C"
+            records.append(
+                {
+                    "invoice_type": "CDNR-C" if note_is_credit else "CDNR-D",
+                    "supplier_gstin": filer_gstin,
+                    "receiver_gstin": receiver_gstin,
+                    "receiver_name": receiver_gstin or "",
+                    "invoice_number": note.get("nt_num") or "",
+                    "invoice_date": _gstr1_parse_date(note.get("nt_dt")),
+                    "invoice_value": _gstr1_amount(note.get("val")),
+                    "place_of_supply": _gstr1_state_value_to_name(note.get("pos")),
+                    "reverse_charge": note.get("rchrg") or "N",
+                    "taxable_value": totals["taxable"],
+                    "igst": totals["igst"],
+                    "cgst": totals["cgst"],
+                    "sgst": totals["sgst"],
+                    "cess": totals["cess"],
+                    "rate": totals["rate"],
+                    "note_type": "Credit Note" if note_is_credit else "Debit Note",
+                    "raw_data": note,
+                }
+            )
+
+    for note in payload.get("cdnur") if isinstance(payload.get("cdnur"), list) else []:
+        if not isinstance(note, dict):
+            continue
+        totals = _gstr1_total_item_amounts(note.get("itms"))
+        note_is_credit = str(note.get("ntty") or "").upper() == "C"
+        records.append(
+            {
+                "invoice_type": "CDNUR-C" if note_is_credit else "CDNUR-D",
+                "supplier_gstin": filer_gstin,
+                "receiver_gstin": "",
+                "receiver_name": "Unregistered",
+                "invoice_number": note.get("nt_num") or "",
+                "invoice_date": _gstr1_parse_date(note.get("nt_dt")),
+                "invoice_value": _gstr1_amount(note.get("val")),
+                "place_of_supply": _gstr1_state_value_to_name(note.get("pos")),
+                "reverse_charge": "N",
+                "taxable_value": totals["taxable"],
+                "igst": totals["igst"],
+                "cgst": 0,
+                "sgst": 0,
+                "cess": totals["cess"],
+                "rate": totals["rate"],
+                "note_type": "Credit Note" if note_is_credit else "Debit Note",
+                "raw_data": note,
+            }
+        )
+
+    for export_type in payload.get("exp") if isinstance(payload.get("exp"), list) else []:
+        if not isinstance(export_type, dict):
+            continue
+        for invoice in export_type.get("inv") if isinstance(export_type.get("inv"), list) else []:
+            if not isinstance(invoice, dict):
+                continue
+            totals = _gstr1_total_item_amounts(invoice.get("itms"))
+            records.append(
+                {
+                    "invoice_type": "EXP",
+                    "supplier_gstin": filer_gstin,
+                    "receiver_gstin": "",
+                    "receiver_name": "Export",
+                    "invoice_number": invoice.get("inum") or "",
+                    "invoice_date": _gstr1_parse_date(invoice.get("idt")),
+                    "invoice_value": _gstr1_amount(invoice.get("val")),
+                    "place_of_supply": "96-Foreign Country",
+                    "reverse_charge": "N",
+                    "taxable_value": totals["taxable"],
+                    "igst": totals["igst"],
+                    "cgst": 0,
+                    "sgst": 0,
+                    "cess": totals["cess"],
+                    "rate": totals["rate"],
+                    "raw_data": invoice,
+                }
+            )
+
+    for party in payload.get("b2ba") if isinstance(payload.get("b2ba"), list) else []:
+        if not isinstance(party, dict):
+            continue
+        receiver_gstin = str(party.get("ctin") or "")
+        for invoice in party.get("inv") if isinstance(party.get("inv"), list) else []:
+            if isinstance(invoice, dict):
+                _gstr1_push_invoice_record(
+                    records,
+                    invoice_type="B2BA",
+                    filer_gstin=filer_gstin,
+                    receiver_gstin=receiver_gstin,
+                    receiver_name=receiver_gstin,
+                    invoice=invoice,
+                    place_of_supply=invoice.get("pos"),
+                    reverse_charge=invoice.get("rchrg"),
+                )
+
+    for state_row in payload.get("b2cla") if isinstance(payload.get("b2cla"), list) else []:
+        if not isinstance(state_row, dict):
+            continue
+        for invoice in state_row.get("inv") if isinstance(state_row.get("inv"), list) else []:
+            if isinstance(invoice, dict):
+                _gstr1_push_invoice_record(
+                    records,
+                    invoice_type="B2CLA",
+                    filer_gstin=filer_gstin,
+                    receiver_name="B2C Large Consumer",
+                    invoice=invoice,
+                    place_of_supply=state_row.get("pos") or invoice.get("pos"),
+                )
+
+    for item in payload.get("b2csa") if isinstance(payload.get("b2csa"), list) else []:
+        if not isinstance(item, dict):
+            continue
+        records.append(
+            {
+                "invoice_type": "B2CSA",
+                "supplier_gstin": filer_gstin,
+                "receiver_gstin": "",
+                "receiver_name": "B2C Consumers",
+                "invoice_number": "",
+                "invoice_date": None,
+                "invoice_value": _gstr1_amount(item.get("val")),
+                "place_of_supply": _gstr1_state_value_to_name(item.get("pos")),
+                "reverse_charge": "N",
+                "taxable_value": _gstr1_amount(item.get("txval")),
+                "igst": _gstr1_amount(item.get("iamt")),
+                "cgst": _gstr1_amount(item.get("camt")),
+                "sgst": _gstr1_amount(item.get("samt")),
+                "cess": _gstr1_amount(item.get("csamt")),
+                "rate": _gstr1_amount(item.get("rt")),
+                "raw_data": item,
+            }
+        )
+
+    for party in payload.get("cdnra") if isinstance(payload.get("cdnra"), list) else []:
+        if not isinstance(party, dict):
+            continue
+        receiver_gstin = str(party.get("ctin") or "")
+        for note in party.get("nt") if isinstance(party.get("nt"), list) else []:
+            if not isinstance(note, dict):
+                continue
+            note_is_credit = str(note.get("ntty") or "").upper() == "C"
+            _gstr1_push_invoice_record(
+                records,
+                invoice_type="CDNRA-C" if note_is_credit else "CDNRA-D",
+                filer_gstin=filer_gstin,
+                receiver_gstin=receiver_gstin,
+                receiver_name=receiver_gstin,
+                invoice=note,
+                place_of_supply=note.get("pos"),
+                reverse_charge=note.get("rchrg"),
+                note_type="Credit Note" if note_is_credit else "Debit Note",
+            )
+
+    for note in payload.get("cdnura") if isinstance(payload.get("cdnura"), list) else []:
+        if not isinstance(note, dict):
+            continue
+        note_is_credit = str(note.get("ntty") or "").upper() == "C"
+        _gstr1_push_invoice_record(
+            records,
+            invoice_type="CDNURA-C" if note_is_credit else "CDNURA-D",
+            filer_gstin=filer_gstin,
+            receiver_name="Unregistered",
+            invoice=note,
+            place_of_supply=note.get("pos"),
+            note_type="Credit Note" if note_is_credit else "Debit Note",
+        )
+
+    for export_type in payload.get("expa") if isinstance(payload.get("expa"), list) else []:
+        if not isinstance(export_type, dict):
+            continue
+        for invoice in export_type.get("inv") if isinstance(export_type.get("inv"), list) else []:
+            if isinstance(invoice, dict):
+                _gstr1_push_invoice_record(
+                    records,
+                    invoice_type="EXP-A",
+                    filer_gstin=filer_gstin,
+                    receiver_name="Export",
+                    invoice=invoice,
+                    place_of_supply="96-Foreign Country",
+                )
+
+    for key, invoice_type in (("at", "AT"), ("ata", "AT"), ("txpd", "ATADJ"), ("txpda", "ATADJ"), ("atadj", "ATADJ")):
+        if not isinstance(payload.get(key), list):
+            continue
+        for index, item in enumerate(payload[key], start=1):
+            if not isinstance(item, dict):
+                continue
+            totals = (
+                _gstr1_total_item_amounts(item.get("itms"))
+                if item.get("itms")
+                else {
+                    "taxable": _gstr1_amount(item.get("ad_amt") or item.get("txval")),
+                    "igst": _gstr1_amount(item.get("iamt")),
+                    "cgst": _gstr1_amount(item.get("camt")),
+                    "sgst": _gstr1_amount(item.get("samt")),
+                    "cess": _gstr1_amount(item.get("csamt")),
+                    "rate": _gstr1_amount(item.get("rt")),
+                }
+            )
+            records.append(
+                {
+                    "invoice_type": invoice_type,
+                    "supplier_gstin": filer_gstin,
+                    "receiver_gstin": "",
+                    "receiver_name": "Advance Tax" if invoice_type == "AT" else "Advance Adjustment",
+                    "invoice_number": f"{invoice_type}-{key.upper()}-{index}",
+                    "invoice_date": None,
+                    "invoice_value": totals["taxable"] + totals["igst"] + totals["cgst"] + totals["sgst"] + totals["cess"],
+                    "place_of_supply": _gstr1_state_value_to_name(item.get("pos")),
+                    "reverse_charge": "N",
+                    "taxable_value": totals["taxable"],
+                    "igst": totals["igst"],
+                    "cgst": totals["cgst"],
+                    "sgst": totals["sgst"],
+                    "cess": totals["cess"],
+                    "rate": totals["rate"],
+                    "raw_data": item,
+                }
+            )
+
+    nil_payload = payload.get("nil")
+    nil_rows = nil_payload.get("inv") if isinstance(nil_payload, dict) and isinstance(nil_payload.get("inv"), list) else nil_payload
+    for index, item in enumerate(nil_rows if isinstance(nil_rows, list) else [], start=1):
+        if not isinstance(item, dict):
+            continue
+        nil_rated = _gstr1_amount(item.get("nil_amt") or item.get("nil_rated"))
+        exempted = _gstr1_amount(item.get("expt_amt") or item.get("exempted"))
+        non_gst = _gstr1_amount(item.get("ngsup_amt") or item.get("non_gst"))
+        records.append(
+            {
+                "invoice_type": "NIL",
+                "supplier_gstin": filer_gstin,
+                "receiver_gstin": "",
+                "receiver_name": "Nil/Exempt Supplies",
+                "invoice_number": f"NIL-{index}",
+                "invoice_date": None,
+                "invoice_value": nil_rated + exempted + non_gst,
+                "place_of_supply": _gstr1_state_value_to_name(item.get("pos")),
+                "reverse_charge": "N",
+                "taxable_value": nil_rated + exempted + non_gst,
+                "igst": 0,
+                "cgst": 0,
+                "sgst": 0,
+                "cess": 0,
+                "rate": 0,
+                "description": item.get("sply_ty") or "Nil/Exempt/Non-GST supplies",
+                "nil_rated": nil_rated,
+                "exempted": exempted,
+                "non_gst": non_gst,
+                "raw_data": item,
+            }
+        )
+
+    hsn_payload = payload.get("hsn")
+    hsn_rows = hsn_payload.get("data") if isinstance(hsn_payload, dict) and isinstance(hsn_payload.get("data"), list) else hsn_payload
+    for index, item in enumerate(hsn_rows if isinstance(hsn_rows, list) else [], start=1):
+        if not isinstance(item, dict):
+            continue
+        taxable = _gstr1_amount(item.get("txval"))
+        igst = _gstr1_amount(item.get("iamt"))
+        cgst = _gstr1_amount(item.get("camt"))
+        sgst = _gstr1_amount(item.get("samt"))
+        cess = _gstr1_amount(item.get("csamt"))
+        hsn_code = item.get("hsn_sc") or item.get("hsn") or item.get("hsn_code") or ""
+        records.append(
+            {
+                "invoice_type": "HSN",
+                "supplier_gstin": filer_gstin,
+                "receiver_gstin": "",
+                "receiver_name": "HSN Summary",
+                "invoice_number": f"HSN-{hsn_code or index}",
+                "invoice_date": None,
+                "invoice_value": _gstr1_amount(item.get("val")) or taxable + igst + cgst + sgst + cess,
+                "place_of_supply": "",
+                "reverse_charge": "N",
+                "taxable_value": taxable,
+                "igst": igst,
+                "cgst": cgst,
+                "sgst": sgst,
+                "cess": cess,
+                "rate": _gstr1_amount(item.get("rt")),
+                "hsn_code": hsn_code,
+                "description": item.get("desc") or item.get("description") or "",
+                "uqc": item.get("uqc") or "",
+                "quantity": _gstr1_amount(item.get("qty") or item.get("quantity")),
+                "raw_data": item,
+            }
+        )
+
+    return {"records": records, "returnPeriod": return_period, "filerGstin": filer_gstin, "filingDate": filing_date}
+
+
+def _gstr1_row_value(row: dict[str, Any], aliases: tuple[str, ...], fallback: Any = "") -> Any:
+    for alias in aliases:
+        value = row.get(alias)
+        if value is not None and str(value).strip():
+            return value
+    normalized_lookup = {_einvoice_normalize_header_key(key): value for key, value in row.items()}
+    for alias in aliases:
+        value = normalized_lookup.get(_einvoice_normalize_header_key(alias))
+        if value is not None and str(value).strip():
+            return value
+    return fallback
+
+
+def _gstr1_rows_to_dicts(rows: list[list[Any]]) -> list[dict[str, Any]]:
+    header_index = next((index for index, row in enumerate(rows) if any(str(cell or "").strip() for cell in row)), None)
+    if header_index is None:
+        return []
+    headers = [str(cell or "").strip() for cell in rows[header_index]]
+    dict_rows: list[dict[str, Any]] = []
+    for values in rows[header_index + 1 :]:
+        row: dict[str, Any] = {}
+        for index, header in enumerate(headers):
+            if header:
+                row[header] = values[index] if index < len(values) else ""
+        if any(str(value or "").strip() for value in row.values()):
+            dict_rows.append(row)
+    return dict_rows
+
+
+def _gstr1_find_sheet(sheets: dict[str, list[dict[str, Any]]], names: tuple[str, ...]) -> list[dict[str, Any]]:
+    for name in names:
+        if name in sheets:
+            return sheets[name]
+    targets = {_einvoice_normalize_header_key(name) for name in names}
+    for name, rows in sheets.items():
+        if _einvoice_normalize_header_key(name) in targets:
+            return rows
+    return []
+
+
+def _gstr1_normalize_b2b(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [
+        {
+            "receiver_gstin": _gstr1_row_value(row, ("GSTIN/UIN of Recipient", "GSTIN", "gstin")),
+            "receiver_name": _gstr1_row_value(
+                row,
+                ("Receiver Name", "Trade/Legal Name", "Party Name", "GSTIN/UIN of Recipient", "GSTIN", "gstin"),
+            ),
+            "invoice_number": _gstr1_row_value(row, ("Invoice Number", "Invoice No", "Inv No")),
+            "invoice_date": _gstr1_parse_date(_gstr1_row_value(row, ("Invoice Date", "Inv Date"))),
+            "invoice_value": _gstr1_amount(_gstr1_row_value(row, ("Invoice Value", "Total Value"))),
+            "place_of_supply": _gstr1_row_value(row, ("Place Of Supply", "POS")),
+            "reverse_charge": _gstr1_row_value(row, ("Reverse Charge", "RC"), "N"),
+            "taxable_value": _gstr1_amount(_gstr1_row_value(row, ("Taxable Value",))),
+            "igst": _gstr1_amount(_gstr1_row_value(row, ("Integrated Tax", "IGST"))),
+            "cgst": _gstr1_amount(_gstr1_row_value(row, ("Central Tax", "CGST"))),
+            "sgst": _gstr1_amount(_gstr1_row_value(row, ("State/UT Tax", "SGST"))),
+            "cess": _gstr1_amount(_gstr1_row_value(row, ("Cess",))),
+            "rate": _gstr1_amount(_gstr1_row_value(row, ("Rate", "Tax Rate"))),
+            "invoice_type": "B2B",
+        }
+        for row in rows
+    ]
+
+
+def _gstr1_normalize_b2c(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [
+        {
+            "place_of_supply": _gstr1_row_value(row, ("Place Of Supply", "POS")),
+            "taxable_value": _gstr1_amount(_gstr1_row_value(row, ("Taxable Value",))),
+            "igst": _gstr1_amount(_gstr1_row_value(row, ("Integrated Tax", "IGST"))),
+            "cgst": _gstr1_amount(_gstr1_row_value(row, ("Central Tax", "CGST"))),
+            "sgst": _gstr1_amount(_gstr1_row_value(row, ("State/UT Tax", "SGST"))),
+            "cess": _gstr1_amount(_gstr1_row_value(row, ("Cess",))),
+            "rate": _gstr1_amount(_gstr1_row_value(row, ("Rate", "Tax Rate"))),
+            "invoice_type": "B2C",
+        }
+        for row in rows
+    ]
+
+
+def _gstr1_normalize_cdnr(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    records: list[dict[str, Any]] = []
+    for row in rows:
+        note_type_raw = str(_gstr1_row_value(row, ("Note Type",))).strip()
+        note_type_upper = note_type_raw.upper()
+        is_credit = note_type_upper in {"C", "CR", "CREDIT", "CREDIT NOTE"}
+        records.append(
+            {
+                "receiver_gstin": _gstr1_row_value(row, ("GSTIN/UIN of Recipient", "GSTIN")),
+                "receiver_name": _gstr1_row_value(row, ("Receiver Name", "GSTIN/UIN of Recipient", "GSTIN")),
+                "invoice_number": _gstr1_row_value(row, ("Note Number", "Credit/Debit Note No")),
+                "invoice_date": _gstr1_parse_date(_gstr1_row_value(row, ("Note Date",))),
+                "invoice_value": _gstr1_amount(_gstr1_row_value(row, ("Note Value",))),
+                "place_of_supply": _gstr1_row_value(row, ("Place Of Supply",)),
+                "taxable_value": _gstr1_amount(_gstr1_row_value(row, ("Taxable Value",))),
+                "igst": _gstr1_amount(_gstr1_row_value(row, ("Integrated Tax", "IGST"))),
+                "cgst": _gstr1_amount(_gstr1_row_value(row, ("Central Tax", "CGST"))),
+                "sgst": _gstr1_amount(_gstr1_row_value(row, ("State/UT Tax", "SGST"))),
+                "cess": _gstr1_amount(_gstr1_row_value(row, ("Cess",))),
+                "invoice_type": "CDNR-C" if is_credit else "CDNR-D",
+                "note_type": "Credit Note" if is_credit else ("Debit Note" if note_type_upper in {"D", "DR", "DEBIT", "DEBIT NOTE"} else note_type_raw),
+            }
+        )
+    return records
+
+
+def _gstr1_normalize_hsn(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    records: list[dict[str, Any]] = []
+    for index, row in enumerate(rows, start=1):
+        taxable = _gstr1_amount(_gstr1_row_value(row, ("Taxable Value", "Taxable value", "Total Taxable Value")))
+        igst = _gstr1_amount(_gstr1_row_value(row, ("Integrated Tax", "IGST")))
+        cgst = _gstr1_amount(_gstr1_row_value(row, ("Central Tax", "CGST")))
+        sgst = _gstr1_amount(_gstr1_row_value(row, ("State/UT Tax", "SGST")))
+        cess = _gstr1_amount(_gstr1_row_value(row, ("Cess",)))
+        hsn_code = _gstr1_row_value(row, ("HSN Code", "HSN", "HSN/SAC", "HSN/SAC Code"))
+        records.append(
+            {
+                "invoice_type": "HSN",
+                "receiver_name": "HSN Summary",
+                "invoice_number": f"HSN-{hsn_code or index}",
+                "taxable_value": taxable,
+                "igst": igst,
+                "cgst": cgst,
+                "sgst": sgst,
+                "cess": cess,
+                "invoice_value": _gstr1_amount(_gstr1_row_value(row, ("Total Value", "Invoice Value"))) or taxable + igst + cgst + sgst + cess,
+                "rate": _gstr1_amount(_gstr1_row_value(row, ("Rate", "Tax Rate"))),
+                "hsn_code": hsn_code,
+                "description": _gstr1_row_value(row, ("Description", "Goods Description", "Item Description")),
+                "uqc": _gstr1_row_value(row, ("UQC", "Unit")),
+                "quantity": _gstr1_amount(_gstr1_row_value(row, ("Quantity", "Qty"))),
+            }
+        )
+    return records
+
+
+def _gstr1_normalize_nil(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    records: list[dict[str, Any]] = []
+    for index, row in enumerate(rows, start=1):
+        nil_rated = _gstr1_amount(_gstr1_row_value(row, ("Nil Rated Supplies", "Nil Rated", "Nil Amount")))
+        exempted = _gstr1_amount(_gstr1_row_value(row, ("Exempted", "Exempted Supplies", "Exempted Amount")))
+        non_gst = _gstr1_amount(_gstr1_row_value(row, ("Non-GST", "Non GST", "Non-GST Supplies")))
+        records.append(
+            {
+                "invoice_type": "NIL",
+                "receiver_name": "Nil/Exempt Supplies",
+                "invoice_number": f"NIL-{index}",
+                "taxable_value": nil_rated + exempted + non_gst,
+                "invoice_value": nil_rated + exempted + non_gst,
+                "description": _gstr1_row_value(row, ("Description", "Supply Type"), "Nil/Exempt/Non-GST supplies"),
+                "nil_rated": nil_rated,
+                "exempted": exempted,
+                "non_gst": non_gst,
+            }
+        )
+    return records
+
+
+def _gstr1_normalize_at(rows: list[dict[str, Any]], invoice_type: str = "AT") -> list[dict[str, Any]]:
+    records: list[dict[str, Any]] = []
+    for index, row in enumerate(rows, start=1):
+        taxable = _gstr1_amount(_gstr1_row_value(row, ("Advance Amount", "Gross Advance Received", "Taxable Value")))
+        igst = _gstr1_amount(_gstr1_row_value(row, ("Integrated Tax", "IGST")))
+        cgst = _gstr1_amount(_gstr1_row_value(row, ("Central Tax", "CGST")))
+        sgst = _gstr1_amount(_gstr1_row_value(row, ("State/UT Tax", "SGST")))
+        cess = _gstr1_amount(_gstr1_row_value(row, ("Cess",)))
+        records.append(
+            {
+                "invoice_type": invoice_type,
+                "receiver_name": "Advance Tax" if invoice_type == "AT" else "Advance Adjustment",
+                "invoice_number": f"{invoice_type}-{index}",
+                "place_of_supply": _gstr1_row_value(row, ("Place Of Supply", "POS")),
+                "taxable_value": taxable,
+                "igst": igst,
+                "cgst": cgst,
+                "sgst": sgst,
+                "cess": cess,
+                "invoice_value": taxable + igst + cgst + sgst + cess,
+                "rate": _gstr1_amount(_gstr1_row_value(row, ("Rate", "Tax Rate"))),
+            }
+        )
+    return records
+
+
+def _parse_gstr1_workbook(content: bytes, filename: str) -> list[dict[str, Any]]:
+    sheets = {name: _gstr1_rows_to_dicts(rows) for name, rows in _einvoice_load_sheets(content, filename).items()}
+    b2b_rows = _gstr1_find_sheet(sheets, ("B2B", "b2b", "B2B Invoices"))
+    b2c_rows = _gstr1_find_sheet(sheets, ("B2C", "b2c", "B2CL", "B2CS"))
+    cdnr_rows = _gstr1_find_sheet(sheets, ("CDNR", "cdnr", "Credit/Debit Notes"))
+    hsn_rows = _gstr1_find_sheet(sheets, ("HSN", "hsn", "HSN Summary"))
+    nil_rows = _gstr1_find_sheet(sheets, ("NIL", "Nil Rated", "Nil Rated Supplies"))
+    at_rows = _gstr1_find_sheet(sheets, ("AT", "Advance Tax", "Advances"))
+    atadj_rows = _gstr1_find_sheet(sheets, ("ATADJ", "TXPD", "Advance Adjustment"))
+    return [
+        *_gstr1_normalize_b2b(b2b_rows),
+        *_gstr1_normalize_b2c(b2c_rows),
+        *_gstr1_normalize_cdnr(cdnr_rows),
+        *_gstr1_normalize_hsn(hsn_rows),
+        *_gstr1_normalize_nil(nil_rows),
+        *_gstr1_normalize_at(at_rows, "AT"),
+        *_gstr1_normalize_at(atadj_rows, "ATADJ"),
+    ]
+
+
+def _insert_gstr1_record(
+    db: Session,
+    *,
+    client_id: int,
+    financial_year_id: int,
+    return_period: str,
+    record: dict[str, Any],
+    filing_date: str | None = None,
+    gstin_id: int | None = None,
+) -> dict[str, Any] | None:
+    fingerprint = _gstr1_build_fingerprint(record)
+    row = db.execute(
+        text(
+            """
+            INSERT INTO gstr1_data (
+                client_id, financial_year_id, return_period, invoice_type,
+                receiver_gstin, receiver_name, invoice_number, invoice_date,
+                invoice_value, place_of_supply, reverse_charge, taxable_value,
+                igst, cgst, sgst, cess, rate, filing_date, arn, raw_data, gstin_id, fingerprint,
+                note_type, hsn_code, description, uqc, quantity, nil_rated, exempted, non_gst
+            ) VALUES (
+                :client_id, :financial_year_id, :return_period, :invoice_type,
+                :receiver_gstin, :receiver_name, :invoice_number, :invoice_date,
+                :invoice_value, :place_of_supply, :reverse_charge, :taxable_value,
+                :igst, :cgst, :sgst, :cess, :rate, :filing_date, :arn, CAST(:raw_data AS jsonb), :gstin_id, :fingerprint,
+                :note_type, :hsn_code, :description, :uqc, :quantity, :nil_rated, :exempted, :non_gst
+            )
+            ON CONFLICT (client_id, financial_year_id, return_period, fingerprint)
+            WHERE fingerprint IS NOT NULL
+            DO NOTHING
+            RETURNING id
+            """
+        ),
+        {
+            "client_id": client_id,
+            "financial_year_id": financial_year_id,
+            "return_period": return_period,
+            "invoice_type": record.get("invoice_type") or None,
+            "receiver_gstin": record.get("receiver_gstin") or record.get("party_gstin") or None,
+            "receiver_name": record.get("receiver_name") or None,
+            "invoice_number": record.get("invoice_number") or None,
+            "invoice_date": record.get("invoice_date") or None,
+            "invoice_value": record.get("invoice_value") or 0,
+            "place_of_supply": record.get("place_of_supply") or None,
+            "reverse_charge": record.get("reverse_charge") or "N",
+            "taxable_value": record.get("taxable_value") or 0,
+            "igst": record.get("igst") or 0,
+            "cgst": record.get("cgst") or 0,
+            "sgst": record.get("sgst") or 0,
+            "cess": record.get("cess") or 0,
+            "rate": record.get("rate") or 0,
+            "filing_date": filing_date or record.get("filing_date") or None,
+            "arn": record.get("arn") or None,
+            "raw_data": json.dumps(_einvoice_json_safe(record.get("raw_data") or record), separators=(",", ":")),
+            "gstin_id": gstin_id,
+            "fingerprint": fingerprint,
+            "note_type": record.get("note_type") or None,
+            "hsn_code": record.get("hsn_code") or None,
+            "description": record.get("description") or None,
+            "uqc": record.get("uqc") or None,
+            "quantity": record.get("quantity") or 0,
+            "nil_rated": record.get("nil_rated") or 0,
+            "exempted": record.get("exempted") or 0,
+            "non_gst": record.get("non_gst") or 0,
+        },
+    ).mappings().first()
+    return _sql_row_dict(row) if row else None
 
 
 def _gstr1_type(value: Any) -> str:
@@ -5380,6 +6177,236 @@ async def gst_books_import_from_connector(
         status_code=upstream.status_code,
         headers=response_headers,
     )
+
+
+@router.post("/gstr1/import")
+async def gst_import_gstr1(
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    form = await request.form()
+    upload = form.get("file")
+    if not upload or not hasattr(upload, "read"):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="No file uploaded.")
+
+    def form_text(*keys: str) -> str:
+        for key in keys:
+            value = form.get(key)
+            if value is not None:
+                return str(value).strip()
+        return ""
+
+    client_id = _parse_positive_int(form_text("clientId", "client_id"))
+    financial_year_id = _parse_positive_int(form_text("financialYearId", "financial_year_id"))
+    requested_gstin_id = _parse_positive_int(form_text("gstinId", "gstin_id", "selectedGstinId", "selected_gstin_id"))
+    return_period_input = form_text("returnPeriod", "return_period")
+    if not client_id:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Client ID is required.")
+    if not financial_year_id:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Financial year is required.")
+
+    workspace = _resolve_workspace_for_compliance_gst(db, request, user)
+    company = _company_or_404(db, workspace.id, client_id)
+    financial_year = _portal_financial_year_context(
+        db,
+        workspace_id=workspace.id,
+        client_id=client_id,
+        financial_year_id=financial_year_id,
+    )
+
+    original_filename = safe_cloud_file_name(getattr(upload, "filename", "") or "gstr1-upload")
+    suffix = Path(original_filename).suffix.lower()
+    if suffix not in {".xlsx", ".xls", ".csv", ".json"}:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Only Excel, CSV and JSON files are allowed.")
+    content = await upload.read()
+    if not content:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="No file uploaded.")
+    if len(content) > 10 * 1024 * 1024:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="File size exceeds 10MB limit.")
+
+    stored_filename = f"{int(time.time() * 1000)}-{original_filename}"
+    upload_record = _create_gst_upload_record(
+        db,
+        client_id=client_id,
+        financial_year_id=financial_year_id,
+        user_id=int(user.id) if getattr(user, "id", None) else None,
+        upload_type="gstr1",
+        return_period=_einvoice_normalize_return_period(return_period_input) or return_period_input or None,
+        original_filename=original_filename,
+        stored_filename=stored_filename,
+        file_size=len(content),
+        content_type=getattr(upload, "content_type", "") or "",
+    )
+
+    def fail_import(message: str, *, return_period: str | None = None) -> None:
+        _finalize_gst_upload(
+            db,
+            int(upload_record["id"]),
+            processed=0,
+            success_count=0,
+            failed_count=1,
+            error_message=message,
+            return_period=return_period,
+            final_status="error",
+        )
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=message)
+
+    try:
+        payload = {
+            "gstinId": requested_gstin_id,
+            "gstin": form_text("gstin", "gstinNumber", "selectedGstin", "selected_gstin"),
+        }
+        imported_count = 0
+        errors: list[dict[str, Any]] = []
+
+        if suffix == ".json":
+            try:
+                decoded = content.decode("utf-8-sig")
+                json_payload = json.loads(decoded)
+            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                fail_import(f"Invalid JSON file: {exc}")
+            if not isinstance(json_payload, dict):
+                fail_import("Invalid JSON file: expected an object payload.")
+
+            parsed = _parse_gstr1_json(json_payload)
+            records = list(parsed.get("records") or [])
+            filer_gstin = str(parsed.get("filerGstin") or "")
+            filing_date = parsed.get("filingDate")
+            final_return_period = _einvoice_normalize_return_period(return_period_input) or _einvoice_normalize_return_period(parsed.get("returnPeriod"))
+
+            gstin_scope = _resolve_return_gstin_scope(
+                db,
+                company,
+                request,
+                payload,
+                requested_gstin_id=requested_gstin_id,
+                gstin=filer_gstin,
+                fallback_to_primary=True,
+            )
+
+            if not final_return_period:
+                fail_import("Return period could not be determined from the JSON file.")
+            if not _return_period_in_financial_year(final_return_period, financial_year):
+                message = f"Return period {final_return_period} is outside financial year {financial_year.get('name') or financial_year_id}."
+                fail_import(message, return_period=final_return_period)
+            if _has_requested_gstin_scope(request, payload, requested_gstin_id=requested_gstin_id, gstin=filer_gstin) and not gstin_scope.gstin_id:
+                fail_import("Selected GSTIN does not belong to selected client.", return_period=final_return_period)
+
+            for record in records:
+                try:
+                    with db.begin_nested():
+                        inserted = _insert_gstr1_record(
+                            db,
+                            client_id=client_id,
+                            financial_year_id=financial_year_id,
+                            return_period=final_return_period,
+                            record=record,
+                            filing_date=filing_date,
+                            gstin_id=gstin_scope.gstin_id,
+                        )
+                    if inserted:
+                        imported_count += 1
+                except Exception as exc:
+                    errors.append({"row": record.get("invoice_number") or record.get("invoice_type"), "error": str(exc)})
+            db.commit()
+
+            _record_gst_upload_validation_errors(db, int(upload_record["id"]), errors)
+            _finalize_gst_upload(
+                db,
+                int(upload_record["id"]),
+                processed=imported_count + len(errors),
+                success_count=imported_count,
+                failed_count=len(errors),
+                error_message=errors[0]["error"] if errors else None,
+                return_period=final_return_period,
+            )
+            return {
+                "success": True,
+                "message": f"Imported {imported_count} records from JSON.",
+                "data": {
+                    "imported": imported_count,
+                    "errors": len(errors),
+                    "errorDetails": errors[:10],
+                    "returnPeriod": final_return_period,
+                    "filerGstin": filer_gstin,
+                    "filingDate": filing_date,
+                    "source": "json",
+                },
+            }
+
+        final_return_period = _einvoice_normalize_return_period(return_period_input)
+        if not final_return_period:
+            fail_import("Return period is required for Excel imports.")
+        if not _return_period_in_financial_year(final_return_period, financial_year):
+            message = f"Return period {final_return_period} is outside financial year {financial_year.get('name') or financial_year_id}."
+            fail_import(message, return_period=final_return_period)
+
+        gstin_scope = _resolve_return_gstin_scope(
+            db,
+            company,
+            request,
+            payload,
+            requested_gstin_id=requested_gstin_id,
+            fallback_to_primary=True,
+        )
+        if _has_requested_gstin_scope(request, payload, requested_gstin_id=requested_gstin_id) and not gstin_scope.gstin_id:
+            fail_import("Selected GSTIN does not belong to selected client.", return_period=final_return_period)
+
+        records = _parse_gstr1_workbook(content, original_filename)
+        for record in records:
+            try:
+                with db.begin_nested():
+                    inserted = _insert_gstr1_record(
+                        db,
+                        client_id=client_id,
+                        financial_year_id=financial_year_id,
+                        return_period=final_return_period,
+                        record=record,
+                        gstin_id=gstin_scope.gstin_id,
+                    )
+                if inserted:
+                    imported_count += 1
+            except Exception as exc:
+                errors.append({"row": record.get("invoice_number") or record.get("invoice_type"), "error": str(exc)})
+        db.commit()
+
+        _record_gst_upload_validation_errors(db, int(upload_record["id"]), errors)
+        _finalize_gst_upload(
+            db,
+            int(upload_record["id"]),
+            processed=imported_count + len(errors),
+            success_count=imported_count,
+            failed_count=len(errors),
+            error_message=errors[0]["error"] if errors else None,
+            return_period=final_return_period,
+        )
+        return {
+            "success": True,
+            "message": f"Imported {imported_count} records.",
+            "data": {
+                "imported": imported_count,
+                "errors": len(errors),
+                "errorDetails": errors[:10],
+            },
+        }
+    except HTTPException:
+        raise
+    except Exception as exc:
+        db.rollback()
+        try:
+            _finalize_gst_upload(
+                db,
+                int(upload_record["id"]),
+                processed=0,
+                success_count=0,
+                failed_count=1,
+                error_message=str(exc),
+                final_status="error",
+            )
+        except Exception:
+            db.rollback()
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Server error during import.") from exc
 
 
 @router.get("/gstr1/client/{client_id}")
