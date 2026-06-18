@@ -1116,6 +1116,132 @@ class Form26ASNativeRoutesTests(unittest.TestCase):
         self.assertIn("TDS Receivable", exported.text)
         self.assertIn("ABC Customer", exported.text)
 
+    def test_generic_data_upload_import_preview_and_demo_books_are_native(self):
+        state = empty_state()
+        state["clients"] = [{"id": "C1", "name": "Acme Ltd", "pan": "ABCDE1234F", "externalEntityId": "E1"}]
+        state["clientYears"] = [{"id": "Y1", "clientId": "C1", "financialYear": "2025-26", "assessmentYear": "2026-27"}]
+        state["form26ASData"] = [
+            {
+                "id": "F1",
+                "client_id": "C1",
+                "client_year_id": "Y1",
+                "entity_id": "E1",
+                "entity_name": "Acme Ltd",
+                "pan": "ABCDE1234F",
+                "financial_year": "2025-26",
+                "assessment_year": "2026-27",
+                "deductor_name": "ABC Deductor",
+                "tan": "ABCD12345E",
+                "section_code": "194J",
+                "transaction_date": "2025-04-10",
+                "amount_paid_or_credited": 1000,
+                "tds_deducted": 100,
+                "tds_deposited": 100,
+            }
+        ]
+        state["booksDataEntries"] = [
+            {
+                "id": "B1",
+                "clientId": "C1",
+                "clientYearId": "Y1",
+                "entity_id": "E1",
+                "financial_year": "2025-26",
+                "assessment_year": "2026-27",
+                "accounting_date": "2025-04-10",
+                "party_name": "ABC Deductor",
+                "party_pan": "ABCDE1234F",
+                "party_tan": "ABCD12345E",
+                "section": "194J",
+                "total_invoice_amount": 1000,
+                "tds_receivable_amount": 100,
+                "data_source": "edox_connector",
+            }
+        ]
+        db = FakeDb(state)
+        client = self.make_client(db)
+
+        uploaded = client.post(
+            "/api/compliance_26as/data/upload",
+            data={"clientId": "C1", "clientYearId": "Y1", "type": "Books", "sourceTag": "Client Upload"},
+            files=[
+                ("files", ("books.csv", b"a,b\n1,2\n", "text/csv")),
+                ("files", ("support.txt", b"support", "text/plain")),
+            ],
+            headers={"x-user-id": "sai"},
+        )
+        self.assertEqual(uploaded.status_code, 201)
+        self.assertEqual(len(uploaded.json()), 2)
+        self.assertEqual(uploaded.json()[0]["ordinal"], 1)
+        self.assertEqual(db.state["auditLogs"][-1]["action"], "UPLOAD_DOC")
+
+        imported = client.post(
+            "/api/compliance_26as/data/import",
+            json={
+                "form26asRecords": [
+                    {
+                        "clientId": "C1",
+                        "clientYearId": "Y1",
+                        "pan": "ABCDE1234F",
+                        "tan": "ABCD12345E",
+                        "section_code": "194J",
+                        "amount_paid_or_credited": "1000",
+                        "tds_deducted": "100",
+                        "financial_year": "2025-26",
+                        "assessment_year": "2026-27",
+                    }
+                ],
+                "booksRecords": [
+                    {
+                        "clientId": "C1",
+                        "clientYearId": "Y1",
+                        "party_pan": "ABCDE1234F",
+                        "party_tan": "ABCD12345E",
+                        "section": "194J",
+                        "total_invoice_amount": "1000",
+                        "tds_payable_amount": "100",
+                        "financial_year": "2025-26",
+                        "assessment_year": "2026-27",
+                    }
+                ],
+            },
+            headers={"x-user-id": "sai"},
+        )
+        self.assertEqual(imported.status_code, 201)
+        self.assertEqual(imported.json()["batch"]["status"], "Validated")
+        self.assertEqual(len(db.state["form26asRecords"]), 1)
+        self.assertEqual(len(db.state["booksRecords"]), 1)
+
+        history = client.get("/api/compliance_26as/data/import-history")
+        self.assertEqual(history.status_code, 200)
+        self.assertEqual(len(history.json()["batches"]), 1)
+        self.assertEqual(len(history.json()["documents"]), 2)
+
+        preview = client.get(
+            "/api/compliance_26as/data/preview?client_id=C1&client_year_id=Y1&entity_id=E1&financial_year=2025-26&books_source=edox_connector"
+        )
+        self.assertEqual(preview.status_code, 200)
+        self.assertEqual(preview.json()["form26as"][0]["deductorName"], "ABC Deductor")
+        self.assertEqual(preview.json()["books"][0]["deductorName"], "ABC Deductor")
+        self.assertEqual(preview.json()["books_meta"]["books_count"], 1)
+
+        demo = client.post(
+            "/api/compliance_26as/demo/books/generate",
+            json={
+                "clientId": "C1",
+                "clientYearId": "Y1",
+                "entity_id": "E1",
+                "financial_year": "2025-26",
+                "maxRows": 1,
+                "overwrite": True,
+                "auto_run_reconciliation": False,
+            },
+            headers={"x-user-id": "sai"},
+        )
+        self.assertEqual(demo.status_code, 201)
+        self.assertEqual(demo.json()["createdBooksRows"], 1)
+        self.assertEqual(demo.json()["reconciliationRun"], None)
+        self.assertEqual(db.state["booksDataEntries"][0]["source_tag"], "AUTO_DEMO_GENERATOR")
+
     def test_portal_form26as_sync_preview_save_and_automation_routes_are_native(self):
         state = empty_state()
         state["clients"] = [{"id": "C1", "name": "Acme Ltd", "pan": "ABCDE1234F", "externalEntityId": "E1"}]

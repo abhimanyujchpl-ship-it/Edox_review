@@ -3464,6 +3464,308 @@ def _portal_update_automation_run(state: dict[str, list[Any]], run: dict[str, An
     return run
 
 
+def _data_standardized_record(row: dict[str, Any]) -> dict[str, Any]:
+    financial_year = _normalize_financial_year(row.get("financialYear") or row.get("financial_year"))
+    assessment_year = _normalize_financial_year(row.get("assessmentYear") or row.get("assessment_year")) or _assessment_year_from_fy(financial_year)
+    return {
+        **row,
+        "clientId": _books_text(row.get("clientId") or row.get("client_id")),
+        "clientYearId": _books_text(row.get("clientYearId") or row.get("client_year_id")),
+        "pan": _profile_pan(row.get("pan") or row.get("party_pan")),
+        "tan": _profile_pan(row.get("tan") or row.get("party_tan")),
+        "section": _books_text(row.get("section") or row.get("section_code") or row.get("classification")).upper(),
+        "deductorName": _books_text(row.get("deductorName") or row.get("deductor_name") or row.get("party_name") or row.get("collector_name")),
+        "amountPaidCredited": _num(row.get("amountPaidCredited") or row.get("amount_paid_or_credited") or row.get("total_invoice_amount") or row.get("amount")),
+        "tdsDeducted": _num(row.get("tdsDeducted") or row.get("tds_deducted") or row.get("tds_payable_amount") or row.get("tax_collected") or row.get("tax")),
+        "tdsDeposited": _num(row.get("tdsDeposited") or row.get("tds_deposited") or row.get("tds_receivable_amount") or row.get("deposited") or row.get("tcs_deposited")),
+        "transactionDate": _date_key(row.get("transactionDate") or row.get("transaction_date") or row.get("accounting_date") or row.get("invoice_date") or row.get("date")),
+        "financialYear": financial_year,
+        "assessmentYear": assessment_year,
+        "invoiceNo": _books_text(row.get("invoice_no") or row.get("invoiceNo")),
+        "voucherNo": _books_text(row.get("voucher_no") or row.get("voucherNo")),
+        "narration": _books_text(row.get("narration") or row.get("remarks")),
+        "quarter": _books_text(row.get("quarter")),
+    }
+
+
+def _data_validation_errors(row: dict[str, Any]) -> list[str]:
+    errors: list[str] = []
+    if not row.get("financialYear"):
+        errors.append("Missing financial year")
+    if not row.get("assessmentYear"):
+        errors.append("Missing assessment year")
+    if not row.get("clientId"):
+        errors.append("Missing client id")
+    return errors
+
+
+def _data_import_records(state: dict[str, list[Any]], payload: dict[str, Any], actor_id: str) -> dict[str, Any]:
+    form26as_records = payload.get("form26asRecords") if isinstance(payload.get("form26asRecords"), list) else []
+    books_records = payload.get("booksRecords") if isinstance(payload.get("booksRecords"), list) else []
+    standardized_26as = [_data_standardized_record(row if isinstance(row, dict) else {}) for row in form26as_records]
+    standardized_books = [_data_standardized_record(row if isinstance(row, dict) else {}) for row in books_records]
+    errors: list[dict[str, Any]] = []
+    for index, row in enumerate(standardized_26as):
+        row_errors = _data_validation_errors(row)
+        if row_errors:
+            errors.append({"index": index, "source": "26AS", "errors": row_errors})
+    for index, row in enumerate(standardized_books):
+        row_errors = _data_validation_errors(row)
+        if row_errors:
+            errors.append({"index": index, "source": "Books", "errors": row_errors})
+    made26 = [create_entity(row) for row in standardized_26as]
+    made_books = [create_entity(row) for row in standardized_books]
+    state["form26asRecords"].extend(made26)
+    state["booksRecords"].extend(made_books)
+    first = made26[0] if made26 else (made_books[0] if made_books else {})
+    batch = create_entity(
+        {
+            "clientId": first.get("clientId") or "unknown",
+            "clientYearId": first.get("clientYearId") or "unknown",
+            "documentId": "import-batch",
+            "status": "Error" if errors else "Validated",
+            "errorCount": len(errors),
+            "duplicateCount": 0,
+        }
+    )
+    state["importBatches"].append(batch)
+    result = {"made26": made26, "madeBooks": made_books, "errors": errors, "batch": batch}
+    push_audit(state, actor_id, "IMPORT_DATA", "ImportBatch", "bulk", None, {"count26AS": len(made26), "countBooks": len(made_books), "errors": errors})
+    return result
+
+
+def _data_preview_form26as_row(row: dict[str, Any]) -> dict[str, Any]:
+    raw = row.get("raw") if isinstance(row.get("raw"), dict) else {}
+    part = row.get("source_type") or "PART-I"
+    taxable_amount = _num(row.get("grossAmount"))
+    tds_amount = _num(row.get("tdsAmount"))
+    deposited_amount = _first_amount(raw, ("tds_deposited", "tcs_deposited", "deposited"))
+    return {
+        "id": row.get("id"),
+        "source": "Data Dock 26AS",
+        "part": part,
+        "clientId": raw.get("clientId") or raw.get("client_id"),
+        "clientYearId": raw.get("clientYearId") or raw.get("client_year_id"),
+        "entity_id": raw.get("entity_id"),
+        "financial_year": row.get("financialYear") or raw.get("financial_year"),
+        "assessment_year": row.get("assessmentYear") or raw.get("assessment_year"),
+        "pan": row.get("pan") or raw.get("pan"),
+        "tan": row.get("tan"),
+        "tan_of_deductor": row.get("tan") if part == "PART-I" else "",
+        "tan_of_collector": row.get("tan") if part == "PART-VI" else "",
+        "deductor_name": row.get("deductorName"),
+        "collector_name": row.get("deductorName"),
+        "deductorName": row.get("deductorName"),
+        "name_of_deductor": row.get("deductorName") if part == "PART-I" else "",
+        "name_of_collector": row.get("deductorName") if part == "PART-VI" else "",
+        "section": row.get("section") or "-",
+        "section_code": row.get("section") or "-",
+        "amount_paid_or_credited": taxable_amount,
+        "amount_paid_or_debited": taxable_amount,
+        "taxableAmount": taxable_amount,
+        "amountPaidCredited": taxable_amount,
+        "tds_deducted": tds_amount,
+        "tax_collected": tds_amount,
+        "tdsDeducted": tds_amount,
+        "tds_deposited": deposited_amount,
+        "tcs_deposited": deposited_amount,
+        "transaction_date": row.get("transactionDate") or "-",
+        "quarter": raw.get("quarter") or row.get("transactionDate") or "-",
+        "raw": raw,
+    }
+
+
+def _data_preview_books_row(row: dict[str, Any]) -> dict[str, Any]:
+    raw = row.get("raw") if isinstance(row.get("raw"), dict) else {}
+    return {
+        "id": row.get("id"),
+        "source": "Books",
+        "clientId": raw.get("clientId") or raw.get("client_id"),
+        "clientYearId": raw.get("clientYearId") or raw.get("client_year_id"),
+        "entity_id": raw.get("entity_id"),
+        "financial_year": row.get("financialYear") or raw.get("financial_year"),
+        "assessment_year": row.get("assessmentYear") or raw.get("assessment_year"),
+        "pan": row.get("pan") or raw.get("party_pan"),
+        "tan": row.get("tan") or raw.get("party_tan"),
+        "deductorName": row.get("partyName"),
+        "party_name": row.get("partyName"),
+        "section": row.get("section") or "-",
+        "section_code": row.get("section") or "-",
+        "taxableAmount": _num(row.get("grossAmount")),
+        "amountPaidCredited": _num(row.get("grossAmount")),
+        "tdsDeducted": _num(row.get("tdsAmount")),
+        "tds_deducted": _num(row.get("tdsAmount")),
+        "transaction_date": row.get("date") or "-",
+        "quarter": row.get("date") or "-",
+        "voucherNo": row.get("voucherNo"),
+        "voucherType": row.get("voucherType"),
+        "raw": raw,
+    }
+
+
+def _data_preview_response(state: dict[str, list[Any]], request: Request) -> dict[str, Any]:
+    scope = _taxbridge_scope(state, request.query_params)
+    books_rows, dock_rows = _taxbridge_source_rows(state, scope)
+    form26as = [_data_preview_form26as_row(row) for row in dock_rows]
+    books = [_data_preview_books_row(row) for row in books_rows]
+    form26as.sort(key=lambda row: _books_text(row.get("transaction_date")), reverse=True)
+    books.sort(key=lambda row: _books_text(row.get("transaction_date")), reverse=True)
+    return {
+        "form26as": form26as,
+        "books": books,
+        "books_meta": {
+            "requested_source": scope.get("booksSource"),
+            "resolved_source": "platform_26as_state" if books else "tds_receivables_none",
+            "books_count": len(books),
+        },
+    }
+
+
+def _demo_scope(state: dict[str, list[Any]], payload: dict[str, Any]) -> dict[str, str]:
+    scope = _taxbridge_scope(state, payload)
+    if not scope.get("clientId") and scope.get("entityId"):
+        client = _taxbridge_find_client(state, scope.get("entityId"))
+        if client:
+            scope["clientId"] = _books_text(client.get("id"))
+    if not scope.get("clientYearId") and scope.get("clientId") and scope.get("financialYear"):
+        scope["clientYearId"] = _portal_resolve_client_year_id(state, scope["clientId"], scope["financialYear"])
+    if not scope.get("assessmentYear") and scope.get("financialYear"):
+        scope["assessmentYear"] = _assessment_year_from_fy(scope["financialYear"])
+    return scope
+
+
+def _demo_generate_books(state: dict[str, list[Any]], payload: dict[str, Any], actor_id: str) -> dict[str, Any]:
+    scope = _demo_scope(state, payload)
+    if not scope.get("clientId"):
+        raise ValueError("Unable to resolve client scope for demo generation")
+    if not scope.get("financialYear"):
+        raise ValueError("Unable to resolve financial year for demo generation")
+    if not scope.get("clientYearId"):
+        year = create_entity(
+            {
+                "clientId": scope["clientId"],
+                "financialYear": scope["financialYear"],
+                "assessmentYear": scope.get("assessmentYear") or _assessment_year_from_fy(scope["financialYear"]),
+                "status": "Not Started",
+            }
+        )
+        state["clientYears"].append(year)
+        scope["clientYearId"] = year["id"]
+        scope["assessmentYear"] = year.get("assessmentYear") or scope.get("assessmentYear")
+    try:
+        max_rows = int(payload.get("maxRows") or payload.get("max_rows") or 50)
+    except (TypeError, ValueError):
+        max_rows = 50
+    max_rows = min(500, max(1, max_rows))
+    overwrite = payload.get("overwrite") is not False
+    auto_run = payload.get("auto_run_reconciliation") is not False and payload.get("autoRunReconciliation") is not False
+    backend_scope = _resolve_client_year_scope(state, scope["clientId"], scope.get("clientYearId", ""), scope["financialYear"])
+    source_rows = [
+        _taxbridge_dock_row(row, scope, "PART-I")
+        for row in state["form26ASData"]
+        if _form26as_matches_scope(row, backend_scope, scope.get("entityId", ""))
+    ][:max_rows]
+    if not source_rows:
+        raise ValueError("No saved 26AS rows found for selected scope")
+    removed_existing = 0
+    if overwrite:
+        before = len(state["booksDataEntries"])
+        state["booksDataEntries"] = [
+            row
+            for row in state["booksDataEntries"]
+            if not _matches_books_scope(row, backend_scope, scope.get("entityId", ""))
+        ]
+        removed_existing = before - len(state["booksDataEntries"])
+    created_rows: list[dict[str, Any]] = []
+    for index, source in enumerate(source_rows):
+        gross = max(_num(source.get("grossAmount")), _num(source.get("tdsAmount")) * 10, 1000)
+        tds = _num(source.get("tdsAmount"))
+        taxable = round(gross * 0.82, 2)
+        gst = round(gross * 0.12, 2)
+        row = create_entity(
+            {
+                "clientId": scope["clientId"],
+                "clientYearId": scope.get("clientYearId"),
+                "entity_id": scope.get("entityId"),
+                "entity_name": payload.get("entityName") or payload.get("entity_name") or "",
+                "financial_year": scope["financialYear"],
+                "assessment_year": scope.get("assessmentYear") or _assessment_year_from_fy(scope["financialYear"]),
+                "source_tag": "AUTO_DEMO_GENERATOR",
+                "data_source": "edox_books",
+                "scenario_index": index + 1,
+                "demo_scenario": "exact_match",
+                "accounting_date": source.get("transactionDate") or now_iso()[:10],
+                "voucher_type": "Journal",
+                "voucher_no": f"JV-{index + 1:04d}",
+                "invoice_date": source.get("transactionDate") or now_iso()[:10],
+                "invoice_no": f"INV-{index + 1:05d}",
+                "party_name": source.get("deductorName"),
+                "party_pan": source.get("pan"),
+                "party_tan": source.get("tan"),
+                "party_accounts_classification": "Trade Payables",
+                "party_head_classification": "Operations",
+                "books_ledger_name": f"{source.get('deductorName') or 'Deductor'} Ledger",
+                "expense_accounts_classification": "Direct Expense",
+                "expense_head_classification": source.get("section"),
+                "section": source.get("section"),
+                "taxable_value": taxable,
+                "gst_amount": gst,
+                "other": round(gross - taxable - gst, 2),
+                "total_invoice_amount": round(gross, 2),
+                "tds_payable_amount": round(tds, 2),
+                "tds_receivable_amount": round(tds, 2),
+                "narration": "Auto generated from uploaded 26AS data",
+            }
+        )
+        state["booksDataEntries"].append(row)
+        created_rows.append(row)
+    selected_year = find_by_id(state["clientYears"], scope.get("clientYearId", ""))
+    if selected_year:
+        selected_year["status"] = "Matching"
+        selected_year["updatedAt"] = now_iso()
+    outcome: dict[str, Any] = {
+        "demoProfile": payload.get("demo_profile") or payload.get("demoProfile") or "showcase",
+        "scope": scope,
+        "source26Rows": len(source_rows),
+        "normalized26Rows": len(source_rows),
+        "targetBaseRows": len(source_rows),
+        "usedBaseRows": len(source_rows),
+        "createdBooksRows": len(created_rows),
+        "removedExistingBooksRows": removed_existing,
+        "scenarioCounts": {"exact_match": len(created_rows)},
+    }
+    push_audit(state, actor_id, "BOOKS_DEMO_DATA_GENERATED", "BooksData", f"{scope['clientId']}::{scope.get('clientYearId')}", None, outcome, {"clientId": scope["clientId"], "clientYearId": scope.get("clientYearId")})
+    if not auto_run:
+        return {**outcome, "reconciliationRun": None}
+    run = create_entity(
+        {
+            "clientId": scope["clientId"],
+            "clientYearId": scope.get("clientYearId"),
+            "financialYear": scope["financialYear"],
+            "assessmentYear": scope.get("assessmentYear"),
+            "initiatedBy": actor_id,
+            "status": "Completed",
+            "startedAt": now_iso(),
+            "completedAt": now_iso(),
+        }
+    )
+    matches, mismatches = _run_simple_reconciliation(state, scope, run["id"])
+    run.update(
+        {
+            "total26Rows": len(source_rows),
+            "totalBooksRows": len(created_rows),
+            "matchedCount": len(matches),
+            "mismatchCount": len(mismatches),
+            "matchPercentage": round((len(matches) / max(len(created_rows), 1)) * 100, 2),
+        }
+    )
+    state["reconciliationRuns"].append(run)
+    state["matchResults"].extend(matches)
+    state["mismatches"].extend(mismatches)
+    push_audit(state, actor_id, "RUN_RECONCILIATION", "ReconciliationRun", run["id"], None, run, {"clientId": scope["clientId"], "clientYearId": scope.get("clientYearId")})
+    return {**outcome, "reconciliationRun": run}
+
+
 def _dashboard_payload(state: dict[str, list[Any]], request: Request) -> dict[str, Any]:
     scope = _scope_values(request)
     clients = [row for row in state["clients"] if _row_matches_scope(row, scope)]
@@ -4218,6 +4520,89 @@ def commit_profile_customers_summary(
         "saved_at": saved_at,
         "rows": rows,
     }
+
+
+@router.post("/data/upload", status_code=status.HTTP_201_CREATED)
+def upload_data_documents(
+    request: Request,
+    files: list[UploadFile] | None = File(None),
+    clientId: str = Form(""),
+    clientYearId: str = Form(""),
+    type: str = Form("Support"),
+    sourceTag: str = Form("Manual Upload"),
+    version: str = Form("1"),
+    linkedMismatchId: str = Form(""),
+    db: Session = Depends(get_db),
+) -> list[dict[str, Any]]:
+    uploaded_files = files or []
+    state = load_state(db)
+    docs: list[dict[str, Any]] = []
+    try:
+        parsed_version = int(version or 1)
+    except (TypeError, ValueError):
+        parsed_version = 1
+    for index, file in enumerate(uploaded_files):
+        content = file.file.read()
+        doc = create_entity(
+            {
+                "clientId": clientId,
+                "clientYearId": clientYearId,
+                "name": file.filename or f"upload-{index + 1}",
+                "type": type or "Support",
+                "sourceTag": sourceTag or "Manual Upload",
+                "version": parsed_version,
+                "archived": False,
+                "linkedMismatchId": linkedMismatchId or None,
+                "fileSize": len(content),
+                "ordinal": index + 1,
+            }
+        )
+        docs.append(doc)
+        state["uploadedDocuments"].append(doc)
+        push_audit(state, _actor_id(request), "UPLOAD_DOC", "UploadedDocument", doc["id"], None, doc, {"clientId": clientId, "clientYearId": clientYearId})
+    save_state(db, state)
+    db.commit()
+    return docs
+
+
+@router.post("/data/import", status_code=status.HTTP_201_CREATED)
+def import_data_records(
+    request: Request,
+    payload: dict[str, Any] | None = None,
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    state = load_state(db)
+    result = _data_import_records(state, payload or {}, _actor_id(request))
+    save_state(db, state)
+    db.commit()
+    return result
+
+
+@router.get("/data/import-history")
+def get_data_import_history(db: Session = Depends(get_db)) -> dict[str, Any]:
+    state = load_state(db)
+    return {"batches": state["importBatches"], "documents": state["uploadedDocuments"]}
+
+
+@router.get("/data/preview")
+def get_data_preview(request: Request, db: Session = Depends(get_db)) -> dict[str, Any]:
+    return _data_preview_response(load_state(db), request)
+
+
+@router.post("/demo/books/generate", status_code=status.HTTP_201_CREATED)
+def generate_demo_books_data(
+    request: Request,
+    payload: dict[str, Any] | None = None,
+    db: Session = Depends(get_db),
+) -> Any:
+    state = load_state(db)
+    try:
+        result = _demo_generate_books(state, payload or {}, _actor_id(request))
+    except ValueError as error:
+        return _error(status.HTTP_400_BAD_REQUEST, str(error))
+    save_state(db, state)
+    db.commit()
+    return result
 
 
 @router.get("/data-dock/books/template")
