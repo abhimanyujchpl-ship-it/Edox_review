@@ -19,7 +19,7 @@ import zlib
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from sqlalchemy import func as sqlfunc, text
 from sqlalchemy.orm import Session
 
@@ -5275,7 +5275,7 @@ def _books_import_template_workbook(module_key: str) -> Any:
             list_letter = get_column_letter(list_column)
             validation = DataValidation(
                 type="list",
-                formula1=f"='_Lists'!${list_letter}$1:${list_letter}${len(list_values[list_key])}",
+                formula1=f"='_Lists'!${list_letter}$1:${'$'}{list_letter}${'$'}{len(list_values[list_key])}",
                 allow_blank=True,
                 showErrorMessage=True,
                 errorTitle="Select a valid value",
@@ -5288,6 +5288,407 @@ def _books_import_template_workbook(module_key: str) -> Any:
     sheet.merge_cells(start_row=3, start_column=1, end_row=3, end_column=len(columns))
     sheet.freeze_panes = "A2"
     return workbook
+
+
+REVIEW_WORKBOOK_DECISIONS = ["Import", "Ignore", "Transfer entry"]
+
+
+def _review_workbook_cell_text(cell: Any) -> str:
+    if not cell:
+        return ""
+    value = cell.value
+    if value is None:
+        return ""
+    if isinstance(value, (date, datetime)):
+        return value.isoformat()[:10]
+    return str(value).strip()
+
+
+def _review_workbook_header_key(value: Any) -> str:
+    return re.sub(r"[^a-z0-9]+", "_", str(value or "").strip().lower()).strip("_")
+
+
+def _review_workbook_positive_int(value: Any) -> int | None:
+    if value is None or value == "":
+        return None
+    if isinstance(value, int):
+        return value if value > 0 else None
+    if isinstance(value, float) and value.is_integer():
+        return int(value) if value > 0 else None
+    text_value = str(value).strip()
+    if re.fullmatch(r"\d+(\.0+)?", text_value):
+        return int(float(text_value))
+    return _parse_positive_int(text_value)
+
+
+def _normalize_review_workbook_decision(value: Any) -> str:
+    normalized = re.sub(r"[_-]+", " ", str(value or "").strip().lower())
+    if not normalized:
+        return ""
+    if normalized in {"import", "imported", "accept uploaded", "replace"}:
+        return "Import"
+    if normalized in {"ignore", "skip", "skip ignore", "skip/ignore", "ignored", "keep", "keep existing", "no action"}:
+        return "Ignore"
+    if normalized in {"transfer", "transfer entry", "confirm transfer", "confirm as transfer"}:
+        return "Transfer entry"
+    return ""
+
+
+def _review_decision_from_internal(scope: str, row: dict[str, Any]) -> str:
+    record_scope = str(scope or "").strip().lower()
+    category = str(row.get("match_category") or "").strip().lower()
+    decision = str(row.get("decision") or "pending").strip().lower()
+    if record_scope == "transfer":
+        if decision == "confirm_transfer":
+            return "Transfer entry"
+        if decision == "not_transfer":
+            return "Ignore"
+        return "Transfer entry" if row.get("classification_status") == "balanced" else ""
+    if record_scope == "missing":
+        return "Ignore" if decision in {"pending", "keep"} else ""
+    if category == "new":
+        if decision == "skip":
+            return "Ignore"
+        if decision == "hold":
+            return ""
+        return "Import"
+    if category == "matched":
+        return "Ignore"
+    if category == "conflict":
+        if decision == "accept_uploaded":
+            return "Import"
+        if decision in {"keep_existing", "skip", "reject", "mark_duplicate"}:
+            return "Ignore"
+    return ""
+
+
+def _review_workbook_decision_to_internal(*, scope: str, match_category: str, decision: str) -> dict[str, Any]:
+    record_scope = str(scope or "").strip().lower()
+    category = str(match_category or "").strip().lower()
+    label = _normalize_review_workbook_decision(decision)
+    if not label:
+        return {"decision": None, "table_type": None, "error": "Decision must be Import, Ignore, or Transfer entry."}
+    if record_scope == "transfer":
+        if label == "Transfer entry":
+            return {"decision": "confirm_transfer", "table_type": "transfer"}
+        if label == "Ignore":
+            return {"decision": "not_transfer", "table_type": "transfer"}
+        return {"decision": None, "table_type": "transfer", "error": "Import is not valid for transfer records."}
+    if record_scope == "missing":
+        if label == "Ignore":
+            return {"decision": "keep", "table_type": "missing"}
+        return {
+            "decision": None,
+            "table_type": "missing",
+            "error": f"{label} is not valid for records missing from connector/upload.",
+        }
+    if record_scope not in {"entry", "staged"}:
+        return {"decision": None, "table_type": None, "error": "Record Scope must be Entry, Missing, or Transfer."}
+    if label == "Transfer entry":
+        return {"decision": None, "table_type": "staged", "error": "Transfer entry is valid only for transfer records."}
+    if category == "new":
+        return {"decision": "import" if label == "Import" else "skip", "table_type": "staged"}
+    if category == "conflict":
+        return {"decision": "accept_uploaded" if label == "Import" else "keep_existing", "table_type": "staged"}
+    if category == "matched":
+        if label == "Ignore":
+            return {"decision": "pending", "table_type": "staged"}
+        return {"decision": None, "table_type": "staged", "error": "Import is not valid for already matched records."}
+    return {"decision": None, "table_type": "staged", "error": f"Unsupported match category: {match_category or '-'}."}
+
+
+def _review_workbook_value(row: dict[str, Any], *keys: str) -> Any:
+    for key in keys:
+        value = row.get(key)
+        if value is not None and value != "":
+            return value
+    return ""
+
+
+def _review_workbook_parse_value(value: Any) -> Any:
+    if value is None or value == "":
+        return None
+    if isinstance(value, str):
+        text_value = value.strip()
+        if not text_value:
+            return None
+        try:
+            return json.loads(text_value)
+        except json.JSONDecodeError:
+            return text_value
+    return value
+
+
+def _review_workbook_issue_text(issue: Any) -> str:
+    parsed = _review_workbook_parse_value(issue)
+    if parsed is None or parsed == "":
+        return ""
+    if isinstance(parsed, list):
+        return "; ".join(filter(None, (_review_workbook_issue_text(item) for item in parsed)))
+    if not isinstance(parsed, dict):
+        return str(parsed)
+    details = _review_workbook_parse_value(parsed.get("details")) or {}
+    nested = details.get("exceptions") if isinstance(details, dict) else None
+    if not isinstance(nested, list):
+        nested = parsed.get("exceptions")
+    if isinstance(nested, list) and nested:
+        return "; ".join(filter(None, (_review_workbook_issue_text(item) for item in nested)))
+    message = parsed.get("message") or parsed.get("why") or parsed.get("issue") or parsed.get("error") or parsed.get("reason")
+    field = parsed.get("field") or parsed.get("column") or parsed.get("key")
+    severity = parsed.get("severity")
+    parts = [str(item) for item in (field, message) if item]
+    if severity and message != severity:
+        parts.append(f"Severity: {severity}")
+    return " - ".join(parts) if parts else _export_scalar(parsed)
+
+
+def _review_workbook_issue_list(value: Any) -> str:
+    parsed = _review_workbook_parse_value(value)
+    if parsed is None or parsed == "":
+        return ""
+    items = parsed if isinstance(parsed, list) else [parsed]
+    return "; ".join(filter(None, (_review_workbook_issue_text(item) for item in items)))
+
+
+def _review_workbook_source_detail(row: dict[str, Any], *keys: str) -> Any:
+    details = _books_import_json_object(row.get("source_details"))
+    for key in keys:
+        value = details.get(key)
+        if value is not None and value != "":
+            return value
+    return ""
+
+
+def _review_workbook_voucher_number(row: dict[str, Any]) -> Any:
+    return _review_workbook_value(
+        row,
+        "voucher_number",
+        "book_voucher_number",
+        "voucher_reference",
+        "reference_number",
+        "invoice_number",
+    ) or _review_workbook_source_detail(row, "voucher_number", "voucherNumber", "voucherNo", "number")
+
+
+def _review_workbook_voucher_date(row: dict[str, Any]) -> Any:
+    return _review_workbook_value(
+        row,
+        "voucher_date",
+        "book_voucher_date",
+        "book_date",
+        "invoice_date",
+    ) or _review_workbook_source_detail(row, "voucher_date", "voucherDate", "date")
+
+
+def _review_workbook_debit_total(batch: dict[str, Any], scope: str, row: dict[str, Any]) -> Any:
+    direct = _review_workbook_value(row, "debit_total")
+    if direct != "":
+        return direct
+    if scope == "transfer":
+        return ""
+    return _review_workbook_value(row, "invoice_value") if batch.get("module") == "purchases" else ""
+
+
+def _review_workbook_credit_total(batch: dict[str, Any], scope: str, row: dict[str, Any]) -> Any:
+    direct = _review_workbook_value(row, "credit_total")
+    if direct != "":
+        return direct
+    if scope == "transfer":
+        return ""
+    return _review_workbook_value(row, "invoice_value") if batch.get("module") in {"sales", "purchases"} else ""
+
+
+def _review_workbook_row(*, batch: dict[str, Any], source_info: dict[str, str], scope: str, row: dict[str, Any]) -> dict[str, Any]:
+    record_scope = "Missing" if scope == "missing" else "Transfer" if scope == "transfer" else "Entry"
+    match_category = "missing_in_upload" if scope == "missing" else "transfer" if scope == "transfer" else row.get("match_category") or ""
+    fallback_decision_by = batch.get("user_name") or batch.get("user_email") or (
+        f"User #{batch.get('user_id')}" if batch.get("user_id") else ""
+    )
+    fallback_decision_at = batch.get("reviewed_at") or batch.get("staged_at") or batch.get("created_at") or ""
+    return {
+        "Batch ID": batch.get("id"),
+        "Batch Code": batch.get("batch_code") or "",
+        "Module": batch.get("module") or "",
+        "How Imported": source_info.get("how_imported") or "",
+        "Record Scope": record_scope,
+        "Record ID": row.get("id") or "",
+        "Row Number": row.get("row_number") or "",
+        "Match Category": match_category,
+        "Decision": _review_decision_from_internal(scope, row),
+        "Reason": row.get("decision_reason") or "",
+        "Current Internal Decision": row.get("decision") or "",
+        "Updated By": row.get("decision_by_name") or row.get("decision_by") or fallback_decision_by,
+        "Updated At": row.get("decision_at") or fallback_decision_at,
+        "Invoice Number": _review_workbook_value(row, "invoice_number"),
+        "Invoice Date": _review_workbook_value(row, "invoice_date"),
+        "Book Date": _review_workbook_value(row, "book_date", "book_voucher_date"),
+        "Voucher Number": _review_workbook_voucher_number(row),
+        "Voucher Date": _review_workbook_voucher_date(row),
+        "Voucher Type": _review_workbook_value(row, "vch_type", "voucher_type"),
+        "Reference": _review_workbook_value(row, "voucher_reference", "reference_number", "book_voucher_number"),
+        "Party Name": _review_workbook_value(row, "customer_name", "supplier_name", "party_name"),
+        "Party GSTIN": _review_workbook_value(row, "customer_gstin", "supplier_gstin", "party_gstin"),
+        "Place of Supply": row.get("place_of_supply") or "",
+        "Invoice Type": row.get("invoice_type") or "",
+        "Note Type": row.get("note_type") or "",
+        "Invoice Value": _review_workbook_value(row, "invoice_value"),
+        "Taxable Value": _review_workbook_value(row, "taxable_value"),
+        "IGST": _review_workbook_value(row, "igst"),
+        "CGST": _review_workbook_value(row, "cgst"),
+        "SGST": _review_workbook_value(row, "sgst"),
+        "Cess": _review_workbook_value(row, "cess"),
+        "Debit Total": _review_workbook_debit_total(batch, scope, row),
+        "Credit Total": _review_workbook_credit_total(batch, scope, row),
+        "Difference": _review_workbook_value(row, "difference", "variance_total"),
+        "Transfer Status": row.get("classification_status") or "",
+        "Transfer Reason": row.get("transfer_reason") or "",
+        "Needs Ledger Mapping": "" if row.get("needs_ledger_mapping") is None else row.get("needs_ledger_mapping"),
+        "Unknown Ledgers": _export_scalar(row.get("unknown_ledgers") or ""),
+        "Valid": "" if row.get("is_valid") is None else row.get("is_valid"),
+        "Validation Errors": _review_workbook_issue_list(row.get("validation_errors") or []),
+        "Validation Warnings": _review_workbook_issue_list(row.get("validation_warnings") or []),
+        "Differences": _review_workbook_issue_list(row.get("differences") or []),
+    }
+
+
+def _review_workbook_rows(db: Session, batch: dict[str, Any]) -> list[dict[str, Any]]:
+    module = str(batch.get("module") or "")
+    staging_table = BOOKS_IMPORT_STAGING_TABLES.get(module, "books_import_staging_purchases")
+    books_table = BOOKS_IMPORT_BOOKS_TABLES.get(module, "books_purchases")
+    params = {"batch_id": int(batch["id"])}
+    staged = db.execute(
+        text(
+            f"""
+            SELECT s.*, COALESCE(u.name, u.email) AS decision_by_name,
+                   CASE WHEN s.matched_existing_id IS NOT NULL THEN to_jsonb(e) ELSE NULL END AS existing_record
+              FROM {staging_table} s
+              LEFT JOIN {books_table} e ON e.id = s.matched_existing_id
+              LEFT JOIN users u ON u.id = s.decision_by
+             WHERE s.batch_id = :batch_id
+             ORDER BY s.row_number ASC, s.id ASC
+            """
+        ),
+        params,
+    ).mappings().all()
+    missing = db.execute(
+        text(
+            """
+            SELECT m.*, COALESCE(u.name, u.email) AS decision_by_name
+              FROM books_import_missing_items m
+              LEFT JOIN users u ON u.id = m.decision_by
+             WHERE m.batch_id = :batch_id
+             ORDER BY m.invoice_date ASC NULLS LAST, m.id ASC
+            """
+        ),
+        params,
+    ).mappings().all()
+    transfers = db.execute(
+        text(
+            """
+            SELECT t.*, COALESCE(u.name, u.email) AS decision_by_name
+              FROM books_import_transfer_items t
+              LEFT JOIN users u ON u.id = t.decision_by
+             WHERE t.batch_id = :batch_id
+             ORDER BY t.classification_status ASC, t.voucher_date ASC NULLS LAST, t.row_number ASC, t.id ASC
+            """
+        ),
+        params,
+    ).mappings().all()
+    source_info = _books_import_source_info(batch)
+    return [
+        *[
+            _review_workbook_row(batch=batch, source_info=source_info, scope="entry", row=_sql_row_dict(row))
+            for row in staged
+        ],
+        *[
+            _review_workbook_row(batch=batch, source_info=source_info, scope="missing", row=_sql_row_dict(row))
+            for row in missing
+        ],
+        *[
+            _review_workbook_row(batch=batch, source_info=source_info, scope="transfer", row=_sql_row_dict(row))
+            for row in transfers
+        ],
+    ]
+
+
+def _review_workbook_response(batch: dict[str, Any], records: list[dict[str, Any]]) -> StreamingResponse:
+    try:
+        from openpyxl import Workbook
+        from openpyxl.styles import Alignment, Font, PatternFill
+        from openpyxl.utils import get_column_letter
+        from openpyxl.worksheet.datavalidation import DataValidation
+    except ImportError as exc:
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"openpyxl unavailable: {exc}") from exc
+
+    workbook = Workbook()
+    summary = workbook.active
+    summary.title = "Summary"
+    summary.append(["Metric", "Value"])
+    for item in [
+        ("Batch ID", batch.get("id")),
+        ("Batch Code", batch.get("batch_code") or ""),
+        ("Module", batch.get("module") or ""),
+        ("Status", batch.get("status") or ""),
+        ("Total Review Rows", len(records)),
+        ("Editable Columns", "Decision, Reason"),
+        ("Allowed Decisions", ", ".join(REVIEW_WORKBOOK_DECISIONS)),
+    ]:
+        summary.append(list(item))
+    summary["A1"].font = Font(bold=True)
+    summary["B1"].font = Font(bold=True)
+    summary.column_dimensions["A"].width = 28
+    summary.column_dimensions["B"].width = 40
+
+    lists_sheet = workbook.create_sheet("_Lists")
+    lists_sheet.sheet_state = "veryHidden"
+    for index, item in enumerate(REVIEW_WORKBOOK_DECISIONS, start=1):
+        lists_sheet.cell(row=index, column=1, value=item)
+
+    review = workbook.create_sheet("Review Decisions")
+    headers = list(records[0].keys()) if records else [
+        "Batch ID",
+        "Batch Code",
+        "Module",
+        "How Imported",
+        "Record Scope",
+        "Record ID",
+        "Row Number",
+        "Match Category",
+        "Decision",
+        "Reason",
+        "Current Internal Decision",
+        "Updated By",
+        "Updated At",
+    ]
+    review.append(headers)
+    header_fill = PatternFill("solid", fgColor="FF37474F")
+    editable_fill = PatternFill("solid", fgColor="FF00695C")
+    for column_index, header in enumerate(headers, start=1):
+        cell = review.cell(row=1, column=column_index)
+        editable = header in {"Decision", "Reason"}
+        cell.font = Font(bold=True, color="FFFFFFFF", size=10)
+        cell.fill = editable_fill if editable else header_fill
+        cell.alignment = Alignment(horizontal="center", vertical="center")
+        review.column_dimensions[get_column_letter(column_index)].width = 22 if editable else min(max(len(header) + 4, 14), 34)
+    for row in records:
+        review.append([_export_scalar(row.get(header)) for header in headers])
+    review.freeze_panes = "A2"
+    if headers:
+        review.auto_filter.ref = f"A1:{get_column_letter(len(headers))}{max(1, len(records) + 1)}"
+    decision_index = headers.index("Decision") + 1 if "Decision" in headers else 0
+    if decision_index and records:
+        validation = DataValidation(
+            type="list",
+            formula1=f"='_Lists'!$A$1:$A${'$'}{len(REVIEW_WORKBOOK_DECISIONS)}",
+            allow_blank=True,
+            showErrorMessage=True,
+            errorTitle="Select a valid decision",
+            error=f"Use one of: {', '.join(REVIEW_WORKBOOK_DECISIONS)}",
+        )
+        review.add_data_validation(validation)
+        decision_letter = get_column_letter(decision_index)
+        validation.add(f"{decision_letter}2:{decision_letter}{len(records) + 1}")
+    return _xlsx_stream_response(workbook, f"review_workbook_{batch.get('batch_code') or batch.get('id')}.xlsx")
 
 
 def _cache_get_scope(key: str) -> ScopeSnapshot | None:
@@ -9355,6 +9756,236 @@ async def gst_update_books_import_decision(
         )
     db.commit()
     return _http_success(message=f"Updated {len(record_ids)} record(s)")
+
+
+@router.get("/books-import/batch/{batch_id}/export-review-workbook")
+async def gst_books_import_export_review_workbook(
+    batch_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> StreamingResponse:
+    batch = _books_import_batch_or_404(db, request, user, batch_id)
+    if str(batch.get("status") or "").lower() == "completed":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Review workbook is available only before applying the batch.",
+        )
+    return _review_workbook_response(batch, _review_workbook_rows(db, batch))
+
+
+@router.post("/books-import/batch/{batch_id}/import-review-workbook")
+async def gst_books_import_import_review_workbook(
+    batch_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> Any:
+    form = await request.form()
+    upload = form.get("file")
+    if not upload or not hasattr(upload, "read"):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Review workbook file is required.")
+    original_filename = str(getattr(upload, "filename", "") or "")
+    if not original_filename.lower().endswith(".xlsx"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Upload the .xlsx review workbook downloaded from this batch.",
+        )
+    content = await upload.read()
+    if not content:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Review workbook file is required.")
+    try:
+        from openpyxl import load_workbook
+    except ImportError as exc:
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"openpyxl unavailable: {exc}") from exc
+    try:
+        workbook = load_workbook(io.BytesIO(content), data_only=True)
+    except Exception as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Review workbook is not a valid .xlsx file.") from exc
+    sheet = workbook["Review Decisions"] if "Review Decisions" in workbook.sheetnames else workbook.worksheets[0]
+
+    batch = _books_import_batch_or_404(db, request, user, batch_id)
+    if str(batch.get("status") or "").lower() == "completed":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Review workbook can be uploaded only before applying the batch.",
+        )
+
+    header_cells = next(sheet.iter_rows(min_row=1, max_row=1), None)
+    if not header_cells:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Review workbook does not contain a header row.")
+    header_map: dict[str, int] = {}
+    for column_index, cell in enumerate(header_cells, start=1):
+        key = _review_workbook_header_key(_review_workbook_cell_text(cell))
+        if key:
+            header_map[key] = column_index
+    required_headers = ["batch_id", "record_scope", "record_id", "match_category", "decision"]
+    missing_headers = [key for key in required_headers if key not in header_map]
+    if missing_headers:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Review workbook is missing required column(s): {', '.join(missing_headers)}",
+        )
+
+    def cell_text(row_cells: tuple[Any, ...], key: str) -> str:
+        column = header_map.get(key)
+        if not column or column > len(row_cells):
+            return ""
+        return _review_workbook_cell_text(row_cells[column - 1])
+
+    table_by_type = {
+        "staged": BOOKS_IMPORT_STAGING_TABLES.get(str(batch.get("module") or ""), "books_import_staging_purchases"),
+        "missing": "books_import_missing_items",
+        "transfer": "books_import_transfer_items",
+    }
+    updates: list[dict[str, Any]] = []
+    skipped = 0
+    invalid = 0
+    errors: list[dict[str, Any]] = []
+    by_decision = {"Import": 0, "Ignore": 0, "Transfer entry": 0}
+
+    for row_number, row_cells in enumerate(sheet.iter_rows(min_row=2), start=2):
+        record_id = _review_workbook_positive_int(cell_text(row_cells, "record_id"))
+        batch_id_from_row = _review_workbook_positive_int(cell_text(row_cells, "batch_id"))
+        raw_scope = cell_text(row_cells, "record_scope")
+        normalized_scope = raw_scope.strip().lower()
+        scope = "missing" if normalized_scope in {"missing in upload", "missing_in_upload"} else normalized_scope
+        match_category = cell_text(row_cells, "match_category")
+        uploaded_decision = _normalize_review_workbook_decision(cell_text(row_cells, "decision"))
+        reason = cell_text(row_cells, "reason") or None
+        if not record_id and not raw_scope and not uploaded_decision:
+            skipped += 1
+            continue
+        if not uploaded_decision:
+            skipped += 1
+            continue
+        if batch_id_from_row != int(batch["id"]):
+            invalid += 1
+            if len(errors) < 20:
+                errors.append({"row": row_number, "message": "Batch ID does not match this batch."})
+            continue
+        if not record_id:
+            invalid += 1
+            if len(errors) < 20:
+                errors.append({"row": row_number, "message": "Record ID is required."})
+            continue
+        mapped = _review_workbook_decision_to_internal(
+            scope=scope,
+            match_category=match_category,
+            decision=uploaded_decision,
+        )
+        if not mapped.get("decision") or not mapped.get("table_type"):
+            invalid += 1
+            if len(errors) < 20:
+                errors.append(
+                    {
+                        "row": row_number,
+                        "recordId": record_id,
+                        "message": mapped.get("error") or "Decision is invalid.",
+                    }
+                )
+            continue
+        table = table_by_type[str(mapped["table_type"])]
+        exists = db.execute(
+            text(f"SELECT id FROM {table} WHERE id = :record_id AND batch_id = :batch_id LIMIT 1"),
+            {"record_id": record_id, "batch_id": int(batch["id"])},
+        ).mappings().first()
+        if not exists:
+            invalid += 1
+            if len(errors) < 20:
+                errors.append({"row": row_number, "recordId": record_id, "message": "Record was not found in this batch."})
+            continue
+        updates.append(
+            {
+                "table": table,
+                "record_id": record_id,
+                "decision": mapped["decision"],
+                "review_decision": uploaded_decision,
+                "reason": reason,
+            }
+        )
+
+    if invalid > 0:
+        db.rollback()
+        return JSONResponse(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            content={
+                "success": False,
+                "message": f"Review workbook has {invalid} invalid row(s). No decisions were updated.",
+                "data": {
+                    "updated": 0,
+                    "skipped": skipped,
+                    "invalid": invalid,
+                    "byDecision": {"Import": 0, "Ignore": 0, "Transfer entry": 0},
+                    "errors": errors,
+                },
+            },
+        )
+
+    user_id = int(user.id) if getattr(user, "id", None) else batch.get("user_id")
+    try:
+        for update in updates:
+            result = db.execute(
+                text(
+                    f"""
+                    UPDATE {update['table']}
+                       SET decision = :decision,
+                           decision_reason = :reason,
+                           decision_by = :user_id,
+                           decision_at = NOW()
+                     WHERE id = :record_id AND batch_id = :batch_id
+                    """
+                ),
+                {
+                    "decision": update["decision"],
+                    "reason": update["reason"],
+                    "user_id": user_id,
+                    "record_id": update["record_id"],
+                    "batch_id": int(batch["id"]),
+                },
+            )
+            if result.rowcount == 0:
+                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Review workbook changed during import.")
+            by_decision[str(update["review_decision"])] = by_decision.get(str(update["review_decision"]), 0) + 1
+            db.execute(
+                text(
+                    """
+                    INSERT INTO books_import_audit_log (
+                        batch_id, user_id, client_id, workspace_id,
+                        action, entity_type, entity_id, new_values
+                    ) VALUES (
+                        :batch_id, :user_id, :client_id, :workspace_id,
+                        'review_workbook_decision_update', :entity_type, :entity_id, CAST(:new_values AS jsonb)
+                    )
+                    """
+                ),
+                {
+                    "batch_id": int(batch["id"]),
+                    "user_id": user_id,
+                    "client_id": batch.get("client_id"),
+                    "workspace_id": batch.get("workspace_id"),
+                    "entity_type": update["table"],
+                    "entity_id": update["record_id"],
+                    "new_values": json.dumps(
+                        {
+                            "decision": update["decision"],
+                            "reviewDecision": update["review_decision"],
+                            "reason": update["reason"],
+                        },
+                        separators=(",", ":"),
+                    ),
+                },
+            )
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+
+    updated = len(updates)
+    return _http_success(
+        {"updated": updated, "skipped": skipped, "invalid": 0, "byDecision": by_decision, "errors": errors},
+        message=f"Review workbook processed. Updated {updated} row(s).",
+    )
 
 
 @router.get("/books-import/batch/{batch_id}/dry-run")
