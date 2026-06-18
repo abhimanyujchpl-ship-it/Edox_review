@@ -543,6 +543,45 @@ def _load_monthly_processing_row(db: Session, *, entity_id: int, row_id: int) ->
     return _serialize_processing_row(rows[0]) if rows else None
 
 
+def _insert_processing_audit(
+    db: Session,
+    *,
+    entity_id: int,
+    payroll_month: str | None,
+    row_id: int | None,
+    employee_id: int | None,
+    action: str,
+    previous_value: Any = None,
+    new_value: Any = None,
+    remarks: str | None = None,
+    user_id: int | None = None,
+) -> None:
+    db.execute(
+        text(
+            """
+            INSERT INTO payroll_processing_audit_logs (
+              entity_id, payroll_month, monthly_processing_id, employee_id, action, previous_value, new_value, remarks, created_by
+            )
+            VALUES (
+              :entity_id, :payroll_month, :row_id, :employee_id, :action,
+              CAST(:previous_value AS jsonb), CAST(:new_value AS jsonb), :remarks, :user_id
+            )
+            """
+        ),
+        {
+            "entity_id": entity_id,
+            "payroll_month": payroll_month,
+            "row_id": row_id,
+            "employee_id": employee_id,
+            "action": action,
+            "previous_value": _json_dumps(previous_value or {}),
+            "new_value": _json_dumps(new_value or {}),
+            "remarks": remarks,
+            "user_id": user_id,
+        },
+    )
+
+
 def _export_processing_rows(rows: list[dict[str, Any]], lop_basis: str = "calendar_days") -> dict[str, Any]:
     export_rows = []
     for index, row in enumerate(rows, start=1):
@@ -666,6 +705,210 @@ def get_monthly_processing_row(
     if not row:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Payroll row not found.")
     return {"success": True, "data": row}
+
+
+def update_monthly_processing_row(
+    db: Session,
+    user: LocalAuthUser,
+    *,
+    entity_id: int | None,
+    row_id: int,
+    payload: dict[str, Any],
+) -> dict[str, Any]:
+    normalized_entity_id = _require_salary_advice_admin(db, user, entity_id)
+    _assert_entity_exists(db, normalized_entity_id)
+    current = _load_monthly_processing_row(db, entity_id=normalized_entity_id, row_id=row_id)
+    if not current:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Payroll row not found.")
+    if current.get("payment_status") == "processed":
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Processed payroll row cannot be edited.")
+
+    next_row = _recalculate_processing_row(
+        {
+            **current,
+            "bonus_incentive": _number_or_default(payload.get("bonus_incentive"), _number(current.get("bonus_incentive"))),
+            "ot_amount": _number_or_default(payload.get("ot_amount"), _number(current.get("ot_amount"))),
+            "food_other_deduction": _number_or_default(payload.get("food_other_deduction"), _number(current.get("food_other_deduction"))),
+            "other_deduction": _number_or_default(payload.get("other_deduction"), _number(current.get("other_deduction"))),
+            "remarks": _nullable_string(payload.get("remarks")),
+        }
+    )
+    user_id = _parse_positive_int(getattr(user, "id", None))
+    updated_rows = _rows(
+        db.execute(
+            text(
+                """
+                UPDATE payroll_monthly_processing
+                SET bonus_incentive = :bonus_incentive,
+                    ot_amount = :ot_amount,
+                    gross_earnings = :gross_earnings,
+                    food_other_deduction = :food_other_deduction,
+                    other_deduction = :other_deduction,
+                    gross_salary = :gross_salary,
+                    basic_da = :basic_da,
+                    worked_days = :worked_days,
+                    basic_da_earned = :basic_da_earned,
+                    basic_da_for_pf = :basic_da_for_pf,
+                    per_day_salary = :per_day_salary,
+                    gross_earned = :gross_earned,
+                    employee_pf = :employee_pf,
+                    employer_pf = :employer_pf,
+                    pf_employee = :pf_employee,
+                    pf_employer = :pf_employer,
+                    total_deductions = :total_deductions,
+                    payable_after_deduction = :payable_after_deduction,
+                    total_earnings = :total_earnings,
+                    net_payable = :net_payable,
+                    remarks = :remarks,
+                    processing_status = 'manual_adjusted',
+                    updated_by = :user_id,
+                    updated_at = NOW()
+                WHERE id = :row_id
+                  AND entity_id = :entity_id
+                RETURNING *
+                """
+            ),
+            {
+                "bonus_incentive": next_row.get("bonus_incentive"),
+                "ot_amount": next_row.get("ot_amount"),
+                "gross_earnings": next_row.get("gross_earnings"),
+                "food_other_deduction": next_row.get("food_other_deduction"),
+                "other_deduction": next_row.get("other_deduction"),
+                "gross_salary": next_row.get("gross_salary"),
+                "basic_da": next_row.get("basic_da"),
+                "worked_days": next_row.get("worked_days"),
+                "basic_da_earned": next_row.get("basic_da_earned"),
+                "basic_da_for_pf": next_row.get("basic_da_for_pf"),
+                "per_day_salary": next_row.get("per_day_salary"),
+                "gross_earned": next_row.get("gross_earned"),
+                "employee_pf": next_row.get("employee_pf"),
+                "employer_pf": next_row.get("employer_pf"),
+                "pf_employee": next_row.get("pf_employee"),
+                "pf_employer": next_row.get("pf_employer"),
+                "total_deductions": next_row.get("total_deductions"),
+                "payable_after_deduction": next_row.get("payable_after_deduction"),
+                "total_earnings": next_row.get("total_earnings"),
+                "net_payable": next_row.get("net_payable"),
+                "remarks": next_row.get("remarks"),
+                "user_id": user_id,
+                "row_id": row_id,
+                "entity_id": normalized_entity_id,
+            },
+        )
+    )
+    if not updated_rows:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Payroll row not found.")
+    updated = _serialize_processing_row(updated_rows[0])
+    _insert_processing_audit(
+        db,
+        entity_id=normalized_entity_id,
+        payroll_month=updated.get("payroll_month"),
+        row_id=_parse_positive_int(updated.get("id")),
+        employee_id=_parse_positive_int(updated.get("employee_id")),
+        action="edit_payroll_row",
+        previous_value=current,
+        new_value=updated,
+        remarks=updated.get("remarks"),
+        user_id=user_id,
+    )
+    db.commit()
+    return {"success": True, "data": updated, "message": "Payroll row updated successfully."}
+
+
+def update_monthly_processing_payment_status(
+    db: Session,
+    user: LocalAuthUser,
+    *,
+    entity_id: int | None,
+    row_id: int,
+    payment_status: Any,
+    remarks: Any = None,
+) -> dict[str, Any]:
+    normalized_entity_id = _require_salary_advice_admin(db, user, entity_id)
+    _assert_entity_exists(db, normalized_entity_id)
+    normalized_status = _normalize_token(payment_status)
+    if normalized_status not in PAYMENT_STATUS_VALUES:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail={"message": "Select a valid payment status.", "errors": {"payment_status": "Invalid payment status."}},
+        )
+    current = _load_monthly_processing_row(db, entity_id=normalized_entity_id, row_id=row_id)
+    if not current:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Payroll row not found.")
+    user_id = _parse_positive_int(getattr(user, "id", None))
+    updated_rows = _rows(
+        db.execute(
+            text(
+                """
+                UPDATE payroll_monthly_processing
+                SET payment_status = :payment_status,
+                    updated_by = :user_id,
+                    updated_at = NOW()
+                WHERE id = :row_id
+                  AND entity_id = :entity_id
+                RETURNING *
+                """
+            ),
+            {"payment_status": normalized_status, "user_id": user_id, "row_id": row_id, "entity_id": normalized_entity_id},
+        )
+    )
+    if not updated_rows:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Payroll row not found.")
+    updated = _serialize_processing_row(updated_rows[0])
+    _insert_processing_audit(
+        db,
+        entity_id=normalized_entity_id,
+        payroll_month=updated.get("payroll_month"),
+        row_id=_parse_positive_int(updated.get("id")),
+        employee_id=_parse_positive_int(updated.get("employee_id")),
+        action="update_payment_status",
+        previous_value={"payment_status": current.get("payment_status")},
+        new_value={"payment_status": updated.get("payment_status")},
+        remarks=_nullable_string(remarks),
+        user_id=user_id,
+    )
+    db.commit()
+    return {"success": True, "data": updated, "message": "Payment status updated successfully."}
+
+
+def delete_monthly_processing_row(
+    db: Session,
+    user: LocalAuthUser,
+    *,
+    entity_id: int | None,
+    row_id: int,
+) -> dict[str, Any]:
+    normalized_entity_id = _require_salary_advice_admin(db, user, entity_id)
+    _assert_entity_exists(db, normalized_entity_id)
+    current = _load_monthly_processing_row(db, entity_id=normalized_entity_id, row_id=row_id)
+    if not current:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Payroll row not found.")
+    if current.get("payment_status") != "pending":
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Payroll already processed and cannot be deleted.")
+    user_id = _parse_positive_int(getattr(user, "id", None))
+    db.execute(
+        text(
+            """
+            DELETE FROM payroll_monthly_processing
+            WHERE id = :row_id
+              AND entity_id = :entity_id
+            """
+        ),
+        {"row_id": row_id, "entity_id": normalized_entity_id},
+    )
+    _insert_processing_audit(
+        db,
+        entity_id=normalized_entity_id,
+        payroll_month=current.get("payroll_month"),
+        row_id=None,
+        employee_id=_parse_positive_int(current.get("employee_id")),
+        action="delete_payroll_row",
+        previous_value=current,
+        remarks="Pending payroll row deleted.",
+        user_id=user_id,
+    )
+    db.commit()
+    return {"success": True, "data": current, "message": "Payroll row deleted successfully."}
 
 
 def export_monthly_processing_rows(

@@ -102,6 +102,7 @@ from app.modules.payroll.salary_assignments import (
     save_salary_assignment,
 )
 from app.modules.payroll.salary_advice import (
+    delete_monthly_processing_row,
     export_monthly_processing_rows,
     generate_draft_salary_advice,
     get_monthly_processing_row,
@@ -111,6 +112,8 @@ from app.modules.payroll.salary_advice import (
     lock_draft_salary_advice,
     save_payroll_processing_settings,
     save_draft_salary_advice,
+    update_monthly_processing_payment_status,
+    update_monthly_processing_row,
 )
 from app.modules.payroll.salary_structures import (
     add_salary_component,
@@ -2773,6 +2776,63 @@ def payroll_salary_advice_monthly_processing_row(
     if not parsed_row_id:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="entity_id and valid payroll row id are required.")
     return get_monthly_processing_row(
+        db,
+        user,
+        entity_id=_parse_positive_int(request.query_params.get("entity_id")),
+        row_id=parsed_row_id,
+    )
+
+
+@router.put("/salary-advice/monthly-processing/{row_id}")
+def payroll_salary_advice_monthly_processing_row_update(
+    row_id: str,
+    payload: dict[str, Any] = Body(default_factory=dict),
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    parsed_row_id = _parse_positive_int(row_id)
+    if not parsed_row_id:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="entity_id and valid payroll row id are required.")
+    return update_monthly_processing_row(
+        db,
+        user,
+        entity_id=_parse_positive_int(payload.get("entity_id")),
+        row_id=parsed_row_id,
+        payload=payload,
+    )
+
+
+@router.patch("/salary-advice/monthly-processing/{row_id}/payment-status")
+def payroll_salary_advice_monthly_processing_payment_status(
+    row_id: str,
+    payload: dict[str, Any] = Body(default_factory=dict),
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    parsed_row_id = _parse_positive_int(row_id)
+    if not parsed_row_id:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="entity_id and valid payroll row id are required.")
+    return update_monthly_processing_payment_status(
+        db,
+        user,
+        entity_id=_parse_positive_int(payload.get("entity_id")),
+        row_id=parsed_row_id,
+        payment_status=payload.get("payment_status"),
+        remarks=payload.get("remarks"),
+    )
+
+
+@router.delete("/salary-advice/monthly-processing/{row_id}")
+def payroll_salary_advice_monthly_processing_row_delete(
+    row_id: str,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    parsed_row_id = _parse_positive_int(row_id)
+    if not parsed_row_id:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="entity_id and valid payroll row id are required.")
+    return delete_monthly_processing_row(
         db,
         user,
         entity_id=_parse_positive_int(request.query_params.get("entity_id")),

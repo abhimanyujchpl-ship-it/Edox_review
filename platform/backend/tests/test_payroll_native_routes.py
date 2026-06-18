@@ -1809,6 +1809,168 @@ class PayrollNativeRoutesTests(unittest.TestCase):
         self.assertEqual(response.status_code, 403)
         self.assertEqual(response.json(), {"detail": "You do not have permission to access this payroll resource."})
 
+    def test_salary_advice_monthly_processing_update_runs_natively(self):
+        audit_inserts = 0
+
+        def handler(sql, params):
+            nonlocal audit_inserts
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row()]
+            if "SELECT 1 FROM companies" in sql:
+                return [{"exists": 1}]
+            if "FROM payroll_monthly_processing" in sql and "WHERE id = :row_id" in sql:
+                self.assertEqual(params, {"row_id": 1400, "entity_id": 42})
+                return [self.monthly_processing_row()]
+            if "UPDATE payroll_monthly_processing" in sql and "processing_status = 'manual_adjusted'" in sql:
+                self.assertEqual(params["row_id"], 1400)
+                self.assertEqual(params["entity_id"], 42)
+                self.assertEqual(params["user_id"], 7)
+                self.assertEqual(params["bonus_incentive"], 2000.0)
+                self.assertEqual(params["ot_amount"], 100.0)
+                self.assertEqual(params["other_deduction"], 50.0)
+                self.assertEqual(params["net_payable"], 33050.0)
+                return [
+                    self.monthly_processing_row(
+                        bonus_incentive=2000,
+                        ot_amount=100,
+                        other_deduction=50,
+                        net_payable=33050,
+                        remarks="Manual adjustment",
+                    )
+                ]
+            if "INSERT INTO payroll_processing_audit_logs" in sql:
+                audit_inserts += 1
+                self.assertEqual(params["action"], "edit_payroll_row")
+                self.assertEqual(params["row_id"], 1400)
+                self.assertEqual(params["employee_id"], 21)
+                self.assertEqual(params["remarks"], "Manual adjustment")
+                self.assertEqual(json.loads(params["new_value"])["net_payable"], 33050.0)
+                return []
+            return None
+
+        db = FakeDb(handler)
+        response = self.make_client(db=db).put(
+            "/api/payroll/salary-advice/monthly-processing/1400",
+            json={
+                "entity_id": 42,
+                "bonus_incentive": 2000,
+                "ot_amount": 100,
+                "food_other_deduction": 0,
+                "other_deduction": 50,
+                "remarks": "Manual adjustment",
+            },
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["message"], "Payroll row updated successfully.")
+        self.assertEqual(response.json()["data"]["net_payable"], 33050)
+        self.assertEqual(audit_inserts, 1)
+        self.assertEqual(db.commits, 1)
+
+    def test_salary_advice_monthly_processing_update_rejects_processed_row(self):
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row()]
+            if "SELECT 1 FROM companies" in sql:
+                return [{"exists": 1}]
+            if "FROM payroll_monthly_processing" in sql and "WHERE id = :row_id" in sql:
+                return [self.monthly_processing_row(payment_status="processed")]
+            return None
+
+        db = FakeDb(handler)
+        response = self.make_client(db=db).put(
+            "/api/payroll/salary-advice/monthly-processing/1400",
+            json={"entity_id": 42, "bonus_incentive": 0},
+        )
+
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.json(), {"detail": "Processed payroll row cannot be edited."})
+        self.assertEqual(db.commits, 0)
+
+    def test_salary_advice_monthly_processing_payment_status_runs_natively(self):
+        audit_inserts = 0
+
+        def handler(sql, params):
+            nonlocal audit_inserts
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row()]
+            if "SELECT 1 FROM companies" in sql:
+                return [{"exists": 1}]
+            if "FROM payroll_monthly_processing" in sql and "WHERE id = :row_id" in sql:
+                return [self.monthly_processing_row(payment_status="pending")]
+            if "UPDATE payroll_monthly_processing" in sql and "payment_status = :payment_status" in sql:
+                self.assertEqual(params, {"payment_status": "processed", "user_id": 7, "row_id": 1400, "entity_id": 42})
+                return [self.monthly_processing_row(payment_status="processed")]
+            if "INSERT INTO payroll_processing_audit_logs" in sql:
+                audit_inserts += 1
+                self.assertEqual(params["action"], "update_payment_status")
+                self.assertEqual(json.loads(params["previous_value"]), {"payment_status": "pending"})
+                self.assertEqual(json.loads(params["new_value"]), {"payment_status": "processed"})
+                self.assertEqual(params["remarks"], "Paid")
+                return []
+            return None
+
+        db = FakeDb(handler)
+        response = self.make_client(db=db).patch(
+            "/api/payroll/salary-advice/monthly-processing/1400/payment-status",
+            json={"entity_id": 42, "payment_status": "processed", "remarks": "Paid"},
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["message"], "Payment status updated successfully.")
+        self.assertEqual(response.json()["data"]["payment_status"], "processed")
+        self.assertEqual(audit_inserts, 1)
+        self.assertEqual(db.commits, 1)
+
+    def test_salary_advice_monthly_processing_delete_runs_natively(self):
+        audit_inserts = 0
+
+        def handler(sql, params):
+            nonlocal audit_inserts
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row()]
+            if "SELECT 1 FROM companies" in sql:
+                return [{"exists": 1}]
+            if "FROM payroll_monthly_processing" in sql and "WHERE id = :row_id" in sql:
+                return [self.monthly_processing_row(payment_status="pending")]
+            if "DELETE FROM payroll_monthly_processing" in sql:
+                self.assertEqual(params, {"row_id": 1400, "entity_id": 42})
+                return []
+            if "INSERT INTO payroll_processing_audit_logs" in sql:
+                audit_inserts += 1
+                self.assertEqual(params["action"], "delete_payroll_row")
+                self.assertEqual(params["row_id"], None)
+                self.assertEqual(params["remarks"], "Pending payroll row deleted.")
+                self.assertEqual(json.loads(params["previous_value"])["id"], 1400)
+                return []
+            return None
+
+        db = FakeDb(handler)
+        response = self.make_client(db=db).delete("/api/payroll/salary-advice/monthly-processing/1400?entity_id=42")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["message"], "Payroll row deleted successfully.")
+        self.assertEqual(response.json()["data"]["id"], 1400)
+        self.assertEqual(audit_inserts, 1)
+        self.assertEqual(db.commits, 1)
+
+    def test_salary_advice_monthly_processing_delete_rejects_non_pending_row(self):
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row()]
+            if "SELECT 1 FROM companies" in sql:
+                return [{"exists": 1}]
+            if "FROM payroll_monthly_processing" in sql and "WHERE id = :row_id" in sql:
+                return [self.monthly_processing_row(payment_status="processed")]
+            return None
+
+        db = FakeDb(handler)
+        response = self.make_client(db=db).delete("/api/payroll/salary-advice/monthly-processing/1400?entity_id=42")
+
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.json(), {"detail": "Payroll already processed and cannot be deleted."})
+        self.assertEqual(db.commits, 0)
+
     def test_salary_advice_list_runs_natively_for_admin(self):
         def handler(sql, params):
             if "lower(payload->>'email')" in sql:
