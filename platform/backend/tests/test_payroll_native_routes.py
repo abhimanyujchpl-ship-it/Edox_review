@@ -1971,6 +1971,137 @@ class PayrollNativeRoutesTests(unittest.TestCase):
         self.assertEqual(response.json(), {"detail": "Payroll already processed and cannot be deleted."})
         self.assertEqual(db.commits, 0)
 
+    def test_salary_advice_generate_payroll_runs_natively(self):
+        settings_reads = 0
+        upserts = 0
+        audit_inserts = 0
+
+        def handler(sql, params):
+            nonlocal settings_reads, upserts, audit_inserts
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row()]
+            if "SELECT 1 FROM companies" in sql:
+                return [{"exists": 1}]
+            if "FROM payroll_master_records" in sql and "master_type = 'payroll_processing_settings'" in sql:
+                settings_reads += 1
+                return []
+            if "INSERT INTO payroll_master_records" in sql and "payroll_processing_settings" in sql:
+                saved_payload = json.loads(params["payload"])
+                self.assertEqual(saved_payload["lop_calculation_basis"], "calendar_days")
+                self.assertEqual(saved_payload["missed_punch_payroll_treatment"], "treat_as_lop")
+                return [{"id": 1301, "payload": saved_payload}]
+            if "FROM payroll_employee_salary_assignments a" in sql:
+                self.assertEqual(params, {"entity_id": 42, "payroll_month": "2026-01"})
+                return [
+                    self.salary_assignment_row(
+                        payroll_start_month="2026-01",
+                        effective_from="2026-01",
+                        fixed_monthly_salary=31000,
+                        annual_ctc=372000,
+                        pf_applicable=False,
+                        pt_applicable=True,
+                        structure_employee_category="staff",
+                        employee_payload={"employee_category": "staff"},
+                    )
+                ]
+            if "FROM payroll_salary_components" in sql:
+                self.assertEqual(params["entity_id"], 42)
+                return [self.salary_component_row(salary_structure_id=300, calculation_value=50)]
+            if "FROM payroll_employee_loans_advances" in sql:
+                return []
+            if "FROM payroll_attendance_records" in sql:
+                self.assertEqual(params["payroll_month"], "2026-01")
+                return []
+            if "INSERT INTO payroll_monthly_processing" in sql:
+                upserts += 1
+                self.assertEqual(params["entity_id"], 42)
+                self.assertEqual(params["payroll_month"], "2026-01")
+                self.assertEqual(params["employee_id"], 21)
+                self.assertEqual(params["payment_status"], "pending")
+                saved_payload = json.loads(params["payload"])
+                self.assertEqual(saved_payload["calculation_method"], "platform_native")
+                return [self.monthly_processing_row(**params, record_id=1400)]
+            if "INSERT INTO payroll_processing_audit_logs" in sql:
+                audit_inserts += 1
+                self.assertEqual(params["action"], "generate_payroll")
+                self.assertEqual(params["employee_id"], 21)
+                self.assertEqual(json.loads(params["new_value"])["id"], 1400)
+                return []
+            return None
+
+        db = FakeDb(handler)
+        response = self.make_client(db=db).post(
+            "/api/payroll/salary-advice/generate-payroll",
+            json={"entity_id": 42, "payroll_month": "2026-01", "lop_calculation_basis": "calendar_days"},
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["message"], "Payroll generated successfully.")
+        self.assertEqual(response.json()["data"]["total_assignments"], 1)
+        self.assertEqual(response.json()["data"]["skipped_processed"], 0)
+        self.assertEqual(upserts, 1)
+        self.assertEqual(audit_inserts, 1)
+        self.assertEqual(settings_reads, 2)
+        self.assertEqual(db.commits, 1)
+
+    def test_salary_advice_regenerate_payroll_reports_processed_skips(self):
+        audit_inserts = 0
+
+        def handler(sql, params):
+            nonlocal audit_inserts
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row()]
+            if "SELECT 1 FROM companies" in sql:
+                return [{"exists": 1}]
+            if "FROM payroll_master_records" in sql and "master_type = 'payroll_processing_settings'" in sql:
+                return [
+                    self.master_record_row(
+                        master_type="payroll_processing_settings",
+                        record_code="DEFAULT",
+                        payload={"lop_calculation_basis": "calendar_days", "missed_punch_payroll_treatment": "treat_as_lop"},
+                    )
+                ]
+            if "UPDATE payroll_master_records" in sql and "Payroll Processing Settings" in sql:
+                saved_payload = json.loads(params["payload"])
+                return [{"id": 1300, "payload": saved_payload}]
+            if "FROM payroll_employee_salary_assignments a" in sql:
+                return [
+                    self.salary_assignment_row(
+                        payroll_start_month="2026-01",
+                        effective_from="2026-01",
+                        fixed_monthly_salary=31000,
+                        annual_ctc=372000,
+                        pf_applicable=False,
+                        structure_employee_category="staff",
+                        employee_payload={"employee_category": "staff"},
+                    )
+                ]
+            if "FROM payroll_salary_components" in sql:
+                return [self.salary_component_row(salary_structure_id=300, calculation_value=50)]
+            if "FROM payroll_employee_loans_advances" in sql:
+                return []
+            if "FROM payroll_attendance_records" in sql:
+                return []
+            if "INSERT INTO payroll_monthly_processing" in sql:
+                return []
+            if "INSERT INTO payroll_processing_audit_logs" in sql:
+                audit_inserts += 1
+                return []
+            return None
+
+        db = FakeDb(handler)
+        response = self.make_client(db=db).post(
+            "/api/payroll/salary-advice/regenerate-payroll",
+            json={"entity_id": 42, "payroll_month": "2026-01"},
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["message"], "Payroll regenerated. 1 processed row(s) were not overwritten.")
+        self.assertEqual(response.json()["data"]["generated"], [])
+        self.assertEqual(response.json()["data"]["skipped_processed"], 1)
+        self.assertEqual(audit_inserts, 0)
+        self.assertEqual(db.commits, 1)
+
     def test_salary_advice_list_runs_natively_for_admin(self):
         def handler(sql, params):
             if "lower(payload->>'email')" in sql:

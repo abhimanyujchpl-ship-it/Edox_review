@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import calendar
 from datetime import date, datetime
 import json
 import re
@@ -19,6 +20,74 @@ PROCESSING_SETTING_CODE = "DEFAULT"
 LOP_BASIS_VALUES = {"calendar_days", "working_days"}
 MISSED_PUNCH_TREATMENT_VALUES = {"treat_as_lop", "hold", "present_until_approval"}
 PAYMENT_STATUS_VALUES = {"pending", "processed", "failed", "hold"}
+MONTHLY_PROCESSING_WRITE_FIELDS = (
+    "entity_id",
+    "payroll_month",
+    "employee_id",
+    "employee_code",
+    "employee_name",
+    "department_id",
+    "department_name",
+    "designation_id",
+    "designation_name",
+    "salary_structure_id",
+    "salary_structure_name",
+    "employee_category",
+    "calendar_days",
+    "working_days",
+    "present_days",
+    "half_day_count",
+    "leave_days",
+    "paid_leave_days",
+    "unpaid_leave_days",
+    "lop_days",
+    "holiday_days",
+    "week_off_days",
+    "absent_days",
+    "missed_punch_days",
+    "not_recorded_days",
+    "payable_days",
+    "ot_hours",
+    "fixed_monthly_salary",
+    "gross_salary",
+    "basic",
+    "basic_da",
+    "hra",
+    "medical_allowance",
+    "travel_allowance",
+    "conveyance",
+    "special_allowance",
+    "bonus_incentive",
+    "ot_amount",
+    "gross_earnings",
+    "worked_days",
+    "basic_da_earned",
+    "basic_da_for_pf",
+    "per_day_salary",
+    "gross_earned",
+    "lop_deduction",
+    "pf_employee",
+    "pf_employer",
+    "employee_pf",
+    "employer_pf",
+    "esi_employee",
+    "esi_employer",
+    "professional_tax",
+    "tds",
+    "food_other_deduction",
+    "advance_deduction",
+    "loan_recovery",
+    "other_deduction",
+    "total_deductions",
+    "payable_after_deduction",
+    "total_earnings",
+    "net_payable",
+    "payment_status",
+    "processing_status",
+    "lop_calculation_basis",
+    "remarks",
+    "payload",
+)
 MONTHLY_PROCESSING_NUMERIC_FIELDS = (
     "calendar_days",
     "working_days",
@@ -135,6 +204,21 @@ def _normalize_token(raw: Any) -> str:
     return re.sub(r"(^_+|_+$)", "", re.sub(r"[^a-z0-9]+", "_", str(raw or "").strip().lower()))
 
 
+def _to_bool(raw: Any, fallback: bool = False) -> bool:
+    if raw is None:
+        return fallback
+    if isinstance(raw, bool):
+        return raw
+    if isinstance(raw, (int, float)):
+        return raw != 0
+    token = str(raw).strip().lower()
+    if token in {"true", "1", "yes", "y", "on"}:
+        return True
+    if token in {"false", "0", "no", "n", "off"}:
+        return False
+    return fallback
+
+
 def _json_dict(raw: Any) -> dict[str, Any]:
     if isinstance(raw, dict):
         return raw
@@ -242,6 +326,169 @@ def _processing_status_label(value: Any) -> str:
     if token == "hold":
         return "Hold (Manually Paused)"
     return " ".join(item.capitalize() for item in token.split("_") if item) or "Pending"
+
+
+def _month_range(payroll_month: str) -> dict[str, Any]:
+    year, month = [int(part) for part in payroll_month.split("-")]
+    total_days = calendar.monthrange(year, month)[1]
+    return {
+        "year": year,
+        "month": month,
+        "start": f"{payroll_month}-01",
+        "end": f"{payroll_month}-{total_days:02d}",
+        "total_days": total_days,
+    }
+
+
+def _default_working_days(payroll_month: str) -> int:
+    month = _month_range(payroll_month)
+    return sum(
+        1
+        for day in range(1, int(month["total_days"]) + 1)
+        if date(int(month["year"]), int(month["month"]), day).weekday() != 6
+    )
+
+
+def _parse_date_text(raw: Any) -> str | None:
+    if raw is None or raw == "":
+        return None
+    if isinstance(raw, datetime):
+        return raw.date().isoformat()
+    if isinstance(raw, date):
+        return raw.isoformat()
+    text_value = str(raw).strip()
+    if not text_value:
+        return None
+    try:
+        return datetime.fromisoformat(text_value.replace("Z", "+00:00")).date().isoformat()
+    except ValueError:
+        return text_value[:10]
+
+
+def _normalize_attendance_status(raw: Any) -> str:
+    status_value = _normalize_token(raw)
+    if status_value in {"checked_in", "checked_out", "late", "wfh"}:
+        return "present"
+    if status_value in {"halfday", "half_day_present"}:
+        return "half_day"
+    if status_value in {"unpaid_leave"}:
+        return "lop"
+    if status_value == "week_off":
+        return "weekly_off"
+    return status_value
+
+
+def _parse_hours(raw: Any) -> float:
+    if raw is None or raw == "":
+        return 0.0
+    text_value = str(raw).strip()
+    if not text_value:
+        return 0.0
+    match = re.match(r"^(\d{1,3}):(\d{1,2})(?::\d{1,2})?$", text_value)
+    if match:
+        return float(match.group(1)) + float(match.group(2)) / 60
+    return _number(text_value)
+
+
+def _component_token(component: dict[str, Any]) -> str:
+    return _normalize_token(f"{component.get('component_code') or ''} {component.get('component_name') or ''}")
+
+
+def _component_amount(component: dict[str, Any], context: dict[str, float]) -> float:
+    value = _number(component.get("calculation_value"))
+    method = component.get("calculation_method")
+    if method == "fixed_amount":
+        return value
+    if method == "percentage_of_fixed_monthly_salary":
+        return context["fixed_monthly_salary"] * value / 100
+    if method == "percentage_of_basic":
+        return context["basic"] * value / 100
+    if method == "percentage_of_ctc":
+        return (context["annual_ctc"] / 12) * value / 100
+    if method == "percentage_of_gross":
+        return (context["gross_so_far"] or context["fixed_monthly_salary"]) * value / 100
+    return 0.0
+
+
+def _find_earning_component(components: list[dict[str, Any]], *needles: str) -> dict[str, Any] | None:
+    for component in components:
+        token = _component_token(component)
+        token_parts = set(token.split("_"))
+        if any(needle in token or needle in token_parts for needle in needles):
+            return component
+    return None
+
+
+def _calculate_earnings_from_components(
+    *,
+    assignment: dict[str, Any],
+    components: list[dict[str, Any]],
+    ot_hours: float,
+    working_days: float,
+) -> dict[str, float]:
+    fixed_monthly_salary = _number(assignment.get("fixed_monthly_salary"))
+    annual_ctc = _number_or_default(assignment.get("annual_ctc"), fixed_monthly_salary * 12)
+    earning_components = [component for component in components if component.get("component_type") == "earning"]
+    context = {"fixed_monthly_salary": fixed_monthly_salary, "annual_ctc": annual_ctc, "basic": 0.0, "gross_so_far": 0.0}
+    basic_component = _find_earning_component(earning_components, "basic")
+    da_component = _find_earning_component(earning_components, "da", "dearness", "dearness_allowance")
+    basic = _component_amount(basic_component, context) if basic_component else fixed_monthly_salary * 0.4
+    context["basic"] = basic
+    context["gross_so_far"] += basic
+    da = _component_amount(da_component, context) if da_component else 0.0
+    context["gross_so_far"] += da
+    hra_component = _find_earning_component(earning_components, "hra")
+    medical_component = _find_earning_component(earning_components, "medical")
+    travel_component = _find_earning_component(earning_components, "travel", "travelling")
+    conveyance_component = _find_earning_component(earning_components, "conveyance")
+    special_component = _find_earning_component(earning_components, "special")
+    bonus_component = _find_earning_component(earning_components, "bonus", "incentive")
+    ot_component = _find_earning_component(earning_components, "overtime", "ot")
+    hra = _component_amount(hra_component, context) if hra_component else basic * 0.4
+    context["gross_so_far"] += hra
+    medical_allowance = _component_amount(medical_component, context) if medical_component else 0.0
+    context["gross_so_far"] += medical_allowance
+    travel_allowance = _component_amount(travel_component, context) if travel_component else 0.0
+    context["gross_so_far"] += travel_allowance
+    conveyance = _component_amount(conveyance_component, context) if conveyance_component else 0.0
+    context["gross_so_far"] += conveyance
+    special_allowance = _component_amount(special_component, context) if special_component else 0.0
+    context["gross_so_far"] += special_allowance
+    bonus_incentive = _component_amount(bonus_component, context) if bonus_component else 0.0
+    context["gross_so_far"] += bonus_incentive
+    base_without_special = basic + da + hra + medical_allowance + travel_allowance + conveyance
+    if base_without_special + special_allowance < fixed_monthly_salary:
+        special_allowance += fixed_monthly_salary - base_without_special - special_allowance
+    configured_ot_rate = _number((ot_component or {}).get("calculation_value"))
+    fallback_ot_rate = fixed_monthly_salary / (working_days * 8) if working_days > 0 else 0.0
+    ot_rate = configured_ot_rate if configured_ot_rate > 0 else fallback_ot_rate
+    ot_amount = ot_hours * ot_rate if _to_bool(assignment.get("ot_applicable")) else 0.0
+    return {
+        "basic": _round_money(basic),
+        "basic_da": _round_money(basic + da),
+        "hra": _round_money(hra),
+        "medical_allowance": _round_money(medical_allowance),
+        "travel_allowance": _round_money(travel_allowance),
+        "conveyance": _round_money(conveyance),
+        "special_allowance": _round_money(special_allowance),
+        "bonus_incentive": _round_money(bonus_incentive),
+        "ot_amount": _round_money(ot_amount),
+        "ot_rate": _round_money(ot_rate),
+    }
+
+
+def _calculate_statutory(assignment: dict[str, Any], gross_earned: float, fixed_monthly_salary: float) -> dict[str, float]:
+    gross_for_esi = gross_earned or fixed_monthly_salary
+    esi_allowed = _to_bool(assignment.get("esi_applicable")) and gross_for_esi <= 21000
+    work_state = str(assignment.get("work_state") or "").strip().lower()
+    annual_estimate = _number_or_default(assignment.get("annual_ctc"), fixed_monthly_salary * 12)
+    tds = _round_money(annual_estimate * 0.0 if not _to_bool(assignment.get("tds_applicable")) else 0.0)
+    return {
+        "esi_employee": _round_money(gross_for_esi * 0.0075) if esi_allowed else 0.0,
+        "esi_employer": _round_money(gross_for_esi * 0.0325) if esi_allowed else 0.0,
+        "professional_tax": 200.0 if _to_bool(assignment.get("pt_applicable")) and work_state == "karnataka" and fixed_monthly_salary >= 25000 else 0.0,
+        "tds": tds,
+    }
 
 
 def _recalculate_processing_row(row: dict[str, Any]) -> dict[str, Any]:
@@ -582,6 +829,428 @@ def _insert_processing_audit(
     )
 
 
+def _load_active_assignments(db: Session, *, entity_id: int, payroll_month: str) -> list[dict[str, Any]]:
+    rows = _rows(
+        db.execute(
+            text(
+                """
+                SELECT a.*,
+                       s.employee_category AS structure_employee_category,
+                       s.round_off_rule,
+                       s.decimal_precision,
+                       e.payload AS employee_payload
+                FROM payroll_employee_salary_assignments a
+                JOIN payroll_master_records e
+                  ON e.id = a.employee_id
+                 AND e.entity_id = a.entity_id
+                 AND e.master_type = 'employee'
+                 AND e.deleted_at IS NULL
+                 AND e.is_active = TRUE
+                LEFT JOIN payroll_salary_structures s
+                  ON s.id = a.salary_structure_id
+                 AND s.entity_id = a.entity_id
+                 AND s.deleted_at IS NULL
+                WHERE a.entity_id = :entity_id
+                  AND a.status = 'active'
+                  AND a.deleted_at IS NULL
+                  AND a.payroll_start_month <= :payroll_month
+                  AND a.effective_from <= :payroll_month
+                  AND COALESCE(a.effective_to, '9999-12') >= :payroll_month
+                ORDER BY a.employee_name ASC, a.id ASC
+                """
+            ),
+            {"entity_id": entity_id, "payroll_month": payroll_month},
+        )
+    )
+    for row in rows:
+        row["employee_payload"] = _json_dict(row.get("employee_payload"))
+    return rows
+
+
+def _load_components_by_structure(db: Session, *, entity_id: int, structure_ids: list[int]) -> dict[int, list[dict[str, Any]]]:
+    clean_ids = sorted({_parse_positive_int(value) for value in structure_ids if _parse_positive_int(value)})
+    if not clean_ids:
+        return {}
+    params: dict[str, Any] = {"entity_id": entity_id}
+    placeholders = []
+    for index, structure_id in enumerate(clean_ids):
+        key = f"structure_id_{index}"
+        params[key] = structure_id
+        placeholders.append(f":{key}")
+    rows = _rows(
+        db.execute(
+            text(
+                f"""
+                SELECT *
+                FROM payroll_salary_components
+                WHERE entity_id = :entity_id
+                  AND salary_structure_id IN ({", ".join(placeholders)})
+                  AND is_active = TRUE
+                ORDER BY salary_structure_id ASC, display_order ASC, id ASC
+                """
+            ),
+            params,
+        )
+    )
+    grouped: dict[int, list[dict[str, Any]]] = {}
+    for row in rows:
+        structure_id = _parse_positive_int(row.get("salary_structure_id"))
+        if not structure_id:
+            continue
+        grouped.setdefault(structure_id, []).append(row)
+    return grouped
+
+
+def _load_recovery_summary(db: Session, *, entity_id: int, payroll_month: str) -> dict[int, dict[str, float]]:
+    rows = _rows(
+        db.execute(
+            text(
+                """
+                SELECT *
+                FROM payroll_employee_loans_advances
+                WHERE entity_id = :entity_id
+                  AND deleted_at IS NULL
+                  AND lower(status) IN ('approved', 'disbursed', 'recovery_in_progress', 'pending_recovery')
+                """
+            ),
+            {"entity_id": entity_id},
+        )
+    )
+    result: dict[int, dict[str, float]] = {}
+    for row in rows:
+        employee_id = _parse_positive_int(row.get("employee_id"))
+        if not employee_id:
+            continue
+        payload = _json_dict(row.get("payload"))
+        start_month = _nullable_string(payload.get("repayment_start_month") or payload.get("recovery_start_month") or payload.get("start_month") or row.get("payroll_month"))
+        end_month = _nullable_string(payload.get("end_month") or payload.get("repayment_end_month"))
+        if start_month and start_month > payroll_month:
+            continue
+        if end_month and end_month < payroll_month:
+            continue
+        request_type = _normalize_token(payload.get("request_type") or payload.get("type") or row.get("operation_key"))
+        amount = _number_or_default(payload.get("monthly_recovery_amount") or payload.get("emi_amount") or payload.get("monthly_emi") or row.get("amount"), 0.0)
+        current = result.setdefault(employee_id, {"advance": 0.0, "loan": 0.0})
+        if "loan" in request_type:
+            current["loan"] += amount
+        else:
+            current["advance"] += amount
+    return result
+
+
+def _load_generation_attendance_rows(db: Session, *, entity_id: int, payroll_month: str) -> list[dict[str, Any]]:
+    month = _month_range(payroll_month)
+    rows = _rows(
+        db.execute(
+            text(
+                """
+                SELECT *
+                FROM payroll_attendance_records
+                WHERE entity_id = :entity_id
+                  AND deleted_at IS NULL
+                  AND (
+                    payroll_month = :payroll_month
+                    OR (attendance_date IS NOT NULL AND attendance_date BETWEEN CAST(:start_date AS date) AND CAST(:end_date AS date))
+                  )
+                """
+            ),
+            {"entity_id": entity_id, "payroll_month": payroll_month, "start_date": month["start"], "end_date": month["end"]},
+        )
+    )
+    return rows
+
+
+def _attendance_rows_by_employee(rows: list[dict[str, Any]], payroll_month: str) -> dict[int, list[dict[str, Any]]]:
+    month = _month_range(payroll_month)
+    grouped: dict[int, list[dict[str, Any]]] = {}
+    for row in rows:
+        employee_id = _parse_positive_int(row.get("employee_id"))
+        if not employee_id:
+            continue
+        payload = _json_dict(row.get("payload"))
+        date_text = _parse_date_text(row.get("attendance_date") or row.get("operation_date") or payload.get("attendance_date") or payload.get("date"))
+        if date_text and (date_text < month["start"] or date_text > month["end"]):
+            continue
+        row = dict(row)
+        row["payload"] = payload
+        grouped.setdefault(employee_id, []).append(row)
+    return grouped
+
+
+def _attendance_summary(
+    *,
+    assignment: dict[str, Any],
+    payroll_month: str,
+    lop_basis: str,
+    missed_punch_treatment: str,
+    attendance_rows: list[dict[str, Any]],
+) -> dict[str, Any]:
+    month = _month_range(payroll_month)
+    calendar_days = float(month["total_days"])
+    working_days = float(_default_working_days(payroll_month))
+    week_off_days = calendar_days - working_days
+    if not attendance_rows:
+        present_days = working_days
+        half_day_count = leave_days = paid_leave_days = unpaid_leave_days = lop_days = absent_days = missed_punch_days = not_recorded_days = ot_hours = 0.0
+    else:
+        seen_dates: set[str] = set()
+        present_days = half_day_count = leave_days = paid_leave_days = unpaid_leave_days = lop_days = absent_days = missed_punch_days = ot_hours = 0.0
+        for row in attendance_rows:
+            payload = _json_dict(row.get("payload"))
+            date_text = _parse_date_text(row.get("attendance_date") or row.get("operation_date") or payload.get("attendance_date") or payload.get("date"))
+            if date_text:
+                seen_dates.add(date_text)
+            status_value = _normalize_attendance_status(
+                row.get("final_attendance_status")
+                or row.get("attendance_status")
+                or payload.get("final_attendance_status")
+                or payload.get("attendance_status")
+                or payload.get("status")
+                or row.get("status")
+            )
+            ot_hours += max(_parse_hours(row.get("ot_hours")), _parse_hours(payload.get("ot_hours")), _parse_hours(payload.get("ot_minutes")) / 60)
+            if status_value == "half_day":
+                half_day_count += 1
+                present_days += 0.5
+                lop_days += 0.5
+            elif status_value in {"leave", "paid_leave"}:
+                leave_days += 1
+                paid_leave_days += 1
+            elif status_value in {"lop", "unpaid_leave"}:
+                lop_days += max(1.0, _number(payload.get("lop_days")))
+                unpaid_leave_days += 1
+            elif status_value in {"absent"}:
+                absent_days += 1
+                lop_days += _number(payload.get("lop_days"))
+            elif status_value == "missed_punch":
+                missed_punch_days += 1
+                if missed_punch_treatment == "treat_as_lop":
+                    lop_days += 1
+                elif missed_punch_treatment == "present_until_approval":
+                    present_days += 1
+            elif status_value in {"holiday", "weekly_off"}:
+                continue
+            else:
+                present_days += 1
+        not_recorded_days = max(0.0, working_days - len(seen_dates))
+    salary_divisor = working_days if lop_basis == "working_days" else calendar_days
+    fixed_monthly_salary = _number(assignment.get("fixed_monthly_salary"))
+    per_day_salary = _round_money(fixed_monthly_salary / salary_divisor) if salary_divisor > 0 else 0.0
+    payable_days = max(0.0, working_days - lop_days) + (week_off_days if lop_basis == "calendar_days" else 0.0)
+    requires_attention = missed_punch_days > 0 and missed_punch_treatment == "hold"
+    return {
+        "calendar_days": calendar_days,
+        "working_days": working_days,
+        "present_days": _round_money(present_days),
+        "half_day_count": _round_money(half_day_count),
+        "leave_days": _round_money(leave_days),
+        "paid_leave_days": _round_money(paid_leave_days),
+        "unpaid_leave_days": _round_money(unpaid_leave_days),
+        "lop_days": _round_money(lop_days),
+        "holiday_days": 0.0,
+        "week_off_days": _round_money(week_off_days),
+        "absent_days": _round_money(absent_days),
+        "missed_punch_days": _round_money(missed_punch_days),
+        "not_recorded_days": _round_money(not_recorded_days),
+        "payable_days": _round_money(min(payable_days, calendar_days)),
+        "ot_hours": _round_money(ot_hours),
+        "per_day_salary": per_day_salary,
+        "lop_deduction": _round_money(per_day_salary * lop_days),
+        "payment_status": "hold" if requires_attention else "pending",
+        "processing_status": "attention_required" if requires_attention else "generated",
+        "requires_attention": requires_attention,
+    }
+
+
+def _build_generated_processing_row(
+    *,
+    assignment: dict[str, Any],
+    components: list[dict[str, Any]],
+    recovery: dict[str, float],
+    payroll_month: str,
+    lop_basis: str,
+    missed_punch_treatment: str,
+    attendance_rows: list[dict[str, Any]],
+) -> dict[str, Any]:
+    fixed_monthly_salary = _number(assignment.get("fixed_monthly_salary"))
+    summary = _attendance_summary(
+        assignment=assignment,
+        payroll_month=payroll_month,
+        lop_basis=lop_basis,
+        missed_punch_treatment=missed_punch_treatment,
+        attendance_rows=attendance_rows,
+    )
+    earnings = _calculate_earnings_from_components(
+        assignment=assignment,
+        components=components,
+        ot_hours=summary["ot_hours"],
+        working_days=summary["working_days"],
+    )
+    divisor = summary["working_days"] if lop_basis == "working_days" else summary["calendar_days"]
+    worked_days = _round_money(max(0.0, divisor - summary["lop_days"]))
+    gross_earned = _round_money(summary["per_day_salary"] * worked_days) if divisor > 0 else 0.0
+    statutory = _calculate_statutory(assignment, gross_earned, fixed_monthly_salary)
+    employee_payload = _json_dict(assignment.get("employee_payload"))
+    return _recalculate_processing_row(
+        {
+            "entity_id": assignment.get("entity_id"),
+            "payroll_month": payroll_month,
+            "employee_id": assignment.get("employee_id"),
+            "employee_code": assignment.get("employee_code"),
+            "employee_name": assignment.get("employee_name"),
+            "department_id": assignment.get("department_id"),
+            "department_name": assignment.get("department_name"),
+            "designation_id": assignment.get("designation_id"),
+            "designation_name": assignment.get("designation_name"),
+            "salary_structure_id": assignment.get("salary_structure_id"),
+            "salary_structure_name": assignment.get("salary_structure_name"),
+            "employee_category": assignment.get("structure_employee_category") or employee_payload.get("employee_category"),
+            "calendar_days": summary["calendar_days"],
+            "working_days": summary["working_days"],
+            "present_days": summary["present_days"],
+            "half_day_count": summary["half_day_count"],
+            "leave_days": summary["leave_days"],
+            "paid_leave_days": summary["paid_leave_days"],
+            "unpaid_leave_days": summary["unpaid_leave_days"],
+            "lop_days": summary["lop_days"],
+            "holiday_days": summary["holiday_days"],
+            "week_off_days": summary["week_off_days"],
+            "absent_days": summary["absent_days"],
+            "missed_punch_days": summary["missed_punch_days"],
+            "not_recorded_days": summary["not_recorded_days"],
+            "payable_days": summary["payable_days"],
+            "ot_hours": summary["ot_hours"],
+            "fixed_monthly_salary": fixed_monthly_salary,
+            "gross_salary": fixed_monthly_salary,
+            **earnings,
+            "gross_earnings": 0,
+            "worked_days": worked_days,
+            "gross_earned": gross_earned,
+            "per_day_salary": summary["per_day_salary"],
+            "lop_deduction": summary["lop_deduction"],
+            **statutory,
+            "advance_deduction": _round_money(recovery.get("advance")),
+            "loan_recovery": _round_money(recovery.get("loan")),
+            "food_other_deduction": 0,
+            "other_deduction": 0,
+            "total_deductions": 0,
+            "net_payable": 0,
+            "payment_status": summary["payment_status"],
+            "processing_status": summary["processing_status"],
+            "lop_calculation_basis": lop_basis,
+            "remarks": "Missed punch attendance requires payroll review." if summary["requires_attention"] else None,
+            "payload": {
+                "calculation_method": "platform_native",
+                "lop_basis": lop_basis,
+                "missed_punch_payroll_treatment": missed_punch_treatment,
+                "per_day_salary": summary["per_day_salary"],
+                "ot_rate": earnings["ot_rate"],
+                "pf_applicable": _to_bool(assignment.get("pf_applicable")),
+                "pf_deduct_on": assignment.get("pf_deduct_on") or "wage_ceiling",
+                "pf_wage_limit": 15000,
+                "pf_employee_rate": 12,
+                "pf_employer_rate": 12,
+                "attendance_summary": summary,
+                "recovery_summary": recovery,
+            },
+        }
+    )
+
+
+def _upsert_generated_processing_row(db: Session, row: dict[str, Any], user_id: int | None) -> dict[str, Any] | None:
+    columns = [*MONTHLY_PROCESSING_WRITE_FIELDS, "created_by", "updated_by"]
+    params = {
+        field: (_json_dumps(row.get(field) or {}) if field == "payload" else row.get(field))
+        for field in MONTHLY_PROCESSING_WRITE_FIELDS
+    }
+    params["created_by"] = user_id
+    params["updated_by"] = user_id
+    update_fields = [field for field in MONTHLY_PROCESSING_WRITE_FIELDS if field not in {"entity_id", "employee_id", "payroll_month"}]
+    values_sql = [f"CAST(:{field} AS jsonb)" if field == "payload" else f":{field}" for field in columns]
+    rows = _rows(
+        db.execute(
+            text(
+                f"""
+                INSERT INTO payroll_monthly_processing ({", ".join(columns)})
+                VALUES ({", ".join(values_sql)})
+                ON CONFLICT (entity_id, employee_id, payroll_month)
+                DO UPDATE SET
+                  {", ".join(f"{field} = EXCLUDED.{field}" for field in update_fields)},
+                  updated_by = EXCLUDED.updated_by,
+                  updated_at = NOW()
+                WHERE payroll_monthly_processing.payment_status <> 'processed'
+                RETURNING *
+                """
+            ),
+            params,
+        )
+    )
+    return _serialize_processing_row(rows[0]) if rows else None
+
+
+def _generate_payroll(
+    db: Session,
+    *,
+    entity_id: int,
+    payroll_month: str,
+    department: str | None,
+    employee_category: str | None,
+    lop_basis: str,
+    missed_punch_treatment: str,
+    user_id: int | None,
+) -> dict[str, Any]:
+    assignments = _load_active_assignments(db, entity_id=entity_id, payroll_month=payroll_month)
+    filtered = []
+    for assignment in assignments:
+        if department and department.lower() not in str(assignment.get("department_name") or "").lower():
+            continue
+        category = str(assignment.get("structure_employee_category") or _json_dict(assignment.get("employee_payload")).get("employee_category") or "").lower()
+        if employee_category and category != employee_category.lower():
+            continue
+        filtered.append(assignment)
+    components_by_structure = _load_components_by_structure(
+        db,
+        entity_id=entity_id,
+        structure_ids=[_parse_positive_int(row.get("salary_structure_id")) for row in filtered],
+    )
+    recovery_by_employee = _load_recovery_summary(db, entity_id=entity_id, payroll_month=payroll_month)
+    attendance_by_employee = _attendance_rows_by_employee(
+        _load_generation_attendance_rows(db, entity_id=entity_id, payroll_month=payroll_month),
+        payroll_month,
+    )
+    generated: list[dict[str, Any]] = []
+    skipped_processed = 0
+    for assignment in filtered:
+        employee_id = _parse_positive_int(assignment.get("employee_id"))
+        structure_id = _parse_positive_int(assignment.get("salary_structure_id"))
+        row = _build_generated_processing_row(
+            assignment=assignment,
+            components=components_by_structure.get(structure_id or 0, []),
+            recovery=recovery_by_employee.get(employee_id or 0, {"advance": 0.0, "loan": 0.0}),
+            payroll_month=payroll_month,
+            lop_basis=lop_basis,
+            missed_punch_treatment=missed_punch_treatment,
+            attendance_rows=attendance_by_employee.get(employee_id or 0, []),
+        )
+        saved = _upsert_generated_processing_row(db, row, user_id)
+        if saved:
+            generated.append(saved)
+            _insert_processing_audit(
+                db,
+                entity_id=entity_id,
+                payroll_month=payroll_month,
+                row_id=_parse_positive_int(saved.get("id")),
+                employee_id=_parse_positive_int(saved.get("employee_id")),
+                action="generate_payroll",
+                new_value=saved,
+                remarks="Payroll row generated or regenerated.",
+                user_id=user_id,
+            )
+        else:
+            skipped_processed += 1
+    return {"generated": generated, "skipped_processed": skipped_processed, "total_assignments": len(filtered)}
+
+
 def _export_processing_rows(rows: list[dict[str, Any]], lop_basis: str = "calendar_days") -> dict[str, Any]:
     export_rows = []
     for index, row in enumerate(rows, start=1):
@@ -664,6 +1333,45 @@ def save_payroll_processing_settings(db: Session, user: LocalAuthUser, *, payloa
     )
     db.commit()
     return {"success": True, "data": saved, "message": "Payroll processing settings saved successfully."}
+
+
+def generate_monthly_payroll(db: Session, user: LocalAuthUser, *, payload: dict[str, Any], regenerate: bool = False) -> dict[str, Any]:
+    entity_id = _require_salary_advice_admin(db, user, _parse_positive_int(payload.get("entity_id")))
+    _assert_entity_exists(db, entity_id)
+    payroll_month = _validate_month(payload.get("payroll_month"))
+    settings = _load_processing_settings(db, entity_id)
+    basis = _normalize_token(payload.get("lop_calculation_basis"))
+    if basis not in LOP_BASIS_VALUES:
+        basis = settings.get("lop_calculation_basis") or "calendar_days"
+    missed_punch_treatment = _normalize_token(payload.get("missed_punch_payroll_treatment"))
+    if missed_punch_treatment not in MISSED_PUNCH_TREATMENT_VALUES:
+        missed_punch_treatment = settings.get("missed_punch_payroll_treatment") or "treat_as_lop"
+    user_id = _parse_positive_int(getattr(user, "id", None))
+    _save_processing_settings(
+        db,
+        entity_id=entity_id,
+        lop_calculation_basis=basis,
+        missed_punch_treatment=missed_punch_treatment,
+        user_id=user_id,
+    )
+    result = _generate_payroll(
+        db,
+        entity_id=entity_id,
+        payroll_month=payroll_month,
+        department=_nullable_string(payload.get("department")),
+        employee_category=_nullable_string(payload.get("employee_category")),
+        lop_basis=basis,
+        missed_punch_treatment=missed_punch_treatment,
+        user_id=user_id,
+    )
+    db.commit()
+    action = "regenerated" if regenerate else "generated"
+    message = (
+        f"Payroll {action}. {result['skipped_processed']} processed row(s) were not overwritten."
+        if result["skipped_processed"]
+        else f"Payroll {action} successfully."
+    )
+    return {"success": True, "data": result, "message": message}
 
 
 def list_monthly_processing_rows(

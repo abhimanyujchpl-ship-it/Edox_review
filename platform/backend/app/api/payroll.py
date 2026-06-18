@@ -105,6 +105,7 @@ from app.modules.payroll.salary_advice import (
     delete_monthly_processing_row,
     export_monthly_processing_rows,
     generate_draft_salary_advice,
+    generate_monthly_payroll,
     get_monthly_processing_row,
     get_payroll_processing_settings,
     list_salary_advice_batches,
@@ -2838,6 +2839,24 @@ def payroll_salary_advice_monthly_processing_row_delete(
         entity_id=_parse_positive_int(request.query_params.get("entity_id")),
         row_id=parsed_row_id,
     )
+
+
+@router.post("/salary-advice/generate-payroll")
+def payroll_salary_advice_generate_payroll(
+    payload: dict[str, Any] = Body(default_factory=dict),
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return generate_monthly_payroll(db, user, payload=payload, regenerate=False)
+
+
+@router.post("/salary-advice/regenerate-payroll")
+def payroll_salary_advice_regenerate_payroll(
+    payload: dict[str, Any] = Body(default_factory=dict),
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return generate_monthly_payroll(db, user, payload=payload, regenerate=True)
 
 
 @router.post("/salary-advice/generate-draft")
