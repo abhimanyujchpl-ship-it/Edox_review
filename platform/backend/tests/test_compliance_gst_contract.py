@@ -124,6 +124,8 @@ class ComplianceGstContractTests(unittest.TestCase):
             "/api/compliance/gst/gstr3b": {"POST"},
             "/api/compliance/gst/gstr3b/{client_id}/{return_period}": {"DELETE"},
             "/api/compliance/gst/gstr3b/monthly-consolidated/{client_id}": {"GET"},
+            "/api/compliance/gst/gstr3b/export/single/{client_id}": {"GET"},
+            "/api/compliance/gst/gstr3b/export/monthly/{client_id}": {"GET"},
             "/api/compliance/gst/einvoice/client/{client_id}": {"GET"},
             "/api/compliance/gst/einvoice/client/{client_id}/period/{return_period}": {"DELETE"},
             "/api/compliance/gst/einvoice/{record_id}": {"DELETE"},

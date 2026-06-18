@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import date, datetime
 import gzip
+import io
 import json
 from pathlib import Path
 import re
@@ -14,7 +15,7 @@ import zlib
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from sqlalchemy import func as sqlfunc, text
 from sqlalchemy.orm import Session
 
@@ -1415,6 +1416,243 @@ def _gstr3b_month_label(month: str) -> str:
 def _gstr3b_year_start(financial_year_name: str) -> int:
     match = re.search(r"(\d{4})", financial_year_name or "")
     return int(match.group(1)) if match else 2024
+
+
+def _gstr3b_period_label(return_period: str) -> str:
+    period = str(return_period or "")
+    if len(period) >= 6:
+        month = period[:2]
+        year = period[2:]
+        return f"{_gstr3b_month_label(month)} {year}"
+    return period
+
+
+def _xlsx_stream_response(workbook: Any, filename: str) -> StreamingResponse:
+    buffer = io.BytesIO()
+    workbook.save(buffer)
+    buffer.seek(0)
+    safe_name = re.sub(r"[^A-Za-z0-9_.-]+", "_", filename).strip("_") or "export.xlsx"
+    if not safe_name.lower().endswith(".xlsx"):
+        safe_name += ".xlsx"
+    return StreamingResponse(
+        buffer,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="{safe_name}"'},
+    )
+
+
+def _style_gstr3b_sheet(sheet: Any) -> None:
+    try:
+        from openpyxl.styles import Font
+        from openpyxl.utils import get_column_letter
+    except ImportError:
+        return
+    for row in sheet.iter_rows():
+        first = row[0].value if row else None
+        if first and str(first).upper() == str(first) and len(str(first)) > 4:
+            for cell in row:
+                cell.font = Font(bold=True)
+        elif len(row) == 1 or (first and str(first).startswith(("GSTR-3B", "Client:", "Financial Year:"))):
+            for cell in row:
+                cell.font = Font(bold=True)
+    for index, width in enumerate([42, 18, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 16], start=1):
+        sheet.column_dimensions[get_column_letter(index)].width = width
+
+
+def _build_gstr3b_single_workbook(row: dict[str, Any], return_period: str, financial_year_name: str) -> Any:
+    try:
+        from openpyxl import Workbook
+    except ImportError as exc:
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"openpyxl unavailable: {exc}") from exc
+
+    workbook = Workbook()
+    summary = workbook.active
+    summary.title = "Summary"
+    summary_rows = [
+        ["GSTR-3B Summary"],
+        [],
+        ["Client", row.get("client_name") or ""],
+        ["GSTIN", row.get("gstin") or ""],
+        ["Legal Name", row.get("legal_name") or ""],
+        ["Trade Name", row.get("trade_name") or ""],
+        ["Return Period", _gstr3b_period_label(return_period)],
+        ["Financial Year", financial_year_name],
+        ["ARN", row.get("arn") or ""],
+        ["Filing Date", str(row.get("filing_date") or "")],
+    ]
+    for item in summary_rows:
+        summary.append(item)
+
+    outward = workbook.create_sheet("3.1 Outward Supplies")
+    for item in [
+        ["3.1 Details of Outward Supplies and Inward Supplies liable to Reverse Charge"],
+        [],
+        ["Nature of Supplies", "Taxable Value", "IGST", "CGST", "SGST/UTGST", "CESS"],
+        [
+            "(a) Outward taxable supplies",
+            row.get("outward_taxable_value") or 0,
+            row.get("outward_taxable_igst") or 0,
+            row.get("outward_taxable_cgst") or 0,
+            row.get("outward_taxable_sgst") or 0,
+            row.get("outward_taxable_cess") or 0,
+        ],
+        [
+            "(b) Outward taxable supplies (zero rated)",
+            row.get("outward_zero_rated_value") or row.get("outward_zero_rated") or 0,
+            row.get("outward_zero_rated_igst") or 0,
+            "",
+            "",
+            "",
+        ],
+        [
+            "(c) Other outward supplies (Nil rated, exempted)",
+            row.get("outward_nil_rated_value") or 0,
+            row.get("outward_nil_rated_igst") or 0,
+            row.get("outward_nil_rated_cgst") or 0,
+            row.get("outward_nil_rated_sgst") or 0,
+            row.get("outward_nil_rated_cess") or 0,
+        ],
+        [
+            "(d) Inward supplies (liable to reverse charge)",
+            row.get("inward_reverse_charge_value") or 0,
+            row.get("inward_reverse_charge_igst") or 0,
+            row.get("inward_reverse_charge_cgst") or 0,
+            row.get("inward_reverse_charge_sgst") or 0,
+            row.get("inward_reverse_charge_cess") or 0,
+        ],
+        ["(e) Non-GST outward supplies", row.get("non_gst_outward") or 0, "", "", "", ""],
+    ]:
+        outward.append(item)
+
+    itc = workbook.create_sheet("4. Eligible ITC")
+    for item in [
+        ["4. Eligible ITC"],
+        [],
+        ["Details", "IGST", "CGST", "SGST/UTGST", "CESS"],
+        ["(A) ITC Available"],
+        ["(1) Import of goods", row.get("itc_import_goods_igst") or 0, row.get("itc_import_goods_cgst") or 0, row.get("itc_import_goods_sgst") or 0, row.get("itc_import_goods_cess") or 0],
+        ["(2) Import of services", row.get("itc_import_services_igst") or 0, row.get("itc_import_services_cgst") or 0, row.get("itc_import_services_sgst") or 0, row.get("itc_import_services_cess") or 0],
+        ["(3) Inward supplies liable to RCM", row.get("itc_reverse_charge_igst") or 0, row.get("itc_reverse_charge_cgst") or 0, row.get("itc_reverse_charge_sgst") or 0, row.get("itc_reverse_charge_cess") or 0],
+        ["(4) Inward supplies from ISD", row.get("itc_isd_igst") or 0, row.get("itc_isd_cgst") or 0, row.get("itc_isd_sgst") or 0, row.get("itc_isd_cess") or 0],
+        ["(5) All other ITC", row.get("itc_other_igst") or 0, row.get("itc_other_cgst") or 0, row.get("itc_other_sgst") or 0, row.get("itc_other_cess") or 0],
+        ["Total ITC Available", row.get("itc_igst") or 0, row.get("itc_cgst") or 0, row.get("itc_sgst") or 0, row.get("itc_cess") or 0],
+        [],
+        ["(B) ITC Reversed"],
+        ["(1) As per rules 42 & 43", row.get("itc_reversed_igst") or 0, row.get("itc_reversed_cgst") or 0, row.get("itc_reversed_sgst") or 0, row.get("itc_reversed_cess") or 0],
+        ["(2) Others", row.get("itc_reversed_other_igst") or 0, row.get("itc_reversed_other_cgst") or 0, row.get("itc_reversed_other_sgst") or 0, row.get("itc_reversed_other_cess") or 0],
+        [],
+        ["(C) Net ITC Available", row.get("itc_net_igst") or 0, row.get("itc_net_cgst") or 0, row.get("itc_net_sgst") or 0, row.get("itc_net_cess") or 0],
+        [],
+        ["(D) Ineligible ITC"],
+        ["(1) As per section 17(5)", row.get("itc_ineligible_igst") or 0, row.get("itc_ineligible_cgst") or 0, row.get("itc_ineligible_sgst") or 0, row.get("itc_ineligible_cess") or 0],
+        ["(2) Others", row.get("itc_ineligible_other_igst") or 0, row.get("itc_ineligible_other_cgst") or 0, row.get("itc_ineligible_other_sgst") or 0, row.get("itc_ineligible_other_cess") or 0],
+    ]:
+        itc.append(item)
+
+    payment = workbook.create_sheet("6.1 Payment")
+    for item in [
+        ["6.1 Payment of Tax"],
+        [],
+        ["Description", "Tax Payable", "Paid through ITC", "Paid in Cash", "Total Tax Paid"],
+        ["Integrated Tax", row.get("tax_payable_igst") or 0, row.get("tax_paid_itc_igst") or 0, row.get("tax_paid_cash_igst") or 0, _number_value(row.get("tax_paid_itc_igst")) + _number_value(row.get("tax_paid_cash_igst"))],
+        ["Central Tax", row.get("tax_payable_cgst") or 0, row.get("tax_paid_itc_cgst") or 0, row.get("tax_paid_cash_cgst") or 0, _number_value(row.get("tax_paid_itc_cgst")) + _number_value(row.get("tax_paid_cash_cgst"))],
+        ["State/UT Tax", row.get("tax_payable_sgst") or 0, row.get("tax_paid_itc_sgst") or 0, row.get("tax_paid_cash_sgst") or 0, _number_value(row.get("tax_paid_itc_sgst")) + _number_value(row.get("tax_paid_cash_sgst"))],
+        ["Cess", row.get("tax_payable_cess") or 0, row.get("tax_paid_itc_cess") or 0, row.get("tax_paid_cash_cess") or 0, _number_value(row.get("tax_paid_itc_cess")) + _number_value(row.get("tax_paid_cash_cess"))],
+        [],
+        ["Interest & Late Fee"],
+        ["Description", "IGST", "CGST", "SGST/UTGST", "CESS"],
+        ["Interest", row.get("interest_igst") or 0, row.get("interest_cgst") or 0, row.get("interest_sgst") or 0, row.get("interest_cess") or 0],
+        ["Late Fee", "", row.get("late_fee_cgst") or 0, row.get("late_fee_sgst") or 0, ""],
+    ]:
+        payment.append(item)
+
+    for sheet in workbook.worksheets:
+        _style_gstr3b_sheet(sheet)
+    return workbook
+
+
+def _build_gstr3b_monthly_workbook(rows: list[dict[str, Any]], months: list[dict[str, str]], client_name: str, financial_year_name: str) -> Any:
+    try:
+        from openpyxl import Workbook
+    except ImportError as exc:
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"openpyxl unavailable: {exc}") from exc
+
+    records_by_period = {str(row.get("return_period")): row for row in rows if row.get("return_period")}
+
+    def value(period: str, field: str) -> float:
+        return _number_value((records_by_period.get(period) or {}).get(field))
+
+    def row_total(field: str) -> float:
+        return sum(value(str(month["period"]), field) for month in months)
+
+    def metric(label: str, field: str) -> list[Any]:
+        return [label, *[value(str(month["period"]), field) for month in months], row_total(field)]
+
+    header = ["Particulars", *[month["label"] for month in months], "Total"]
+    data_rows: list[list[Any]] = [
+        ["GSTR-3B Month-on-Month Summary"],
+        [f"Client: {client_name}"],
+        [f"Financial Year: {financial_year_name}"],
+        [],
+        ["3.1 OUTWARD SUPPLIES", *["" for _ in range(len(months) + 1)]],
+        header,
+        metric("(a) Outward taxable supplies - Taxable Value", "outward_taxable_value"),
+        metric("    IGST", "outward_taxable_igst"),
+        metric("    CGST", "outward_taxable_cgst"),
+        metric("    SGST/UTGST", "outward_taxable_sgst"),
+        metric("    CESS", "outward_taxable_cess"),
+        [],
+        metric("(b) Zero Rated - Taxable Value", "outward_zero_rated"),
+        metric("    IGST", "outward_zero_rated_igst"),
+        [],
+        metric("(d) Inward RCM - Taxable Value", "inward_reverse_charge_value"),
+        metric("    IGST", "inward_reverse_charge_igst"),
+        metric("    CGST", "inward_reverse_charge_cgst"),
+        metric("    SGST/UTGST", "inward_reverse_charge_sgst"),
+        [],
+        ["4. ELIGIBLE ITC", *["" for _ in range(len(months) + 1)]],
+        header,
+        metric("(A) ITC Available - IGST", "itc_igst"),
+        metric("(A) ITC Available - CGST", "itc_cgst"),
+        metric("(A) ITC Available - SGST", "itc_sgst"),
+        metric("(A) ITC Available - CESS", "itc_cess"),
+        [],
+        metric("(C) Net ITC - IGST", "itc_net_igst"),
+        metric("(C) Net ITC - CGST", "itc_net_cgst"),
+        metric("(C) Net ITC - SGST", "itc_net_sgst"),
+        metric("(C) Net ITC - CESS", "itc_net_cess"),
+        [],
+        ["6.1 PAYMENT OF TAX", *["" for _ in range(len(months) + 1)]],
+        header,
+        metric("Tax Payable - IGST", "tax_payable_igst"),
+        metric("Tax Payable - CGST", "tax_payable_cgst"),
+        metric("Tax Payable - SGST", "tax_payable_sgst"),
+        metric("Tax Payable - CESS", "tax_payable_cess"),
+        [],
+        metric("Paid through ITC - IGST", "tax_paid_itc_igst"),
+        metric("Paid through ITC - CGST", "tax_paid_itc_cgst"),
+        metric("Paid through ITC - SGST", "tax_paid_itc_sgst"),
+        metric("Paid through ITC - CESS", "tax_paid_itc_cess"),
+        [],
+        metric("Paid in Cash - IGST", "tax_paid_cash_igst"),
+        metric("Paid in Cash - CGST", "tax_paid_cash_cgst"),
+        metric("Paid in Cash - SGST", "tax_paid_cash_sgst"),
+        metric("Paid in Cash - CESS", "tax_paid_cash_cess"),
+        [],
+        metric("Interest - IGST", "interest_igst"),
+        metric("Interest - CGST", "interest_cgst"),
+        metric("Interest - SGST", "interest_sgst"),
+        metric("Late Fee - CGST", "late_fee_cgst"),
+        metric("Late Fee - SGST", "late_fee_sgst"),
+    ]
+
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "GSTR-3B Monthly"
+    for item in data_rows:
+        sheet.append(item)
+    _style_gstr3b_sheet(sheet)
+    return workbook
 
 
 EINVOICE_PERIOD_DATE_EXPR = "COALESCE(invoice_date, to_date(return_period, 'MMYYYY'))"
@@ -3835,6 +4073,107 @@ async def gst_gstr3b_monthly_consolidated(
             "financialYear": financial_year_name,
         },
     }
+
+
+@router.get("/gstr3b/export/single/{client_id}")
+async def gst_export_single_gstr3b(
+    client_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> StreamingResponse:
+    financial_year_id = _query_financial_year_id(request.query_params, required=True)
+    return_period = _clean_optional_text(request.query_params.get("returnPeriod") or request.query_params.get("return_period"))
+    if not return_period:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Financial year ID and return period are required.")
+    workspace = _resolve_workspace_for_compliance_gst(db, request, user)
+    company = _company_or_404(db, workspace.id, client_id)
+    scope = _resolve_return_gstin_scope(db, company, request, fallback_to_primary=False)
+    filters = [
+        "g.client_id = :client_id",
+        "g.financial_year_id = :financial_year_id",
+        "g.return_period = :return_period",
+    ]
+    params: dict[str, Any] = {
+        "client_id": client_id,
+        "financial_year_id": financial_year_id,
+        "return_period": return_period,
+    }
+    _append_return_gstin_text_scope(filters, params, scope, alias="g")
+    row = db.execute(
+        text(
+            f"""
+            SELECT g.*, c.trade_name AS client_name, fy.name AS fy_name
+              FROM gstr3b_data g
+              LEFT JOIN clients c ON g.client_id = c.id
+              LEFT JOIN financial_years fy ON g.financial_year_id = fy.id
+             WHERE {' AND '.join(filters)}
+             LIMIT 1
+            """
+        ),
+        params,
+    ).mappings().first()
+    if not row:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No GSTR-3B data found for the specified period.")
+    data = _sql_row_dict(row)
+    data["client_name"] = data.get("client_name") or company.display_name
+    financial_year_name = str(data.get("fy_name") or "")
+    if not financial_year_name:
+        admin_year = db.query(AdminFinancialYear).filter(AdminFinancialYear.id == financial_year_id, AdminFinancialYear.workspace_id == workspace.id).first()
+        financial_year_name = _admin_financial_year_token(admin_year) if admin_year else ""
+    workbook = _build_gstr3b_single_workbook(data, return_period, financial_year_name)
+    return _xlsx_stream_response(workbook, f"GSTR3B_{return_period}.xlsx")
+
+
+@router.get("/gstr3b/export/monthly/{client_id}")
+async def gst_export_monthly_gstr3b(
+    client_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> StreamingResponse:
+    financial_year_id = _query_financial_year_id(request.query_params, required=True)
+    workspace = _resolve_workspace_for_compliance_gst(db, request, user)
+    company = _company_or_404(db, workspace.id, client_id)
+    scope = _resolve_return_gstin_scope(db, company, request, fallback_to_primary=False)
+    filters = ["g.client_id = :client_id", "g.financial_year_id = :financial_year_id"]
+    params: dict[str, Any] = {"client_id": client_id, "financial_year_id": financial_year_id}
+    _append_return_gstin_text_scope(filters, params, scope, alias="g")
+    rows = db.execute(
+        text(
+            f"""
+            SELECT g.*, c.trade_name AS client_name, fy.name AS fy_name
+              FROM gstr3b_data g
+              LEFT JOIN clients c ON g.client_id = c.id
+              LEFT JOIN financial_years fy ON g.financial_year_id = fy.id
+             WHERE {' AND '.join(filters)}
+             ORDER BY g.return_period ASC
+            """
+        ),
+        params,
+    ).mappings().all()
+    records = [_sql_row_dict(row) for row in rows]
+
+    sidecar_year = db.execute(
+        text("SELECT name FROM financial_years WHERE id = :financial_year_id LIMIT 1"),
+        {"financial_year_id": financial_year_id},
+    ).mappings().first()
+    financial_year_name = str((records[0] if records else {}).get("fy_name") or (sidecar_year or {}).get("name") or "")
+    if not financial_year_name:
+        admin_year = db.query(AdminFinancialYear).filter(AdminFinancialYear.id == financial_year_id, AdminFinancialYear.workspace_id == workspace.id).first()
+        financial_year_name = _admin_financial_year_token(admin_year) if admin_year else ""
+    fy_start_year = _gstr3b_year_start(financial_year_name)
+    months = [
+        {
+            "period": f"{month}{fy_start_year if index < 9 else fy_start_year + 1}",
+            "label": f"{_gstr3b_month_label(month)}'{str(fy_start_year if index < 9 else fy_start_year + 1)[-2:]}",
+        }
+        for index, month in enumerate(GSTR3B_MONTHS)
+    ]
+    client_name = str((records[0] if records else {}).get("client_name") or company.display_name or "")
+    workbook = _build_gstr3b_monthly_workbook(records, months, client_name, financial_year_name)
+    safe_fy = re.sub(r"[/\\]+", "-", financial_year_name or str(financial_year_id))
+    return _xlsx_stream_response(workbook, f"GSTR3B_Monthly_{safe_fy}.xlsx")
 
 
 @router.get("/einvoice/client/{client_id}")
