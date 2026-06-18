@@ -16,8 +16,9 @@ Estimated completion for GST Portal: 4 goes, with a possible 5th if the catch-al
 | --- | --- | --- |
 | Frontend route | `platform/frontend/src/modules/gst-portal/*` re-exporting `modules/gst portal/frontend/src/*` | Browser routes stay under `/module/gst-portal/*`. |
 | Public API | `platform/backend` | Public API stays under `/api/gst-portal/*`. |
-| Platform loader | `platform/backend/app/modules/gst_portal/api/gst_proxy.py` | Dynamically loads `modules/gst portal/backend/gst_proxy.py` and prefixes its router with `/api/gst-portal`. |
-| Legacy source | `modules/gst portal/backend/gst_proxy.py` | Large Python module with portal automation, notices, challan history, ledgers, payment module, and a catch-all fallback. |
+| Platform source | `platform/backend/app/modules/external_portals/gst_portal.py` | Large Python module with portal automation, notices, challan history, ledgers, payment module, and a catch-all fallback. |
+| Platform loader | `platform/backend/app/modules/gst_portal/api/gst_proxy.py` | Imports the platform-owned source and prefixes its router with `/api/gst-portal`. |
+| Legacy shim | `modules/gst portal/backend/gst_proxy.py` | Compatibility import only; no longer owns implementation. |
 | Compliance GST sidecar dependency | `modules/compliance_gst/Finance Tool/server` on `5102` | Still used by the GST Portal catch-all and cloud-file handoff paths through `COMPLIANCE_GST_BASE_URL`. |
 
 ## Current Route Groups
@@ -50,7 +51,7 @@ Flyway work should not start by splitting every file-backed store. First lock ro
 | Go | Scope | Done when |
 | --- | --- | --- |
 | 1 | Inventory and route registration lock | Route groups are documented, tests prove the current platform loader exposes the expected native groups, and docs show the fallback risk. |
-| 2 | Move/normalize internal source location | GST Portal backend source lives under platform-owned code, preferably an external portal connector style package, while `/api/gst-portal/*` remains unchanged. |
+| 2 | Move/normalize internal source location | Completed. GST Portal backend source lives under `platform/backend/app/modules/external_portals`, while `/api/gst-portal/*` remains unchanged. |
 | 3 | Remove or narrow the catch-all fallback | Unknown GST Portal paths no longer silently proxy to Compliance GST unless a specific audited compatibility path is required. |
 | 4 | Final guards and docs | Single-surface/static guards and docs show GST Portal as platform-owned; legacy `modules/gst portal/backend` is reference-only. |
 | 5 if needed | Native replacements for active fallback callers | Only needed if the catch-all audit finds live `/api/gst-portal/*` calls that currently rely on Compliance GST sidecar behavior. |
@@ -58,6 +59,5 @@ Flyway work should not start by splitting every file-backed store. First lock ro
 ## Open Checks
 
 1. Identify whether any frontend route still calls `/api/gst-portal/*` paths that are served only by the catch-all fallback.
-2. Decide the exact internal platform package name before moving the large file. A normal Python package is preferable to adding more code under the existing hyphenated `external-connectors` folder.
-3. Separate GST Portal automation/cloud-file handoff from Compliance GST report/import ownership.
-4. Draft GST Portal Flyway ownership only after the file-backed stores and sidecar handoff are reviewed.
+2. Separate GST Portal automation/cloud-file handoff from Compliance GST report/import ownership.
+3. Draft GST Portal Flyway ownership only after the file-backed stores and sidecar handoff are reviewed.

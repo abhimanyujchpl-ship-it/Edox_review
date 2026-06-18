@@ -1,5 +1,7 @@
 import unittest
+from pathlib import Path
 
+from app.modules.external_portals import gst_portal as gst_portal_source
 from app.modules.gst_portal.api import gst_proxy
 
 
@@ -46,6 +48,12 @@ class GstPortalRouteRegistrationTests(unittest.TestCase):
     def test_gst_portal_routes_stay_under_gst_portal_contract(self):
         for route in gst_proxy.router.routes:
             self.assertTrue(getattr(route, "path", "").startswith("/api/gst-portal"))
+
+    def test_gst_portal_source_is_platform_owned(self):
+        source_path = Path(gst_portal_source.__file__).resolve()
+        self.assertIn("platform", source_path.parts)
+        self.assertIn("backend", source_path.parts)
+        self.assertIn("external_portals", source_path.parts)
 
     def test_current_catch_all_fallback_is_last_for_audit_removal(self):
         route_paths = [getattr(route, "path", "") for route in gst_proxy.router.routes]
