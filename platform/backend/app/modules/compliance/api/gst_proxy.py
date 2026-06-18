@@ -4569,6 +4569,293 @@ def _books_scoped_record(
     return _sql_row_dict(row)
 
 
+BOOKS_IMPORT_STAGING_TABLES = {
+    "sales": "books_import_staging_sales",
+    "purchases": "books_import_staging_purchases",
+}
+BOOKS_IMPORT_BOOKS_TABLES = {
+    "sales": "books_sales",
+    "purchases": "books_purchases",
+}
+BOOKS_IMPORT_RESULT_STATUS_VALUES = {"all", "imported", "updated", "ignored", "flagged", "pending"}
+
+
+def _books_import_json_object(value: Any) -> dict[str, Any]:
+    if isinstance(value, dict):
+        return value
+    if not isinstance(value, str) or not value.strip():
+        return {}
+    try:
+        parsed = json.loads(value)
+    except json.JSONDecodeError:
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
+def _books_import_batch_or_404(
+    db: Session,
+    request: Request,
+    user: LocalAuthUser,
+    batch_id: int,
+) -> dict[str, Any]:
+    parsed_batch_id = _parse_positive_int(str(batch_id or ""))
+    if not parsed_batch_id:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid batch id.")
+    row = db.execute(
+        text(
+            """
+            SELECT b.*, c.workspace_id, u.name AS user_name, u.email AS user_email
+              FROM books_import_batches b
+              LEFT JOIN clients c ON c.id = b.client_id
+              LEFT JOIN users u ON u.id = b.user_id
+             WHERE b.id = :batch_id
+            """
+        ),
+        {"batch_id": parsed_batch_id},
+    ).mappings().first()
+    if not row:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Batch not found")
+    batch = _sql_row_dict(row)
+    client_id = _parse_positive_int(str(batch.get("client_id") or ""))
+    if not client_id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied for client scope.")
+    workspace = _resolve_workspace_for_compliance_gst(db, request, user)
+    company = _company_or_404(db, workspace.id, client_id)
+    batch["workspace_id"] = batch.get("workspace_id") or int(workspace.id)
+    batch["_company_id"] = int(company.id)
+    return batch
+
+
+def _books_import_page(query: Any, *, default_limit: int = 50, max_limit: int = 500) -> tuple[int, int, int]:
+    page = _parse_page(query.get("page"))
+    limit = _parse_page_size(query.get("limit"), default=default_limit, maximum=max_limit)
+    offset = (page - 1) * limit
+    return page, limit, offset
+
+
+def _books_import_search_clause(alias: str, search: Any, params: dict[str, Any], *extra_expressions: str) -> str:
+    text_value = str(search or "").strip()
+    if not text_value:
+        return ""
+    params["search"] = f"%{text_value}%"
+    clauses = [f"to_jsonb({alias})::text ILIKE :search"]
+    clauses.extend(f"COALESCE({expression}::text, '') ILIKE :search" for expression in extra_expressions)
+    return f" AND ({' OR '.join(clauses)})"
+
+
+def _books_import_staging_issue_clause(alias: str = "s") -> str:
+    return (
+        f" AND ({alias}.is_valid = false OR {alias}.is_out_of_period = true "
+        f"OR {alias}.is_duplicate_in_upload = true "
+        f"OR jsonb_array_length(COALESCE({alias}.validation_warnings, '[]'::jsonb)) > 0)"
+    )
+
+
+def _books_import_source_info(batch: dict[str, Any]) -> dict[str, str]:
+    details = _books_import_json_object(batch.get("error_details"))
+    source_type = _clean_text(details.get("sourceType") or details.get("source_type"))
+    stored_filename = str(batch.get("stored_filename") or "")
+    if not source_type and stored_filename.startswith("tally_connector:"):
+        source_type = "tally_connector"
+    source_label = _clean_text(details.get("sourceLabel") or details.get("source_label") or batch.get("original_filename"))
+    normalized_source = "tally_connector" if source_type == "tally_connector" else (source_type or "file")
+    return {
+        "source_type": normalized_source,
+        "source_label": source_label or ("Tally Connector" if normalized_source == "tally_connector" else "Excel / CSV Upload"),
+        "how_imported": "Tally Connector" if normalized_source == "tally_connector" else "Excel / CSV Upload",
+    }
+
+
+def _books_import_result_base_cte(batch: dict[str, Any]) -> str:
+    module = str(batch.get("module") or "").strip()
+    staging_table = BOOKS_IMPORT_STAGING_TABLES.get(module, "books_import_staging_purchases")
+    books_table = BOOKS_IMPORT_BOOKS_TABLES.get(module, "books_purchases")
+    return f"""
+    WITH result_rows AS (
+      SELECT
+        'staged'::text AS record_scope,
+        COALESCE(s.final_status, 'pending')::text AS result_status,
+        COALESCE(s.row_number, s.id) AS result_sort,
+        s.id AS result_id,
+        to_jsonb(s)
+          || jsonb_build_object(
+            'record_scope', 'staged',
+            'final_status', COALESCE(s.final_status, 'pending'),
+            'result_status', COALESCE(s.final_status, 'pending'),
+            'decision_by_name', COALESCE(u.name, u.email),
+            'existing_record', CASE WHEN s.matched_existing_id IS NOT NULL THEN to_jsonb(e) ELSE NULL END
+          ) AS payload
+      FROM {staging_table} s
+      LEFT JOIN {books_table} e ON e.id = s.matched_existing_id
+      LEFT JOIN users u ON u.id = s.decision_by
+      WHERE s.batch_id = :batch_id
+
+      UNION ALL
+
+      SELECT
+        'missing_in_upload'::text AS record_scope,
+        COALESCE(
+          m.final_status,
+          CASE
+            WHEN COALESCE(m.decision, 'pending') IN ('pending', 'keep') THEN 'ignored'
+            ELSE 'flagged'
+          END
+        )::text AS result_status,
+        COALESCE(m.id, 0) + 100000000 AS result_sort,
+        m.id AS result_id,
+        to_jsonb(m)
+          || jsonb_build_object(
+            'record_scope', 'missing_in_upload',
+            'match_category', 'missing_in_upload',
+            'final_status', COALESCE(
+              m.final_status,
+              CASE
+                WHEN COALESCE(m.decision, 'pending') IN ('pending', 'keep') THEN 'ignored'
+                ELSE 'flagged'
+              END
+            ),
+            'result_status', COALESCE(
+              m.final_status,
+              CASE
+                WHEN COALESCE(m.decision, 'pending') IN ('pending', 'keep') THEN 'ignored'
+                ELSE 'flagged'
+              END
+            ),
+            'decision_by_name', COALESCE(u.name, u.email),
+            'existing_record', NULL
+          ) AS payload
+      FROM books_import_missing_items m
+      LEFT JOIN users u ON u.id = m.decision_by
+      WHERE m.batch_id = :batch_id
+
+      UNION ALL
+
+      SELECT
+        'transfer'::text AS record_scope,
+        COALESCE(t.final_status, 'pending')::text AS result_status,
+        COALESCE(t.row_number, t.id) + 200000000 AS result_sort,
+        t.id AS result_id,
+        to_jsonb(t)
+          || jsonb_build_object(
+            'record_scope', 'transfer',
+            'match_category', 'transfer',
+            'final_status', COALESCE(t.final_status, 'pending'),
+            'result_status', COALESCE(t.final_status, 'pending'),
+            'decision_by_name', COALESCE(u.name, u.email),
+            'existing_record', NULL
+          ) AS payload
+      FROM books_import_transfer_items t
+      LEFT JOIN users u ON u.id = t.decision_by
+      WHERE t.batch_id = :batch_id
+    )
+    """
+
+
+def _books_import_result_where(params: dict[str, Any], *, status_filter: str, search: str) -> str:
+    clauses: list[str] = []
+    if status_filter != "all":
+        params["result_status"] = status_filter
+        clauses.append("result_status = :result_status")
+    if search:
+        params["result_search"] = f"%{search}%"
+        clauses.append("payload::text ILIKE :result_search")
+    return f"WHERE {' AND '.join(clauses)}" if clauses else ""
+
+
+def _books_import_result_summary(db: Session, batch: dict[str, Any]) -> dict[str, int]:
+    params = {"batch_id": int(batch["id"])}
+    rows = db.execute(
+        text(
+            f"""
+            {_books_import_result_base_cte(batch)}
+            SELECT result_status, COUNT(*)::int AS count
+              FROM result_rows
+             GROUP BY result_status
+            """
+        ),
+        params,
+    ).mappings().all()
+    summary = {"all": 0, "imported": 0, "updated": 0, "ignored": 0, "flagged": 0, "pending": 0}
+    for row in rows:
+        key = str(row.get("result_status") or "")
+        count = int(row.get("count") or 0)
+        summary[key] = count
+        summary["all"] += count
+    return summary
+
+
+def _books_import_result_rows(
+    db: Session,
+    batch: dict[str, Any],
+    *,
+    status_filter: str = "all",
+    search: str = "",
+    page: int = 1,
+    limit: int = 50,
+    include_pagination: bool = True,
+) -> dict[str, Any]:
+    final_status = status_filter if status_filter in BOOKS_IMPORT_RESULT_STATUS_VALUES else "all"
+    params: dict[str, Any] = {"batch_id": int(batch["id"])}
+    where_sql = _books_import_result_where(params, status_filter=final_status, search=search)
+    cte = _books_import_result_base_cte(batch)
+    source_info = _books_import_source_info(batch)
+    total: int | None = None
+    if include_pagination:
+        total_row = db.execute(
+            text(
+                f"""
+                {cte}
+                SELECT COUNT(*)::int AS total
+                  FROM result_rows
+                {where_sql}
+                """
+            ),
+            params,
+        ).mappings().first()
+        total = int((total_row or {}).get("total") or 0)
+        params["limit"] = limit
+        params["offset"] = (max(1, page) - 1) * limit
+        pagination_sql = "LIMIT :limit OFFSET :offset"
+    else:
+        pagination_sql = ""
+
+    rows = db.execute(
+        text(
+            f"""
+            {cte}
+            SELECT payload
+              FROM result_rows
+            {where_sql}
+             ORDER BY result_sort NULLS LAST, record_scope, result_id
+            {pagination_sql}
+            """
+        ),
+        params,
+    ).mappings().all()
+    fallback_decision_by = batch.get("user_name") or batch.get("user_email") or (
+        f"User #{batch.get('user_id')}" if batch.get("user_id") else None
+    )
+    fallback_decision_at = (
+        batch.get("completed_at")
+        or batch.get("applied_at")
+        or batch.get("reviewed_at")
+        or batch.get("staged_at")
+        or batch.get("created_at")
+    )
+    records: list[dict[str, Any]] = []
+    for row in rows:
+        payload = _books_import_json_object(row.get("payload"))
+        resolved_status = payload.get("final_status") or payload.get("result_status")
+        payload["decision_by_name"] = payload.get("decision_by_name") or payload.get("decision_by") or fallback_decision_by
+        if not payload.get("decision_at") and resolved_status and resolved_status != "pending":
+            payload["decision_at"] = fallback_decision_at
+        payload.update(source_info)
+        payload["batch_code"] = batch.get("batch_code")
+        payload["module"] = batch.get("module")
+        records.append(payload)
+    return {"records": records, "total": total, "sourceInfo": source_info}
+
+
 def _cache_get_scope(key: str) -> ScopeSnapshot | None:
     now = time.monotonic()
     with _scope_cache_lock:
@@ -8253,6 +8540,619 @@ async def gst_books_import_from_connector(
         content=decoded_content,
         status_code=upstream.status_code,
         headers=response_headers,
+    )
+
+
+@router.get("/books-import/batch/{batch_id}")
+async def gst_books_import_batch(
+    batch_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    batch = _books_import_batch_or_404(db, request, user, batch_id)
+    transfer_summary = db.execute(
+        text(
+            """
+            SELECT
+                COUNT(*)::int AS transfer_count,
+                COUNT(*) FILTER (WHERE classification_status = 'balanced')::int AS transfer_balanced,
+                COUNT(*) FILTER (WHERE classification_status = 'needs_review')::int AS transfer_needs_review,
+                COUNT(*) FILTER (WHERE decision = 'confirm_transfer')::int AS transfer_confirmed
+              FROM books_import_transfer_items
+             WHERE batch_id = :batch_id
+            """
+        ),
+        {"batch_id": int(batch["id"])},
+    ).mappings().first()
+    payload = dict(batch)
+    payload.pop("_company_id", None)
+    payload.update(_sql_row_dict(transfer_summary) if transfer_summary else {})
+    return _http_success(payload)
+
+
+@router.get("/books-import/batch/{batch_id}/staged")
+async def gst_books_import_staged(
+    batch_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    batch = _books_import_batch_or_404(db, request, user, batch_id)
+    module = str(batch.get("module") or "")
+    staging_table = BOOKS_IMPORT_STAGING_TABLES.get(module, "books_import_staging_purchases")
+    books_table = BOOKS_IMPORT_BOOKS_TABLES.get(module, "books_purchases")
+    page, limit, offset = _books_import_page(request.query_params, default_limit=50, max_limit=500)
+    params: dict[str, Any] = {"batch_id": int(batch["id"])}
+    filters = ""
+    category = str(request.query_params.get("category") or "").strip()
+    if category and category != "all":
+        filters += " AND s.match_category = :category"
+        params["category"] = category
+    filters += _books_import_search_clause("s", request.query_params.get("search"), params, "u.name")
+    if str(request.query_params.get("showOnlyIssues") or request.query_params.get("show_only_issues") or "").lower() == "true":
+        filters += _books_import_staging_issue_clause("s")
+
+    base_sql = f"""
+        SELECT s.*,
+               u.name AS decision_by_name,
+               CASE WHEN s.matched_existing_id IS NOT NULL THEN row_to_json(e.*) ELSE NULL END AS existing_record
+          FROM {staging_table} s
+          LEFT JOIN {books_table} e ON e.id = s.matched_existing_id
+          LEFT JOIN users u ON u.id = s.decision_by
+         WHERE s.batch_id = :batch_id
+        {filters}
+    """
+    total_row = db.execute(text(f"SELECT COUNT(*)::int AS total FROM ({base_sql}) sq"), params).mappings().first()
+    total = int((total_row or {}).get("total") or 0)
+    data_params = dict(params, limit=limit, offset=offset)
+    records = db.execute(
+        text(f"{base_sql} ORDER BY s.row_number LIMIT :limit OFFSET :offset"),
+        data_params,
+    ).mappings().all()
+    summary_rows = db.execute(
+        text(
+            f"""
+            SELECT
+                match_category,
+                COUNT(*)::int AS count,
+                SUM(taxable_value) AS taxable_sum,
+                SUM(igst) AS igst_sum,
+                SUM(cgst) AS cgst_sum,
+                SUM(sgst) AS sgst_sum,
+                SUM(ABS(variance_total)) AS variance_sum
+              FROM {staging_table}
+             WHERE batch_id = :batch_id
+             GROUP BY match_category
+            """
+        ),
+        {"batch_id": int(batch["id"])},
+    ).mappings().all()
+    summary: dict[str, Any] = {}
+    for row in summary_rows:
+        summary[str(row.get("match_category") or "")] = {
+            "count": int(row.get("count") or 0),
+            "taxable": float(row.get("taxable_sum") or 0),
+            "igst": float(row.get("igst_sum") or 0),
+            "cgst": float(row.get("cgst_sum") or 0),
+            "sgst": float(row.get("sgst_sum") or 0),
+            "variance": float(row.get("variance_sum") or 0),
+        }
+    return _http_success(
+        {
+            "records": [_sql_row_dict(row) for row in records],
+            "total": total,
+            "page": page,
+            "limit": limit,
+            "totalPages": (total + limit - 1) // limit,
+            "summary": summary,
+        }
+    )
+
+
+@router.get("/books-import/batch/{batch_id}/staged/ids")
+async def gst_books_import_staged_ids(
+    batch_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    batch = _books_import_batch_or_404(db, request, user, batch_id)
+    staging_table = BOOKS_IMPORT_STAGING_TABLES.get(str(batch.get("module") or ""), "books_import_staging_purchases")
+    params: dict[str, Any] = {"batch_id": int(batch["id"])}
+    filters = ""
+    category = str(request.query_params.get("category") or "").strip()
+    if category and category != "all":
+        filters += " AND s.match_category = :category"
+        params["category"] = category
+    filters += _books_import_search_clause("s", request.query_params.get("search"), params, "u.name")
+    if str(request.query_params.get("showOnlyIssues") or request.query_params.get("show_only_issues") or "").lower() == "true":
+        filters += _books_import_staging_issue_clause("s")
+    rows = db.execute(
+        text(
+            f"""
+            SELECT s.id
+              FROM {staging_table} s
+              LEFT JOIN users u ON u.id = s.decision_by
+             WHERE s.batch_id = :batch_id
+            {filters}
+             ORDER BY s.row_number
+            """
+        ),
+        params,
+    ).mappings().all()
+    return _http_success({"ids": [int(row["id"]) for row in rows]})
+
+
+@router.get("/books-import/batch/{batch_id}/missing")
+async def gst_books_import_missing(
+    batch_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    batch = _books_import_batch_or_404(db, request, user, batch_id)
+    page, limit, offset = _books_import_page(request.query_params, default_limit=50, max_limit=500)
+    params: dict[str, Any] = {"batch_id": int(batch["id"])}
+    filters = _books_import_search_clause("m", request.query_params.get("search"), params, "u.name")
+    base_sql = f"""
+        SELECT m.*, u.name AS decision_by_name
+          FROM books_import_missing_items m
+          LEFT JOIN users u ON u.id = m.decision_by
+         WHERE m.batch_id = :batch_id
+        {filters}
+    """
+    total_row = db.execute(text(f"SELECT COUNT(*)::int AS total FROM ({base_sql}) sq"), params).mappings().first()
+    total = int((total_row or {}).get("total") or 0)
+    records = db.execute(
+        text(f"{base_sql} ORDER BY m.invoice_date DESC LIMIT :limit OFFSET :offset"),
+        dict(params, limit=limit, offset=offset),
+    ).mappings().all()
+    summary = db.execute(
+        text(
+            """
+            SELECT COUNT(*)::int AS count,
+                   SUM(taxable_value) AS taxable,
+                   SUM(igst) AS igst,
+                   SUM(cgst) AS cgst,
+                   SUM(sgst) AS sgst,
+                   SUM(invoice_value) AS total
+              FROM books_import_missing_items
+             WHERE batch_id = :batch_id
+            """
+        ),
+        {"batch_id": int(batch["id"])},
+    ).mappings().first()
+    return _http_success(
+        {
+            "records": [_sql_row_dict(row) for row in records],
+            "total": total,
+            "page": page,
+            "limit": limit,
+            "summary": _sql_row_dict(summary) if summary else {},
+        }
+    )
+
+
+@router.get("/books-import/batch/{batch_id}/missing/ids")
+async def gst_books_import_missing_ids(
+    batch_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    batch = _books_import_batch_or_404(db, request, user, batch_id)
+    params: dict[str, Any] = {"batch_id": int(batch["id"])}
+    filters = _books_import_search_clause("m", request.query_params.get("search"), params, "u.name")
+    rows = db.execute(
+        text(
+            f"""
+            SELECT m.id
+              FROM books_import_missing_items m
+              LEFT JOIN users u ON u.id = m.decision_by
+             WHERE m.batch_id = :batch_id
+            {filters}
+             ORDER BY m.id
+            """
+        ),
+        params,
+    ).mappings().all()
+    return _http_success({"ids": [int(row["id"]) for row in rows]})
+
+
+@router.get("/books-import/batch/{batch_id}/transfers")
+async def gst_books_import_transfers(
+    batch_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    batch = _books_import_batch_or_404(db, request, user, batch_id)
+    page, limit, offset = _books_import_page(request.query_params, default_limit=50, max_limit=500)
+    params: dict[str, Any] = {"batch_id": int(batch["id"])}
+    filters = ""
+    status_filter = str(request.query_params.get("status") or "all").strip().lower()
+    if status_filter != "all":
+        filters += " AND t.classification_status = :classification_status"
+        params["classification_status"] = status_filter
+    filters += _books_import_search_clause("t", request.query_params.get("search"), params, "u.name")
+    base_sql = f"""
+        SELECT t.*, 'transfer'::text AS match_category, u.name AS decision_by_name
+          FROM books_import_transfer_items t
+          LEFT JOIN users u ON u.id = t.decision_by
+         WHERE t.batch_id = :batch_id
+        {filters}
+    """
+    total_row = db.execute(text(f"SELECT COUNT(*)::int AS total FROM ({base_sql}) sq"), params).mappings().first()
+    total = int((total_row or {}).get("total") or 0)
+    records = db.execute(
+        text(
+            f"""
+            {base_sql}
+             ORDER BY t.classification_status ASC, t.voucher_date ASC NULLS LAST, t.row_number ASC
+             LIMIT :limit OFFSET :offset
+            """
+        ),
+        dict(params, limit=limit, offset=offset),
+    ).mappings().all()
+    summary = db.execute(
+        text(
+            """
+            SELECT
+                COUNT(*)::int AS total,
+                COUNT(*) FILTER (WHERE classification_status = 'balanced')::int AS balanced,
+                COUNT(*) FILTER (WHERE classification_status = 'needs_review')::int AS needs_review,
+                COUNT(*) FILTER (WHERE decision = 'confirm_transfer')::int AS confirmed,
+                COUNT(*) FILTER (WHERE decision = 'not_transfer')::int AS not_transfer
+              FROM books_import_transfer_items
+             WHERE batch_id = :batch_id
+            """
+        ),
+        {"batch_id": int(batch["id"])},
+    ).mappings().first()
+    return _http_success(
+        {
+            "records": [_sql_row_dict(row) for row in records],
+            "total": total,
+            "page": page,
+            "limit": limit,
+            "totalPages": (total + limit - 1) // limit,
+            "summary": _sql_row_dict(summary) if summary else {},
+        }
+    )
+
+
+@router.get("/books-import/batch/{batch_id}/transfers/ids")
+async def gst_books_import_transfer_ids(
+    batch_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    batch = _books_import_batch_or_404(db, request, user, batch_id)
+    params: dict[str, Any] = {"batch_id": int(batch["id"])}
+    filters = ""
+    status_filter = str(request.query_params.get("status") or "all").strip().lower()
+    if status_filter != "all":
+        filters += " AND t.classification_status = :classification_status"
+        params["classification_status"] = status_filter
+    filters += _books_import_search_clause("t", request.query_params.get("search"), params, "u.name")
+    rows = db.execute(
+        text(
+            f"""
+            SELECT t.id
+              FROM books_import_transfer_items t
+              LEFT JOIN users u ON u.id = t.decision_by
+             WHERE t.batch_id = :batch_id
+            {filters}
+             ORDER BY t.classification_status ASC, t.voucher_date ASC NULLS LAST, t.row_number ASC
+            """
+        ),
+        params,
+    ).mappings().all()
+    return _http_success({"ids": [int(row["id"]) for row in rows]})
+
+
+@router.put("/books-import/batch/{batch_id}/decision")
+async def gst_update_books_import_decision(
+    batch_id: int,
+    payload: Dict[str, Any],
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    batch = _books_import_batch_or_404(db, request, user, batch_id)
+    data = payload or {}
+    record_ids = [_parse_positive_int(str(item or "")) for item in (data.get("recordIds") or data.get("record_ids") or [])]
+    record_ids = [item for item in record_ids if item]
+    if not record_ids:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Record IDs are required")
+    target_table = (
+        "books_import_transfer_items"
+        if data.get("isTransfer") or data.get("is_transfer")
+        else "books_import_missing_items"
+        if data.get("isMissing") or data.get("is_missing")
+        else BOOKS_IMPORT_STAGING_TABLES.get(str(batch.get("module") or ""), "books_import_staging_purchases")
+    )
+    decision = data.get("decision")
+    reason = data.get("reason")
+    user_id = int(user.id) if getattr(user, "id", None) else None
+    for record_id in record_ids:
+        db.execute(
+            text(
+                f"""
+                UPDATE {target_table}
+                   SET decision = :decision,
+                       decision_reason = :reason,
+                       decision_by = :user_id,
+                       decision_at = NOW()
+                 WHERE id = :record_id AND batch_id = :batch_id
+                """
+            ),
+            {
+                "decision": decision,
+                "reason": reason or None,
+                "user_id": user_id,
+                "record_id": record_id,
+                "batch_id": int(batch["id"]),
+            },
+        )
+        db.execute(
+            text(
+                """
+                INSERT INTO books_import_audit_log (
+                    batch_id, user_id, client_id, workspace_id,
+                    action, entity_type, entity_id, new_values
+                ) VALUES (
+                    :batch_id, :user_id, :client_id, :workspace_id,
+                    'decision_update', :entity_type, :entity_id, CAST(:new_values AS jsonb)
+                )
+                """
+            ),
+            {
+                "batch_id": int(batch["id"]),
+                "user_id": user_id,
+                "client_id": batch.get("client_id"),
+                "workspace_id": batch.get("workspace_id"),
+                "entity_type": target_table,
+                "entity_id": record_id,
+                "new_values": json.dumps({"decision": decision, "reason": reason}, separators=(",", ":")),
+            },
+        )
+    db.commit()
+    return _http_success(message=f"Updated {len(record_ids)} record(s)")
+
+
+@router.get("/books-import/batch/{batch_id}/dry-run")
+async def gst_books_import_dry_run(
+    batch_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    batch = _books_import_batch_or_404(db, request, user, batch_id)
+    module = str(batch.get("module") or "")
+    staging_table = BOOKS_IMPORT_STAGING_TABLES.get(module, "books_import_staging_purchases")
+    staged_counts = db.execute(
+        text(
+            f"""
+            SELECT decision,
+                   match_category,
+                   COUNT(*) AS count,
+                   SUM(taxable_value) AS taxable,
+                   SUM(igst + cgst + sgst) AS tax
+              FROM {staging_table}
+             WHERE batch_id = :batch_id
+             GROUP BY decision, match_category
+            """
+        ),
+        {"batch_id": int(batch["id"])},
+    ).mappings().all()
+    missing_counts = db.execute(
+        text(
+            """
+            SELECT decision,
+                   COUNT(*) AS count,
+                   SUM(taxable_value) AS taxable,
+                   SUM(igst + cgst + sgst) AS tax
+              FROM books_import_missing_items
+             WHERE batch_id = :batch_id
+             GROUP BY decision
+            """
+        ),
+        {"batch_id": int(batch["id"])},
+    ).mappings().all()
+    transfer_counts = db.execute(
+        text(
+            """
+            SELECT decision,
+                   classification_status,
+                   COUNT(*) AS count,
+                   SUM(debit_total) AS debit_total
+              FROM books_import_transfer_items
+             WHERE batch_id = :batch_id
+             GROUP BY decision, classification_status
+            """
+        ),
+        {"batch_id": int(batch["id"])},
+    ).mappings().all()
+
+    will_insert = will_update = will_ignore = will_flag = 0
+    insert_taxable = update_taxable = ignore_taxable = 0.0
+    for row in staged_counts:
+        count = int(row.get("count") or 0)
+        taxable = float(row.get("taxable") or 0)
+        decision = str(row.get("decision") or "pending")
+        match_category = str(row.get("match_category") or "")
+        if match_category == "new" and decision in {"import", "pending"}:
+            will_insert += count
+            insert_taxable += taxable
+        elif match_category == "conflict" and decision == "accept_uploaded":
+            will_update += count
+            update_taxable += taxable
+        elif decision in {"skip", "keep_existing", "reject", "mark_duplicate"}:
+            will_ignore += count
+            ignore_taxable += taxable
+        elif decision == "hold":
+            will_flag += count
+        elif decision == "pending" and match_category == "matched":
+            will_ignore += count
+    for row in missing_counts:
+        count = int(row.get("count") or 0)
+        taxable = float(row.get("taxable") or 0)
+        decision = str(row.get("decision") or "pending")
+        if decision in {"pending", "keep"}:
+            will_ignore += count
+            ignore_taxable += taxable
+        else:
+            will_flag += count
+    for row in transfer_counts:
+        count = int(row.get("count") or 0)
+        if row.get("decision") == "confirm_transfer":
+            will_ignore += count
+        else:
+            will_flag += count
+    return _http_success(
+        {
+            "preview": {
+                "willInsert": will_insert,
+                "willUpdate": will_update,
+                "willIgnore": will_ignore,
+                "willFlag": will_flag,
+                "totals": {
+                    "insert": insert_taxable,
+                    "update": update_taxable,
+                    "ignore": ignore_taxable,
+                },
+            },
+            "stagedBreakdown": [_sql_row_dict(row) for row in staged_counts],
+            "missingBreakdown": [_sql_row_dict(row) for row in missing_counts],
+            "transferBreakdown": [_sql_row_dict(row) for row in transfer_counts],
+        }
+    )
+
+
+@router.delete("/books-import/batch/{batch_id}")
+async def gst_delete_books_import_batch(
+    batch_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    batch = _books_import_batch_or_404(db, request, user, batch_id)
+    if str(batch.get("status") or "") == "completed":
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Cannot delete completed batch. Use rollback first.")
+    db.execute(text("DELETE FROM books_import_batches WHERE id = :batch_id"), {"batch_id": int(batch["id"])})
+    db.commit()
+    return _http_success(message="Batch deleted")
+
+
+@router.get("/books-import/batches")
+async def gst_books_import_batches(
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    query = request.query_params
+    client_id = _parse_positive_int(str(query.get("clientId") or query.get("client_id") or ""))
+    if not client_id:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="clientId is required.")
+    workspace = _resolve_workspace_for_compliance_gst(db, request, user)
+    _company_or_404(db, workspace.id, client_id)
+    page, limit, offset = _books_import_page(query, default_limit=20, max_limit=200)
+    params: dict[str, Any] = {"client_id": client_id}
+    filters = ["b.client_id = :client_id"]
+    financial_year_id = _query_financial_year_id(query)
+    if financial_year_id:
+        filters.append("b.financial_year_id = :financial_year_id")
+        params["financial_year_id"] = financial_year_id
+    module = str(query.get("module") or "").strip()
+    if module:
+        filters.append("b.module = :module")
+        params["module"] = module
+    batch_status = str(query.get("status") or "").strip()
+    if batch_status:
+        filters.append("b.status = :batch_status")
+        params["batch_status"] = batch_status
+    search = str(query.get("search") or "").strip()
+    if search:
+        filters.append(
+            """
+            (
+                b.batch_code ILIKE :search
+                OR COALESCE(b.error_message, '') ILIKE :search
+                OR COALESCE(b.original_filename, '') ILIKE :search
+                OR COALESCE(b.stored_filename, '') ILIKE :search
+                OR COALESCE(u.name, '') ILIKE :search
+                OR COALESCE(u.email, '') ILIKE :search
+            )
+            """
+        )
+        params["search"] = f"%{search}%"
+    where_sql = " AND ".join(filters)
+    base_sql = f"""
+        SELECT b.*, u.name AS user_name
+          FROM books_import_batches b
+          LEFT JOIN users u ON u.id = b.user_id
+         WHERE {where_sql}
+    """
+    total_row = db.execute(text(f"SELECT COUNT(*)::int AS total FROM ({base_sql}) sq"), params).mappings().first()
+    total_records = int((total_row or {}).get("total") or 0)
+    rows = db.execute(
+        text(f"{base_sql} ORDER BY b.created_at DESC LIMIT :limit OFFSET :offset"),
+        dict(params, limit=limit, offset=offset),
+    ).mappings().all()
+    return _http_success(
+        {
+            "rows": [_sql_row_dict(row) for row in rows],
+            "total": total_records,
+            "paging": {
+                "page": page,
+                "limit": limit,
+                "totalRecords": total_records,
+                "totalPages": max(1, (total_records + limit - 1) // limit),
+            },
+        }
+    )
+
+
+@router.get("/books-import/batch/{batch_id}/results")
+async def gst_books_import_batch_results(
+    batch_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    batch = _books_import_batch_or_404(db, request, user, batch_id)
+    page, limit, _offset = _books_import_page(request.query_params, default_limit=50, max_limit=500)
+    status_filter = str(request.query_params.get("status") or "all").strip().lower()
+    if status_filter not in BOOKS_IMPORT_RESULT_STATUS_VALUES:
+        status_filter = "all"
+    search = str(request.query_params.get("search") or "").strip()
+    summary = _books_import_result_summary(db, batch)
+    result = _books_import_result_rows(
+        db,
+        batch,
+        status_filter=status_filter,
+        search=search,
+        page=page,
+        limit=limit,
+        include_pagination=True,
+    )
+    batch_payload = dict(batch)
+    batch_payload.pop("_company_id", None)
+    batch_payload.update(result["sourceInfo"])
+    total = int(result.get("total") or 0)
+    return _http_success(
+        {
+            "batch": batch_payload,
+            "records": result["records"],
+            "summary": summary,
+            "total": total,
+            "page": page,
+            "limit": limit,
+            "totalPages": max(1, (total + limit - 1) // limit),
+        }
     )
 
 
