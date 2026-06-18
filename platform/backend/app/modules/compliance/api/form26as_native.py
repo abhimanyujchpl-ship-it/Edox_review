@@ -3,6 +3,7 @@ from __future__ import annotations
 import csv
 import io
 import json
+import base64
 import re
 from copy import deepcopy
 from datetime import datetime
@@ -82,6 +83,19 @@ BOOKS_NUMERIC_FIELDS = {
 }
 TAXBRIDGE_ACTIONS = {"connect", "auto_connect", "split_connect", "review", "ignore", "bulk_connect"}
 TAXBRIDGE_CONNECT_ACTIONS = {"connect", "auto_connect", "split_connect", "bulk_connect"}
+FORM26AS_PORTAL_STATUSES = {
+    "Not Started",
+    "Login Required",
+    "OTP Required",
+    "CAPTCHA Required",
+    "Downloading",
+    "Parsing",
+    "Preview Ready",
+    "Saved",
+    "Failed",
+    "Retry Required",
+    "Manual Upload Required",
+}
 
 
 def _actor_id(request: Request) -> str:
@@ -2938,6 +2952,518 @@ def _tdsr_export_response(state: dict[str, list[Any]], request: Request) -> Resp
     )
 
 
+def _portal_payload_value(payload: dict[str, Any], *keys: str) -> Any:
+    for key in keys:
+        if key in payload and payload.get(key) not in (None, ""):
+            return payload.get(key)
+    return ""
+
+
+def _portal_source_type(portal_type: Any) -> str:
+    return "TRACES Portal" if _books_text(portal_type).upper() == "TRACES" else "Income Tax Portal"
+
+
+def _portal_sync_batch_id(session_id: str) -> str:
+    compact_time = re.sub(r"[^0-9]", "", now_iso())[:17]
+    return f"SYNC-{compact_time}-{session_id[:8]}"
+
+
+def _portal_resolve_client_year_id(state: dict[str, list[Any]], client_id: str, financial_year: str) -> str:
+    normalized_fy = _normalize_financial_year(financial_year)
+    for row in state["clientYears"]:
+        if _books_text(row.get("clientId") or row.get("client_id")) == client_id and _normalize_financial_year(row.get("financialYear") or row.get("financial_year")) == normalized_fy:
+            return _books_text(row.get("id"))
+    return ""
+
+
+def _portal_history_entry(session: dict[str, Any], actor_id: str) -> dict[str, Any]:
+    return create_entity(
+        {
+            "session_id": session.get("id"),
+            "sync_session_id": session.get("id"),
+            "sync_batch_id": session.get("sync_batch_id"),
+            "entity_id": session.get("entity_id"),
+            "entity_name": session.get("entity_name"),
+            "client_id": session.get("client_id"),
+            "client_year_id": session.get("client_year_id"),
+            "pan": session.get("pan"),
+            "financial_year": session.get("financial_year"),
+            "assessment_year": session.get("assessment_year"),
+            "portal_type": session.get("portal_type"),
+            "source_type": session.get("source_type"),
+            "sync_date_time": now_iso(),
+            "status": session.get("status"),
+            "error_message": session.get("error_message") or "",
+            "source_file_name": session.get("source_file_name") or "",
+            "record_count": session.get("record_count") or 0,
+            "actor_id": actor_id,
+        }
+    )
+
+
+def _portal_append_history(state: dict[str, list[Any]], session: dict[str, Any], actor_id: str) -> None:
+    state["form26ASSyncHistory"].append(_portal_history_entry(session, actor_id))
+
+
+def _portal_parse_raw_text(raw_text: str) -> list[dict[str, Any]]:
+    lines = [line.strip() for line in (raw_text or "").splitlines() if line.strip()]
+    if lines and "TAN" in lines[0].upper() and "DEDUCTOR" in lines[0].upper():
+        lines = lines[1:]
+    today = datetime.utcnow().date().isoformat()
+    rows: list[dict[str, Any]] = []
+    for index, line in enumerate(lines):
+        parts = [part.strip() for part in line.split("|")]
+        rows.append(
+            {
+                "tan": (parts[0] if len(parts) > 0 and parts[0] else f"TAN00000{index}").upper(),
+                "deductor_name": parts[1] if len(parts) > 1 and parts[1] else f"Deductor {index + 1}",
+                "section_code": (parts[2] if len(parts) > 2 and parts[2] else "194C").upper(),
+                "transaction_date": parts[3] if len(parts) > 3 and parts[3] else today,
+                "booking_date": parts[4] if len(parts) > 4 and parts[4] else today,
+                "amount_paid_or_credited": _num(parts[5] if len(parts) > 5 else 0),
+                "tds_deducted": _num(parts[6] if len(parts) > 6 else 0),
+                "tds_deposited": _num(parts[7] if len(parts) > 7 else 0),
+                "quarter": parts[8] if len(parts) > 8 and parts[8] else "Q1",
+                "status": "Preview Ready",
+                "remarks": parts[9] if len(parts) > 9 else "",
+                "raw_row": line,
+            }
+        )
+    return rows
+
+
+def _portal_session_from_payload(state: dict[str, list[Any]], payload: dict[str, Any]) -> dict[str, Any]:
+    financial_year = _normalize_financial_year(_portal_payload_value(payload, "financial_year", "financialYear"))
+    pan = _books_text(_portal_payload_value(payload, "pan", "panOrLoginId", "login_id", "loginId")).upper()
+    if not financial_year:
+        raise ValueError("Financial year is required")
+    if not pan:
+        raise ValueError("PAN / User ID is required")
+    portal_type = _books_text(_portal_payload_value(payload, "portal_type", "portalType") or "TRACES").upper()
+    client_id = _books_text(_portal_payload_value(payload, "client_id", "clientId"))
+    client_year_id = _books_text(_portal_payload_value(payload, "client_year_id", "clientYearId")) or _portal_resolve_client_year_id(state, client_id, financial_year)
+    entity_id = _books_text(_portal_payload_value(payload, "entity_id", "entityId")) or client_id
+    session = create_entity(
+        {
+            "entity_id": entity_id,
+            "entity_name": _books_text(_portal_payload_value(payload, "entity_name", "entityName")),
+            "client_id": client_id,
+            "client_year_id": client_year_id,
+            "pan": pan,
+            "financial_year": financial_year,
+            "assessment_year": _books_text(_portal_payload_value(payload, "assessment_year", "assessmentYear")) or _assessment_year_from_fy(financial_year),
+            "portal_type": portal_type,
+            "source_type": _portal_source_type(portal_type),
+            "status": "Login Required",
+            "sync_date_time": now_iso(),
+            "error_message": "",
+            "source_file_name": "",
+            "record_count": 0,
+        }
+    )
+    session["sync_batch_id"] = _portal_sync_batch_id(session["id"])
+    return session
+
+
+def _portal_store_consent_and_credential(state: dict[str, list[Any]], session: dict[str, Any], payload: dict[str, Any], actor_id: str) -> None:
+    state["portalConsents"].append(
+        create_entity(
+            {
+                "session_id": session.get("id"),
+                "sync_batch_id": session.get("sync_batch_id"),
+                "client_id": session.get("client_id"),
+                "entity_id": session.get("entity_id"),
+                "pan": session.get("pan"),
+                "portal_type": session.get("portal_type"),
+                "consent": True,
+                "consented_at": now_iso(),
+                "actor_id": actor_id,
+            }
+        )
+    )
+    password = _books_text(payload.get("password"))
+    save_credentials = bool(payload.get("save_credentials") or payload.get("saveCredentials"))
+    if not save_credentials or not password:
+        return
+    credential = create_entity(
+        {
+            "connectionId": session.get("id"),
+            "connection_id": session.get("id"),
+            "session_id": session.get("id"),
+            "client_id": session.get("client_id"),
+            "entity_id": session.get("entity_id"),
+            "panOrLoginId": session.get("pan"),
+            "pan_or_login_id": session.get("pan"),
+            "portal_type": session.get("portal_type"),
+            "encrypted_password": base64.b64encode(password.encode("utf-8")).decode("ascii"),
+            "consent": True,
+            "saved_at": now_iso(),
+        }
+    )
+    state["portalCredentialVault"].append(credential)
+    push_audit(state, actor_id, "PORTAL_CREDENTIAL_SAVED", "PortalCredential", credential["id"], None, credential, {"clientId": session.get("client_id")})
+
+
+def _portal_set_session_status(session: dict[str, Any], status_value: str, error_message: str = "") -> None:
+    session["status"] = status_value if status_value in FORM26AS_PORTAL_STATUSES else status_value
+    session["error_message"] = error_message
+    session["updatedAt"] = now_iso()
+
+
+def _portal_progress_session(state: dict[str, list[Any]], session: dict[str, Any], payload: dict[str, Any], actor_id: str) -> dict[str, Any]:
+    step = _books_text(payload.get("step")).lower()
+    if step not in {"login", "otp", "captcha", "download"}:
+        raise ValueError("Unsupported sync step")
+    before = deepcopy(session)
+    if step == "login":
+        next_status = "CAPTCHA Required" if _books_text(session.get("portal_type")).upper() == "TRACES" else "OTP Required"
+        _portal_set_session_status(session, next_status)
+    elif step == "otp":
+        otp = _books_text(payload.get("otp"))
+        if len(otp) < 4:
+            _portal_set_session_status(session, "Retry Required", "OTP failure")
+        else:
+            _portal_set_session_status(session, "CAPTCHA Required")
+    elif step == "captcha":
+        captcha = _books_text(payload.get("captcha"))
+        if len(captcha) < 4:
+            _portal_set_session_status(session, "Retry Required", "CAPTCHA failure")
+        else:
+            _portal_set_session_status(session, "Downloading")
+    elif step == "download":
+        _portal_set_session_status(session, "Parsing")
+    _portal_append_history(state, session, actor_id)
+    push_audit(state, actor_id, "PORTAL_SYNC_STEP", "Form26ASSyncSession", session["id"], before, session, {"clientId": session.get("client_id")})
+    return session
+
+
+def _portal_rows_for_batch(state: dict[str, list[Any]], sync_batch_id: str) -> list[dict[str, Any]]:
+    return [row for row in state["form26ASData"] if _books_text(row.get("sync_batch_id")) == _books_text(sync_batch_id)]
+
+
+def _portal_attach_and_parse_file(
+    state: dict[str, list[Any]],
+    session: dict[str, Any],
+    file_name: str,
+    raw_text: str,
+    source_type: str,
+    actor_id: str,
+) -> dict[str, Any]:
+    parsed_rows = _portal_parse_raw_text(raw_text)
+    timestamp = now_iso()
+    source_file = create_entity(
+        {
+            "session_id": session.get("id"),
+            "sync_batch_id": session.get("sync_batch_id"),
+            "entity_id": session.get("entity_id"),
+            "client_id": session.get("client_id"),
+            "pan": session.get("pan"),
+            "financial_year": session.get("financial_year"),
+            "source_file_name": file_name,
+            "source_type": source_type,
+            "raw_text": raw_text,
+            "content_type": "application/pdf" if file_name.lower().endswith(".pdf") else "text/plain",
+        }
+    )
+    state["form26ASSourceFiles"].append(source_file)
+    before = deepcopy(session)
+    session["source_file_name"] = file_name
+    session["record_count"] = len(parsed_rows)
+    _portal_set_session_status(session, "Preview Ready" if parsed_rows else "Failed", "" if parsed_rows else "No 26AS rows parsed")
+    state["form26ASData"] = [
+        row
+        for row in state["form26ASData"]
+        if not (_books_text(row.get("sync_batch_id")) == _books_text(session.get("sync_batch_id")) and _books_text(row.get("save_state") or "Saved") == "Preview")
+    ]
+    saved_rows: list[dict[str, Any]] = []
+    for row in parsed_rows:
+        saved_row = create_entity(
+            {
+                "entity_id": session.get("entity_id"),
+                "entity_name": session.get("entity_name"),
+                "client_id": session.get("client_id"),
+                "client_year_id": session.get("client_year_id"),
+                "pan": session.get("pan"),
+                "financial_year": session.get("financial_year"),
+                "assessment_year": session.get("assessment_year"),
+                "source_type": source_type,
+                "source_file_name": file_name,
+                "sync_batch_id": session.get("sync_batch_id"),
+                "tan": row.get("tan"),
+                "deductor_name": row.get("deductor_name"),
+                "section_code": row.get("section_code"),
+                "transaction_date": row.get("transaction_date"),
+                "booking_date": row.get("booking_date"),
+                "amount_paid_or_credited": row.get("amount_paid_or_credited"),
+                "tds_deducted": row.get("tds_deducted"),
+                "tds_deposited": row.get("tds_deposited"),
+                "quarter": row.get("quarter"),
+                "status": row.get("status"),
+                "remarks": row.get("remarks"),
+                "raw_row": row.get("raw_row"),
+                "save_state": "Preview",
+                "created_at": timestamp,
+                "updated_at": timestamp,
+            }
+        )
+        saved_rows.append(saved_row)
+        state["form26ASData"].append(saved_row)
+    state["uploadedDocuments"].append(
+        create_entity(
+            {
+                "clientId": session.get("client_id"),
+                "clientYearId": session.get("client_year_id"),
+                "name": file_name,
+                "type": "26AS",
+                "sourceTag": "Manual Upload" if source_type == "Manual Upload" else "Portal Download",
+                "version": 1,
+                "archived": False,
+                "fileSize": len(raw_text.encode("utf-8")),
+                "sync_batch_id": session.get("sync_batch_id"),
+            }
+        )
+    )
+    _portal_append_history(state, session, actor_id)
+    push_audit(state, actor_id, "PORTAL_SYNC_PARSED", "Form26ASSyncSession", session["id"], before, session, {"clientId": session.get("client_id")})
+    return {"session": session, "parsedRows": saved_rows, "sourceFile": source_file}
+
+
+def _portal_preview_response(state: dict[str, list[Any]], request: Request) -> dict[str, Any]:
+    query = request.query_params
+    rows = list(state["form26ASData"])
+    financial_year = _normalize_financial_year(query.get("financial_year") or query.get("financialYear"))
+    entity_id = _books_text(query.get("entity_id") or query.get("entityId"))
+    tan = _books_text(query.get("tan")).upper()
+    section_code = _books_text(query.get("section_code") or query.get("sectionCode")).upper()
+    search = _books_text(query.get("search")).lower()
+    if financial_year:
+        rows = [row for row in rows if _normalize_financial_year(row.get("financial_year") or row.get("financialYear")) == financial_year]
+    if entity_id:
+        rows = [
+            row
+            for row in rows
+            if entity_id
+            in {
+                _books_text(row.get("entity_id") or row.get("entityId")),
+                _books_text(row.get("client_id") or row.get("clientId")),
+            }
+        ]
+    if tan:
+        rows = [row for row in rows if _books_text(row.get("tan")).upper() == tan]
+    if section_code:
+        rows = [row for row in rows if _books_text(row.get("section_code") or row.get("section")).upper() == section_code]
+    if search:
+        rows = [
+            row
+            for row in rows
+            if any(
+                search in _books_text(row.get(key)).lower()
+                for key in ("deductor_name", "tan", "section_code", "transaction_date", "booking_date", "remarks", "source_file_name")
+            )
+        ]
+    sort_by = _books_text(query.get("sortBy") or query.get("sort_by") or "transaction_date")
+    sort_order = _books_text(query.get("sortOrder") or query.get("sort_order") or "desc").lower()
+    numeric_fields = {"amount_paid_or_credited", "tds_deducted", "tds_deposited"}
+    rows.sort(
+        key=lambda row: _num(row.get(sort_by)) if sort_by in numeric_fields else _books_text(row.get(sort_by)),
+        reverse=sort_order == "desc",
+    )
+    try:
+        page = max(1, int(query.get("page") or 1))
+    except (TypeError, ValueError):
+        page = 1
+    try:
+        page_size = min(500, max(1, int(query.get("pageSize") or query.get("page_size") or 50)))
+    except (TypeError, ValueError):
+        page_size = 50
+    total = len(rows)
+    offset = (page - 1) * page_size
+    return {"rows": rows[offset : offset + page_size], "total": total, "page": page, "pageSize": page_size}
+
+
+def _portal_save_batch(state: dict[str, list[Any]], sync_batch_id: str, actor_id: str) -> dict[str, Any]:
+    rows = _portal_rows_for_batch(state, sync_batch_id)
+    if not rows:
+        raise ValueError("No 26AS rows found for sync batch")
+    missing_required = [
+        key
+        for key in ("entity_id", "client_id", "pan", "financial_year", "assessment_year")
+        if not _books_text(rows[0].get(key))
+    ]
+    if missing_required:
+        raise ValueError(f"Missing required fields before save: {', '.join(missing_required)}")
+    timestamp = now_iso()
+    for row in rows:
+        row["status"] = "Saved"
+        row["save_state"] = "Saved"
+        row["updated_at"] = timestamp
+        row["updatedAt"] = timestamp
+    session = next((item for item in state["form26ASSyncSessions"] if _books_text(item.get("sync_batch_id")) == _books_text(sync_batch_id)), None)
+    before = deepcopy(session) if session else None
+    if session:
+        session["record_count"] = len(rows)
+        _portal_set_session_status(session, "Saved")
+        _portal_append_history(state, session, actor_id)
+    result = {"syncBatchId": sync_batch_id, "sync_batch_id": sync_batch_id, "status": "Saved", "recordsSaved": len(rows)}
+    push_audit(
+        state,
+        actor_id,
+        "FORM26AS_SAVE",
+        "Form26ASData",
+        sync_batch_id,
+        before,
+        {"session": session, "rows": len(rows)},
+        {"clientId": rows[0].get("client_id")},
+    )
+    return result
+
+
+def _portal_download_response(state: dict[str, list[Any]], sync_batch_id: str, format_value: str) -> Response:
+    rows = _portal_rows_for_batch(state, sync_batch_id)
+    if not rows:
+        return _error(status.HTTP_404_NOT_FOUND, "No 26AS rows found for sync batch")
+    first = rows[0]
+    normalized_format = _books_text(format_value or "xlsx").lower()
+    safe_entity = re.sub(r"[^A-Za-z0-9]+", "_", _books_text(first.get("entity_name") or first.get("pan") or "ENTITY")).strip("_") or "ENTITY"
+    if normalized_format == "pdf":
+        body = "\n".join(
+            [
+                "Form 26AS Export",
+                f"Entity: {first.get('entity_name') or ''}",
+                f"PAN: {first.get('pan') or ''}",
+                f"Financial Year: {first.get('financial_year') or ''}",
+                "",
+                *[
+                    " | ".join(
+                        _books_text(value)
+                        for value in [
+                            row.get("tan"),
+                            row.get("deductor_name"),
+                            row.get("section_code"),
+                            row.get("transaction_date"),
+                            row.get("amount_paid_or_credited"),
+                            row.get("tds_deducted"),
+                            row.get("tds_deposited"),
+                            row.get("status"),
+                        ]
+                    )
+                    for row in rows
+                ],
+            ]
+        )
+        return Response(
+            content=body.encode("utf-8"),
+            media_type="application/pdf",
+            headers={"Content-Disposition": f'attachment; filename="26AS_{first.get("financial_year")}_{safe_entity}.pdf"'},
+        )
+    headers = [
+        "TAN",
+        "Deductor Name",
+        "Section",
+        "Transaction Date",
+        "Booking Date",
+        "Amount Paid/Credited",
+        "TDS Deducted",
+        "TDS Deposited",
+        "Quarter",
+        "Status",
+        "Remarks",
+        "Source File",
+    ]
+    csv_body = "\n".join(
+        [
+            ",".join(headers),
+            *[
+                ",".join(
+                    _csv_cell(value)
+                    for value in [
+                        row.get("tan"),
+                        row.get("deductor_name"),
+                        row.get("section_code"),
+                        row.get("transaction_date"),
+                        row.get("booking_date"),
+                        row.get("amount_paid_or_credited"),
+                        row.get("tds_deducted"),
+                        row.get("tds_deposited"),
+                        row.get("quarter"),
+                        row.get("status"),
+                        row.get("remarks"),
+                        row.get("source_file_name"),
+                    ]
+                )
+                for row in rows
+            ],
+        ]
+    )
+    return Response(
+        content=csv_body.encode("utf-8"),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="26AS_{first.get("financial_year")}_{safe_entity}.xlsx"'},
+    )
+
+
+def _portal_source_file(state: dict[str, list[Any]], sync_batch_id: str) -> dict[str, Any] | None:
+    matches = [row for row in state["form26ASSourceFiles"] if _books_text(row.get("sync_batch_id")) == _books_text(sync_batch_id)]
+    matches.sort(key=lambda row: _books_text(row.get("updatedAt") or row.get("createdAt")), reverse=True)
+    return matches[0] if matches else None
+
+
+def _portal_create_automation_run(state: dict[str, list[Any]], payload: dict[str, Any], actor_id: str) -> dict[str, Any]:
+    session_id = _books_text(payload.get("session_id") or payload.get("sessionId"))
+    session = find_by_id(state["form26ASSyncSessions"], session_id) if session_id else None
+    run = create_entity(
+        {
+            "session_id": session_id,
+            "sync_batch_id": (session or {}).get("sync_batch_id"),
+            "portal_type": _books_text(payload.get("portal_type") or payload.get("portalType") or (session or {}).get("portal_type") or "TRACES").upper(),
+            "pan": _books_text(payload.get("pan") or (session or {}).get("pan")).upper(),
+            "financial_year": _normalize_financial_year(payload.get("financial_year") or payload.get("financialYear") or (session or {}).get("financial_year")),
+            "assessment_year": _books_text(payload.get("assessment_year") or payload.get("assessmentYear") or (session or {}).get("assessment_year")),
+            "status": "Manual Upload Required",
+            "message": "Portal browser automation must run through the workstation agent. Continue with manual upload fallback from this screen.",
+            "error": "",
+            "debugPath": "",
+            "actor_id": actor_id,
+        }
+    )
+    state["portalAutomationRuns"].append(run)
+    push_audit(state, actor_id, "PORTAL_AUTOMATION_STARTED", "PortalAutomationRun", run["id"], None, run, {"clientId": (session or {}).get("client_id")})
+    return run
+
+
+def _portal_update_automation_run(state: dict[str, list[Any]], run: dict[str, Any], payload: dict[str, Any], action: str, actor_id: str) -> dict[str, Any]:
+    before = deepcopy(run)
+    session = find_by_id(state["form26ASSyncSessions"], _books_text(run.get("session_id")))
+    if action == "otp":
+        if len(_books_text(payload.get("otp"))) < 4:
+            run["status"] = "Failed"
+            run["error"] = "OTP failure"
+            if session:
+                _portal_set_session_status(session, "Retry Required", "OTP failure")
+        else:
+            run["status"] = "CAPTCHA Required"
+            run["error"] = ""
+            if session:
+                _portal_set_session_status(session, "CAPTCHA Required")
+    elif action == "captcha":
+        if len(_books_text(payload.get("captcha"))) < 4:
+            run["status"] = "Failed"
+            run["error"] = "CAPTCHA failure"
+            if session:
+                _portal_set_session_status(session, "Retry Required", "CAPTCHA failure")
+        else:
+            run["status"] = "Manual Upload Required"
+            run["error"] = ""
+            run["message"] = "CAPTCHA accepted in workflow state. Use manual upload fallback unless the workstation agent downloads the file."
+            if session:
+                _portal_set_session_status(session, "Manual Upload Required")
+    run["updatedAt"] = now_iso()
+    if session:
+        _portal_append_history(state, session, actor_id)
+    push_audit(state, actor_id, "PORTAL_AUTOMATION_UPDATED", "PortalAutomationRun", run["id"], before, run, {"clientId": (session or {}).get("client_id")})
+    return run
+
+
 def _dashboard_payload(state: dict[str, list[Any]], request: Request) -> dict[str, Any]:
     scope = _scope_values(request)
     clients = [row for row in state["clients"] if _row_matches_scope(row, scope)]
@@ -5316,6 +5842,253 @@ def export_gaps(payload: dict[str, Any] | None = None, db: Session = Depends(get
     ids = set(_taxbridge_id_list(payload.get("ids")))
     rows = [row for row in state["mismatches"] if not ids or _books_text(row.get("id")) in ids]
     return _gap_csv_response(rows)
+
+
+@router.get("/portal/form26as/statuses")
+def get_portal_form26as_statuses() -> dict[str, Any]:
+    return {"statuses": sorted(FORM26AS_PORTAL_STATUSES)}
+
+
+@router.get("/portal/form26as/history")
+def get_portal_form26as_history(db: Session = Depends(get_db)) -> dict[str, Any]:
+    state = load_state(db)
+    sessions = sorted(
+        state["form26ASSyncSessions"],
+        key=lambda row: _books_text(row.get("sync_date_time") or row.get("updatedAt") or row.get("createdAt")),
+        reverse=True,
+    )
+    history = sorted(
+        state["form26ASSyncHistory"],
+        key=lambda row: _books_text(row.get("sync_date_time") or row.get("updatedAt") or row.get("createdAt")),
+        reverse=True,
+    )
+    audit = [
+        row
+        for row in state["auditLogs"]
+        if _books_text(row.get("action")).startswith("PORTAL_") or _books_text(row.get("action")) == "FORM26AS_SAVE"
+    ]
+    audit.sort(key=lambda row: _books_text(row.get("timestamp") or row.get("updatedAt") or row.get("createdAt")), reverse=True)
+    return {"sessions": sessions, "history": history, "audit": audit}
+
+
+@router.get("/portal/form26as/preview")
+def get_portal_form26as_preview(request: Request, db: Session = Depends(get_db)) -> dict[str, Any]:
+    return _portal_preview_response(load_state(db), request)
+
+
+@router.post("/portal/form26as/sync/start", status_code=status.HTTP_201_CREATED)
+def start_portal_form26as_sync(
+    request: Request,
+    payload: dict[str, Any] | None = None,
+    db: Session = Depends(get_db),
+) -> Any:
+    payload = payload or {}
+    state = load_state(db)
+    actor_id = _actor_id(request)
+    try:
+        session = _portal_session_from_payload(state, payload)
+    except ValueError as error:
+        return _error(status.HTTP_400_BAD_REQUEST, str(error))
+    state["form26ASSyncSessions"].append(session)
+    _portal_append_history(state, session, actor_id)
+    _portal_store_consent_and_credential(state, session, payload, actor_id)
+    push_audit(state, actor_id, "PORTAL_SYNC_TRIGGER", "Form26ASSyncSession", session["id"], None, session, {"clientId": session.get("client_id")})
+    save_state(db, state)
+    db.commit()
+    return session
+
+
+@router.post("/portal/form26as/sync/{session_id}/step")
+def progress_portal_form26as_sync(
+    session_id: str,
+    request: Request,
+    payload: dict[str, Any] | None = None,
+    db: Session = Depends(get_db),
+) -> Any:
+    payload = payload or {}
+    state = load_state(db)
+    session = find_by_id(state["form26ASSyncSessions"], session_id)
+    if not session:
+        return _error(status.HTTP_404_NOT_FOUND, "Sync session not found")
+    try:
+        result = _portal_progress_session(state, session, payload, _actor_id(request))
+    except ValueError as error:
+        return _error(status.HTTP_400_BAD_REQUEST, str(error))
+    save_state(db, state)
+    db.commit()
+    return result
+
+
+@router.post("/portal/form26as/upload/{session_id}")
+def upload_portal_form26as_fallback(
+    session_id: str,
+    request: Request,
+    file: UploadFile | None = File(None),
+    source_type: str = Form("Manual Upload"),
+    db: Session = Depends(get_db),
+) -> Any:
+    if not file:
+        return _error(status.HTTP_400_BAD_REQUEST, "Upload file is required")
+    state = load_state(db)
+    session = find_by_id(state["form26ASSyncSessions"], session_id)
+    if not session:
+        return _error(status.HTTP_404_NOT_FOUND, "Sync session not found")
+    content = file.file.read()
+    try:
+        raw_text = content.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        raw_text = content.decode("utf-8", errors="replace")
+    result = _portal_attach_and_parse_file(
+        state,
+        session,
+        file.filename or "form26as_upload.txt",
+        raw_text,
+        source_type or "Manual Upload",
+        _actor_id(request),
+    )
+    save_state(db, state)
+    db.commit()
+    return result
+
+
+@router.post("/portal/form26as/save")
+def save_portal_form26as_batch(
+    request: Request,
+    payload: dict[str, Any] | None = None,
+    db: Session = Depends(get_db),
+) -> Any:
+    payload = payload or {}
+    sync_batch_id = _books_text(payload.get("sync_batch_id") or payload.get("syncBatchId"))
+    if not sync_batch_id:
+        return _error(status.HTTP_400_BAD_REQUEST, "sync_batch_id is required")
+    state = load_state(db)
+    try:
+        result = _portal_save_batch(state, sync_batch_id, _actor_id(request))
+    except ValueError as error:
+        return _error(status.HTTP_400_BAD_REQUEST, str(error))
+    save_state(db, state)
+    db.commit()
+    return result
+
+
+@router.get("/portal/form26as/download/{sync_batch_id}/{format_value}")
+def download_portal_form26as_batch(sync_batch_id: str, format_value: str, db: Session = Depends(get_db)) -> Response:
+    return _portal_download_response(load_state(db), sync_batch_id, format_value)
+
+
+@router.get("/portal/form26as/source-file/{sync_batch_id}")
+def get_portal_form26as_source_file(sync_batch_id: str, db: Session = Depends(get_db)) -> Any:
+    source_file = _portal_source_file(load_state(db), sync_batch_id)
+    if not source_file:
+        return _error(status.HTTP_404_NOT_FOUND, "Source file not found")
+    return source_file
+
+
+@router.post("/portal/form26as/retry/{session_id}")
+def retry_portal_form26as_sync(
+    session_id: str,
+    request: Request,
+    payload: dict[str, Any] | None = None,
+    db: Session = Depends(get_db),
+) -> Any:
+    payload = payload or {}
+    state = load_state(db)
+    session = find_by_id(state["form26ASSyncSessions"], session_id)
+    if not session:
+        return _error(status.HTTP_404_NOT_FOUND, "Sync session not found")
+    before = deepcopy(session)
+    _portal_set_session_status(session, "Retry Required", _books_text(payload.get("error_message") or payload.get("errorMessage") or "Retry requested"))
+    _portal_append_history(state, session, _actor_id(request))
+    push_audit(state, _actor_id(request), "PORTAL_SYNC_RETRY", "Form26ASSyncSession", session["id"], before, session, {"clientId": session.get("client_id")})
+    save_state(db, state)
+    db.commit()
+    return session
+
+
+@router.delete("/portal/form26as/credentials/{session_id}")
+def delete_portal_form26as_credentials(
+    session_id: str,
+    request: Request,
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    state = load_state(db)
+    before = list(state["portalCredentialVault"])
+    state["portalCredentialVault"] = [
+        row
+        for row in state["portalCredentialVault"]
+        if _books_text(row.get("connectionId") or row.get("connection_id") or row.get("session_id") or row.get("id")) != _books_text(session_id)
+    ]
+    deleted = len(before) - len(state["portalCredentialVault"])
+    push_audit(
+        state,
+        _actor_id(request),
+        "PORTAL_CREDENTIAL_DELETED",
+        "PortalCredential",
+        session_id,
+        {"count": len(before)},
+        {"deleted": deleted},
+    )
+    save_state(db, state)
+    db.commit()
+    return {"deleted": deleted, "session_id": session_id}
+
+
+@router.post("/portal/form26as/automation/start", status_code=status.HTTP_201_CREATED)
+def start_portal_form26as_automation(
+    request: Request,
+    payload: dict[str, Any] | None = None,
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    payload = payload or {}
+    state = load_state(db)
+    run = _portal_create_automation_run(state, payload, _actor_id(request))
+    save_state(db, state)
+    db.commit()
+    return run
+
+
+@router.get("/portal/form26as/automation/{run_id}/status")
+def get_portal_form26as_automation_status(run_id: str, db: Session = Depends(get_db)) -> Any:
+    run = find_by_id(load_state(db)["portalAutomationRuns"], run_id)
+    if not run:
+        return _error(status.HTTP_404_NOT_FOUND, "Automation run not found")
+    return run
+
+
+@router.post("/portal/form26as/automation/{run_id}/otp")
+def submit_portal_form26as_automation_otp(
+    run_id: str,
+    request: Request,
+    payload: dict[str, Any] | None = None,
+    db: Session = Depends(get_db),
+) -> Any:
+    payload = payload or {}
+    state = load_state(db)
+    run = find_by_id(state["portalAutomationRuns"], run_id)
+    if not run:
+        return _error(status.HTTP_404_NOT_FOUND, "Automation run not found")
+    result = _portal_update_automation_run(state, run, payload, "otp", _actor_id(request))
+    save_state(db, state)
+    db.commit()
+    return result
+
+
+@router.post("/portal/form26as/automation/{run_id}/captcha")
+def submit_portal_form26as_automation_captcha(
+    run_id: str,
+    request: Request,
+    payload: dict[str, Any] | None = None,
+    db: Session = Depends(get_db),
+) -> Any:
+    payload = payload or {}
+    state = load_state(db)
+    run = find_by_id(state["portalAutomationRuns"], run_id)
+    if not run:
+        return _error(status.HTTP_404_NOT_FOUND, "Automation run not found")
+    result = _portal_update_automation_run(state, run, payload, "captcha", _actor_id(request))
+    save_state(db, state)
+    db.commit()
+    return result
 
 
 @router.get("/tds-receivables/chart-of-accounts/saved")

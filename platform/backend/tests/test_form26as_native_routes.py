@@ -1116,6 +1116,140 @@ class Form26ASNativeRoutesTests(unittest.TestCase):
         self.assertIn("TDS Receivable", exported.text)
         self.assertIn("ABC Customer", exported.text)
 
+    def test_portal_form26as_sync_preview_save_and_automation_routes_are_native(self):
+        state = empty_state()
+        state["clients"] = [{"id": "C1", "name": "Acme Ltd", "pan": "ABCDE1234F", "externalEntityId": "E1"}]
+        state["clientYears"] = [{"id": "Y1", "clientId": "C1", "financialYear": "2025-26"}]
+        db = FakeDb(state)
+        client = self.make_client(db)
+
+        started = client.post(
+            "/api/compliance_26as/portal/form26as/sync/start",
+            json={
+                "entity_id": "E1",
+                "entity_name": "Acme Ltd",
+                "client_id": "C1",
+                "pan": "ABCDE1234F",
+                "financial_year": "2025-26",
+                "portal_type": "TRACES",
+                "password": "secret",
+                "save_credentials": True,
+            },
+            headers={"x-user-id": "sai"},
+        )
+        self.assertEqual(started.status_code, 201)
+        session = started.json()
+        self.assertEqual(session["status"], "Login Required")
+        self.assertEqual(session["assessment_year"], "2026-27")
+        self.assertEqual(session["client_year_id"], "Y1")
+        self.assertEqual(len(db.state["form26ASSyncSessions"]), 1)
+        self.assertEqual(len(db.state["form26ASSyncHistory"]), 1)
+        self.assertEqual(len(db.state["portalCredentialVault"]), 1)
+        self.assertEqual(db.state["auditLogs"][-1]["action"], "PORTAL_SYNC_TRIGGER")
+
+        automation = client.post(
+            "/api/compliance_26as/portal/form26as/automation/start",
+            json={"session_id": session["id"], "portal_type": "TRACES", "pan": "ABCDE1234F", "financial_year": "2025-26"},
+            headers={"x-user-id": "sai"},
+        )
+        self.assertEqual(automation.status_code, 201)
+        run = automation.json()
+        self.assertEqual(run["status"], "Manual Upload Required")
+        self.assertEqual(
+            client.post(
+                f"/api/compliance_26as/portal/form26as/automation/{run['id']}/otp",
+                json={"otp": "123456"},
+                headers={"x-user-id": "sai"},
+            ).json()["status"],
+            "CAPTCHA Required",
+        )
+        self.assertEqual(
+            client.post(
+                f"/api/compliance_26as/portal/form26as/automation/{run['id']}/captcha",
+                json={"captcha": "ABCD"},
+                headers={"x-user-id": "sai"},
+            ).json()["status"],
+            "Manual Upload Required",
+        )
+        self.assertEqual(
+            client.get(f"/api/compliance_26as/portal/form26as/automation/{run['id']}/status").json()["id"],
+            run["id"],
+        )
+
+        progressed = client.post(
+            f"/api/compliance_26as/portal/form26as/sync/{session['id']}/step",
+            json={"step": "download"},
+            headers={"x-user-id": "sai"},
+        )
+        self.assertEqual(progressed.status_code, 200)
+        self.assertEqual(progressed.json()["status"], "Parsing")
+
+        uploaded = client.post(
+            f"/api/compliance_26as/portal/form26as/upload/{session['id']}",
+            data={"source_type": "Manual Upload"},
+            files={
+                "file": (
+                    "form26as.txt",
+                    b"TAN|DEDUCTOR|SECTION|TRANSACTION_DATE|BOOKING_DATE|AMOUNT|TDS|DEPOSITED|QUARTER|REMARKS\n"
+                    b"ABCD12345E|ABC Deductor|194J|2025-04-10|2025-04-11|1000|100|100|Q1|Matched\n"
+                    b"BCDE12345F|BCD Deductor|194C|2025-05-10|2025-05-11|2000|200|200|Q1|Review\n",
+                    "text/plain",
+                )
+            },
+            headers={"x-user-id": "sai"},
+        )
+        self.assertEqual(uploaded.status_code, 200)
+        parsed = uploaded.json()
+        self.assertEqual(parsed["session"]["status"], "Preview Ready")
+        self.assertEqual(len(parsed["parsedRows"]), 2)
+        self.assertEqual(db.state["form26ASData"][0]["save_state"], "Preview")
+        self.assertEqual(db.state["uploadedDocuments"][0]["clientYearId"], "Y1")
+
+        preview = client.get(
+            "/api/compliance_26as/portal/form26as/preview"
+            "?financial_year=2025-26&entity_id=E1&tan=ABCD12345E&section_code=194J&page=1&pageSize=10"
+        )
+        self.assertEqual(preview.status_code, 200)
+        self.assertEqual(preview.json()["total"], 1)
+        self.assertEqual(preview.json()["rows"][0]["deductor_name"], "ABC Deductor")
+
+        saved = client.post(
+            "/api/compliance_26as/portal/form26as/save",
+            json={"sync_batch_id": session["sync_batch_id"]},
+            headers={"x-user-id": "sai"},
+        )
+        self.assertEqual(saved.status_code, 200)
+        self.assertEqual(saved.json()["recordsSaved"], 2)
+        self.assertTrue(all(row["save_state"] == "Saved" for row in db.state["form26ASData"]))
+
+        xlsx = client.get(f"/api/compliance_26as/portal/form26as/download/{session['sync_batch_id']}/xlsx")
+        self.assertEqual(xlsx.status_code, 200)
+        self.assertIn("ABC Deductor", xlsx.text)
+        self.assertIn("spreadsheetml", xlsx.headers["content-type"])
+        pdf = client.get(f"/api/compliance_26as/portal/form26as/download/{session['sync_batch_id']}/pdf")
+        self.assertEqual(pdf.status_code, 200)
+        self.assertIn("Form 26AS Export", pdf.text)
+        source_file = client.get(f"/api/compliance_26as/portal/form26as/source-file/{session['sync_batch_id']}")
+        self.assertEqual(source_file.status_code, 200)
+        self.assertEqual(source_file.json()["source_file_name"], "form26as.txt")
+
+        retried = client.post(
+            f"/api/compliance_26as/portal/form26as/retry/{session['id']}",
+            json={"error_message": "Retry requested by user"},
+            headers={"x-user-id": "sai"},
+        )
+        self.assertEqual(retried.status_code, 200)
+        self.assertEqual(retried.json()["status"], "Retry Required")
+        deleted = client.delete(f"/api/compliance_26as/portal/form26as/credentials/{session['id']}", headers={"x-user-id": "sai"})
+        self.assertEqual(deleted.status_code, 200)
+        self.assertEqual(deleted.json()["deleted"], 1)
+        self.assertEqual(db.state["portalCredentialVault"], [])
+
+        history = client.get("/api/compliance_26as/portal/form26as/history")
+        self.assertEqual(history.status_code, 200)
+        self.assertEqual(history.json()["sessions"][0]["id"], session["id"])
+        self.assertGreaterEqual(len(history.json()["history"]), 5)
+
     def test_tds_receivables_empty_company_response_is_native(self):
         client = self.make_client(FakeDb(empty_state()))
 
