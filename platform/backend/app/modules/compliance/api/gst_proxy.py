@@ -5910,6 +5910,490 @@ async def _books_direct_file_import(
         raise
 
 
+RECON_V2_LARGE_DATASET_THRESHOLD = 10000
+RECON_V2_SORT_ORDERS = {"ASC", "DESC"}
+
+
+def _recon_float(value: Any) -> float:
+    if isinstance(value, Decimal):
+        return float(value)
+    parsed = _books_parse_number(value, 0)
+    return float(parsed or 0)
+
+
+def _recon_int(value: Any) -> int:
+    try:
+        return int(value or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _recon_normalize_invoice_number_expr(column: str) -> str:
+    return f"UPPER(TRIM(COALESCE({column}, '')))"
+
+
+def _recon_v2_pagination(request: Request) -> dict[str, Any]:
+    page = _parse_page(request.query_params.get("page"))
+    requested_limit = _parse_positive_int(str(request.query_params.get("limit") or "")) or 100
+    limit = min(1000, max(1, requested_limit))
+    sort_order = str(request.query_params.get("sortOrder") or "DESC").strip().upper()
+    if sort_order not in RECON_V2_SORT_ORDERS:
+        sort_order = "DESC"
+    return {
+        "page": page,
+        "limit": limit,
+        "offset": (page - 1) * limit,
+        "sortBy": str(request.query_params.get("sortBy") or "id").strip(),
+        "sortOrder": sort_order,
+        "search": str(request.query_params.get("search") or "").strip(),
+    }
+
+
+def _recon_v2_paginated_response(records: list[dict[str, Any]], total_records: int, pagination: dict[str, Any]) -> dict[str, Any]:
+    limit = int(pagination["limit"])
+    page = int(pagination["page"])
+    total_pages = max(1, (total_records + limit - 1) // limit)
+    return _http_success(
+        {
+            "records": records,
+            "pagination": {
+                "page": page,
+                "limit": limit,
+                "totalRecords": total_records,
+                "totalPages": total_pages,
+                "hasNextPage": page < total_pages,
+                "hasPrevPage": page > 1,
+            },
+        }
+    )
+
+
+def _recon_v2_context(
+    db: Session,
+    request: Request,
+    user: LocalAuthUser,
+    *,
+    client_id: int,
+) -> tuple[Company, int, GstinScope, str | None]:
+    financial_year_id = _query_financial_year_id(request.query_params, required=True)
+    assert financial_year_id is not None
+    workspace = _resolve_workspace_for_compliance_gst(db, request, user)
+    company = _company_or_404(db, workspace.id, client_id)
+    _portal_financial_year_context(
+        db,
+        workspace_id=int(workspace.id),
+        client_id=client_id,
+        financial_year_id=financial_year_id,
+    )
+    scope = _resolve_return_gstin_scope(db, company, request, fallback_to_primary=False)
+    return_period = _einvoice_normalize_return_period(request.query_params.get("returnPeriod") or request.query_params.get("return_period"))
+    return company, financial_year_id, scope, return_period
+
+
+def _recon_v2_table_summary(
+    db: Session,
+    *,
+    table_name: str,
+    client_id: int,
+    financial_year_id: int,
+    return_period: str | None,
+    scope: GstinScope,
+) -> dict[str, Any]:
+    filters = ["client_id = :client_id", "financial_year_id = :financial_year_id"]
+    params: dict[str, Any] = {"client_id": client_id, "financial_year_id": financial_year_id}
+    if return_period:
+        filters.append("return_period = :return_period")
+        params["return_period"] = return_period
+    _append_return_gstin_scope(filters, params, scope)
+    row = db.execute(
+        text(
+            f"""
+            SELECT COUNT(*)::int AS count,
+                   COALESCE(SUM(taxable_value), 0) AS taxable_value,
+                   COALESCE(SUM(COALESCE(igst, 0) + COALESCE(cgst, 0) + COALESCE(sgst, 0)), 0) AS total_tax
+              FROM {table_name}
+             WHERE {' AND '.join(filters)}
+            """
+        ),
+        params,
+    ).mappings().first()
+    return _sql_row_dict(row) if row else {"count": 0, "taxable_value": 0, "total_tax": 0}
+
+
+def _recon_v2_sales_tagged_count(
+    db: Session,
+    *,
+    client_id: int,
+    financial_year_id: int,
+    return_period: str | None,
+    scope: GstinScope,
+) -> int:
+    from_sql = """
+        gstr1_books_tags t
+        JOIN gstr1_data g ON g.id = t.gstr1_id
+        JOIN books_sales b ON b.id = t.books_sales_id
+    """
+    filters = [
+        "t.client_id = :client_id",
+        "t.financial_year_id = :financial_year_id",
+        "COALESCE(t.is_confirmed, false) = true",
+    ]
+    params: dict[str, Any] = {"client_id": client_id, "financial_year_id": financial_year_id}
+    if return_period:
+        filters.append("(g.return_period = :return_period OR b.return_period = :return_period)")
+        params["return_period"] = return_period
+    if scope.gstin_id:
+        filters.append("g.gstin_id = :gstin_id")
+        filters.append("b.gstin_id = :gstin_id")
+        params["gstin_id"] = scope.gstin_id
+    elif scope.requested:
+        filters.append("1 = 0")
+    row = db.execute(
+        text(f"SELECT COUNT(*)::int AS count FROM {from_sql} WHERE {' AND '.join(filters)}"),
+        params,
+    ).mappings().first()
+    return _recon_int((row or {}).get("count"))
+
+
+def _recon_v2_sales_summary(
+    db: Session,
+    *,
+    client_id: int,
+    financial_year_id: int,
+    return_period: str | None,
+    scope: GstinScope,
+) -> dict[str, Any]:
+    gstr1 = _recon_v2_table_summary(
+        db,
+        table_name="gstr1_data",
+        client_id=client_id,
+        financial_year_id=financial_year_id,
+        return_period=return_period,
+        scope=scope,
+    )
+    books = _recon_v2_table_summary(
+        db,
+        table_name="books_sales",
+        client_id=client_id,
+        financial_year_id=financial_year_id,
+        return_period=return_period,
+        scope=scope,
+    )
+    filters = [
+        "g.client_id = :client_id",
+        "g.financial_year_id = :financial_year_id",
+        f"{_recon_normalize_invoice_number_expr('g.invoice_number')} = {_recon_normalize_invoice_number_expr('b.invoice_number')}",
+    ]
+    params: dict[str, Any] = {"client_id": client_id, "financial_year_id": financial_year_id}
+    if return_period:
+        filters.append("g.return_period = :return_period")
+        params["return_period"] = return_period
+    _append_return_gstin_scope(filters, params, scope, alias="g")
+    _append_return_gstin_scope(filters, params, scope, alias="b")
+    matched_row = db.execute(
+        text(
+            f"""
+            SELECT COUNT(*)::int AS count
+              FROM gstr1_data g
+              JOIN books_sales b
+                ON g.client_id = b.client_id
+               AND g.financial_year_id = b.financial_year_id
+             WHERE {' AND '.join(filters)}
+            """
+        ),
+        params,
+    ).mappings().first()
+    matched = _recon_int((matched_row or {}).get("count"))
+    tagged = _recon_v2_sales_tagged_count(
+        db,
+        client_id=client_id,
+        financial_year_id=financial_year_id,
+        return_period=return_period,
+        scope=scope,
+    )
+    gstr1_count = _recon_int(gstr1.get("count"))
+    books_count = _recon_int(books.get("count"))
+    gstr1_taxable = _recon_float(gstr1.get("taxable_value"))
+    books_taxable = _recon_float(books.get("taxable_value"))
+    gstr1_tax = _recon_float(gstr1.get("total_tax"))
+    books_tax = _recon_float(books.get("total_tax"))
+    return {
+        "totalGstr1": gstr1_count,
+        "totalBooks": books_count,
+        "matched": matched + tagged,
+        "missingInGstr1": max(0, books_count - matched - tagged),
+        "missingInBooks": max(0, gstr1_count - matched - tagged),
+        "gstr1TaxableValue": gstr1_taxable,
+        "booksTaxableValue": books_taxable,
+        "gstr1TotalTax": gstr1_tax,
+        "booksTotalTax": books_tax,
+        "taxableValueDifference": gstr1_taxable - books_taxable,
+        "taxDifference": gstr1_tax - books_tax,
+        "isLargeDataset": gstr1_count + books_count > RECON_V2_LARGE_DATASET_THRESHOLD,
+    }
+
+
+def _recon_v2_purchase_summary(
+    db: Session,
+    *,
+    client_id: int,
+    financial_year_id: int,
+    return_period: str | None,
+    scope: GstinScope,
+) -> dict[str, Any]:
+    gstr2b = _recon_v2_table_summary(
+        db,
+        table_name="gstr2b_data",
+        client_id=client_id,
+        financial_year_id=financial_year_id,
+        return_period=return_period,
+        scope=scope,
+    )
+    books = _recon_v2_table_summary(
+        db,
+        table_name="books_purchases",
+        client_id=client_id,
+        financial_year_id=financial_year_id,
+        return_period=return_period,
+        scope=scope,
+    )
+    filters = [
+        "g.client_id = :client_id",
+        "g.financial_year_id = :financial_year_id",
+        f"{_recon_normalize_invoice_number_expr('g.invoice_number')} = {_recon_normalize_invoice_number_expr('b.invoice_number')}",
+    ]
+    params: dict[str, Any] = {"client_id": client_id, "financial_year_id": financial_year_id}
+    if return_period:
+        filters.append("g.return_period = :return_period")
+        params["return_period"] = return_period
+    _append_return_gstin_scope(filters, params, scope, alias="g")
+    _append_return_gstin_scope(filters, params, scope, alias="b")
+    matched_row = db.execute(
+        text(
+            f"""
+            SELECT COUNT(*)::int AS count
+              FROM gstr2b_data g
+              JOIN books_purchases b
+                ON g.client_id = b.client_id
+               AND g.financial_year_id = b.financial_year_id
+             WHERE {' AND '.join(filters)}
+            """
+        ),
+        params,
+    ).mappings().first()
+    matched = _recon_int((matched_row or {}).get("count"))
+    gstr2b_count = _recon_int(gstr2b.get("count"))
+    books_count = _recon_int(books.get("count"))
+    gstr2b_taxable = _recon_float(gstr2b.get("taxable_value"))
+    books_taxable = _recon_float(books.get("taxable_value"))
+    gstr2b_tax = _recon_float(gstr2b.get("total_tax"))
+    books_tax = _recon_float(books.get("total_tax"))
+    return {
+        "totalGstr2b": gstr2b_count,
+        "totalBooks": books_count,
+        "matched": matched,
+        "missingIn2B": max(0, books_count - matched),
+        "missingInBooks": max(0, gstr2b_count - matched),
+        "gstr2bTaxableValue": gstr2b_taxable,
+        "booksTaxableValue": books_taxable,
+        "gstr2bTotalTax": gstr2b_tax,
+        "booksTotalTax": books_tax,
+        "taxableValueDifference": gstr2b_taxable - books_taxable,
+        "taxDifference": gstr2b_tax - books_tax,
+        "isLargeDataset": gstr2b_count + books_count > RECON_V2_LARGE_DATASET_THRESHOLD,
+    }
+
+
+def _recon_v2_sales_join_where(
+    *,
+    client_id: int,
+    financial_year_id: int,
+    return_period: str | None,
+    scope: GstinScope,
+    search: str,
+    mismatch_type: str | None = None,
+) -> tuple[str, dict[str, Any]]:
+    filters = ["g.client_id = :client_id", "g.financial_year_id = :financial_year_id"]
+    params: dict[str, Any] = {"client_id": client_id, "financial_year_id": financial_year_id}
+    if return_period:
+        filters.append("g.return_period = :return_period")
+        params["return_period"] = return_period
+    _append_return_gstin_scope(filters, params, scope, alias="g")
+    _append_return_gstin_scope(filters, params, scope, alias="b")
+    if search:
+        filters.append("(g.invoice_number ILIKE :search OR b.invoice_number ILIKE :search OR g.receiver_name ILIKE :search OR b.customer_name ILIKE :search)")
+        params["search"] = f"%{search}%"
+    filters.append(f"{_recon_normalize_invoice_number_expr('g.invoice_number')} = {_recon_normalize_invoice_number_expr('b.invoice_number')}")
+    if mismatch_type is None:
+        filters.append("ABS(COALESCE(g.taxable_value, 0) - COALESCE(b.taxable_value, 0)) < 1")
+    else:
+        mismatch_filter = """(
+            ABS(COALESCE(g.taxable_value, 0) - COALESCE(b.taxable_value, 0)) >= 1 OR
+            ABS(COALESCE(g.igst, 0) - COALESCE(b.igst, 0)) >= 1 OR
+            ABS(COALESCE(g.cgst, 0) - COALESCE(b.cgst, 0)) >= 1 OR
+            ABS(COALESCE(g.sgst, 0) - COALESCE(b.sgst, 0)) >= 1
+        )"""
+        if mismatch_type == "taxable":
+            mismatch_filter = "ABS(COALESCE(g.taxable_value, 0) - COALESCE(b.taxable_value, 0)) >= 1"
+        elif mismatch_type == "tax":
+            mismatch_filter = """(
+                ABS(COALESCE(g.igst, 0) - COALESCE(b.igst, 0)) >= 1 OR
+                ABS(COALESCE(g.cgst, 0) - COALESCE(b.cgst, 0)) >= 1 OR
+                ABS(COALESCE(g.sgst, 0) - COALESCE(b.sgst, 0)) >= 1
+            )"""
+        filters.append(mismatch_filter)
+    return " AND ".join(filters), params
+
+
+def _recon_v2_sales_join_records(
+    db: Session,
+    *,
+    client_id: int,
+    financial_year_id: int,
+    return_period: str | None,
+    scope: GstinScope,
+    pagination: dict[str, Any],
+    mismatch_type: str | None = None,
+) -> dict[str, Any]:
+    where_sql, params = _recon_v2_sales_join_where(
+        client_id=client_id,
+        financial_year_id=financial_year_id,
+        return_period=return_period,
+        scope=scope,
+        search=pagination["search"],
+        mismatch_type=mismatch_type,
+    )
+    count_row = db.execute(
+        text(
+            f"""
+            SELECT COUNT(*)::int AS total
+              FROM gstr1_data g
+              JOIN books_sales b
+                ON g.client_id = b.client_id
+               AND g.financial_year_id = b.financial_year_id
+             WHERE {where_sql}
+            """
+        ),
+        params,
+    ).mappings().first()
+    order_column = "g.invoice_date" if pagination["sortBy"] == "invoice_date" else "g.invoice_number"
+    rows = db.execute(
+        text(
+            f"""
+            SELECT g.id AS gstr1_id,
+                   g.invoice_number,
+                   g.invoice_date,
+                   g.receiver_gstin,
+                   g.receiver_name,
+                   g.taxable_value AS gstr1_taxable,
+                   g.igst AS gstr1_igst,
+                   g.cgst AS gstr1_cgst,
+                   g.sgst AS gstr1_sgst,
+                   b.id AS books_id,
+                   b.invoice_number AS books_invoice,
+                   b.invoice_date AS books_date,
+                   b.customer_gstin,
+                   b.customer_name,
+                   b.taxable_value AS books_taxable,
+                   b.igst AS books_igst,
+                   b.cgst AS books_cgst,
+                   b.sgst AS books_sgst,
+                   COALESCE(g.taxable_value, 0) - COALESCE(b.taxable_value, 0) AS taxable_diff,
+                   COALESCE(g.igst, 0) - COALESCE(b.igst, 0) AS igst_diff,
+                   COALESCE(g.cgst, 0) - COALESCE(b.cgst, 0) AS cgst_diff,
+                   COALESCE(g.sgst, 0) - COALESCE(b.sgst, 0) AS sgst_diff
+              FROM gstr1_data g
+              JOIN books_sales b
+                ON g.client_id = b.client_id
+               AND g.financial_year_id = b.financial_year_id
+             WHERE {where_sql}
+             ORDER BY {order_column} {pagination['sortOrder']}
+             LIMIT :limit OFFSET :offset
+            """
+        ),
+        {**params, "limit": pagination["limit"], "offset": pagination["offset"]},
+    ).mappings().all()
+    return _recon_v2_paginated_response(
+        [_sql_row_dict(row) for row in rows],
+        _recon_int((count_row or {}).get("total")),
+        pagination,
+    )
+
+
+def _recon_v2_sales_missing_records(
+    db: Session,
+    *,
+    client_id: int,
+    financial_year_id: int,
+    return_period: str | None,
+    scope: GstinScope,
+    pagination: dict[str, Any],
+    direction: str,
+) -> dict[str, Any]:
+    if direction == "missing_in_gstr1":
+        table_alias = "b"
+        source_table = "books_sales b"
+        other_table = "gstr1_data g"
+        other_alias = "g"
+        select_sql = """
+            b.id, b.invoice_number, b.invoice_date, b.return_period,
+            b.customer_gstin, b.customer_name, b.place_of_supply,
+            b.taxable_value, b.igst, b.cgst, b.sgst, b.cess, b.invoice_value
+        """
+        search_sql = "(b.invoice_number ILIKE :search OR b.customer_name ILIKE :search)"
+    else:
+        table_alias = "g"
+        source_table = "gstr1_data g"
+        other_table = "books_sales b"
+        other_alias = "b"
+        select_sql = """
+            g.id, g.invoice_number, g.invoice_date, g.return_period,
+            g.receiver_gstin, g.receiver_name, g.place_of_supply,
+            g.taxable_value, g.igst, g.cgst, g.sgst, g.cess, g.invoice_value
+        """
+        search_sql = "(g.invoice_number ILIKE :search OR g.receiver_name ILIKE :search)"
+
+    filters = [f"{table_alias}.client_id = :client_id", f"{table_alias}.financial_year_id = :financial_year_id"]
+    params: dict[str, Any] = {"client_id": client_id, "financial_year_id": financial_year_id}
+    if return_period:
+        filters.append(f"{table_alias}.return_period = :return_period")
+        params["return_period"] = return_period
+    _append_return_gstin_scope(filters, params, scope, alias=table_alias)
+    if pagination["search"]:
+        filters.append(search_sql)
+        params["search"] = f"%{pagination['search']}%"
+    other_scope_sql = f"AND {other_alias}.gstin_id = :gstin_id" if scope.gstin_id else ""
+    filters.append(
+        f"""NOT EXISTS (
+            SELECT 1 FROM {other_table}
+             WHERE {other_alias}.client_id = {table_alias}.client_id
+               AND {other_alias}.financial_year_id = {table_alias}.financial_year_id
+               AND {_recon_normalize_invoice_number_expr(f'{other_alias}.invoice_number')} = {_recon_normalize_invoice_number_expr(f'{table_alias}.invoice_number')}
+               {other_scope_sql}
+        )"""
+    )
+    where_sql = " AND ".join(filters)
+    count_row = db.execute(text(f"SELECT COUNT(*)::int AS total FROM {source_table} WHERE {where_sql}"), params).mappings().first()
+    order_column = f"{table_alias}.invoice_date" if pagination["sortBy"] == "invoice_date" else f"{table_alias}.invoice_number"
+    rows = db.execute(
+        text(
+            f"""
+            SELECT {select_sql}
+              FROM {source_table}
+             WHERE {where_sql}
+             ORDER BY {order_column} {pagination['sortOrder']}
+             LIMIT :limit OFFSET :offset
+            """
+        ),
+        {**params, "limit": pagination["limit"], "offset": pagination["offset"]},
+    ).mappings().all()
+    return _recon_v2_paginated_response(
+        [_sql_row_dict(row) for row in rows],
+        _recon_int((count_row or {}).get("total")),
+        pagination,
+    )
+
+
 BOOKS_IMPORT_STAGING_TABLES = {
     "sales": "books_import_staging_sales",
     "purchases": "books_import_staging_purchases",
@@ -17207,6 +17691,118 @@ async def gst_delete_einvoice_record(
     )
     db.commit()
     return {"success": True, "message": "Record deleted."}
+
+
+@router.get("/reconciliation-v2/sales/summary/{client_id}")
+async def gst_reconciliation_v2_sales_summary(
+    client_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    _, financial_year_id, scope, return_period = _recon_v2_context(db, request, user, client_id=client_id)
+    summary = _recon_v2_sales_summary(
+        db,
+        client_id=client_id,
+        financial_year_id=financial_year_id,
+        return_period=return_period,
+        scope=scope,
+    )
+    return _http_success({"summary": summary})
+
+
+@router.get("/reconciliation-v2/sales/matched/{client_id}")
+async def gst_reconciliation_v2_sales_matched(
+    client_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    _, financial_year_id, scope, return_period = _recon_v2_context(db, request, user, client_id=client_id)
+    return _recon_v2_sales_join_records(
+        db,
+        client_id=client_id,
+        financial_year_id=financial_year_id,
+        return_period=return_period,
+        scope=scope,
+        pagination=_recon_v2_pagination(request),
+    )
+
+
+@router.get("/reconciliation-v2/sales/mismatched/{client_id}")
+async def gst_reconciliation_v2_sales_mismatched(
+    client_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    _, financial_year_id, scope, return_period = _recon_v2_context(db, request, user, client_id=client_id)
+    mismatch_type = str(request.query_params.get("mismatchType") or request.query_params.get("mismatch_type") or "").strip().lower() or "all"
+    return _recon_v2_sales_join_records(
+        db,
+        client_id=client_id,
+        financial_year_id=financial_year_id,
+        return_period=return_period,
+        scope=scope,
+        pagination=_recon_v2_pagination(request),
+        mismatch_type=mismatch_type,
+    )
+
+
+@router.get("/reconciliation-v2/sales/missing-in-gstr1/{client_id}")
+async def gst_reconciliation_v2_sales_missing_in_gstr1(
+    client_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    _, financial_year_id, scope, return_period = _recon_v2_context(db, request, user, client_id=client_id)
+    return _recon_v2_sales_missing_records(
+        db,
+        client_id=client_id,
+        financial_year_id=financial_year_id,
+        return_period=return_period,
+        scope=scope,
+        pagination=_recon_v2_pagination(request),
+        direction="missing_in_gstr1",
+    )
+
+
+@router.get("/reconciliation-v2/sales/missing-in-books/{client_id}")
+async def gst_reconciliation_v2_sales_missing_in_books(
+    client_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    _, financial_year_id, scope, return_period = _recon_v2_context(db, request, user, client_id=client_id)
+    return _recon_v2_sales_missing_records(
+        db,
+        client_id=client_id,
+        financial_year_id=financial_year_id,
+        return_period=return_period,
+        scope=scope,
+        pagination=_recon_v2_pagination(request),
+        direction="missing_in_books",
+    )
+
+
+@router.get("/reconciliation-v2/purchase/summary/{client_id}")
+async def gst_reconciliation_v2_purchase_summary(
+    client_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    _, financial_year_id, scope, return_period = _recon_v2_context(db, request, user, client_id=client_id)
+    summary = _recon_v2_purchase_summary(
+        db,
+        client_id=client_id,
+        financial_year_id=financial_year_id,
+        return_period=return_period,
+        scope=scope,
+    )
+    return _http_success({"summary": summary})
 
 
 @router.api_route(
