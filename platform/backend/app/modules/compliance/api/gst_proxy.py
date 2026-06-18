@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import date
 import gzip
 import json
 import re
@@ -12,6 +13,7 @@ import zlib
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from fastapi.concurrency import run_in_threadpool
+from sqlalchemy import func as sqlfunc
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
@@ -21,7 +23,7 @@ from app.core.license_access import resolve_user_workspace
 from app.core.security import LocalAuthUser, get_current_user
 from app.models.admin import AdminFinancialYear
 from app.models.company import Company
-from app.models.tenancy import EntityBook, EntityGstin
+from app.models.tenancy import EntityBook, EntityBranch, EntityGstin, WorkspaceLicense
 from app.modules.compliance.services.gst_books_connector import build_tally_connector_books_stage
 from app.services.kyc_party import assert_kyc_parties_usable, seed_kyc_party
 
@@ -56,6 +58,16 @@ GENERATED_RECONCILIATION_PARTY_RE = re.compile(
     r"^\s*\d+\s*(?:books|gstr\s*-?\s*1)\s+row\(s\)\s*$",
     re.IGNORECASE,
 )
+GSTIN_RE = re.compile(r"^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][A-Z0-9]Z[A-Z0-9]$")
+
+PREDEFINED_FINANCIAL_YEARS: tuple[tuple[date, date, str], ...] = tuple(
+    (
+        date(start_year, 4, 1),
+        date(start_year + 1, 3, 31),
+        f"{start_year}-{str(start_year + 1)[-2:]}",
+    )
+    for start_year in range(2017, 2028)
+)
 
 
 @dataclass(frozen=True)
@@ -86,6 +98,301 @@ def _parse_positive_int(raw: str | None) -> int | None:
     except (TypeError, ValueError):
         return None
     return value if value > 0 else None
+
+
+def _clean_text(value: Any, *, uppercase: bool = False) -> str:
+    text = str(value or "").strip()
+    return text.upper() if uppercase else text
+
+
+def _clean_optional_text(value: Any, *, uppercase: bool = False) -> str | None:
+    text = _clean_text(value, uppercase=uppercase)
+    return text or None
+
+
+def _clean_gstin(value: Any) -> str | None:
+    gstin = _clean_optional_text(value, uppercase=True)
+    if not gstin:
+        return None
+    if not GSTIN_RE.match(gstin):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid GSTIN format.")
+    return gstin
+
+
+def _gstin_pan(gstin: str) -> str:
+    return gstin[2:12]
+
+
+def _parse_iso_date(value: Any, field_name: str) -> date:
+    text = _clean_optional_text(value)
+    if not text:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"{field_name} is required.")
+    try:
+        return date.fromisoformat(text[:10])
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"{field_name} must be a valid ISO date.",
+        ) from exc
+
+
+def _http_success(data: dict[str, Any] | None = None, *, message: str | None = None) -> dict[str, Any]:
+    payload: dict[str, Any] = {"success": True}
+    if message:
+        payload["message"] = message
+    if data is not None:
+        payload["data"] = data
+    return payload
+
+
+def _current_financial_year_name() -> str:
+    today = date.today()
+    start_year = today.year if today.month >= 4 else today.year - 1
+    return f"{start_year}-{str(start_year + 1)[-2:]}"
+
+
+def _resolve_workspace_for_compliance_gst(
+    db: Session,
+    request: Request,
+    user: LocalAuthUser,
+    explicit_workspace_id: int | None = None,
+) -> WorkspaceLicense:
+    return resolve_user_workspace(
+        db=db,
+        user_id=user.id,
+        request=request,
+        explicit_workspace_id=explicit_workspace_id,
+    )
+
+
+def _company_or_404(db: Session, workspace_id: int, company_id: int) -> Company:
+    company = db.query(Company).filter(Company.id == company_id).first()
+    if not company or int(company.workspace_id or 0) != int(workspace_id):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Client not found.")
+    return company
+
+
+def _workspace_gstin_exists(
+    db: Session,
+    *,
+    workspace_id: int,
+    gstin: str,
+    exclude_company_id: int | None = None,
+    exclude_gstin_id: int | None = None,
+) -> bool:
+    normalized = gstin.lower()
+    company_query = (
+        db.query(Company.id)
+        .filter(Company.workspace_id == workspace_id)
+        .filter(Company.gstin.isnot(None))
+        .filter(sqlfunc.lower(Company.gstin) == normalized)
+    )
+    if exclude_company_id is not None:
+        company_query = company_query.filter(Company.id != exclude_company_id)
+    if company_query.first():
+        return True
+
+    gstin_query = (
+        db.query(EntityGstin.id)
+        .join(Company, Company.id == EntityGstin.entity_id)
+        .filter(Company.workspace_id == workspace_id)
+        .filter(sqlfunc.lower(EntityGstin.gstin) == normalized)
+    )
+    if exclude_gstin_id is not None:
+        gstin_query = gstin_query.filter(EntityGstin.id != exclude_gstin_id)
+    if exclude_company_id is not None:
+        gstin_query = gstin_query.filter(EntityGstin.entity_id != exclude_company_id)
+    return gstin_query.first() is not None
+
+
+def _company_gstins(db: Session, company_id: int) -> list[EntityGstin]:
+    return (
+        db.query(EntityGstin)
+        .filter(EntityGstin.entity_id == company_id)
+        .order_by(EntityGstin.is_active.desc(), EntityGstin.id.asc())
+        .all()
+    )
+
+
+def _primary_gstin(company: Company, gstins: list[EntityGstin]) -> EntityGstin | None:
+    company_gstin = _clean_text(company.gstin, uppercase=True)
+    if company_gstin:
+        for row in gstins:
+            if _clean_text(row.gstin, uppercase=True) == company_gstin:
+                return row
+    return next((row for row in gstins if row.is_active), None) or (gstins[0] if gstins else None)
+
+
+def _is_primary_gstin(company: Company, row: EntityGstin, gstins: list[EntityGstin]) -> bool:
+    primary = _primary_gstin(company, gstins)
+    return bool(primary and int(primary.id) == int(row.id))
+
+
+def _ensure_compliance_company_defaults(db: Session, company: Company) -> None:
+    branch = (
+        db.query(EntityBranch)
+        .filter(EntityBranch.entity_id == company.id)
+        .order_by(EntityBranch.id.asc())
+        .first()
+    )
+    if not branch:
+        db.add(
+            EntityBranch(
+                entity_id=company.id,
+                branch_name=company.branch_name or "Main Branch",
+                is_primary=True,
+                is_active=True,
+            )
+        )
+
+    book = (
+        db.query(EntityBook)
+        .filter(EntityBook.entity_id == company.id)
+        .order_by(EntityBook.id.asc())
+        .first()
+    )
+    if not book:
+        db.add(
+            EntityBook(
+                entity_id=company.id,
+                book_name=company.tally_company_name or company.display_name or "Main Books",
+                tally_company_name=company.tally_company_name or company.display_name or "Main Books",
+                tally_host=company.tally_host or "localhost",
+                tally_port=company.tally_port or 9000,
+                is_primary=True,
+                is_active=True,
+            )
+        )
+
+
+def _compliance_gstin_to_dict(row: EntityGstin, company: Company, gstins: list[EntityGstin]) -> dict[str, Any]:
+    is_primary = _is_primary_gstin(company, row, gstins)
+    state = row.state_name or None
+    return {
+        "id": row.id,
+        "client_id": row.entity_id,
+        "entity_id": row.entity_id,
+        "gstin": row.gstin,
+        "trade_name": company.display_name,
+        "legal_name": company.display_name,
+        "state": state,
+        "state_code": row.state_code,
+        "is_primary": is_primary,
+        "is_active": bool(row.is_active),
+        "gstn_username": row.gstn_username,
+        "e_invoice_applicable": row.e_invoice_applicable is not False,
+        "registration_type": row.registration_type,
+        "gstin_status": "Active" if row.is_active else "Inactive",
+        "created_at": row.created_at,
+        "updated_at": row.updated_at,
+        "gstr1_count": 0,
+        "gstr2b_count": 0,
+        "sales_count": 0,
+        "purchases_count": 0,
+    }
+
+
+def _company_to_compliance_client(db: Session, company: Company, *, include_gstins: bool = False) -> dict[str, Any]:
+    gstins = _company_gstins(db, int(company.id))
+    primary = _primary_gstin(company, gstins)
+    selected_gstin = _clean_text((primary.gstin if primary else company.gstin), uppercase=True)
+    state = primary.state_name if primary else None
+    state_code = primary.state_code if primary else (selected_gstin[:2] if selected_gstin else None)
+    gstin_rows = [_compliance_gstin_to_dict(row, company, gstins) for row in gstins]
+    client = {
+        "id": company.id,
+        "workspace_id": company.workspace_id,
+        "name": company.display_name,
+        "display_name": company.display_name,
+        "gstin": selected_gstin or None,
+        "trade_name": company.display_name,
+        "legal_name": company.display_name,
+        "address": company.notes,
+        "state": state,
+        "state_code": state_code,
+        "pin_code": None,
+        "email": None,
+        "phone": None,
+        "registration_type": primary.registration_type if primary else None,
+        "is_active": bool(company.is_active),
+        "created_at": company.created_at,
+        "updated_at": company.updated_at,
+        "entity_gstin_id": primary.id if primary else None,
+        "entity_gstin": selected_gstin,
+        "selected_gstin": selected_gstin,
+        "gstin_count": len(gstins),
+        "state_codes": sorted({row.state_code for row in gstins if row.state_code}),
+        "gstins_list": gstin_rows,
+    }
+    if include_gstins:
+        client["gstins"] = gstin_rows
+    return client
+
+
+def _ensure_financial_years_for_workspace(
+    db: Session,
+    workspace_id: int,
+    *,
+    active_years: set[str] | None = None,
+) -> list[AdminFinancialYear]:
+    rows = (
+        db.query(AdminFinancialYear)
+        .filter(AdminFinancialYear.workspace_id == workspace_id)
+        .order_by(AdminFinancialYear.start_date.desc(), AdminFinancialYear.id.desc())
+        .all()
+    )
+    if rows:
+        return rows
+
+    current_fy = _current_financial_year_name()
+    for start_date, end_date, name in PREDEFINED_FINANCIAL_YEARS:
+        is_active = name in active_years if active_years is not None else name == current_fy
+        db.add(
+            AdminFinancialYear(
+                workspace_id=workspace_id,
+                name=name,
+                fy_year=name,
+                start_date=start_date,
+                end_date=end_date,
+                is_active=is_active,
+            )
+        )
+    db.commit()
+    return (
+        db.query(AdminFinancialYear)
+        .filter(AdminFinancialYear.workspace_id == workspace_id)
+        .order_by(AdminFinancialYear.start_date.desc(), AdminFinancialYear.id.desc())
+        .all()
+    )
+
+
+def _financial_year_to_compliance_dict(row: AdminFinancialYear, client_id: int | None = None) -> dict[str, Any]:
+    token = _admin_financial_year_token(row) or row.fy_year or row.name
+    return {
+        "id": row.id,
+        "client_id": client_id,
+        "workspace_id": row.workspace_id,
+        "year_start": row.start_date.isoformat() if row.start_date else None,
+        "year_end": row.end_date.isoformat() if row.end_date else None,
+        "start_date": row.start_date.isoformat() if row.start_date else None,
+        "end_date": row.end_date.isoformat() if row.end_date else None,
+        "name": token,
+        "fy_year": row.fy_year,
+        "is_active": bool(row.is_active),
+        "created_at": row.created_at,
+        "updated_at": row.updated_at,
+    }
+
+
+def _financial_year_or_404(db: Session, workspace_id: int, financial_year_id: int) -> AdminFinancialYear:
+    row = (
+        db.query(AdminFinancialYear)
+        .filter(AdminFinancialYear.id == financial_year_id, AdminFinancialYear.workspace_id == workspace_id)
+        .first()
+    )
+    if not row:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Financial year not found.")
+    return row
 
 
 def _cache_get_scope(key: str) -> ScopeSnapshot | None:
@@ -905,53 +1212,513 @@ async def _forward_request(
     return response
 
 
+@router.get("/platform/context")
+async def gst_platform_context(
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    workspace = await run_in_threadpool(_resolve_workspace_for_compliance_gst, db, request, user)
+    company_id = (
+        _parse_positive_int(request.query_params.get("company_id"))
+        or _parse_positive_int(request.headers.get("x-company-id"))
+        or _parse_positive_int(request.headers.get("x-selected-company-id"))
+    )
+    entity_gstin_id = (
+        _parse_positive_int(request.query_params.get("entity_gstin_id"))
+        or _parse_positive_int(request.headers.get("x-entity-gstin-id"))
+        or _parse_positive_int(request.headers.get("x-selected-entity-gstin-id"))
+    )
+
+    company: Company | None = None
+    selected_gstin_row: EntityGstin | None = None
+    gstins: list[EntityGstin] = []
+    if company_id:
+        company = await run_in_threadpool(_company_or_404, db, workspace.id, company_id)
+        gstins = await run_in_threadpool(_company_gstins, db, int(company.id))
+        if entity_gstin_id:
+            selected_gstin_row = next((row for row in gstins if int(row.id) == int(entity_gstin_id)), None)
+        if not selected_gstin_row:
+            selected_header_gstin = _clean_text(
+                request.headers.get("x-selected-gstin") or request.query_params.get("selectedGstin"),
+                uppercase=True,
+            )
+            if selected_header_gstin:
+                selected_gstin_row = next(
+                    (row for row in gstins if _clean_text(row.gstin, uppercase=True) == selected_header_gstin),
+                    None,
+                )
+        if not selected_gstin_row:
+            selected_gstin_row = _primary_gstin(company, gstins)
+
+    financial_years = await run_in_threadpool(_ensure_financial_years_for_workspace, db, workspace.id)
+    active_financial_year = next((row for row in financial_years if row.is_active), None) or (
+        financial_years[0] if financial_years else None
+    )
+    selected_gstin = _clean_text(selected_gstin_row.gstin if selected_gstin_row else (company.gstin if company else ""), uppercase=True)
+
+    return _http_success(
+        {
+            "trustedGateway": False,
+            "user": {
+                "id": user.id,
+                "email": user.email,
+                "name": user.full_name or user.username,
+                "is_active": True,
+            },
+            "workspaceId": workspace.id,
+            "clientId": company.id if company else None,
+            "entityGstinId": selected_gstin_row.id if selected_gstin_row else None,
+            "entity_gstin_id": selected_gstin_row.id if selected_gstin_row else None,
+            "entityGstin": selected_gstin,
+            "entity_gstin": selected_gstin,
+            "selectedGstin": selected_gstin,
+            "selected_gstin": selected_gstin,
+            "workspace": {
+                "id": workspace.id,
+                "name": workspace.license_name,
+                "description": None,
+                "owner_id": None,
+            },
+            "client": _company_to_compliance_client(db, company) if company else None,
+            "financialYears": [
+                _financial_year_to_compliance_dict(row, company.id if company else None)
+                for row in financial_years
+            ],
+            "activeFinancialYearId": active_financial_year.id if active_financial_year else None,
+        }
+    )
+
+
 @router.get("/platform/entities")
 async def gst_platform_entities(
     request: Request,
     db: Session = Depends(get_db),
     user: LocalAuthUser = Depends(get_current_user),
-) -> Response:
-    settings = get_settings()
-    workspace = await run_in_threadpool(
-        resolve_user_workspace,
-        db=db,
-        user_id=user.id,
-        request=request,
+) -> dict[str, Any]:
+    workspace = await run_in_threadpool(_resolve_workspace_for_compliance_gst, db, request, user)
+    companies = await run_in_threadpool(
+        lambda: (
+            db.query(Company)
+            .filter(Company.workspace_id == workspace.id)
+            .order_by(Company.is_active.desc(), Company.display_name.asc(), Company.id.asc())
+            .all()
+        )
     )
-    await run_in_threadpool(db.close)
-    headers = _build_workspace_forward_headers(request, user, workspace.id, workspace.license_name)
+    return _http_success(
+        {
+            "workspaceId": workspace.id,
+            "entities": [_company_to_compliance_client(db, company) for company in companies],
+        }
+    )
 
-    base_url = settings.COMPLIANCE_GST_BASE_URL.rstrip("/")
-    upstream_url = f"{base_url}/platform/entities"
 
-    timeout = httpx.Timeout(settings.COMPLIANCE_GST_TIMEOUT_SECONDS)
-    try:
-        async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
-            upstream = await client.get(
-                url=upstream_url,
-                headers=headers,
+@router.get("/clients/workspace/{workspace_id}")
+async def gst_clients_for_workspace(
+    workspace_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    workspace = await run_in_threadpool(_resolve_workspace_for_compliance_gst, db, request, user, workspace_id)
+    companies = await run_in_threadpool(
+        lambda: (
+            db.query(Company)
+            .filter(Company.workspace_id == workspace.id)
+            .order_by(Company.display_name.asc(), Company.id.asc())
+            .all()
+        )
+    )
+    return _http_success({"clients": [_company_to_compliance_client(db, company) for company in companies]})
+
+
+@router.post("/clients")
+async def gst_create_client(
+    payload: Dict[str, Any],
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    workspace_id = _parse_positive_int(str(payload.get("workspace_id") or ""))
+    workspace = _resolve_workspace_for_compliance_gst(db, request, user, workspace_id)
+    name = _clean_optional_text(payload.get("name") or payload.get("display_name"))
+    if not name:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Workspace ID and client name are required.")
+
+    gstin = _clean_gstin(payload.get("gstin"))
+    if gstin and _workspace_gstin_exists(db, workspace_id=workspace.id, gstin=gstin):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="GSTIN already exists for this license.")
+
+    company = Company(
+        workspace_id=workspace.id,
+        display_name=name,
+        tally_company_name=_clean_optional_text(payload.get("tally_company_name")) or name,
+        gstin=gstin,
+        pan=_gstin_pan(gstin) if gstin else _clean_optional_text(payload.get("pan"), uppercase=True),
+        branch_name=_clean_optional_text(payload.get("branch_name")) or "Main Branch",
+        notes=_clean_optional_text(payload.get("address")),
+        is_active=True,
+    )
+    db.add(company)
+    db.flush()
+    _ensure_compliance_company_defaults(db, company)
+    if gstin:
+        db.add(
+            EntityGstin(
+                workspace_id=workspace.id,
+                entity_id=company.id,
+                gstin=gstin,
+                pan=_gstin_pan(gstin),
+                state_code=_clean_optional_text(payload.get("state_code")) or gstin[:2],
+                state_name=_clean_optional_text(payload.get("state")),
+                registration_type=_clean_optional_text(payload.get("registration_type")),
+                gstn_username=_clean_optional_text(payload.get("gstn_username")),
+                e_invoice_applicable=True,
+                is_active=True,
             )
-    except httpx.TimeoutException as exc:
-        raise HTTPException(
-            status_code=status.HTTP_504_GATEWAY_TIMEOUT,
-            detail=f"GST sidecar timeout: {exc}",
-        ) from exc
-    except httpx.HTTPError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=f"GST sidecar request failed: {exc}",
-        ) from exc
+        )
+    db.commit()
+    db.refresh(company)
+    return _http_success({"client": _company_to_compliance_client(db, company)}, message="Client created successfully.")
 
-    response_headers = {
-        key: value
-        for key, value in upstream.headers.items()
-        if key.lower() in FORWARDED_RESPONSE_HEADERS
-    }
-    return Response(
-        content=upstream.content,
-        status_code=upstream.status_code,
-        headers=response_headers,
+
+@router.get("/clients/{client_id}")
+async def gst_get_client(
+    client_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    workspace = _resolve_workspace_for_compliance_gst(db, request, user)
+    company = _company_or_404(db, workspace.id, client_id)
+    return _http_success({"client": _company_to_compliance_client(db, company, include_gstins=True)})
+
+
+@router.put("/clients/{client_id}")
+async def gst_update_client(
+    client_id: int,
+    payload: Dict[str, Any],
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    workspace = _resolve_workspace_for_compliance_gst(db, request, user)
+    company = _company_or_404(db, workspace.id, client_id)
+
+    name = _clean_optional_text(payload.get("name") or payload.get("display_name"))
+    if name:
+        company.display_name = name
+        company.tally_company_name = _clean_optional_text(payload.get("tally_company_name")) or company.tally_company_name or name
+    if "address" in payload:
+        company.notes = _clean_optional_text(payload.get("address"))
+    if "is_active" in payload:
+        company.is_active = bool(payload.get("is_active"))
+
+    if "gstin" in payload:
+        gstin = _clean_gstin(payload.get("gstin"))
+        if gstin and _workspace_gstin_exists(db, workspace_id=workspace.id, gstin=gstin, exclude_company_id=company.id):
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="GSTIN already exists for this license.")
+        company.gstin = gstin
+        company.pan = _gstin_pan(gstin) if gstin else company.pan
+        if gstin:
+            gstins = _company_gstins(db, int(company.id))
+            existing = next((row for row in gstins if _clean_text(row.gstin, uppercase=True) == gstin), None)
+            if not existing:
+                db.add(
+                    EntityGstin(
+                        workspace_id=workspace.id,
+                        entity_id=company.id,
+                        gstin=gstin,
+                        pan=_gstin_pan(gstin),
+                        state_code=_clean_optional_text(payload.get("state_code")) or gstin[:2],
+                        state_name=_clean_optional_text(payload.get("state")),
+                        registration_type=_clean_optional_text(payload.get("registration_type")),
+                        is_active=True,
+                    )
+                )
+
+    _ensure_compliance_company_defaults(db, company)
+    db.commit()
+    db.refresh(company)
+    return _http_success({"client": _company_to_compliance_client(db, company)}, message="Client updated successfully.")
+
+
+@router.delete("/clients/{client_id}")
+async def gst_delete_client(
+    client_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    workspace = _resolve_workspace_for_compliance_gst(db, request, user)
+    company = _company_or_404(db, workspace.id, client_id)
+    company.is_active = False
+    db.commit()
+    return _http_success(message="Client deleted successfully.")
+
+
+@router.get("/clients/{client_id}/gstins")
+async def gst_list_client_gstins(
+    client_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    workspace = _resolve_workspace_for_compliance_gst(db, request, user)
+    company = _company_or_404(db, workspace.id, client_id)
+    gstins = _company_gstins(db, int(company.id))
+    return _http_success({"gstins": [_compliance_gstin_to_dict(row, company, gstins) for row in gstins]})
+
+
+@router.post("/clients/{client_id}/gstins")
+async def gst_add_client_gstin(
+    client_id: int,
+    payload: Dict[str, Any],
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    workspace = _resolve_workspace_for_compliance_gst(db, request, user)
+    company = _company_or_404(db, workspace.id, client_id)
+    gstin = _clean_gstin(payload.get("gstin"))
+    if not gstin:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="GSTIN is required.")
+    existing_company_gstins = _company_gstins(db, int(company.id))
+    if any(_clean_text(row.gstin, uppercase=True) == gstin for row in existing_company_gstins):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="This GSTIN already exists for this client.")
+    if _workspace_gstin_exists(db, workspace_id=workspace.id, gstin=gstin, exclude_company_id=company.id):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="This GSTIN already exists for this client.")
+
+    if bool(payload.get("is_primary")) or not _clean_text(company.gstin, uppercase=True):
+        company.gstin = gstin
+    row = EntityGstin(
+        workspace_id=workspace.id,
+        entity_id=company.id,
+        gstin=gstin,
+        pan=_gstin_pan(gstin),
+        state_code=_clean_optional_text(payload.get("state_code")) or gstin[:2],
+        state_name=_clean_optional_text(payload.get("state")),
+        registration_type=_clean_optional_text(payload.get("registration_type")) or "Regular",
+        gstn_username=_clean_optional_text(payload.get("gstn_username")),
+        e_invoice_applicable=payload.get("e_invoice_applicable") is not False,
+        is_active=True,
     )
+    db.add(row)
+    db.commit()
+    db.refresh(row)
+    gstins = _company_gstins(db, int(company.id))
+    return _http_success({"gstin": _compliance_gstin_to_dict(row, company, gstins)})
+
+
+@router.put("/clients/gstins/{gstin_id}")
+async def gst_update_client_gstin(
+    gstin_id: int,
+    payload: Dict[str, Any],
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    workspace = _resolve_workspace_for_compliance_gst(db, request, user)
+    row = (
+        db.query(EntityGstin)
+        .join(Company, Company.id == EntityGstin.entity_id)
+        .filter(EntityGstin.id == gstin_id, Company.workspace_id == workspace.id)
+        .first()
+    )
+    if not row:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="GSTIN not found.")
+    company = db.query(Company).filter(Company.id == row.entity_id).first()
+    if not company:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Client not found.")
+
+    if "gstin" in payload:
+        next_gstin = _clean_gstin(payload.get("gstin")) or row.gstin
+        company_gstins = _company_gstins(db, int(company.id))
+        if any(
+            int(existing.id) != int(row.id) and _clean_text(existing.gstin, uppercase=True) == next_gstin
+            for existing in company_gstins
+        ):
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="This GSTIN already exists for this client.")
+        if next_gstin != row.gstin and _workspace_gstin_exists(
+            db,
+            workspace_id=workspace.id,
+            gstin=next_gstin,
+            exclude_company_id=company.id,
+            exclude_gstin_id=row.id,
+        ):
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="This GSTIN already exists for this client.")
+        row.gstin = next_gstin
+        row.pan = _gstin_pan(next_gstin)
+        row.state_code = _clean_optional_text(payload.get("state_code")) or row.state_code or next_gstin[:2]
+    if "state" in payload:
+        row.state_name = _clean_optional_text(payload.get("state"))
+    if "state_code" in payload:
+        row.state_code = _clean_optional_text(payload.get("state_code")) or row.state_code
+    if "registration_type" in payload:
+        row.registration_type = _clean_optional_text(payload.get("registration_type"))
+    if "gstn_username" in payload:
+        row.gstn_username = _clean_optional_text(payload.get("gstn_username"))
+    if "e_invoice_applicable" in payload:
+        row.e_invoice_applicable = payload.get("e_invoice_applicable") is not False
+    if "is_active" in payload:
+        row.is_active = bool(payload.get("is_active"))
+    if bool(payload.get("is_primary")):
+        company.gstin = row.gstin
+
+    db.commit()
+    db.refresh(row)
+    gstins = _company_gstins(db, int(company.id))
+    return _http_success({"gstin": _compliance_gstin_to_dict(row, company, gstins)})
+
+
+@router.delete("/clients/gstins/{gstin_id}")
+async def gst_delete_client_gstin(
+    gstin_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    workspace = _resolve_workspace_for_compliance_gst(db, request, user)
+    row = (
+        db.query(EntityGstin)
+        .join(Company, Company.id == EntityGstin.entity_id)
+        .filter(EntityGstin.id == gstin_id, Company.workspace_id == workspace.id)
+        .first()
+    )
+    if not row:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="GSTIN not found.")
+    company = db.query(Company).filter(Company.id == row.entity_id).first()
+    if company and _clean_text(company.gstin, uppercase=True) == _clean_text(row.gstin, uppercase=True):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Cannot delete primary GSTIN. Set another GSTIN as primary first.")
+    db.delete(row)
+    db.commit()
+    return _http_success(message="GSTIN deleted.")
+
+
+@router.post("/financial-years/initialize/{client_id}")
+async def gst_initialize_financial_years(
+    client_id: int,
+    request: Request,
+    payload: Dict[str, Any] | None = None,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    workspace = _resolve_workspace_for_compliance_gst(db, request, user)
+    company = _company_or_404(db, workspace.id, client_id)
+    active_years = {
+        str(item or "").strip()
+        for item in ((payload or {}).get("activeYears") or (payload or {}).get("active_years") or [])
+        if str(item or "").strip()
+    }
+    existing_before = db.query(AdminFinancialYear.id).filter(AdminFinancialYear.workspace_id == workspace.id).count()
+    years = _ensure_financial_years_for_workspace(db, workspace.id, active_years=active_years)
+    inserted = years if existing_before == 0 else []
+    return _http_success(
+        {"inserted": [_financial_year_to_compliance_dict(row, company.id) for row in inserted]},
+        message=f"Initialized {len(inserted)} financial years",
+    )
+
+
+@router.get("/financial-years/client/{client_id}")
+async def gst_financial_years_for_client(
+    client_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    workspace = _resolve_workspace_for_compliance_gst(db, request, user)
+    company = _company_or_404(db, workspace.id, client_id)
+    years = _ensure_financial_years_for_workspace(db, workspace.id)
+    return _http_success({"financialYears": [_financial_year_to_compliance_dict(row, company.id) for row in years]})
+
+
+@router.post("/financial-years")
+async def gst_create_financial_year(
+    payload: Dict[str, Any],
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    client_id = _parse_positive_int(str(payload.get("client_id") or payload.get("clientId") or ""))
+    if not client_id:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Client is required.")
+    workspace = _resolve_workspace_for_compliance_gst(db, request, user)
+    company = _company_or_404(db, workspace.id, client_id)
+    name = _clean_optional_text(payload.get("name"))
+    year_start = _clean_optional_text(payload.get("year_start") or payload.get("start_date"))
+    year_end = _clean_optional_text(payload.get("year_end") or payload.get("end_date"))
+    if not name or not year_start or not year_end:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="All fields are required.")
+    start_date = _parse_iso_date(year_start, "year_start")
+    end_date = _parse_iso_date(year_end, "year_end")
+    if end_date < start_date:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="year_end cannot be before year_start.")
+    row = AdminFinancialYear(
+        workspace_id=workspace.id,
+        name=name,
+        fy_year=name,
+        start_date=start_date,
+        end_date=end_date,
+        is_active=bool(payload.get("is_active")),
+    )
+    db.add(row)
+    db.commit()
+    db.refresh(row)
+    return _http_success({"financialYear": _financial_year_to_compliance_dict(row, company.id)}, message="Financial year created.")
+
+
+@router.patch("/financial-years/{financial_year_id}/toggle-active")
+async def gst_toggle_financial_year(
+    financial_year_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    workspace = _resolve_workspace_for_compliance_gst(db, request, user)
+    row = _financial_year_or_404(db, workspace.id, financial_year_id)
+    row.is_active = not bool(row.is_active)
+    db.commit()
+    db.refresh(row)
+    return _http_success(
+        {"financialYear": _financial_year_to_compliance_dict(row)},
+        message=f"Financial year {'activated' if row.is_active else 'deactivated'}.",
+    )
+
+
+@router.put("/financial-years/{financial_year_id}")
+async def gst_update_financial_year(
+    financial_year_id: int,
+    payload: Dict[str, Any],
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    workspace = _resolve_workspace_for_compliance_gst(db, request, user)
+    row = _financial_year_or_404(db, workspace.id, financial_year_id)
+    if "name" in payload:
+        next_name = _clean_optional_text(payload.get("name"))
+        if next_name:
+            row.name = next_name
+            row.fy_year = next_name
+    if "is_active" in payload:
+        row.is_active = bool(payload.get("is_active"))
+    db.commit()
+    db.refresh(row)
+    return _http_success({"financialYear": _financial_year_to_compliance_dict(row)}, message="Financial year updated.")
+
+
+@router.delete("/financial-years/{financial_year_id}")
+async def gst_delete_financial_year(
+    financial_year_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    workspace = _resolve_workspace_for_compliance_gst(db, request, user)
+    row = _financial_year_or_404(db, workspace.id, financial_year_id)
+    db.delete(row)
+    db.commit()
+    return _http_success(message="Financial year deleted.")
 
 
 @router.post("/books-import/from-connector")

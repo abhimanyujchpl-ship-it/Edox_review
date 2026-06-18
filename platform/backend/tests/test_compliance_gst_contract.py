@@ -86,11 +86,22 @@ def route_methods_by_path() -> dict[str, set[str]]:
 
 
 class ComplianceGstContractTests(unittest.TestCase):
-    def test_platform_proxy_boundary_is_explicit_before_catch_all(self):
+    def test_native_master_routes_are_explicit_before_catch_all(self):
         routes = route_methods_by_path()
         catch_all_methods = {"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"}
         expected = {
+            "/api/compliance/gst/platform/context": {"GET"},
             "/api/compliance/gst/platform/entities": {"GET"},
+            "/api/compliance/gst/clients/workspace/{workspace_id}": {"GET"},
+            "/api/compliance/gst/clients": {"POST"},
+            "/api/compliance/gst/clients/{client_id}": {"GET", "PUT", "DELETE"},
+            "/api/compliance/gst/clients/{client_id}/gstins": {"GET", "POST"},
+            "/api/compliance/gst/clients/gstins/{gstin_id}": {"PUT", "DELETE"},
+            "/api/compliance/gst/financial-years/initialize/{client_id}": {"POST"},
+            "/api/compliance/gst/financial-years/client/{client_id}": {"GET"},
+            "/api/compliance/gst/financial-years": {"POST"},
+            "/api/compliance/gst/financial-years/{financial_year_id}/toggle-active": {"PATCH"},
+            "/api/compliance/gst/financial-years/{financial_year_id}": {"PUT", "DELETE"},
             "/api/compliance/gst/books-import/from-connector": {"POST"},
             "/api/compliance/gst": catch_all_methods,
             "/api/compliance/gst/{target_path:path}": catch_all_methods,
