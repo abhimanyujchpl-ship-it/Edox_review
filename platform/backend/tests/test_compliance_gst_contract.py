@@ -121,6 +121,7 @@ class ComplianceGstContractTests(unittest.TestCase):
             "/api/compliance/gst/gstr2b/client/{client_id}/document-summary": {"GET"},
             "/api/compliance/gst/gstr2b/client/{client_id}/supplier-summary": {"GET"},
             "/api/compliance/gst/gstr2b/{record_id}": {"DELETE"},
+            "/api/compliance/gst/gstr3b/import": {"POST"},
             "/api/compliance/gst/gstr3b/client/{client_id}": {"GET"},
             "/api/compliance/gst/gstr3b/client/{client_id}/{return_period}": {"GET"},
             "/api/compliance/gst/gstr3b/toggle-freeze/{client_id}/{return_period}": {"POST"},

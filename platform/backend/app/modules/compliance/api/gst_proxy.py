@@ -2702,6 +2702,461 @@ GSTR3B_NUMBER_COLUMNS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("interest", ("interest",)),
     ("late_fee", ("late_fee",)),
 )
+GSTR3B_IMPORT_FIELDS: tuple[str, ...] = (
+    "gstin",
+    "legal_name",
+    "trade_name",
+    "arn",
+    "filing_date",
+    "filing_status",
+    "outward_taxable_value",
+    "outward_taxable_igst",
+    "outward_taxable_cgst",
+    "outward_taxable_sgst",
+    "outward_taxable_cess",
+    "outward_zero_rated",
+    "inward_reverse_charge_value",
+    "inward_reverse_charge_igst",
+    "inward_reverse_charge_cgst",
+    "inward_reverse_charge_sgst",
+    "inward_reverse_charge_cess",
+    "non_gst_outward",
+    "interstate_unreg_taxable",
+    "interstate_unreg_igst",
+    "interstate_comp_taxable",
+    "interstate_comp_igst",
+    "itc_import_goods_igst",
+    "itc_import_goods_cgst",
+    "itc_import_goods_sgst",
+    "itc_import_goods_cess",
+    "itc_import_services_igst",
+    "itc_import_services_cgst",
+    "itc_import_services_sgst",
+    "itc_import_services_cess",
+    "itc_reverse_charge_igst",
+    "itc_reverse_charge_cgst",
+    "itc_reverse_charge_sgst",
+    "itc_reverse_charge_cess",
+    "itc_isd_igst",
+    "itc_isd_cgst",
+    "itc_isd_sgst",
+    "itc_isd_cess",
+    "itc_other_igst",
+    "itc_other_cgst",
+    "itc_other_sgst",
+    "itc_other_cess",
+    "itc_net_igst",
+    "itc_net_cgst",
+    "itc_net_sgst",
+    "itc_net_cess",
+    "itc_ineligible_igst",
+    "itc_ineligible_cgst",
+    "itc_ineligible_sgst",
+    "itc_ineligible_cess",
+    "exempt_inter",
+    "exempt_intra",
+    "non_gst_inter",
+    "non_gst_intra",
+    "tax_payable_igst",
+    "tax_payable_cgst",
+    "tax_payable_sgst",
+    "tax_payable_cess",
+    "tax_paid_cash_igst",
+    "tax_paid_cash_cgst",
+    "tax_paid_cash_sgst",
+    "tax_paid_cash_cess",
+    "tax_paid_itc_igst",
+    "tax_paid_itc_cgst",
+    "tax_paid_itc_sgst",
+    "tax_paid_itc_cess",
+    "tax_payable_rcm_igst",
+    "tax_payable_rcm_cgst",
+    "tax_payable_rcm_sgst",
+    "tax_payable_rcm_cess",
+    "tax_paid_cash_rcm_igst",
+    "tax_paid_cash_rcm_cgst",
+    "tax_paid_cash_rcm_sgst",
+    "tax_paid_cash_rcm_cess",
+    "interest_igst",
+    "interest_cgst",
+    "interest_sgst",
+    "interest_cess",
+    "late_fee_cgst",
+    "late_fee_sgst",
+)
+GSTR3B_NUMERIC_IMPORT_FIELDS = tuple(
+    field for field in GSTR3B_IMPORT_FIELDS if field not in {"gstin", "legal_name", "trade_name", "arn", "filing_date", "filing_status"}
+)
+GSTR3B_MONTH_NAME_TO_MM = {
+    "january": "01",
+    "february": "02",
+    "march": "03",
+    "april": "04",
+    "may": "05",
+    "june": "06",
+    "july": "07",
+    "august": "08",
+    "september": "09",
+    "october": "10",
+    "november": "11",
+    "december": "12",
+}
+
+
+def _gstr3b_empty_import_payload() -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "gstin": "",
+        "legal_name": "",
+        "trade_name": "",
+        "arn": "",
+        "filing_date": None,
+        "return_period": "",
+        "filing_status": "Filed",
+    }
+    for field in GSTR3B_NUMERIC_IMPORT_FIELDS:
+        payload[field] = 0
+    return payload
+
+
+def _gstr3b_parse_number(value: Any) -> float:
+    return float(_einvoice_parse_number(value, 0) or 0)
+
+
+def _gstr3b_token_norm(value: Any) -> str:
+    return re.sub(r"[^a-z0-9]+", "", str(value or "").lower())
+
+
+def _gstr3b_tokens(text_value: str) -> list[str]:
+    return re.findall(r"[A-Za-z0-9][A-Za-z0-9/().&%-]*|-", text_value or "")
+
+
+def _gstr3b_find_sequence(tokens: list[str], sequence: tuple[str, ...], start: int = 0, end: int | None = None) -> int:
+    normalized = [_gstr3b_token_norm(item) for item in sequence if _gstr3b_token_norm(item)]
+    if not normalized:
+        return -1
+    end_index = min(end if end is not None else len(tokens), len(tokens))
+    token_norms = [_gstr3b_token_norm(token) for token in tokens]
+    for index in range(max(0, start), max(0, end_index - len(normalized) + 1)):
+        if token_norms[index : index + len(normalized)] == normalized:
+            return index
+    return -1
+
+
+def _gstr3b_is_number_token(token: str) -> bool:
+    return token == "-" or bool(re.fullmatch(r"\(?-?[\d,]+(?:\.\d+)?\)?", str(token or "").strip()))
+
+
+def _gstr3b_numbers_after(
+    tokens: list[str],
+    sequence: tuple[str, ...],
+    count: int,
+    *,
+    start: int = 0,
+    end: int | None = None,
+    window: int = 80,
+) -> list[float]:
+    index = _gstr3b_find_sequence(tokens, sequence, start=start, end=end)
+    if index < 0:
+        return []
+    cursor = index + len(sequence)
+    limit = min(end if end is not None else len(tokens), cursor + window, len(tokens))
+    values: list[float] = []
+    for token in tokens[cursor:limit]:
+        if _gstr3b_is_number_token(token):
+            values.append(0 if token == "-" else _gstr3b_parse_number(token))
+            if len(values) >= count:
+                break
+    return values
+
+
+def _gstr3b_assign_numbers(data: dict[str, Any], fields: tuple[str, ...], values: list[float]) -> None:
+    for index, field in enumerate(fields):
+        if index < len(values):
+            data[field] = values[index]
+
+
+def _gstr3b_return_period_from_month_year(month_name: str, year_text: str) -> str:
+    month = GSTR3B_MONTH_NAME_TO_MM.get(str(month_name or "").lower())
+    if not month:
+        return ""
+    year_value = str(year_text or "")
+    fy = re.search(r"(\d{4})\s*[-/]\s*(\d{2,4})", year_value)
+    if fy:
+        first_year = int(fy.group(1))
+        second_raw = fy.group(2)
+        second_year = int(f"{str(first_year)[:2]}{second_raw}") if len(second_raw) == 2 else int(second_raw)
+        calendar_year = second_year if int(month) <= 3 else first_year
+        return f"{month}{calendar_year}"
+    year = re.search(r"(\d{4})", year_value)
+    return f"{month}{year.group(1)}" if year else ""
+
+
+def _gstr3b_extract_return_period(tokens: list[str], full_text: str) -> str:
+    token_norms = [_gstr3b_token_norm(token) for token in tokens]
+    for index, token in enumerate(token_norms):
+        if token != "period":
+            continue
+        month_name = next((tokens[j] for j in range(index + 1, min(index + 8, len(tokens))) if tokens[j].lower() in GSTR3B_MONTH_NAME_TO_MM), "")
+        if not month_name:
+            continue
+        year_text = ""
+        for j in range(index + 1, min(index + 20, len(tokens))):
+            if re.fullmatch(r"\d{4}[-/]\d{2,4}", tokens[j]) or re.fullmatch(r"\d{4}", tokens[j]):
+                year_text = tokens[j]
+                break
+        period = _gstr3b_return_period_from_month_year(month_name, year_text)
+        if period:
+            return period
+    for month_name in GSTR3B_MONTH_NAME_TO_MM:
+        match = re.search(rf"\b{month_name}\b[^\n\r]{{0,80}}?(\d{{4}}\s*[-/]\s*\d{{2,4}}|\d{{4}})", full_text, flags=re.IGNORECASE)
+        if match:
+            period = _gstr3b_return_period_from_month_year(month_name, match.group(1))
+            if period:
+                return period
+    return ""
+
+
+def _gstr3b_text_between(full_text: str, start_pattern: str, end_pattern: str) -> str:
+    match = re.search(start_pattern + r"(.*?)" + end_pattern, full_text, flags=re.IGNORECASE | re.DOTALL)
+    if not match:
+        return ""
+    return re.sub(r"\s+", " ", match.group(1)).strip()
+
+
+def _gstr3b_map_payment_values(values: list[float]) -> dict[str, float]:
+    has_adjustment = len(values) >= 9
+
+    def pick(index_with_adjustment: int, index_without_adjustment: int) -> float:
+        index = index_with_adjustment if has_adjustment else index_without_adjustment
+        return values[index] if index < len(values) else 0
+
+    return {
+        "payable": values[0] if values else 0,
+        "itc_igst": pick(3, 1),
+        "itc_cgst": pick(4, 2),
+        "itc_sgst": pick(5, 3),
+        "itc_cess": pick(6, 4),
+        "cash": pick(7, 5),
+        "interest": pick(8, 6),
+        "late_fee": pick(9, 7),
+    }
+
+
+def _gstr3b_parse_payment_rows(tokens: list[str], data: dict[str, Any]) -> None:
+    payment_start = _gstr3b_find_sequence(tokens, ("payment", "of", "tax"))
+    if payment_start < 0:
+        payment_start = _gstr3b_find_sequence(tokens, ("6.1",))
+    if payment_start < 0:
+        payment_start = 0
+    section_a = _gstr3b_find_sequence(tokens, ("other", "than", "reverse", "charge"), start=payment_start)
+    section_b = _gstr3b_find_sequence(tokens, ("reverse", "charge", "and"), start=max(section_a, payment_start) + 1)
+    a_start = section_a if section_a >= 0 else payment_start
+    a_end = section_b if section_b >= 0 else min(len(tokens), a_start + 300)
+    b_start = section_b if section_b >= 0 else -1
+    b_end = min(len(tokens), b_start + 200) if b_start >= 0 else -1
+
+    def row(sequence: tuple[str, ...], start: int, end: int) -> dict[str, float]:
+        return _gstr3b_map_payment_values(_gstr3b_numbers_after(tokens, sequence, 11, start=start, end=end, window=80))
+
+    igst_a = row(("integrated", "tax"), a_start, a_end)
+    cgst_a = row(("central", "tax"), a_start, a_end)
+    sgst_a = row(("state", "ut", "tax"), a_start, a_end)
+    if not any(sgst_a.values()):
+        sgst_a = row(("state/ut", "tax"), a_start, a_end)
+    cess_a = row(("cess",), a_start, a_end)
+
+    data["tax_payable_igst"] = igst_a["payable"]
+    data["tax_payable_cgst"] = cgst_a["payable"]
+    data["tax_payable_sgst"] = sgst_a["payable"]
+    data["tax_payable_cess"] = cess_a["payable"]
+    data["tax_paid_itc_igst"] = igst_a["itc_igst"] + igst_a["itc_cgst"] + igst_a["itc_sgst"]
+    data["tax_paid_itc_cgst"] = cgst_a["itc_cgst"]
+    data["tax_paid_itc_sgst"] = sgst_a["itc_sgst"]
+    data["tax_paid_itc_cess"] = cess_a["itc_cess"]
+    data["tax_paid_cash_igst"] = igst_a["cash"]
+    data["tax_paid_cash_cgst"] = cgst_a["cash"]
+    data["tax_paid_cash_sgst"] = sgst_a["cash"]
+    data["tax_paid_cash_cess"] = cess_a["cash"]
+    data["interest_igst"] = igst_a["interest"]
+    data["interest_cgst"] = cgst_a["interest"]
+    data["interest_sgst"] = sgst_a["interest"]
+    data["interest_cess"] = cess_a["interest"]
+    data["late_fee_cgst"] = cgst_a["late_fee"]
+    data["late_fee_sgst"] = sgst_a["late_fee"]
+
+    if b_start < 0:
+        return
+    igst_b = row(("integrated", "tax"), b_start, b_end)
+    cgst_b = row(("central", "tax"), b_start, b_end)
+    sgst_b = row(("state", "ut", "tax"), b_start, b_end)
+    if not any(sgst_b.values()):
+        sgst_b = row(("state/ut", "tax"), b_start, b_end)
+    cess_b = row(("cess",), b_start, b_end)
+    data["tax_payable_rcm_igst"] = igst_b["payable"]
+    data["tax_payable_rcm_cgst"] = cgst_b["payable"]
+    data["tax_payable_rcm_sgst"] = sgst_b["payable"]
+    data["tax_payable_rcm_cess"] = cess_b["payable"]
+    data["tax_paid_cash_rcm_igst"] = igst_b["cash"]
+    data["tax_paid_cash_rcm_cgst"] = cgst_b["cash"]
+    data["tax_paid_cash_rcm_sgst"] = sgst_b["cash"]
+    data["tax_paid_cash_rcm_cess"] = cess_b["cash"]
+    data["tax_payable_igst"] += igst_b["payable"]
+    data["tax_payable_cgst"] += cgst_b["payable"]
+    data["tax_payable_sgst"] += sgst_b["payable"]
+    data["tax_payable_cess"] += cess_b["payable"]
+    data["tax_paid_cash_igst"] += igst_b["cash"]
+    data["tax_paid_cash_cgst"] += cgst_b["cash"]
+    data["tax_paid_cash_sgst"] += sgst_b["cash"]
+    data["tax_paid_cash_cess"] += cess_b["cash"]
+
+
+def _parse_gstr3b_text(full_text: str) -> dict[str, Any]:
+    data = _gstr3b_empty_import_payload()
+    normalized_text = re.sub(r"[ \t]+", " ", full_text or "")
+    tokens = _gstr3b_tokens(normalized_text)
+
+    gstin_match = re.search(r"\b\d{2}[A-Z]{5}\d{4}[A-Z][A-Z0-9]Z[A-Z0-9]\b", normalized_text)
+    if gstin_match:
+        data["gstin"] = gstin_match.group(0)
+    arn_match = re.search(r"\b[A-Z]{2}\d{6,}[A-Z]\b", normalized_text)
+    if arn_match:
+        data["arn"] = arn_match.group(0)
+    date_match = re.search(r"\b(\d{2})[/-](\d{2})[/-](\d{4})\b", normalized_text)
+    if date_match:
+        data["filing_date"] = f"{date_match.group(3)}-{date_match.group(2)}-{date_match.group(1)}"
+    data["return_period"] = _gstr3b_extract_return_period(tokens, normalized_text)
+    data["legal_name"] = _gstr3b_text_between(normalized_text, r"2\(a\)\.?\s*Legal.*?person", r"2\(b\)\.?")[:255]
+    data["trade_name"] = _gstr3b_text_between(normalized_text, r"2\(b\)\.?\s*Trade.*?any", r"2\(c\)\.?")[:255]
+
+    _gstr3b_assign_numbers(
+        data,
+        ("outward_taxable_value", "outward_taxable_igst", "outward_taxable_cgst", "outward_taxable_sgst", "outward_taxable_cess"),
+        _gstr3b_numbers_after(tokens, ("outward", "taxable", "supplies"), 5),
+    )
+    _gstr3b_assign_numbers(data, ("outward_zero_rated",), _gstr3b_numbers_after(tokens, ("zero", "rated"), 1))
+    _gstr3b_assign_numbers(data, ("outward_nil_rated",), _gstr3b_numbers_after(tokens, ("nil", "rated"), 1))
+    _gstr3b_assign_numbers(
+        data,
+        ("inward_reverse_charge_value", "inward_reverse_charge_igst", "inward_reverse_charge_cgst", "inward_reverse_charge_sgst", "inward_reverse_charge_cess"),
+        _gstr3b_numbers_after(tokens, ("inward", "supplies", "liable", "to", "reverse", "charge"), 5),
+    )
+    _gstr3b_assign_numbers(data, ("non_gst_outward",), _gstr3b_numbers_after(tokens, ("non", "gst", "outward", "supplies"), 1))
+    _gstr3b_assign_numbers(data, ("interstate_unreg_taxable", "interstate_unreg_igst"), _gstr3b_numbers_after(tokens, ("unregistered", "persons"), 2))
+    _gstr3b_assign_numbers(data, ("interstate_comp_taxable", "interstate_comp_igst"), _gstr3b_numbers_after(tokens, ("composition", "taxable"), 2))
+
+    itc_start = _gstr3b_find_sequence(tokens, ("eligible", "itc"))
+    if itc_start < 0:
+        itc_start = _gstr3b_find_sequence(tokens, ("itc", "available"))
+    itc_start = max(itc_start, 0)
+    _gstr3b_assign_numbers(
+        data,
+        ("itc_import_goods_igst", "itc_import_goods_cgst", "itc_import_goods_sgst", "itc_import_goods_cess"),
+        _gstr3b_numbers_after(tokens, ("import", "of", "goods"), 4, start=itc_start),
+    )
+    _gstr3b_assign_numbers(
+        data,
+        ("itc_import_services_igst", "itc_import_services_cgst", "itc_import_services_sgst", "itc_import_services_cess"),
+        _gstr3b_numbers_after(tokens, ("import", "of", "services"), 4, start=itc_start),
+    )
+    _gstr3b_assign_numbers(
+        data,
+        ("itc_reverse_charge_igst", "itc_reverse_charge_cgst", "itc_reverse_charge_sgst", "itc_reverse_charge_cess"),
+        _gstr3b_numbers_after(tokens, ("inward", "supplies", "liable", "to", "reverse", "charge"), 4, start=itc_start),
+    )
+    _gstr3b_assign_numbers(
+        data,
+        ("itc_isd_igst", "itc_isd_cgst", "itc_isd_sgst", "itc_isd_cess"),
+        _gstr3b_numbers_after(tokens, ("inward", "supplies", "from", "isd"), 4, start=itc_start),
+    )
+    _gstr3b_assign_numbers(
+        data,
+        ("itc_other_igst", "itc_other_cgst", "itc_other_sgst", "itc_other_cess"),
+        _gstr3b_numbers_after(tokens, ("all", "other", "itc"), 4, start=itc_start),
+    )
+    _gstr3b_assign_numbers(
+        data,
+        ("itc_net_igst", "itc_net_cgst", "itc_net_sgst", "itc_net_cess"),
+        _gstr3b_numbers_after(tokens, ("net", "itc", "available"), 4, start=itc_start),
+    )
+    _gstr3b_assign_numbers(
+        data,
+        ("itc_ineligible_igst", "itc_ineligible_cgst", "itc_ineligible_sgst", "itc_ineligible_cess"),
+        _gstr3b_numbers_after(tokens, ("ineligible", "itc"), 4, start=itc_start),
+    )
+    _gstr3b_assign_numbers(data, ("exempt_inter", "exempt_intra"), _gstr3b_numbers_after(tokens, ("exempt",), 2))
+    _gstr3b_assign_numbers(data, ("non_gst_inter", "non_gst_intra"), _gstr3b_numbers_after(tokens, ("non", "gst", "supply"), 2))
+    _gstr3b_parse_payment_rows(tokens, data)
+    return data
+
+
+def _parse_gstr3b_pdf_bytes(content: bytes) -> dict[str, Any]:
+    try:
+        from pdfminer.high_level import extract_text
+    except ImportError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="pdfminer.six is required for GSTR-3B PDF imports. Install backend requirements first.",
+        ) from exc
+    text_value = extract_text(io.BytesIO(content))
+    if not text_value or not text_value.strip():
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Could not extract text from GSTR-3B PDF.")
+    return _parse_gstr3b_text(text_value)
+
+
+def _upsert_gstr3b_import_record(
+    db: Session,
+    *,
+    client_id: int,
+    financial_year_id: int,
+    return_period: str,
+    pdf_data: dict[str, Any],
+    scope: GstinScope,
+) -> dict[str, Any]:
+    filters = ["client_id = :client_id", "return_period = :return_period"]
+    params: dict[str, Any] = {"client_id": client_id, "return_period": return_period}
+    _append_return_gstin_text_scope(filters, params, scope)
+    existing = db.execute(
+        text(f"SELECT id, is_frozen FROM gstr3b_data WHERE {' AND '.join(filters)} LIMIT 1"),
+        params,
+    ).mappings().first()
+    if existing and existing.get("is_frozen"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="This GSTR-3B record is frozen. Please unfreeze it first to import new data.",
+        )
+
+    values = {field: pdf_data.get(field) for field in GSTR3B_IMPORT_FIELDS}
+    values["financial_year_id"] = financial_year_id
+    values["gstin_id"] = scope.gstin_id
+    values["gstin"] = values.get("gstin") or scope.gstin or None
+    if existing:
+        update_values = {**values, "record_id": int(existing["id"])}
+        assignments = ", ".join([f"{column} = :{column}" for column in values])
+        row = db.execute(
+            text(f"UPDATE gstr3b_data SET {assignments}, updated_at = NOW() WHERE id = :record_id RETURNING *"),
+            update_values,
+        ).mappings().first()
+    else:
+        insert_values = {
+            "client_id": client_id,
+            "return_period": return_period,
+            "is_frozen": True,
+            **values,
+        }
+        columns = ["client_id", "return_period", *values.keys(), "is_frozen"]
+        row = db.execute(
+            text(
+                f"""
+                INSERT INTO gstr3b_data ({', '.join(columns)})
+                VALUES ({', '.join(f':{column}' for column in columns)})
+                RETURNING *
+                """
+            ),
+            insert_values,
+        ).mappings().first()
+    if not row:
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to save GSTR-3B import.")
+    return _sql_row_dict(row)
 
 
 def _payload_first(payload: dict[str, Any], *keys: str) -> Any:
@@ -7046,6 +7501,175 @@ async def gst_delete_gstr2b_record(
         db.execute(text("DELETE FROM gstr2b_data WHERE id = :record_id"), {"record_id": record_id})
         db.commit()
     return {"success": True, "message": "Record deleted."}
+
+
+@router.post("/gstr3b/import")
+async def gst_import_gstr3b(
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    form = await request.form()
+    upload = form.get("file")
+    if not upload or not hasattr(upload, "read"):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="No file uploaded.")
+
+    def form_text(*keys: str) -> str:
+        for key in keys:
+            value = form.get(key)
+            if value is not None:
+                return str(value).strip()
+        return ""
+
+    client_id = _parse_positive_int(form_text("clientId", "client_id"))
+    financial_year_id = _parse_positive_int(form_text("financialYearId", "financial_year_id"))
+    requested_gstin_id = _parse_positive_int(form_text("gstinId", "gstin_id", "selectedGstinId", "selected_gstin_id"))
+    return_period_input = form_text("returnPeriod", "return_period")
+    if not client_id:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Client ID is required.")
+    if not financial_year_id:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Financial year is required.")
+
+    workspace = _resolve_workspace_for_compliance_gst(db, request, user)
+    company = _company_or_404(db, workspace.id, client_id)
+    financial_year = _portal_financial_year_context(
+        db,
+        workspace_id=workspace.id,
+        client_id=client_id,
+        financial_year_id=financial_year_id,
+    )
+
+    original_filename = safe_cloud_file_name(getattr(upload, "filename", "") or "gstr3b-upload.pdf")
+    if Path(original_filename).suffix.lower() != ".pdf":
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Only PDF files are allowed.")
+    content = await upload.read()
+    if not content:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="No file uploaded.")
+    if len(content) > 10 * 1024 * 1024:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="File size exceeds 10MB limit.")
+
+    stored_filename = f"gstr3b-{int(time.time() * 1000)}-{original_filename}"
+    upload_record = _create_gst_upload_record(
+        db,
+        client_id=client_id,
+        financial_year_id=financial_year_id,
+        user_id=int(user.id) if getattr(user, "id", None) else None,
+        upload_type="gstr3b",
+        return_period=_einvoice_normalize_return_period(return_period_input) or return_period_input or None,
+        original_filename=original_filename,
+        stored_filename=stored_filename,
+        file_size=len(content),
+        content_type=getattr(upload, "content_type", "") or "application/pdf",
+    )
+    upload_finalized = False
+
+    def fail_import(message: str, *, return_period: str | None = None) -> None:
+        nonlocal upload_finalized
+        _finalize_gst_upload(
+            db,
+            int(upload_record["id"]),
+            processed=0,
+            success_count=0,
+            failed_count=1,
+            error_message=message,
+            return_period=return_period or _einvoice_normalize_return_period(return_period_input) or return_period_input or None,
+            final_status="error",
+        )
+        upload_finalized = True
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=message)
+
+    try:
+        pdf_data = _parse_gstr3b_pdf_bytes(content)
+        final_return_period = _einvoice_normalize_return_period(pdf_data.get("return_period")) or _einvoice_normalize_return_period(return_period_input)
+        if not final_return_period:
+            fail_import("Could not detect return period from PDF. Please provide it manually.")
+        if not _return_period_in_financial_year(final_return_period, financial_year):
+            message = f"Return period {final_return_period} is outside financial year {financial_year.get('name') or financial_year_id}."
+            fail_import(message, return_period=final_return_period)
+
+        payload = {
+            "gstinId": requested_gstin_id,
+            "gstin": form_text("gstin", "gstinNumber", "selectedGstin", "selected_gstin"),
+        }
+        parsed_gstin = pdf_data.get("gstin")
+        gstin_scope = _resolve_return_gstin_scope(
+            db,
+            company,
+            request,
+            payload,
+            requested_gstin_id=requested_gstin_id,
+            gstin=parsed_gstin,
+            fallback_to_primary=True,
+        )
+        if (_has_requested_gstin_scope(request, payload, requested_gstin_id=requested_gstin_id, gstin=parsed_gstin) or _normalize_return_gstin(parsed_gstin)) and not (
+            gstin_scope.gstin_id or gstin_scope.gstin
+        ):
+            fail_import("GSTR-3B GSTIN does not belong to selected client.", return_period=final_return_period)
+
+        row = _upsert_gstr3b_import_record(
+            db,
+            client_id=client_id,
+            financial_year_id=financial_year_id,
+            return_period=final_return_period,
+            pdf_data=pdf_data,
+            scope=gstin_scope,
+        )
+        db.commit()
+        _finalize_gst_upload(
+            db,
+            int(upload_record["id"]),
+            processed=1,
+            success_count=1,
+            failed_count=0,
+            return_period=final_return_period,
+        )
+        upload_finalized = True
+        return {
+            "success": True,
+            "message": f"GSTR-3B imported successfully for period {final_return_period}.",
+            "data": {
+                "record": row,
+                "detected": {
+                    "gstin": pdf_data.get("gstin") or "",
+                    "arn": pdf_data.get("arn") or "",
+                    "period": final_return_period,
+                    "filing_date": pdf_data.get("filing_date"),
+                },
+            },
+        }
+    except HTTPException as exc:
+        if not upload_finalized:
+            db.rollback()
+            try:
+                _finalize_gst_upload(
+                    db,
+                    int(upload_record["id"]),
+                    processed=0,
+                    success_count=0,
+                    failed_count=1,
+                    error_message=str(exc.detail),
+                    return_period=_einvoice_normalize_return_period(return_period_input) or return_period_input or None,
+                    final_status="error",
+                )
+            except Exception:
+                db.rollback()
+        raise
+    except Exception as exc:
+        db.rollback()
+        try:
+            _finalize_gst_upload(
+                db,
+                int(upload_record["id"]),
+                processed=0,
+                success_count=0,
+                failed_count=1,
+                error_message=str(exc),
+                return_period=_einvoice_normalize_return_period(return_period_input) or return_period_input or None,
+                final_status="error",
+            )
+        except Exception:
+            db.rollback()
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"Server error: {exc}") from exc
 
 
 @router.get("/gstr3b/client/{client_id}")
