@@ -4755,6 +4755,1159 @@ BOOKS_IMPORT_BOOKS_TABLES = {
     "purchases": "books_purchases",
 }
 BOOKS_IMPORT_RESULT_STATUS_VALUES = {"all", "imported", "updated", "ignored", "flagged", "pending"}
+BOOKS_IMPORT_SALES_STAGE_FIELDS = [
+    "invoice_number",
+    "invoice_date",
+    "book_date",
+    "customer_name",
+    "customer_gstin",
+    "place_of_supply",
+    "reverse_charge",
+    "applicable_tax_rate_pct",
+    "invoice_type",
+    "note_type",
+    "ecommerce_gstin",
+    "other_amount",
+    "sales_ledger_name",
+    "vch_type",
+    "voucher_reference",
+    "invoice_value",
+    "taxable_value",
+    "igst",
+    "cgst",
+    "sgst",
+    "cess",
+    "rate",
+    "hsn_code",
+    "description",
+]
+BOOKS_IMPORT_PURCHASE_STAGE_FIELDS = [
+    "invoice_number",
+    "invoice_date",
+    "supplier_name",
+    "supplier_gstin",
+    "book_voucher_number",
+    "book_voucher_date",
+    "voucher_type",
+    "ledger_name",
+    "expense_category",
+    "place_of_supply",
+    "reverse_charge",
+    "applicable_tax_rate_pct",
+    "note_type",
+    "other_amount",
+    "boe_date",
+    "boe_number",
+    "invoice_value",
+    "taxable_value",
+    "igst",
+    "cgst",
+    "sgst",
+    "cess",
+    "rate",
+    "hsn_code",
+    "description",
+    "itc_eligible",
+]
+BOOKS_IMPORT_NON_GST_FLAG_HEADERS = {
+    "is_non_gst",
+    "nongst",
+    "non_gst",
+    "party_non_gst",
+    "party_is_non_gst",
+    "customer_non_gst",
+    "customer_is_non_gst",
+    "supplier_non_gst",
+    "supplier_is_non_gst",
+}
+
+
+def _books_import_json_dump(value: Any) -> str:
+    return json.dumps(value, default=str, separators=(",", ":"))
+
+
+def _books_import_json_array(value: Any) -> list[Any]:
+    return value if isinstance(value, list) else []
+
+
+def _books_import_json_source_object(value: Any) -> dict[str, Any]:
+    return value if isinstance(value, dict) else {}
+
+
+def _books_import_batch_code() -> str:
+    token = hashlib.sha1(f"{time.time_ns()}".encode("utf-8")).hexdigest()[:6].upper()
+    return f"IMP-{int(time.time() * 1000):X}-{token}"
+
+
+def _books_import_camel_key(value: str) -> str:
+    parts = value.split("_")
+    return parts[0] + "".join(part[:1].upper() + part[1:] for part in parts[1:])
+
+
+def _books_import_row_value(row: dict[str, Any], field: str, *aliases: str) -> Any:
+    keys = (field, _books_import_camel_key(field), *aliases)
+    for key in keys:
+        if key in row:
+            return row.get(key)
+    return None
+
+
+def _books_import_text(value: Any, *, uppercase: bool = False, limit: int | None = None) -> str:
+    text_value = str(value or "").strip()
+    if uppercase:
+        text_value = text_value.upper()
+    if limit is not None:
+        return text_value[:limit]
+    return text_value
+
+
+def _books_import_number(value: Any, fallback: float = 0.0) -> float:
+    parsed = _books_parse_number(value, fallback)
+    return float(parsed if parsed is not None else fallback)
+
+
+def _books_import_amount(value: Any, fallback: float = 0.0) -> float:
+    return round(_books_import_number(value, fallback), 2)
+
+
+def _books_import_rate(value: Any) -> float | None:
+    parsed = _books_parse_number(value, None)
+    return None if parsed is None else round(float(parsed), 2)
+
+
+def _books_import_date(value: Any) -> str | None:
+    parsed = _einvoice_parse_date_value(value)
+    if parsed:
+        return parsed
+    text_value = str(value or "").strip()
+    if not text_value:
+        return None
+    month_map = {
+        "jan": "01",
+        "feb": "02",
+        "mar": "03",
+        "apr": "04",
+        "may": "05",
+        "jun": "06",
+        "jul": "07",
+        "aug": "08",
+        "sep": "09",
+        "oct": "10",
+        "nov": "11",
+        "dec": "12",
+    }
+    dmy = re.match(r"^(\d{1,2})[/-]([A-Za-z]{3,9})[/-](\d{2,4})$", text_value)
+    if dmy:
+        month = month_map.get(dmy.group(2).lower()[:3])
+        if month:
+            year = dmy.group(3)
+            if len(year) == 2:
+                year = f"19{year}" if int(year) >= 50 else f"20{year}"
+            return f"{year}-{month}-{dmy.group(1).zfill(2)}"
+    mdy = re.match(r"^([A-Za-z]{3,9})[/-](\d{1,2})[/-](\d{2,4})$", text_value)
+    if mdy:
+        month = month_map.get(mdy.group(1).lower()[:3])
+        if month:
+            year = mdy.group(3)
+            if len(year) == 2:
+                year = f"19{year}" if int(year) >= 50 else f"20{year}"
+            return f"{year}-{month}-{mdy.group(2).zfill(2)}"
+    return None
+
+
+def _books_import_return_period(value: Any) -> str | None:
+    parsed = _books_import_date(value)
+    if not parsed:
+        return None
+    parts = parsed.split("-")
+    if len(parts) < 2:
+        return None
+    return f"{parts[1].zfill(2)}{parts[0]}"
+
+
+def _books_import_normalize_invoice_number(value: Any) -> str:
+    return re.sub(r"[^a-z0-9]", "", str(value or "").strip().lower())
+
+
+def _books_import_normalize_gstin(value: Any) -> str:
+    return re.sub(r"[^A-Z0-9]", "", str(value or "").strip().upper())
+
+
+def _books_import_yes_no(value: Any) -> str | None:
+    if value is None or value == "":
+        return None
+    normalized = str(value).strip().lower()
+    if normalized in {"y", "yes", "true", "1"}:
+        return "Yes"
+    if normalized in {"n", "no", "false", "0"}:
+        return "No"
+    return str(value).strip()
+
+
+def _books_import_truthy_flag(value: Any) -> bool:
+    if value is True:
+        return True
+    if value is False or value is None:
+        return False
+    if isinstance(value, (int, float)):
+        return value != 0
+    normalized = re.sub(r"[^a-z0-9]+", "", str(value or "").strip().lower())
+    return normalized in {"1", "true", "yes", "y", "nongst", "nonregistered", "unregistered"}
+
+
+def _books_import_header_key(value: Any) -> str:
+    return re.sub(r"[^a-z0-9_]+", "", re.sub(r"[\s\-/().[\]]+", "_", str(value or "").strip().lower())).strip("_")
+
+
+def _books_import_source_warnings(row: dict[str, Any]) -> list[Any]:
+    warnings: list[Any] = []
+    for key in ("sourceWarnings", "_sourceWarnings", "source_warnings"):
+        value = row.get(key)
+        if isinstance(value, list):
+            warnings.extend(value)
+    normalized: list[Any] = []
+    for item in warnings:
+        if item is None:
+            continue
+        if isinstance(item, str):
+            normalized.append({"field": "connector_source", "message": item})
+        elif isinstance(item, dict):
+            normalized.append(item)
+        else:
+            normalized.append({"field": "connector_source", "message": str(item)})
+    return normalized
+
+
+def _books_import_decision(value: Any) -> str | None:
+    normalized = str(value or "").strip().lower().replace("_", " ").replace("-", " ")
+    if not normalized:
+        return None
+    if normalized in {"skip", "ignore", "ignored", "skip ignore", "skip/ignore"}:
+        return "skip"
+    if normalized in {"import", "imported", "accept uploaded", "replace"}:
+        return "import"
+    if normalized in {"hold", "review", "needs review"}:
+        return "hold"
+    return None
+
+
+def _books_import_decision_reason(row: dict[str, Any], fallback: str | None = None) -> str | None:
+    value = _books_import_row_value(
+        row,
+        "decision_reason",
+        "decisionReason",
+        "defaultDecisionReason",
+        "default_decision_reason",
+    )
+    reason = str(value or "").strip()
+    return reason or fallback
+
+
+def _books_import_is_non_gst_row(row: dict[str, Any], normalized: dict[str, Any], module: str) -> bool:
+    direct_flags = [
+        row.get("is_non_gst"),
+        row.get("isNonGst"),
+        row.get("non_gst"),
+        row.get("nonGst"),
+        row.get("party_is_non_gst"),
+        row.get("partyIsNonGst"),
+        row.get("customer_is_non_gst"),
+        row.get("customerIsNonGst"),
+        row.get("supplier_is_non_gst"),
+        row.get("supplierIsNonGst"),
+    ]
+    if any(_books_import_truthy_flag(value) for value in direct_flags):
+        return True
+    for key, value in row.items():
+        if _books_import_header_key(key) in BOOKS_IMPORT_NON_GST_FLAG_HEADERS and _books_import_truthy_flag(value):
+            return True
+    party_name = normalized.get("customer_name") if module == "sales" else normalized.get("supplier_name")
+    return re.sub(r"[^a-z0-9]+", "", str(party_name or "").strip().lower()) == "nongst"
+
+
+def _books_import_default_decision(row: dict[str, Any], normalized: dict[str, Any], module: str) -> dict[str, Any]:
+    explicit = _books_import_decision(_books_import_row_value(row, "default_decision", "defaultDecision"))
+    non_gst = _books_import_is_non_gst_row(row, normalized, module)
+    if explicit:
+        return {"decision": explicit, "reason": _books_import_decision_reason(row), "non_gst": non_gst}
+    if non_gst:
+        return {
+            "decision": "skip",
+            "reason": _books_import_decision_reason(row, "Party marked Non GST in KYC."),
+            "non_gst": True,
+        }
+    return {"decision": "pending", "reason": None, "non_gst": False}
+
+
+def _books_import_normalize_sales_row(row: dict[str, Any]) -> dict[str, Any]:
+    taxable = _books_import_amount(_books_import_row_value(row, "taxable_value"))
+    igst = _books_import_amount(_books_import_row_value(row, "igst"))
+    cgst = _books_import_amount(_books_import_row_value(row, "cgst"))
+    sgst = _books_import_amount(_books_import_row_value(row, "sgst"))
+    cess = _books_import_amount(_books_import_row_value(row, "cess"))
+    other = _books_import_amount(_books_import_row_value(row, "other_amount"))
+    raw_invoice_value = _books_import_number(_books_import_row_value(row, "invoice_value"), 0.0)
+    invoice_value = round(raw_invoice_value if raw_invoice_value != 0 else taxable + igst + cgst + sgst + cess + other, 2)
+    return {
+        "invoice_number": _books_import_text(_books_import_row_value(row, "invoice_number")),
+        "invoice_date": _books_import_date(_books_import_row_value(row, "invoice_date")),
+        "book_date": _books_import_date(_books_import_row_value(row, "book_date")),
+        "customer_name": _books_import_text(_books_import_row_value(row, "customer_name"), limit=255),
+        "customer_gstin": _books_import_normalize_gstin(_books_import_row_value(row, "customer_gstin"))[:15],
+        "place_of_supply": _books_import_text(_books_import_row_value(row, "place_of_supply"), limit=100),
+        "reverse_charge": _books_import_yes_no(_books_import_row_value(row, "reverse_charge")),
+        "applicable_tax_rate_pct": _books_import_rate(_books_import_row_value(row, "applicable_tax_rate_pct")),
+        "invoice_type": _books_import_text(_books_import_row_value(row, "invoice_type"), limit=50),
+        "note_type": _books_import_text(_books_import_row_value(row, "note_type"), limit=20),
+        "ecommerce_gstin": _books_import_normalize_gstin(_books_import_row_value(row, "ecommerce_gstin"))[:15],
+        "other_amount": other,
+        "sales_ledger_name": _books_import_text(_books_import_row_value(row, "sales_ledger_name"), limit=255),
+        "vch_type": _books_import_text(_books_import_row_value(row, "vch_type"), limit=50),
+        "voucher_reference": _books_import_text(_books_import_row_value(row, "voucher_reference"), limit=100),
+        "invoice_value": invoice_value,
+        "taxable_value": taxable,
+        "igst": igst,
+        "cgst": cgst,
+        "sgst": sgst,
+        "cess": cess,
+        "rate": _books_import_rate(_books_import_row_value(row, "rate")) or 0.0,
+        "hsn_code": _books_import_text(_books_import_row_value(row, "hsn_code"), limit=10),
+        "description": _books_import_text(_books_import_row_value(row, "description")),
+    }
+
+
+def _books_import_normalize_purchase_row(row: dict[str, Any]) -> dict[str, Any]:
+    taxable = _books_import_amount(_books_import_row_value(row, "taxable_value"))
+    igst = _books_import_amount(_books_import_row_value(row, "igst"))
+    cgst = _books_import_amount(_books_import_row_value(row, "cgst"))
+    sgst = _books_import_amount(_books_import_row_value(row, "sgst"))
+    cess = _books_import_amount(_books_import_row_value(row, "cess"))
+    other = _books_import_amount(_books_import_row_value(row, "other_amount"))
+    raw_invoice_value = _books_import_number(_books_import_row_value(row, "invoice_value"), 0.0)
+    invoice_value = round(raw_invoice_value if raw_invoice_value != 0 else taxable + igst + cgst + sgst + cess + other, 2)
+    itc_value = _books_import_row_value(row, "itc_eligible")
+    itc_eligible = True if itc_value is None else str(itc_value).strip().lower() not in {"no", "n", "false", "0"}
+    return {
+        "invoice_number": _books_import_text(_books_import_row_value(row, "invoice_number"), limit=100),
+        "invoice_date": _books_import_date(_books_import_row_value(row, "invoice_date")),
+        "supplier_name": _books_import_text(_books_import_row_value(row, "supplier_name"), limit=255),
+        "supplier_gstin": _books_import_normalize_gstin(_books_import_row_value(row, "supplier_gstin"))[:15],
+        "book_voucher_number": _books_import_text(_books_import_row_value(row, "book_voucher_number"), limit=100),
+        "book_voucher_date": _books_import_date(_books_import_row_value(row, "book_voucher_date")),
+        "voucher_type": _books_import_text(_books_import_row_value(row, "voucher_type"), limit=50),
+        "ledger_name": _books_import_text(_books_import_row_value(row, "ledger_name"), limit=255),
+        "expense_category": _books_import_text(_books_import_row_value(row, "expense_category"), limit=255),
+        "place_of_supply": _books_import_text(_books_import_row_value(row, "place_of_supply"), limit=100),
+        "reverse_charge": _books_import_yes_no(_books_import_row_value(row, "reverse_charge")),
+        "applicable_tax_rate_pct": _books_import_rate(_books_import_row_value(row, "applicable_tax_rate_pct")),
+        "note_type": _books_import_text(_books_import_row_value(row, "note_type"), limit=20),
+        "other_amount": other,
+        "boe_date": _books_import_date(_books_import_row_value(row, "boe_date")),
+        "boe_number": _books_import_text(_books_import_row_value(row, "boe_number"), limit=100),
+        "invoice_value": invoice_value,
+        "taxable_value": taxable,
+        "igst": igst,
+        "cgst": cgst,
+        "sgst": sgst,
+        "cess": cess,
+        "rate": _books_import_rate(_books_import_row_value(row, "rate")) or 0.0,
+        "hsn_code": _books_import_text(_books_import_row_value(row, "hsn_code"), limit=10),
+        "description": _books_import_text(_books_import_row_value(row, "description")),
+        "itc_eligible": itc_eligible,
+    }
+
+
+def _books_import_resolve_gstin_id(
+    db: Session,
+    company: Company,
+    *,
+    gstin_id: Any = None,
+    gstin_number: Any = None,
+) -> int | None:
+    client_id = int(company.id)
+    parsed_gstin_id = _parse_positive_int(str(gstin_id or ""))
+    if parsed_gstin_id:
+        row = db.execute(
+            text("SELECT id FROM client_gstins WHERE id = :gstin_id AND client_id = :client_id LIMIT 1"),
+            {"gstin_id": parsed_gstin_id, "client_id": client_id},
+        ).mappings().first()
+        if row:
+            return parsed_gstin_id
+        platform_gstin = (
+            db.query(EntityGstin)
+            .filter(EntityGstin.entity_id == client_id, EntityGstin.id == parsed_gstin_id)
+            .first()
+        )
+        if platform_gstin:
+            mapped_gstin = _books_import_normalize_gstin(platform_gstin.gstin)
+            sidecar_row = db.execute(
+                text(
+                    """
+                    SELECT id
+                      FROM client_gstins
+                     WHERE client_id = :client_id
+                       AND UPPER(REGEXP_REPLACE(COALESCE(gstin, ''), '[^A-Za-z0-9]', '', 'g')) = :gstin
+                     ORDER BY is_primary DESC, id ASC
+                     LIMIT 1
+                    """
+                ),
+                {"client_id": client_id, "gstin": mapped_gstin},
+            ).mappings().first()
+            return int(sidecar_row["id"]) if sidecar_row else parsed_gstin_id
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Selected GSTIN is not valid for this client.")
+
+    normalized_gstin = _books_import_normalize_gstin(gstin_number)
+    if normalized_gstin:
+        row = db.execute(
+            text(
+                """
+                SELECT id
+                  FROM client_gstins
+                 WHERE client_id = :client_id
+                   AND UPPER(REGEXP_REPLACE(COALESCE(gstin, ''), '[^A-Za-z0-9]', '', 'g')) = :gstin
+                 ORDER BY is_primary DESC, id ASC
+                 LIMIT 1
+                """
+            ),
+            {"client_id": client_id, "gstin": normalized_gstin},
+        ).mappings().first()
+        if row:
+            return int(row["id"])
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="GSTIN from source data is not registered under this client.",
+        )
+
+    rows = db.execute(
+        text(
+            """
+            SELECT id
+              FROM client_gstins
+             WHERE client_id = :client_id
+               AND COALESCE(is_active, true) = true
+             ORDER BY COALESCE(is_primary, false) DESC, id ASC
+            """
+        ),
+        {"client_id": client_id},
+    ).mappings().all()
+    if len(rows) == 1:
+        return int(rows[0]["id"])
+    if len(rows) > 1:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Please select a GSTIN before importing Books data for this client.",
+        )
+    return None
+
+
+def _books_import_normalize_transfer_row(row: dict[str, Any], row_number: int, module: str, transfer_tolerance: float) -> dict[str, Any]:
+    debit_total = _books_import_amount(_books_import_row_value(row, "debit_total"))
+    credit_total = _books_import_amount(_books_import_row_value(row, "credit_total"))
+    computed_difference = abs(debit_total - credit_total)
+    parsed_difference = _books_parse_number(_books_import_row_value(row, "difference"), None)
+    parsed_tolerance = _books_parse_number(_books_import_row_value(row, "tolerance"), None)
+    difference = float(parsed_difference) if parsed_difference is not None else computed_difference
+    tolerance = float(parsed_tolerance) if parsed_tolerance is not None else transfer_tolerance
+    raw_status = str(_books_import_row_value(row, "classification_status", "classificationStatus") or "").strip().lower()
+    classification_status = raw_status or ("balanced" if difference <= tolerance else "needs_review")
+    unknown_ledgers = _books_import_json_array(_books_import_row_value(row, "unknown_ledgers", "unknownLedgers"))
+    warnings = _books_import_source_warnings(row)
+    if unknown_ledgers:
+        warnings.append(
+            {
+                "field": "ledger_tax_map",
+                "message": "Complete Ledger Tax Map for GST-looking ledgers before confirming this transfer.",
+                "ledgers": unknown_ledgers,
+            }
+        )
+    if difference > tolerance:
+        warnings.append(
+            {
+                "field": "balance",
+                "message": f"Debit and credit totals differ by {difference:.2f}, above tolerance {tolerance:.2f}.",
+            }
+        )
+    return {
+        "module": module,
+        "row_number": row_number,
+        "voucher_id": _parse_positive_int(str(_books_import_row_value(row, "voucher_id", "voucherId") or "")),
+        "voucher_number": _books_import_text(_books_import_row_value(row, "voucher_number", "voucherNumber"), limit=100),
+        "voucher_date": _books_import_date(_books_import_row_value(row, "voucher_date", "voucherDate")),
+        "effective_date": _books_import_date(_books_import_row_value(row, "effective_date", "effectiveDate")),
+        "voucher_type": _books_import_text(_books_import_row_value(row, "voucher_type", "voucherType"), limit=100),
+        "reference_number": _books_import_text(_books_import_row_value(row, "reference_number", "referenceNumber"), limit=100),
+        "party_name": _books_import_text(_books_import_row_value(row, "party_name", "partyName"), limit=255),
+        "debit_total": debit_total,
+        "credit_total": credit_total,
+        "difference": round(difference, 2),
+        "tolerance": round(tolerance, 2),
+        "classification_status": "balanced" if classification_status == "balanced" else "needs_review",
+        "transfer_reason": _books_import_text(_books_import_row_value(row, "transfer_reason", "transferReason")),
+        "needs_ledger_mapping": bool(
+            _books_import_row_value(row, "needs_ledger_mapping", "needsLedgerMapping") or unknown_ledgers
+        ),
+        "unknown_ledgers": unknown_ledgers,
+        "debit_ledgers": _books_import_json_array(_books_import_row_value(row, "debit_ledgers", "debitLedgers")),
+        "credit_ledgers": _books_import_json_array(_books_import_row_value(row, "credit_ledgers", "creditLedgers")),
+        "ledger_lines": _books_import_json_array(_books_import_row_value(row, "ledger_lines", "ledgerLines")),
+        "source_details": _books_import_json_source_object(_books_import_row_value(row, "source_details", "sourceDetails")),
+        "validation_warnings": warnings,
+        "decision": "pending",
+    }
+
+
+def _books_import_match_confidence(uploaded: dict[str, Any], existing: dict[str, Any], module: str) -> tuple[int, list[dict[str, Any]]]:
+    differences: list[dict[str, Any]] = []
+    score = 0
+    max_score = 0
+    uploaded_invoice = _books_import_normalize_invoice_number(uploaded.get("invoice_number"))
+    existing_invoice = _books_import_normalize_invoice_number(existing.get("invoice_number"))
+    uploaded_gstin = _books_import_normalize_gstin(uploaded.get("customer_gstin" if module == "sales" else "supplier_gstin"))
+    existing_gstin = _books_import_normalize_gstin(existing.get("customer_gstin" if module == "sales" else "supplier_gstin"))
+
+    max_score += 40
+    if uploaded_invoice == existing_invoice:
+        score += 40
+    elif uploaded_invoice and existing_invoice and (uploaded_invoice in existing_invoice or existing_invoice in uploaded_invoice):
+        score += 20
+        differences.append(
+            {
+                "field": "invoice_number",
+                "uploaded": uploaded.get("invoice_number"),
+                "existing": existing.get("invoice_number"),
+                "type": "partial_match",
+            }
+        )
+    else:
+        differences.append(
+            {
+                "field": "invoice_number",
+                "uploaded": uploaded.get("invoice_number"),
+                "existing": existing.get("invoice_number"),
+                "type": "mismatch",
+            }
+        )
+
+    max_score += 25
+    if uploaded_gstin == existing_gstin or (not uploaded_gstin and not existing_gstin):
+        score += 25
+    elif not uploaded_gstin or not existing_gstin:
+        score += 10
+        differences.append(
+            {
+                "field": "customer_gstin" if module == "sales" else "supplier_gstin",
+                "uploaded": uploaded_gstin or "(empty)",
+                "existing": existing_gstin or "(empty)",
+                "type": "one_missing",
+            }
+        )
+    else:
+        differences.append(
+            {
+                "field": "customer_gstin" if module == "sales" else "supplier_gstin",
+                "uploaded": uploaded_gstin,
+                "existing": existing_gstin,
+                "type": "mismatch",
+            }
+        )
+
+    max_score += 15
+    uploaded_date = _books_import_date(uploaded.get("invoice_date") or uploaded.get("book_date") or uploaded.get("book_voucher_date"))
+    existing_date = _books_import_date(existing.get("invoice_date") or existing.get("book_date") or existing.get("book_voucher_date"))
+    if uploaded_date and existing_date:
+        try:
+            days_diff = abs((date.fromisoformat(uploaded_date) - date.fromisoformat(existing_date)).days)
+        except ValueError:
+            days_diff = 999999
+        if days_diff == 0:
+            score += 15
+        elif days_diff <= 2:
+            score += 10
+            differences.append(
+                {"field": "invoice_date", "uploaded": uploaded_date, "existing": existing_date, "type": "date_variance", "variance": days_diff}
+            )
+        elif days_diff <= 7:
+            score += 5
+            differences.append(
+                {"field": "invoice_date", "uploaded": uploaded_date, "existing": existing_date, "type": "date_variance", "variance": days_diff}
+            )
+        else:
+            differences.append(
+                {"field": "invoice_date", "uploaded": uploaded_date, "existing": existing_date, "type": "mismatch", "variance": days_diff}
+            )
+    elif not uploaded_date and not existing_date:
+        score += 15
+
+    max_score += 10
+    taxable_uploaded = _books_import_number(uploaded.get("taxable_value"), 0.0)
+    taxable_existing = _books_import_number(existing.get("taxable_value"), 0.0)
+    taxable_diff = abs(taxable_uploaded - taxable_existing)
+    if taxable_diff <= 1:
+        score += 10
+    elif taxable_existing and taxable_diff <= abs(taxable_existing) * 0.01:
+        score += 7
+        differences.append(
+            {
+                "field": "taxable_value",
+                "uploaded": taxable_uploaded,
+                "existing": taxable_existing,
+                "type": "amount_variance",
+                "variance": taxable_diff,
+            }
+        )
+    else:
+        differences.append(
+            {
+                "field": "taxable_value",
+                "uploaded": taxable_uploaded,
+                "existing": taxable_existing,
+                "type": "mismatch",
+                "variance": taxable_diff,
+            }
+        )
+
+    max_score += 10
+    igst_uploaded = _books_import_number(uploaded.get("igst"), 0.0)
+    igst_existing = _books_import_number(existing.get("igst"), 0.0)
+    cgst_uploaded = _books_import_number(uploaded.get("cgst"), 0.0)
+    cgst_existing = _books_import_number(existing.get("cgst"), 0.0)
+    sgst_uploaded = _books_import_number(uploaded.get("sgst"), 0.0)
+    sgst_existing = _books_import_number(existing.get("sgst"), 0.0)
+    tax_uploaded = igst_uploaded + cgst_uploaded + sgst_uploaded
+    tax_existing = igst_existing + cgst_existing + sgst_existing
+    tax_diff = abs(tax_uploaded - tax_existing)
+    if tax_diff <= 1:
+        score += 10
+    elif tax_existing and tax_diff <= abs(tax_existing) * 0.01:
+        score += 7
+    for field, first, second in (
+        ("igst", igst_uploaded, igst_existing),
+        ("cgst", cgst_uploaded, cgst_existing),
+        ("sgst", sgst_uploaded, sgst_existing),
+    ):
+        if abs(first - second) > 1:
+            differences.append({"field": field, "uploaded": first, "existing": second, "type": "amount_variance", "variance": first - second})
+
+    return round((score / max_score) * 100) if max_score else 0, differences
+
+
+def _books_import_run_matching_engine(
+    db: Session,
+    *,
+    batch_id: int,
+    module: str,
+    client_id: int,
+    financial_year_id: int,
+    period_filter: dict[str, Any],
+) -> dict[str, int]:
+    staging_table = BOOKS_IMPORT_STAGING_TABLES[module]
+    books_table = BOOKS_IMPORT_BOOKS_TABLES[module]
+    date_field = "book_date" if module == "sales" else "book_voucher_date"
+    staged_rows = [
+        _sql_row_dict(row)
+        for row in db.execute(
+            text(f"SELECT * FROM {staging_table} WHERE batch_id = :batch_id ORDER BY row_number"),
+            {"batch_id": batch_id},
+        ).mappings().all()
+    ]
+
+    filters = ["client_id = :client_id", "financial_year_id = :financial_year_id"]
+    params: dict[str, Any] = {"client_id": client_id, "financial_year_id": financial_year_id}
+    if period_filter.get("returnPeriod"):
+        filters.append("return_period = :return_period")
+        params["return_period"] = period_filter["returnPeriod"]
+    elif period_filter.get("startDate") and period_filter.get("endDate"):
+        filters.append(f"{date_field} >= :start_date AND {date_field} <= :end_date")
+        params["start_date"] = period_filter["startDate"]
+        params["end_date"] = period_filter["endDate"]
+    if period_filter.get("gstinId"):
+        filters.append("gstin_id = :gstin_id")
+        params["gstin_id"] = period_filter["gstinId"]
+    existing_rows = [
+        _sql_row_dict(row)
+        for row in db.execute(
+            text(f"SELECT * FROM {books_table} WHERE {' AND '.join(filters)}"),
+            params,
+        ).mappings().all()
+    ]
+
+    existing_by_invoice: dict[str, list[dict[str, Any]]] = {}
+    for row in existing_rows:
+        existing_by_invoice.setdefault(_books_import_normalize_invoice_number(row.get("invoice_number")), []).append(row)
+
+    results = {"matched": 0, "conflict": 0, "new": 0, "duplicatesInUpload": 0}
+    uploaded_invoice_ids: dict[str, list[int]] = {}
+    for row in staged_rows:
+        uploaded_invoice_ids.setdefault(_books_import_normalize_invoice_number(row.get("invoice_number")), []).append(int(row["id"]))
+    duplicate_ids: list[int] = []
+    for ids in uploaded_invoice_ids.values():
+        if len(ids) > 1:
+            results["duplicatesInUpload"] += len(ids) - 1
+            duplicate_ids.extend(ids[1:])
+    for duplicate_id in duplicate_ids:
+        db.execute(
+            text(f"UPDATE {staging_table} SET is_duplicate_in_upload = true WHERE id = :row_id"),
+            {"row_id": duplicate_id},
+        )
+
+    matched_existing_ids: set[int] = set()
+    for row in staged_rows:
+        candidates = existing_by_invoice.get(_books_import_normalize_invoice_number(row.get("invoice_number")), [])
+        best_match: dict[str, Any] | None = None
+        best_confidence = 0
+        best_differences: list[dict[str, Any]] = []
+        for candidate in candidates:
+            candidate_id = int(candidate["id"])
+            if candidate_id in matched_existing_ids:
+                continue
+            confidence, differences = _books_import_match_confidence(row, candidate, module)
+            if confidence > best_confidence and confidence >= 60:
+                best_match = candidate
+                best_confidence = confidence
+                best_differences = differences
+
+        category = "new"
+        matched_id = None
+        if best_match is not None:
+            matched_id = int(best_match["id"])
+            matched_existing_ids.add(matched_id)
+            has_mismatch = any(item.get("type") == "mismatch" for item in best_differences)
+            if best_confidence >= 95 and not has_mismatch:
+                category = "matched"
+                results["matched"] += 1
+            else:
+                category = "conflict"
+                results["conflict"] += 1
+        else:
+            results["new"] += 1
+
+        variance_taxable = _books_import_number(row.get("taxable_value"), 0.0) - _books_import_number((best_match or {}).get("taxable_value"), 0.0)
+        variance_igst = _books_import_number(row.get("igst"), 0.0) - _books_import_number((best_match or {}).get("igst"), 0.0)
+        variance_cgst = _books_import_number(row.get("cgst"), 0.0) - _books_import_number((best_match or {}).get("cgst"), 0.0)
+        variance_sgst = _books_import_number(row.get("sgst"), 0.0) - _books_import_number((best_match or {}).get("sgst"), 0.0)
+        db.execute(
+            text(
+                f"""
+                UPDATE {staging_table}
+                   SET match_category = :category,
+                       match_confidence = :confidence,
+                       matched_existing_id = :matched_id,
+                       differences = CAST(:differences AS jsonb),
+                       variance_taxable = :variance_taxable,
+                       variance_igst = :variance_igst,
+                       variance_cgst = :variance_cgst,
+                       variance_sgst = :variance_sgst,
+                       variance_total = :variance_total
+                 WHERE id = :row_id
+                """
+            ),
+            {
+                "category": category,
+                "confidence": best_confidence,
+                "matched_id": matched_id,
+                "differences": _books_import_json_dump(best_differences),
+                "variance_taxable": round(variance_taxable, 2),
+                "variance_igst": round(variance_igst, 2),
+                "variance_cgst": round(variance_cgst, 2),
+                "variance_sgst": round(variance_sgst, 2),
+                "variance_total": round(variance_taxable + variance_igst + variance_cgst + variance_sgst, 2),
+                "row_id": int(row["id"]),
+            },
+        )
+
+    missing_items = [row for row in existing_rows if int(row["id"]) not in matched_existing_ids]
+    for row in missing_items:
+        db.execute(
+            text(
+                """
+                INSERT INTO books_import_missing_items (
+                    batch_id, module, existing_record_id, invoice_number, invoice_date,
+                    party_name, party_gstin, taxable_value, igst, cgst, sgst, invoice_value
+                ) VALUES (
+                    :batch_id, :module, :existing_record_id, :invoice_number, :invoice_date,
+                    :party_name, :party_gstin, :taxable_value, :igst, :cgst, :sgst, :invoice_value
+                )
+                """
+            ),
+            {
+                "batch_id": batch_id,
+                "module": module,
+                "existing_record_id": int(row["id"]),
+                "invoice_number": row.get("invoice_number"),
+                "invoice_date": row.get("invoice_date"),
+                "party_name": row.get("customer_name") if module == "sales" else row.get("supplier_name"),
+                "party_gstin": row.get("customer_gstin") if module == "sales" else row.get("supplier_gstin"),
+                "taxable_value": row.get("taxable_value"),
+                "igst": row.get("igst"),
+                "cgst": row.get("cgst"),
+                "sgst": row.get("sgst"),
+                "invoice_value": row.get("invoice_value"),
+            },
+        )
+    return {**results, "missing": len(missing_items)}
+
+
+def _books_import_stage_rows(
+    *,
+    db: Session,
+    batch_id: int,
+    module: str,
+    rows: list[dict[str, Any]],
+    import_mode: str,
+    period_type: str,
+    return_period: str | None,
+    start_date: str | None,
+    end_date: str | None,
+) -> tuple[int, dict[str, float], list[dict[str, Any]]]:
+    staging_table = BOOKS_IMPORT_STAGING_TABLES[module]
+    field_list = BOOKS_IMPORT_SALES_STAGE_FIELDS if module == "sales" else BOOKS_IMPORT_PURCHASE_STAGE_FIELDS
+    normalizer = _books_import_normalize_sales_row if module == "sales" else _books_import_normalize_purchase_row
+    totals = {"taxable": 0.0, "igst": 0.0, "cgst": 0.0, "sgst": 0.0, "cess": 0.0}
+    validation_issues: list[dict[str, Any]] = []
+    date_column_candidates = ("book_date", "invoice_date", "book_voucher_date")
+    column_sql = ", ".join(
+        [
+            "batch_id",
+            "row_number",
+            *field_list,
+            "computed_return_period",
+            "validation_errors",
+            "validation_warnings",
+            "is_valid",
+            "is_out_of_period",
+            "decision",
+            "decision_reason",
+        ]
+    )
+    value_sql = ", ".join(
+        [
+            ":batch_id",
+            ":row_number",
+            *[f":{field}" for field in field_list],
+            ":computed_return_period",
+            "CAST(:validation_errors AS jsonb)",
+            "CAST(:validation_warnings AS jsonb)",
+            ":is_valid",
+            ":is_out_of_period",
+            ":decision",
+            ":decision_reason",
+        ]
+    )
+    insert_sql = text(f"INSERT INTO {staging_table} ({column_sql}) VALUES ({value_sql})")
+    params_list: list[dict[str, Any]] = []
+    for index, raw in enumerate(rows, start=1):
+        raw_row = raw if isinstance(raw, dict) else {}
+        normalized = normalizer(raw_row)
+        effective_date = next((normalized.get(field) for field in date_column_candidates if normalized.get(field)), None)
+        computed_return_period = _books_import_return_period(effective_date)
+        errors: list[dict[str, Any]] = []
+        warnings = _books_import_source_warnings(raw_row)
+        default_decision = _books_import_default_decision(raw_row, normalized, module)
+        is_valid = True
+        is_out_of_period = False
+        if default_decision.get("non_gst") and not any(item.get("field") == "party_non_gst" for item in warnings if isinstance(item, dict)):
+            warnings.append({"field": "party_non_gst", "message": "Party is marked Non GST; default decision is Ignore."})
+        if not effective_date:
+            errors.append({"field": "date", "message": "Book/Invoice date is required"})
+            is_valid = False
+        if import_mode == "strict" and effective_date:
+            if period_type == "month" and return_period and computed_return_period != return_period:
+                is_out_of_period = True
+                warnings.append(
+                    {
+                        "field": "date",
+                        "message": f"Invoice date falls in {computed_return_period}, not selected period {return_period}",
+                    }
+                )
+            elif period_type == "range" and start_date and end_date:
+                try:
+                    effective = date.fromisoformat(effective_date)
+                    start = date.fromisoformat(start_date)
+                    end = date.fromisoformat(end_date)
+                except ValueError:
+                    effective = start = end = None
+                if effective and start and end and (effective < start or effective > end):
+                    is_out_of_period = True
+                    warnings.append({"field": "date", "message": f"Invoice date {effective_date} is outside selected range"})
+        if errors:
+            validation_issues.append({"row": index, "errors": errors})
+        for key in totals:
+            totals[key] += _books_import_number(normalized.get(key), 0.0)
+        params = {
+            "batch_id": batch_id,
+            "row_number": index,
+            "computed_return_period": computed_return_period,
+            "validation_errors": _books_import_json_dump(errors),
+            "validation_warnings": _books_import_json_dump(warnings),
+            "is_valid": is_valid,
+            "is_out_of_period": is_out_of_period,
+            "decision": default_decision["decision"],
+            "decision_reason": default_decision.get("reason"),
+        }
+        params.update({field: normalized.get(field) for field in field_list})
+        params_list.append(params)
+    if params_list:
+        db.execute(insert_sql, params_list)
+    return len(params_list), {key: round(value, 2) for key, value in totals.items()}, validation_issues
+
+
+def _books_import_stage_transfers(
+    *,
+    db: Session,
+    batch_id: int,
+    module: str,
+    rows: list[dict[str, Any]],
+    transfer_tolerance: float,
+) -> dict[str, Any]:
+    transfer_items = [
+        _books_import_normalize_transfer_row(row if isinstance(row, dict) else {}, index, module, transfer_tolerance)
+        for index, row in enumerate(rows, start=1)
+    ]
+    if transfer_items:
+        db.execute(
+            text(
+                """
+                INSERT INTO books_import_transfer_items (
+                    batch_id, module, row_number, voucher_id, voucher_number, voucher_date, effective_date,
+                    voucher_type, reference_number, party_name, debit_total, credit_total, difference,
+                    tolerance, classification_status, transfer_reason, needs_ledger_mapping, unknown_ledgers,
+                    debit_ledgers, credit_ledgers, ledger_lines, source_details, validation_warnings, decision, created_at
+                ) VALUES (
+                    :batch_id, :module, :row_number, :voucher_id, :voucher_number, :voucher_date, :effective_date,
+                    :voucher_type, :reference_number, :party_name, :debit_total, :credit_total, :difference,
+                    :tolerance, :classification_status, :transfer_reason, :needs_ledger_mapping, CAST(:unknown_ledgers AS jsonb),
+                    CAST(:debit_ledgers AS jsonb), CAST(:credit_ledgers AS jsonb), CAST(:ledger_lines AS jsonb),
+                    CAST(:source_details AS jsonb), CAST(:validation_warnings AS jsonb), :decision, NOW()
+                )
+                """
+            ),
+            [
+                {
+                    **item,
+                    "batch_id": batch_id,
+                    "unknown_ledgers": _books_import_json_dump(item["unknown_ledgers"]),
+                    "debit_ledgers": _books_import_json_dump(item["debit_ledgers"]),
+                    "credit_ledgers": _books_import_json_dump(item["credit_ledgers"]),
+                    "ledger_lines": _books_import_json_dump(item["ledger_lines"]),
+                    "source_details": _books_import_json_dump(item["source_details"]),
+                    "validation_warnings": _books_import_json_dump(item["validation_warnings"]),
+                }
+                for item in transfer_items
+            ],
+        )
+    needs_review = sum(1 for item in transfer_items if item["classification_status"] == "needs_review")
+    return {
+        "count": len(transfer_items),
+        "balanced": len(transfer_items) - needs_review,
+        "needsReview": needs_review,
+        "tolerance": transfer_tolerance,
+    }
+
+
+def _books_import_stage_json_rows(
+    *,
+    db: Session,
+    request: Request,
+    user: LocalAuthUser,
+    payload: dict[str, Any],
+) -> dict[str, Any]:
+    client_id = _parse_positive_int(str(payload.get("clientId") or payload.get("client_id") or ""))
+    financial_year_id = _parse_positive_int(str(payload.get("financialYearId") or payload.get("financial_year_id") or ""))
+    module = str(payload.get("module") or "").strip().lower()
+    raw_import_mode = str(payload.get("importMode") or payload.get("import_mode") or "strict").strip().lower()
+    import_mode = "flexible" if raw_import_mode == "relaxed" else raw_import_mode
+    period_type = str(payload.get("periodType") or payload.get("period_type") or "month").strip().lower()
+    return_period = _clean_optional_text(payload.get("returnPeriod") or payload.get("return_period"))
+    start_date = _books_import_date(payload.get("startDate") or payload.get("start_date"))
+    end_date = _books_import_date(payload.get("endDate") or payload.get("end_date"))
+    source_type = _clean_text(payload.get("sourceType") or payload.get("source_type") or "json") or "json"
+    source_label = _clean_text(payload.get("sourceLabel") or payload.get("source_label") or source_type or "JSON source")
+    rows = payload.get("rows") if isinstance(payload.get("rows"), list) else []
+    transfer_rows = payload.get("transferRows") if isinstance(payload.get("transferRows"), list) else payload.get("transfer_rows")
+    transfer_rows = transfer_rows if isinstance(transfer_rows, list) else []
+    transfer_tolerance = max(0.0, _books_import_number(payload.get("transferTolerance") or payload.get("transfer_tolerance"), 0.01))
+
+    if not client_id or not financial_year_id or not module:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Client, financial year, and module are required")
+    if module not in {"sales", "purchases"}:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Module must be sales or purchases")
+    if import_mode not in {"strict", "flexible"}:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Import mode must be 'strict' or 'flexible'")
+    if period_type not in {"month", "range"}:
+        period_type = "month"
+    if not rows and not transfer_rows:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="No connector rows were available for the selected scope.")
+
+    workspace = _resolve_workspace_for_compliance_gst(db, request, user)
+    company = _company_or_404(db, workspace.id, client_id)
+    _seed_gst_kyc_from_rows(
+        db,
+        scope=ScopeSnapshot(
+            workspace_id=int(workspace.id),
+            workspace_name=str(getattr(workspace, "license_name", "") or ""),
+            company_id=int(company.id),
+            company_name=str(getattr(company, "display_name", "") or ""),
+            company_gstin=_clean_text(getattr(company, "gstin", ""), uppercase=True) or None,
+        ),
+        rows=[row for row in rows if isinstance(row, dict)],
+        default_party_type="customer" if module == "sales" else "vendor",
+        source="sales_import" if module == "sales" else "purchase_import",
+        block_usage=False,
+        usage_label=f"Books {module.title()} staging",
+    )
+    resolved_gstin_id = _books_import_resolve_gstin_id(
+        db,
+        company,
+        gstin_id=payload.get("gstinId") or payload.get("gstin_id"),
+        gstin_number=payload.get("gstinNumber") or payload.get("gstin_number"),
+    )
+
+    batch_id: int | None = None
+    try:
+        batch_row = db.execute(
+            text(
+                """
+                INSERT INTO books_import_batches (
+                    client_id, financial_year_id, gstin_id, user_id, batch_code, module, import_mode,
+                    period_type, return_period, start_date, end_date,
+                    original_filename, stored_filename, file_size, status
+                ) VALUES (
+                    :client_id, :financial_year_id, :gstin_id, :user_id, :batch_code, :module, :import_mode,
+                    :period_type, :return_period, :start_date, :end_date,
+                    :original_filename, :stored_filename, :file_size, 'processing'
+                )
+                RETURNING *
+                """
+            ),
+            {
+                "client_id": client_id,
+                "financial_year_id": financial_year_id,
+                "gstin_id": resolved_gstin_id,
+                "user_id": int(user.id) if getattr(user, "id", None) else None,
+                "batch_code": _books_import_batch_code(),
+                "module": module,
+                "import_mode": import_mode,
+                "period_type": period_type,
+                "return_period": return_period,
+                "start_date": start_date,
+                "end_date": end_date,
+                "original_filename": source_label[:180],
+                "stored_filename": f"{source_type[:60]}:{int(time.time() * 1000)}",
+                "file_size": len(_books_import_json_dump({"rows": rows, "transferRows": transfer_rows}).encode("utf-8")),
+            },
+        ).mappings().first()
+        batch = _sql_row_dict(batch_row)
+        batch_id = int(batch["id"])
+        db.commit()
+
+        entry_count, totals, validation_issues = _books_import_stage_rows(
+            db=db,
+            batch_id=batch_id,
+            module=module,
+            rows=rows,
+            import_mode=import_mode,
+            period_type=period_type,
+            return_period=return_period,
+            start_date=start_date,
+            end_date=end_date,
+        )
+        transfer_summary = _books_import_stage_transfers(
+            db=db,
+            batch_id=batch_id,
+            module=module,
+            rows=transfer_rows,
+            transfer_tolerance=transfer_tolerance,
+        )
+        match_results = _books_import_run_matching_engine(
+            db,
+            batch_id=batch_id,
+            module=module,
+            client_id=client_id,
+            financial_year_id=financial_year_id,
+            period_filter={"returnPeriod": return_period, "startDate": start_date, "endDate": end_date, "gstinId": resolved_gstin_id},
+        )
+        total_rows = entry_count + int(transfer_summary["count"])
+        db.execute(
+            text(
+                """
+                UPDATE books_import_batches
+                   SET status = 'staged',
+                       staged_at = NOW(),
+                       total_rows = :total_rows,
+                       matched_count = :matched,
+                       conflict_count = :conflict,
+                       missing_count = :missing,
+                       new_count = :new,
+                       total_taxable_value = :taxable,
+                       total_igst = :igst,
+                       total_cgst = :cgst,
+                       total_sgst = :sgst,
+                       total_cess = :cess,
+                       error_details = CAST(:error_details AS jsonb)
+                 WHERE id = :batch_id
+                """
+            ),
+            {
+                "total_rows": total_rows,
+                "matched": match_results["matched"],
+                "conflict": match_results["conflict"],
+                "missing": match_results["missing"],
+                "new": match_results["new"],
+                "taxable": totals["taxable"],
+                "igst": totals["igst"],
+                "cgst": totals["cgst"],
+                "sgst": totals["sgst"],
+                "cess": totals["cess"],
+                "error_details": _books_import_json_dump({"sourceType": source_type, "sourceLabel": source_label[:180]}),
+                "batch_id": batch_id,
+            },
+        )
+        db.commit()
+        return {
+            "batch": batch,
+            "totalRows": total_rows,
+            "matchResults": match_results,
+            "validationIssues": validation_issues,
+            "transferSummary": transfer_summary,
+            "totals": totals,
+            "sourceType": source_type,
+            "sourceLabel": source_label,
+        }
+    except Exception as exc:
+        db.rollback()
+        if batch_id:
+            db.execute(
+                text("UPDATE books_import_batches SET status = 'error', error_message = :message WHERE id = :batch_id"),
+                {"message": str(getattr(exc, "detail", exc)), "batch_id": batch_id},
+            )
+            db.commit()
+        raise
+
+
+def _books_import_stage_json_response(staged: dict[str, Any]) -> dict[str, Any]:
+    match_results = staged["matchResults"]
+    transfer_summary = staged["transferSummary"]
+    batch = staged["batch"]
+    return _http_success(
+        {
+            "batchId": batch["id"],
+            "batchCode": batch.get("batch_code"),
+            "totalRows": staged["totalRows"],
+            "matched": match_results["matched"],
+            "conflicts": match_results["conflict"],
+            "missingInUpload": match_results["missing"],
+            "newRecords": match_results["new"],
+            "transferCount": transfer_summary["count"],
+            "transferBalanced": transfer_summary["balanced"],
+            "transferNeedsReview": transfer_summary["needsReview"],
+            "transferTolerance": transfer_summary["tolerance"],
+            "duplicatesInUpload": match_results["duplicatesInUpload"],
+            "validationIssues": staged["validationIssues"][:10],
+            "totals": staged["totals"],
+            "sourceType": staged["sourceType"] or "json",
+        },
+        message=f"{staged['sourceLabel'] or 'Source data'} staged successfully",
+    )
 
 
 def _books_import_json_object(value: Any) -> dict[str, Any]:
@@ -9268,13 +10421,35 @@ async def gst_apply_portal_import(
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"Failed to import portal file: {exc}") from exc
 
 
+@router.post("/books-import/stage-json")
+async def gst_books_import_stage_json(
+    payload: Dict[str, Any],
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> Any:
+    try:
+        staged = _books_import_stage_json_rows(db=db, request=request, user=user, payload=payload)
+    except HTTPException as exc:
+        return JSONResponse(
+            status_code=exc.status_code,
+            content={"success": False, "message": str(exc.detail), "error": str(exc.detail)},
+        )
+    except Exception as exc:
+        return JSONResponse(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            content={"success": False, "message": "Failed to stage source data", "error": str(exc)},
+        )
+    return _books_import_stage_json_response(staged)
+
+
 @router.post("/books-import/from-connector")
 async def gst_books_import_from_connector(
     payload: Dict[str, Any],
     request: Request,
     db: Session = Depends(get_db),
     user: LocalAuthUser = Depends(get_current_user),
-) -> Response:
+) -> dict[str, Any]:
     scope = _resolve_scope(db, request, user, use_cache=False)
     module = str(payload.get("module") or "").strip().lower()
     client_id = _parse_positive_int(str(payload.get("clientId") or payload.get("client_id") or ""))
@@ -9338,44 +10513,8 @@ async def gst_books_import_from_connector(
         "transferTolerance": transfer_tolerance,
     }
 
-    settings = get_settings()
-    headers = _build_forward_headers(request, user, scope)
-    base_url = settings.COMPLIANCE_GST_BASE_URL.rstrip("/")
-    upstream_url = f"{base_url}/books-import/stage-json"
-    try:
-        async with httpx.AsyncClient(timeout=httpx.Timeout(settings.COMPLIANCE_GST_TIMEOUT_SECONDS), follow_redirects=True) as client:
-            upstream = await client.post(
-                url=upstream_url,
-                headers=headers,
-                json=sidecar_payload,
-            )
-    except httpx.TimeoutException as exc:
-        raise HTTPException(
-            status_code=status.HTTP_504_GATEWAY_TIMEOUT,
-            detail=f"GST sidecar timeout: {exc}",
-        ) from exc
-    except httpx.HTTPError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=f"GST sidecar request failed: {exc}",
-        ) from exc
-
-    response_headers = {
-        key: value
-        for key, value in upstream.headers.items()
-        if key.lower() in FORWARDED_RESPONSE_HEADERS
-    }
-    response_headers["cache-control"] = "no-store"
-    response_headers["content-encoding"] = "identity"
-    decoded_content = _decode_upstream_content(
-        upstream.content,
-        upstream.headers.get("content-encoding"),
-    )
-    return Response(
-        content=decoded_content,
-        status_code=upstream.status_code,
-        headers=response_headers,
-    )
+    staged = _books_import_stage_json_rows(db=db, request=request, user=user, payload=sidecar_payload)
+    return _books_import_stage_json_response(staged)
 
 
 @router.get("/books-import/batch/{batch_id}")

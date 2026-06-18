@@ -111,6 +111,7 @@ class ComplianceGstContractTests(unittest.TestCase):
             "/api/compliance/gst/portal-import/files": {"GET"},
             "/api/compliance/gst/portal-import/preview": {"POST"},
             "/api/compliance/gst/portal-import/apply": {"POST"},
+            "/api/compliance/gst/books-import/stage-json": {"POST"},
             "/api/compliance/gst/books-import/from-connector": {"POST"},
             "/api/compliance/gst/books-import/batch/{batch_id}": {"GET", "DELETE"},
             "/api/compliance/gst/books-import/batch/{batch_id}/staged": {"GET"},
