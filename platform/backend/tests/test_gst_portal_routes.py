@@ -1,0 +1,56 @@
+import unittest
+
+from app.modules.gst_portal.api import gst_proxy
+
+
+def route_methods_by_path() -> dict[str, set[str]]:
+    paths: dict[str, set[str]] = {}
+    for route in gst_proxy.router.routes:
+        methods = set(getattr(route, "methods", set()) or set())
+        path = getattr(route, "path", "")
+        paths.setdefault(path, set()).update(methods)
+    return paths
+
+
+class GstPortalRouteRegistrationTests(unittest.TestCase):
+    def test_platform_loader_exposes_expected_gst_portal_route_groups(self):
+        routes = route_methods_by_path()
+
+        expected = {
+            "/api/gst-portal/platform/context": {"GET"},
+            "/api/gst-portal/platform/entities": {"GET"},
+            "/api/gst-portal/automation/credentials": {"GET", "POST"},
+            "/api/gst-portal/session/start-captcha": {"POST"},
+            "/api/gst-portal/session/submit-captcha-and-run": {"POST"},
+            "/api/gst-portal/notices": {"GET"},
+            "/api/gst-portal/notices/fetch": {"POST"},
+            "/api/gst-portal/notices/view": {"POST"},
+            "/api/gst-portal/payments/challan-history/fetch": {"POST"},
+            "/api/gst-portal/payments/challan-history/{client_id}": {"GET"},
+            "/api/gst-portal/automation/fetch": {"POST"},
+            "/api/gst-portal/automation/history": {"GET"},
+            "/api/gst-portal/automation/files": {"GET"},
+            "/api/gst-portal/automation/ledgers/fetch": {"POST"},
+            "/api/gst-portal/ledgers/electronic-liability-register/fetch": {"POST"},
+            "/api/gst-portal/payments/module/bootstrap": {"GET"},
+            "/api/gst-portal/payments/module/requests": {"GET", "POST"},
+            "/api/gst-portal/payments/approvals": {"GET"},
+            "/api/gst-portal/payments/closing": {"GET"},
+            "/api/gst-portal/payments/module/excel/import": {"POST"},
+        }
+
+        for path, methods in expected.items():
+            self.assertIn(path, routes)
+            self.assertTrue(methods.issubset(routes[path]), f"{path} missing {methods - routes[path]}")
+
+    def test_gst_portal_routes_stay_under_gst_portal_contract(self):
+        for route in gst_proxy.router.routes:
+            self.assertTrue(getattr(route, "path", "").startswith("/api/gst-portal"))
+
+    def test_current_catch_all_fallback_is_last_for_audit_removal(self):
+        route_paths = [getattr(route, "path", "") for route in gst_proxy.router.routes]
+        self.assertEqual(route_paths[-2:], ["/api/gst-portal", "/api/gst-portal/{target_path:path}"])
+
+
+if __name__ == "__main__":
+    unittest.main()

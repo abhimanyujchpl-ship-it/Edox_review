@@ -32,8 +32,8 @@ The later target is:
 | `modules/tracker/backend` | Legacy/parity source | Node/Express | Not launched by platform scripts | Platform-native `/api/tracker/*` | Known Tracker routes now run inside `platform/backend`; keep this source only for parity checks until final retirement. |
 | `modules/PayRoll/backend` | Legacy/parity source | Node/Express | Not launched by platform scripts | Platform-native `/api/payroll/*` | Payroll shell/access, dashboard/onboarding, settings, masters, salary setup, salary assignments, employee/leave/attendance operations, approvals, payouts, salary-advice generation/draft/monthly processing/import, reports, notifications, and tickets now run inside `platform/backend`; keep this source only for parity checks until final retirement. |
 | `module/compliance_26AS/backend` | Legacy/parity source | Node/Express | Not launched by platform scripts | Platform-native `/api/compliance_26as/*` | Known public 26AS route groups now run inside `platform/backend`, including profile, generic data/import/demo, Data Dock upload/preview/save/export, Recon Hub, Credit Link, reconciliation, gaps, TDS Receivables, and Form 26AS portal sync state routes. Keep this source only for parity checks until final retirement. |
-| `modules/compliance_gst/Finance Tool/server` | Internal sidecar | Node/Express | `5102` | Platform proxy `/api/compliance/gst/*` plus GST Portal support | Keep internal for now. This is larger and should move only after Tracker, Payroll, and 26AS because it has many GST domain workflows, uploads, reports, and portal-related logic. |
-| `modules/gst portal/backend` | Platform-loaded module source / legacy source | Python | None directly from `start-backends.ps1` | Platform route `/api/gst-portal/*` | Treat as platform-served GST Portal code, not a separate public backend. Keep separate from Compliance GST in planning because the app has both top-level GST Portal and Compliance GST workflows. |
+| `modules/compliance_gst/Finance Tool/server` | Internal sidecar | Node/Express | `5102` | Platform proxy `/api/compliance/gst/*` plus shared cloud-file handoff used by GST Portal | Keep internal for now. This is larger and should move after GST Portal because it has many GST domain workflows, uploads, reports, and reconciliation logic. |
+| `modules/gst portal/backend` | Platform-loaded module source / legacy source | Python | None directly from `start-backends.ps1` | Platform route `/api/gst-portal/*` | Start here for the GST phase. Treat as platform-served external portal connector style code; keep the public `/api/gst-portal/*` contract stable while moving source ownership into platform code. |
 | `master_admin/backend` | Legacy standalone | FastAPI | `8117` | Platform replacement `/api/master-admin/*` and `/api/auth/master-admin/login` | Do not migrate this standalone backend to Java. Retire after platform route parity is accepted. |
 | `modules/External_Connectors/Traces/backend` | Legacy/local automation backend | Node/Express | `4105` | Platform replacement `/api/external-connectors/traces/*` | Do not expose as canonical. Compare remaining useful logic with platform external connector routes and browser-agent workflows, then retire or convert to agent workflow code. |
 | `modules/External_Connectors/Income_Tax/backend` | Router/source package | Node modules | No standalone listener in `src/index.js` | Platform replacement `/api/external-connectors/income-tax/*` | Use as source/reference only. The platform external-connectors router already owns the public contract. |
@@ -67,7 +67,7 @@ These URL contracts should not change while moving code internally:
 | 1 | Merge Tracker into the platform backend. | Completed as the first low-risk proof of the migration pattern. |
 | 2 | Merge Payroll into the platform backend. | Completed; Node source is reference-only and first Flyway draft exists. |
 | 3 | Merge 26AS into the platform backend. | Completed for known public contracts; the proxy fallback and sidecar launch dependency are removed. |
-| 4 | Split and migrate GST carefully: top-level GST Portal separately from Compliance GST. | There are two GST-related areas. Portal automation and Compliance GST reports/imports should not be treated as one module. |
+| 4 | Consolidate GST Portal first, then Compliance GST separately. | GST Portal is Python and already platform-loaded; Compliance GST is the larger Node sidecar. Portal automation and Compliance GST reports/imports should not be treated as one module. |
 | 5 | Rationalize External Connectors automation. | Keep workstation/browser/Tally agents external. Move only platform job contracts and server-owned persistence into the backend. |
 | 6 | Retire legacy standalone folders after parity. | Avoid keeping duplicate UI/API surfaces alive after the platform paths are proven. |
 | 7 | Start Spring Boot by replacing one already-consolidated domain at a time. | Reduces rewrite risk and keeps frontend contracts stable. |
@@ -100,10 +100,10 @@ Tracker and Payroll Flyway validation is complete. Details are in `docs/flyway-v
 
 Flyway baseline decision is complete. Use Flyway `baselineOnMigrate` with baseline version `1` for the existing database instead of creating a large `V1__baseline_existing_schema.sql` snapshot right now. Details are in `docs/flyway-baseline-decision.md`.
 
-The next implementation slice should move to GST planning and keep the Payroll FK cleanup tracked separately:
+The next implementation slice should start GST Portal and keep the Payroll FK cleanup tracked separately:
 
 1. Clean or remap the 10 orphan `payroll_master_records` rows that reference missing company IDs before adding hard Payroll foreign keys.
-2. Continue GST planning separately for top-level GST Portal and Compliance GST.
+2. Continue GST Portal consolidation using `docs/gst-portal-consolidation-prep.md`.
 3. Keep 26AS database normalization/Flyway table split as a later design task; the runtime backend surface is now platform-native.
 
 ## Current Guard Coverage
@@ -114,6 +114,6 @@ The next implementation slice should move to GST planning and keep the Payroll F
 | Tracker | Frontend calls platform route; Tracker routes for health, ping, entity list/write, dashboard, validation TB mock, rent, generic modules, upload batches, and fixed-assets now run natively in `platform/backend`; platform launch scripts no longer start/watch `5201`; unknown Tracker paths return platform 404; first Flyway draft exists at `platform/backend/db/migration/V2__tracker_tables.sql`. |
 | Payroll | All known Payroll routes now run natively in `platform/backend`; the platform catch-all sidecar proxy and auto-start settings were removed; unknown Payroll paths return platform 404; first Flyway draft exists at `platform/backend/db/migration/V3__payroll_tables.sql`; Tracker/Payroll Flyway validation passed on 2026-06-18; Payroll `entity_id` is confirmed as platform `companies.id` by design, with 10 orphan `payroll_master_records` rows to clean before hard FK enforcement; single-surface tests still block browser calls to `5106`. |
 | 26AS | Frontend uses platform route; known public route groups now run natively in `platform/backend`; the proxy fallback and launch dependency are removed; single-surface tests keep `3310` as a forbidden legacy sidecar port. |
-| Compliance GST | Platform route smoke coverage exists separately from GST Portal. |
-| GST Portal | Platform route smoke coverage exists for the top-level GST Portal module. |
+| Compliance GST | Platform route smoke coverage exists separately from GST Portal; sidecar `5102` remains internal for now. |
+| GST Portal | Platform route smoke coverage exists for the top-level GST Portal module; route registration lock now tracks native groups and the catch-all fallback that still needs audit/removal. |
 | External Connector workstation agents | Correctly separate by design; remaining work is documentation/config cleanup and contract hardening. |
