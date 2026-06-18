@@ -8478,6 +8478,13 @@ TAGGING_BOOKS_SALES_B2C_CONDITION = """(
     OR NULLIF(TRIM(COALESCE({alias}.customer_gstin, '')), '') IS NULL
     OR UPPER(TRIM(COALESCE({alias}.customer_gstin, ''))) IN ('NA', 'B2C', 'URP', 'UNREGISTERED')
 )"""
+TAGGING_B2C_GSTR_DATE_EXPR = "COALESCE(g.invoice_date, to_date(g.return_period, 'MMYYYY'))"
+TAGGING_B2C_BOOKS_DATE_EXPR = "COALESCE(b.book_date, b.invoice_date, to_date(b.return_period, 'MMYYYY'))"
+TAGGING_B2C_GSTR_CONDITION = "g.invoice_type IN ('B2CS', 'B2CL')"
+TAGGING_B2C_TAGGED_CONDITION = f"""(
+    g.invoice_type IN ('B2CS', 'B2CL')
+    OR {TAGGING_BOOKS_SALES_B2C_CONDITION.format(alias='b')}
+)"""
 TAGGING_EINVOICE_DOCUMENT_CONDITION = """COALESCE(
     NULLIF(UPPER(TRIM({alias}.document_type)), ''),
     NULLIF(UPPER(TRIM({alias}.invoice_type)), '')
@@ -9702,6 +9709,545 @@ def _tagging_all_records_response(
         params,
     ).mappings().all()
     return _http_success({"records": [_sql_row_dict(row) for row in rows]})
+
+
+def _tagging_b2c_total(rows: list[dict[str, Any]], *, include_invoices: bool = False) -> dict[str, Any]:
+    total: dict[str, Any] = {"taxable": 0.0, "tax": 0.0}
+    if include_invoices:
+        total["invoices"] = 0
+    for row in rows:
+        total["taxable"] += _recon_amount(row.get("taxable_value"))
+        total["tax"] += _recon_amount(row.get("igst")) + _recon_amount(row.get("cgst")) + _recon_amount(row.get("sgst"))
+        if include_invoices:
+            total["invoices"] += int(row.get("invoice_count") or 0)
+    return total
+
+
+def _tagging_b2c_summary_response(
+    db: Session,
+    *,
+    client_id: int,
+    financial_year_id: int,
+    period_scope: dict[str, Any],
+    scope: GstinScope,
+) -> dict[str, Any]:
+    b2cs_filters = [
+        "g.client_id = :client_id",
+        "g.financial_year_id = :financial_year_id",
+        "g.invoice_type = 'B2CS'",
+    ]
+    b2cs_params: dict[str, Any] = {"client_id": client_id, "financial_year_id": financial_year_id}
+    _append_return_gstin_scope(b2cs_filters, b2cs_params, scope, alias="g")
+    _recon_append_period_filters(b2cs_filters, b2cs_params, period_scope, alias="g", date_expr=TAGGING_B2C_GSTR_DATE_EXPR)
+    b2cs_rows = [
+        _sql_row_dict(row)
+        for row in db.execute(
+            text(
+                f"""
+                SELECT g.place_of_supply AS pos,
+                       g.rate,
+                       g.return_period,
+                       COALESCE(SUM(g.taxable_value), 0) AS taxable_value,
+                       COALESCE(SUM(g.igst), 0) AS igst,
+                       COALESCE(SUM(g.cgst), 0) AS cgst,
+                       COALESCE(SUM(g.sgst), 0) AS sgst,
+                       COALESCE(SUM(g.cess), 0) AS cess
+                  FROM gstr1_data g
+                 WHERE {' AND '.join(b2cs_filters)}
+                 GROUP BY g.place_of_supply, g.rate, g.return_period
+                 ORDER BY g.return_period, g.place_of_supply, g.rate
+                """
+            ),
+            b2cs_params,
+        ).mappings().all()
+    ]
+
+    b2cl_filters = [
+        "g.client_id = :client_id",
+        "g.financial_year_id = :financial_year_id",
+        "g.invoice_type = 'B2CL'",
+    ]
+    b2cl_params: dict[str, Any] = {"client_id": client_id, "financial_year_id": financial_year_id}
+    _append_return_gstin_scope(b2cl_filters, b2cl_params, scope, alias="g")
+    _recon_append_period_filters(b2cl_filters, b2cl_params, period_scope, alias="g", date_expr=TAGGING_B2C_GSTR_DATE_EXPR)
+    b2cl_rows = [
+        _sql_row_dict(row)
+        for row in db.execute(
+            text(
+                f"""
+                SELECT g.*
+                  FROM gstr1_data g
+                 WHERE {' AND '.join(b2cl_filters)}
+                 ORDER BY g.invoice_date DESC NULLS LAST, g.id DESC
+                """
+            ),
+            b2cl_params,
+        ).mappings().all()
+    ]
+
+    books_filters = [
+        "b.client_id = :client_id",
+        "b.financial_year_id = :financial_year_id",
+        TAGGING_BOOKS_SALES_B2C_CONDITION.format(alias="b"),
+        TAGGING_BOOKS_SALES_NOT_IGNORED_CONDITION.format(alias="b"),
+    ]
+    books_params: dict[str, Any] = {"client_id": client_id, "financial_year_id": financial_year_id}
+    _append_return_gstin_scope(books_filters, books_params, scope, alias="b")
+    _recon_append_period_filters(books_filters, books_params, period_scope, alias="b", date_expr=TAGGING_B2C_BOOKS_DATE_EXPR)
+    books_rows = [
+        _sql_row_dict(row)
+        for row in db.execute(
+            text(
+                f"""
+                SELECT b.place_of_supply AS pos,
+                       b.rate,
+                       b.return_period,
+                       COALESCE(SUM(b.taxable_value), 0) AS taxable_value,
+                       COALESCE(SUM(b.igst), 0) AS igst,
+                       COALESCE(SUM(b.cgst), 0) AS cgst,
+                       COALESCE(SUM(b.sgst), 0) AS sgst,
+                       COALESCE(SUM(b.cess), 0) AS cess,
+                       COUNT(*)::int AS invoice_count
+                  FROM books_sales b
+                 WHERE {' AND '.join(books_filters)}
+                 GROUP BY b.place_of_supply, b.rate, b.return_period
+                 ORDER BY b.return_period, b.place_of_supply, b.rate
+                """
+            ),
+            books_params,
+        ).mappings().all()
+    ]
+
+    gstr_b2cs_total = _tagging_b2c_total(b2cs_rows)
+    gstr_b2cl_total = _tagging_b2c_total(b2cl_rows)
+    books_total = _tagging_b2c_total(books_rows, include_invoices=True)
+    return _http_success(
+        {
+            "b2cs": {"gstr1": b2cs_rows, "gstr1Total": gstr_b2cs_total},
+            "b2cl": {"gstr1": b2cl_rows, "gstr1Total": gstr_b2cl_total},
+            "books": {"aggregated": books_rows, "total": books_total},
+            "variance": {
+                "taxable": (gstr_b2cs_total["taxable"] + gstr_b2cl_total["taxable"]) - books_total["taxable"],
+                "tax": (gstr_b2cs_total["tax"] + gstr_b2cl_total["tax"]) - books_total["tax"],
+            },
+        }
+    )
+
+
+def _tagging_b2c_empty_bucket(raw_pos: Any, *, tagged: bool = False) -> dict[str, Any]:
+    pos = raw_pos or ""
+    pos_label = _recon_gst_state_text(pos)
+    bucket: dict[str, Any] = {
+        "pos": pos,
+        "pos_label": pos_label,
+        "match_by": pos_label,
+        "gstr1_taxable": 0.0,
+        "gstr1_igst": 0.0,
+        "gstr1_cgst": 0.0,
+        "gstr1_sgst": 0.0,
+        "gstr1_cess": 0.0,
+        "gstr1_count": 0,
+        "books_taxable": 0.0,
+        "books_igst": 0.0,
+        "books_cgst": 0.0,
+        "books_sgst": 0.0,
+        "books_cess": 0.0,
+        "books_count": 0,
+        "gstr1_transactions": [],
+        "books_transactions": [],
+    }
+    if tagged:
+        bucket.update(
+            {
+                "tagged_pairs": [],
+                "gstr1_seen_ids": set(),
+                "books_seen_ids": set(),
+            }
+        )
+    return bucket
+
+
+def _tagging_b2c_bucket(buckets: dict[str, dict[str, Any]], raw_pos: Any, *, tagged: bool = False) -> dict[str, Any]:
+    key = _recon_gst_place_key(raw_pos)
+    if key not in buckets:
+        buckets[key] = _tagging_b2c_empty_bucket(raw_pos, tagged=tagged)
+    return buckets[key]
+
+
+def _tagging_b2c_add_aggregate(bucket: dict[str, Any], row: dict[str, Any], prefix: str) -> None:
+    bucket[f"{prefix}_taxable"] += _recon_amount(row.get(f"{prefix}_taxable"))
+    for field in ("igst", "cgst", "sgst", "cess"):
+        bucket[f"{prefix}_{field}"] += _recon_amount(row.get(f"{prefix}_{field}"))
+    bucket[f"{prefix}_count"] += int(row.get("invoice_count") or 0)
+
+
+def _tagging_b2c_add_diff_fields(record: dict[str, Any], *, strict_tax_match: bool) -> dict[str, Any]:
+    record["diff_taxable"] = record["gstr1_taxable"] - record["books_taxable"]
+    record["diff_igst"] = record["gstr1_igst"] - record["books_igst"]
+    record["diff_cgst"] = record["gstr1_cgst"] - record["books_cgst"]
+    record["diff_sgst"] = record["gstr1_sgst"] - record["books_sgst"]
+    record["diff_cess"] = record["gstr1_cess"] - record["books_cess"]
+    record["diff_total"] = (
+        record["gstr1_taxable"]
+        + record["gstr1_igst"]
+        + record["gstr1_cgst"]
+        + record["gstr1_sgst"]
+        + record["gstr1_cess"]
+        - record["books_taxable"]
+        - record["books_igst"]
+        - record["books_cgst"]
+        - record["books_sgst"]
+        - record["books_cess"]
+    )
+    if strict_tax_match:
+        matched = all(
+            abs(record[f"diff_{field}"]) < 1
+            for field in ("taxable", "igst", "cgst", "sgst", "cess")
+        )
+    else:
+        matched = abs(record["diff_taxable"]) < 1
+    record["status"] = "matched" if matched else "variance"
+    return record
+
+
+def _tagging_b2c_sorted_records(buckets: dict[str, dict[str, Any]], *, strict_tax_match: bool) -> list[dict[str, Any]]:
+    records = [_tagging_b2c_add_diff_fields(bucket, strict_tax_match=strict_tax_match) for bucket in buckets.values()]
+    return sorted(records, key=lambda item: str(item.get("pos_label") or item.get("pos") or ""))
+
+
+def _tagging_b2c_detailed_response(
+    db: Session,
+    *,
+    client_id: int,
+    financial_year_id: int,
+    period_scope: dict[str, Any],
+    scope: GstinScope,
+) -> dict[str, Any]:
+    gstr_filters = [
+        "g.client_id = :client_id",
+        "g.financial_year_id = :financial_year_id",
+        TAGGING_B2C_GSTR_CONDITION,
+        "t.id IS NULL",
+    ]
+    gstr_params: dict[str, Any] = {"client_id": client_id, "financial_year_id": financial_year_id}
+    _append_return_gstin_scope(gstr_filters, gstr_params, scope, alias="g")
+    _recon_append_period_filters(gstr_filters, gstr_params, period_scope, alias="g", date_expr=TAGGING_B2C_GSTR_DATE_EXPR)
+    gstr_aggregate_rows = [
+        _sql_row_dict(row)
+        for row in db.execute(
+            text(
+                f"""
+                SELECT g.place_of_supply AS pos,
+                       COALESCE(SUM(g.taxable_value), 0) AS gstr1_taxable,
+                       COALESCE(SUM(g.igst), 0) AS gstr1_igst,
+                       COALESCE(SUM(g.cgst), 0) AS gstr1_cgst,
+                       COALESCE(SUM(g.sgst), 0) AS gstr1_sgst,
+                       COALESCE(SUM(g.cess), 0) AS gstr1_cess,
+                       COUNT(*)::int AS invoice_count
+                  FROM gstr1_data g
+                  LEFT JOIN gstr1_books_tags t
+                    ON t.gstr1_id = g.id
+                   AND t.client_id = g.client_id
+                   AND t.financial_year_id = g.financial_year_id
+                   AND COALESCE(t.is_confirmed, false) = true
+                 WHERE {' AND '.join(gstr_filters)}
+                 GROUP BY g.place_of_supply
+                """
+            ),
+            gstr_params,
+        ).mappings().all()
+    ]
+
+    books_filters = [
+        "b.client_id = :client_id",
+        "b.financial_year_id = :financial_year_id",
+        TAGGING_BOOKS_SALES_B2C_CONDITION.format(alias="b"),
+        TAGGING_BOOKS_SALES_NOT_IGNORED_CONDITION.format(alias="b"),
+        "t.id IS NULL",
+    ]
+    books_params: dict[str, Any] = {"client_id": client_id, "financial_year_id": financial_year_id}
+    _append_return_gstin_scope(books_filters, books_params, scope, alias="b")
+    _recon_append_period_filters(books_filters, books_params, period_scope, alias="b", date_expr=TAGGING_B2C_BOOKS_DATE_EXPR)
+    books_aggregate_rows = [
+        _sql_row_dict(row)
+        for row in db.execute(
+            text(
+                f"""
+                SELECT b.place_of_supply AS pos,
+                       COALESCE(SUM(b.taxable_value), 0) AS books_taxable,
+                       COALESCE(SUM(b.igst), 0) AS books_igst,
+                       COALESCE(SUM(b.cgst), 0) AS books_cgst,
+                       COALESCE(SUM(b.sgst), 0) AS books_sgst,
+                       COALESCE(SUM(b.cess), 0) AS books_cess,
+                       COUNT(*)::int AS invoice_count
+                  FROM books_sales b
+                  LEFT JOIN gstr1_books_tags t
+                    ON t.books_sales_id = b.id
+                   AND t.client_id = b.client_id
+                   AND t.financial_year_id = b.financial_year_id
+                   AND COALESCE(t.is_confirmed, false) = true
+                 WHERE {' AND '.join(books_filters)}
+                 GROUP BY b.place_of_supply
+                """
+            ),
+            books_params,
+        ).mappings().all()
+    ]
+
+    gstr_transaction_rows = [
+        _sql_row_dict(row)
+        for row in db.execute(
+            text(
+                f"""
+                SELECT g.id,
+                       g.invoice_type,
+                       g.return_period,
+                       g.invoice_number,
+                       g.invoice_date,
+                       g.receiver_name,
+                       g.receiver_gstin,
+                       g.place_of_supply,
+                       g.taxable_value,
+                       g.igst,
+                       g.cgst,
+                       g.sgst,
+                       g.cess,
+                       g.invoice_value,
+                       g.rate
+                  FROM gstr1_data g
+                  LEFT JOIN gstr1_books_tags t
+                    ON t.gstr1_id = g.id
+                   AND t.client_id = g.client_id
+                   AND t.financial_year_id = g.financial_year_id
+                   AND COALESCE(t.is_confirmed, false) = true
+                 WHERE {' AND '.join(gstr_filters)}
+                 ORDER BY g.invoice_date DESC NULLS LAST, g.id DESC
+                """
+            ),
+            gstr_params,
+        ).mappings().all()
+    ]
+
+    books_transaction_rows = [
+        _sql_row_dict(row)
+        for row in db.execute(
+            text(
+                f"""
+                SELECT b.id,
+                       b.invoice_type,
+                       b.return_period,
+                       b.invoice_number,
+                       b.invoice_date,
+                       b.book_date,
+                       b.customer_name,
+                       b.customer_gstin,
+                       b.place_of_supply,
+                       b.taxable_value,
+                       b.igst,
+                       b.cgst,
+                       b.sgst,
+                       b.cess,
+                       b.invoice_value,
+                       b.rate
+                  FROM books_sales b
+                  LEFT JOIN gstr1_books_tags t
+                    ON t.books_sales_id = b.id
+                   AND t.client_id = b.client_id
+                   AND t.financial_year_id = b.financial_year_id
+                   AND COALESCE(t.is_confirmed, false) = true
+                 WHERE {' AND '.join(books_filters)}
+                 ORDER BY COALESCE(b.book_date, b.invoice_date) DESC NULLS LAST, b.id DESC
+                """
+            ),
+            books_params,
+        ).mappings().all()
+    ]
+
+    buckets: dict[str, dict[str, Any]] = {}
+    for row in gstr_aggregate_rows:
+        _tagging_b2c_add_aggregate(_tagging_b2c_bucket(buckets, row.get("pos")), row, "gstr1")
+    for row in books_aggregate_rows:
+        _tagging_b2c_add_aggregate(_tagging_b2c_bucket(buckets, row.get("pos")), row, "books")
+    for row in gstr_transaction_rows:
+        bucket = _tagging_b2c_bucket(buckets, row.get("place_of_supply"))
+        record = dict(row)
+        record["match_by"] = _recon_gst_state_text(row.get("place_of_supply"))
+        bucket["gstr1_transactions"].append(record)
+    for row in books_transaction_rows:
+        bucket = _tagging_b2c_bucket(buckets, row.get("place_of_supply"))
+        record = dict(row)
+        record["match_by"] = _recon_gst_state_text(row.get("place_of_supply"))
+        bucket["books_transactions"].append(record)
+
+    return _http_success({"records": _tagging_b2c_sorted_records(buckets, strict_tax_match=False)})
+
+
+def _tagging_b2c_gstr_transaction(row: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "id": row.get("gstr1_id"),
+        "tag_id": row.get("tag_id"),
+        "invoice_type": row.get("gstr1_invoice_type"),
+        "return_period": row.get("gstr1_return_period"),
+        "invoice_number": row.get("gstr1_invoice_number"),
+        "invoice_date": row.get("gstr1_invoice_date"),
+        "receiver_name": row.get("gstr1_receiver_name"),
+        "receiver_gstin": row.get("gstr1_receiver_gstin"),
+        "place_of_supply": row.get("gstr1_place_of_supply"),
+        "match_by": _recon_gst_state_text(row.get("gstr1_place_of_supply")),
+        "taxable_value": row.get("gstr1_taxable_value"),
+        "igst": row.get("gstr1_igst"),
+        "cgst": row.get("gstr1_cgst"),
+        "sgst": row.get("gstr1_sgst"),
+        "cess": row.get("gstr1_cess"),
+        "invoice_value": row.get("gstr1_invoice_value"),
+        "rate": row.get("gstr1_rate"),
+    }
+
+
+def _tagging_b2c_books_transaction(row: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "id": row.get("books_sales_id"),
+        "tag_id": row.get("tag_id"),
+        "invoice_type": row.get("books_invoice_type"),
+        "return_period": row.get("books_return_period"),
+        "invoice_number": row.get("books_invoice_number"),
+        "invoice_date": row.get("books_invoice_date"),
+        "book_date": row.get("books_book_date"),
+        "customer_name": row.get("books_customer_name"),
+        "customer_gstin": row.get("books_customer_gstin"),
+        "place_of_supply": row.get("books_place_of_supply"),
+        "match_by": _recon_gst_state_text(row.get("books_place_of_supply")),
+        "taxable_value": row.get("books_taxable_value"),
+        "igst": row.get("books_igst"),
+        "cgst": row.get("books_cgst"),
+        "sgst": row.get("books_sgst"),
+        "cess": row.get("books_cess"),
+        "invoice_value": row.get("books_invoice_value"),
+        "rate": row.get("books_rate"),
+    }
+
+
+def _tagging_b2c_tagged_response(
+    db: Session,
+    *,
+    client_id: int,
+    financial_year_id: int,
+    period_scope: dict[str, Any],
+    scope: GstinScope,
+) -> dict[str, Any]:
+    filters = [
+        "t.client_id = :client_id",
+        "t.financial_year_id = :financial_year_id",
+        "COALESCE(t.is_confirmed, false) = true",
+        TAGGING_B2C_TAGGED_CONDITION,
+    ]
+    params: dict[str, Any] = {"client_id": client_id, "financial_year_id": financial_year_id}
+    _append_return_gstin_scope(filters, params, scope, alias="g")
+    _append_return_gstin_scope(filters, params, scope, alias="b")
+    _recon_append_period_filters(filters, params, period_scope, alias="g", date_expr=TAGGING_B2C_GSTR_DATE_EXPR)
+    rows = [
+        _sql_row_dict(row)
+        for row in db.execute(
+            text(
+                f"""
+                SELECT t.id AS tag_id,
+                       t.match_type,
+                       t.match_score,
+                       t.match_fields,
+                       t.tagged_at,
+                       t.notes,
+                       g.id AS gstr1_id,
+                       g.invoice_type AS gstr1_invoice_type,
+                       g.return_period AS gstr1_return_period,
+                       g.invoice_number AS gstr1_invoice_number,
+                       g.invoice_date AS gstr1_invoice_date,
+                       g.receiver_name AS gstr1_receiver_name,
+                       g.receiver_gstin AS gstr1_receiver_gstin,
+                       g.place_of_supply AS gstr1_place_of_supply,
+                       g.taxable_value AS gstr1_taxable_value,
+                       g.igst AS gstr1_igst,
+                       g.cgst AS gstr1_cgst,
+                       g.sgst AS gstr1_sgst,
+                       g.cess AS gstr1_cess,
+                       g.invoice_value AS gstr1_invoice_value,
+                       g.rate AS gstr1_rate,
+                       b.id AS books_sales_id,
+                       b.invoice_type AS books_invoice_type,
+                       b.return_period AS books_return_period,
+                       b.invoice_number AS books_invoice_number,
+                       b.invoice_date AS books_invoice_date,
+                       b.book_date AS books_book_date,
+                       b.customer_name AS books_customer_name,
+                       b.customer_gstin AS books_customer_gstin,
+                       b.place_of_supply AS books_place_of_supply,
+                       b.taxable_value AS books_taxable_value,
+                       b.igst AS books_igst,
+                       b.cgst AS books_cgst,
+                       b.sgst AS books_sgst,
+                       b.cess AS books_cess,
+                       b.invoice_value AS books_invoice_value,
+                       b.rate AS books_rate
+                  FROM gstr1_books_tags t
+                  JOIN gstr1_data g ON t.gstr1_id = g.id
+                  JOIN books_sales b ON t.books_sales_id = b.id
+                 WHERE {' AND '.join(filters)}
+                 ORDER BY COALESCE(g.invoice_date, b.book_date, b.invoice_date) DESC NULLS LAST, t.id DESC
+                """
+            ),
+            params,
+        ).mappings().all()
+    ]
+
+    buckets: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        raw_pos = row.get("gstr1_place_of_supply") or row.get("books_place_of_supply") or ""
+        bucket = _tagging_b2c_bucket(buckets, raw_pos, tagged=True)
+        gstr1_transaction = _tagging_b2c_gstr_transaction(row)
+        books_transaction = _tagging_b2c_books_transaction(row)
+
+        gstr1_id = row.get("gstr1_id")
+        if gstr1_id not in bucket["gstr1_seen_ids"]:
+            bucket["gstr1_seen_ids"].add(gstr1_id)
+            bucket["gstr1_taxable"] += _recon_amount(row.get("gstr1_taxable_value"))
+            bucket["gstr1_igst"] += _recon_amount(row.get("gstr1_igst"))
+            bucket["gstr1_cgst"] += _recon_amount(row.get("gstr1_cgst"))
+            bucket["gstr1_sgst"] += _recon_amount(row.get("gstr1_sgst"))
+            bucket["gstr1_cess"] += _recon_amount(row.get("gstr1_cess"))
+            bucket["gstr1_count"] += 1
+            bucket["gstr1_transactions"].append(gstr1_transaction)
+
+        books_id = row.get("books_sales_id")
+        if books_id not in bucket["books_seen_ids"]:
+            bucket["books_seen_ids"].add(books_id)
+            bucket["books_taxable"] += _recon_amount(row.get("books_taxable_value"))
+            bucket["books_igst"] += _recon_amount(row.get("books_igst"))
+            bucket["books_cgst"] += _recon_amount(row.get("books_cgst"))
+            bucket["books_sgst"] += _recon_amount(row.get("books_sgst"))
+            bucket["books_cess"] += _recon_amount(row.get("books_cess"))
+            bucket["books_count"] += 1
+            bucket["books_transactions"].append(books_transaction)
+
+        bucket["tagged_pairs"].append(
+            {
+                "tag_id": row.get("tag_id"),
+                "match_type": row.get("match_type"),
+                "match_score": row.get("match_score"),
+                "match_fields": row.get("match_fields"),
+                "tagged_at": row.get("tagged_at"),
+                "notes": row.get("notes"),
+                "match_by": bucket["pos_label"],
+                "gstr1": gstr1_transaction,
+                "books": books_transaction,
+            }
+        )
+
+    records: list[dict[str, Any]] = []
+    for bucket in buckets.values():
+        record = {key: value for key, value in bucket.items() if key not in {"gstr1_seen_ids", "books_seen_ids"}}
+        record["tagged_count"] = len(record["tagged_pairs"])
+        records.append(_tagging_b2c_add_diff_fields(record, strict_tax_match=True))
+    records.sort(key=lambda item: str(item.get("pos_label") or item.get("pos") or ""))
+    return _http_success({"records": records})
 
 
 def _tagging_ignore_books_sales(
@@ -22038,6 +22584,57 @@ async def gst_tagging_gstr2b_purchases_all(
     return _tagging_all_records_response(
         db,
         cfg,
+        client_id=client_id,
+        financial_year_id=financial_year_id,
+        period_scope=period_scope,
+        scope=scope,
+    )
+
+
+@router.get("/tagging/b2c/summary/{client_id}")
+async def gst_tagging_b2c_summary(
+    client_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    financial_year_id, scope, period_scope = _tagging_context_from_query(db, request, user, client_id=client_id)
+    return _tagging_b2c_summary_response(
+        db,
+        client_id=client_id,
+        financial_year_id=financial_year_id,
+        period_scope=period_scope,
+        scope=scope,
+    )
+
+
+@router.get("/tagging/b2c/detailed/{client_id}")
+async def gst_tagging_b2c_detailed(
+    client_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    financial_year_id, scope, period_scope = _tagging_context_from_query(db, request, user, client_id=client_id)
+    return _tagging_b2c_detailed_response(
+        db,
+        client_id=client_id,
+        financial_year_id=financial_year_id,
+        period_scope=period_scope,
+        scope=scope,
+    )
+
+
+@router.get("/tagging/b2c/tagged/{client_id}")
+async def gst_tagging_b2c_tagged(
+    client_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    financial_year_id, scope, period_scope = _tagging_context_from_query(db, request, user, client_id=client_id)
+    return _tagging_b2c_tagged_response(
+        db,
         client_id=client_id,
         financial_year_id=financial_year_id,
         period_scope=period_scope,
