@@ -6,7 +6,6 @@
 - Canonical backend surface today: `platform/backend` on `http://127.0.0.1:8116`.
 - Internal module services still running during migration:
   - GST Finance backend: `5102`
-  - Payroll backend: `5106`
   - 26AS backend: `3310`
 - Local env files remain ignored and must not be committed.
 
@@ -28,7 +27,7 @@
 | --- | --- | --- |
 | Platform backend | Main API and auth on `8116` | Keep as single public API entry point |
 | GST backend | Node service on `5102`, called through platform backend gateway | Keep internal, then migrate into platform backend or Java |
-| Payroll backend | Shell/access routes, company/payout settings, business-settings master/user routes, salary-structure setup routes, salary-assignment routes, employee-management master routes, leave-management master routes, leave dashboard/balances/ledger, leave applications, attendance-management master routes, attendance operation reads, attendance record mutations, attendance bulk-import batch mutations, attendance approval-request mutations, self check-in/out, voucher approvals, self-service approvals, payout batch reads, payout creation from salary advice, payout approve/hold/release mutations, payout payment recording, payout operation forms, salary-advice draft workflow, salary processing settings, monthly-processing read/export/mutation routes, and payroll generation/regeneration run inside `platform/backend`; remaining business routes call Node service on `5106` through the platform backend gateway | Continue route-group migration into platform backend, then draft Payroll Flyway migration |
+| Payroll backend | All known Payroll routes run inside `platform/backend`; the `5106` sidecar proxy/auto-start dependency was removed; first Flyway draft exists at `platform/backend/db/migration/V3__payroll_tables.sql` | Validate Payroll Flyway ownership, then keep Node source reference-only until parity acceptance |
 | Tracker backend | Tracker routes run inside `platform/backend`; legacy Node source is not launched by platform scripts; first Flyway draft exists at `platform/backend/db/migration/V2__tracker_tables.sql` | Validate Tracker Flyway ownership and retire legacy source after parity acceptance |
 | 26AS backend | Node service on `3310`, platform backend proxies `/api/compliance_26as/*` | Keep internal, then migrate |
 | Master Admin backend | Legacy standalone backend exists | Prefer platform backend Master Admin routes |
@@ -51,8 +50,9 @@ These folders are retained for reference or bridge parity while the app is conso
 
 1. Keep tightening guards around legacy standalone folders without deleting them prematurely.
 2. Validate the Tracker Flyway draft against an empty database and a copy of the current database.
-3. Continue the Payroll backend merge by adding behavior tests and moving one business route group at a time.
-4. Create Spring Boot/Flyway foundation only after the single public frontend/backend surface and first sidecar merge pattern are stable.
+3. Validate the Payroll Flyway draft against an empty database and a copy of the current database.
+4. Start the 26AS backend merge after Tracker/Payroll DB validation.
+5. Create Spring Boot/Flyway foundation only after the single public frontend/backend surface and first sidecar merge pattern are stable.
 
 ## Completed Slices
 
@@ -66,7 +66,7 @@ These folders are retained for reference or bridge parity while the app is conso
 - Tracker sidecar now requires the platform gateway token for all non-health API routes.
 - 26AS sidecar now requires the platform gateway token for all non-health API routes.
 - Compliance GST has separate platform-surface smoke coverage from top-level GST Portal.
-- Payroll `5106` is included in static and browser single-surface guards; the platform boundary smoke accepts either an authorized proxy success or the expected platform permission denial.
+- Payroll `5106` is included in static and browser single-surface guards; the platform Payroll smoke now expects platform-native health and platform 404 for unknown Payroll routes.
 - Platform frontend static tests now prevent imports from the standalone Master Admin app.
 - Added a backend consolidation map covering sidecar classification, merge order, public API contracts, and Flyway preparation.
 - Tracker consolidation prep now has route/table inventory plus sidecar API behavior tests for health, entities, dashboard, rent, generic module, upload batches, and fixed-assets.
@@ -74,4 +74,4 @@ These folders are retained for reference or bridge parity while the app is conso
 - Platform launch scripts no longer start or watch the legacy Tracker `5201` sidecar; Tracker API routes are served by `platform/backend`.
 - Tracker sidecar fallback/config was removed from the platform backend; unknown Tracker paths now return platform 404.
 - Added the first Tracker Flyway draft at `platform/backend/db/migration/V2__tracker_tables.sql` and documented its validation plan in `docs/tracker-flyway-plan.md`.
-- Payroll shell/access routes, business-settings company details, payout-date settings, business-settings master/user routes, salary-structure setup routes, salary-assignment routes, employee-management master routes, leave-management master routes, leave dashboard/balances/ledger, leave applications, attendance-management master routes, attendance operation reads, attendance record mutations, attendance bulk-import batch mutations, attendance approval-request mutations, self check-in/out, voucher approvals, self-service approvals, payout batch reads, payout creation from salary advice, payout approve/hold/release mutations, payout payment recording, payout operation forms, salary-advice draft workflow, salary processing settings, monthly-processing read/export/mutation routes, and payroll generation/regeneration now run natively in `platform/backend`; remaining Payroll business routes still proxy to the protected localhost sidecar.
+- Payroll shell/access, dashboard/onboarding, settings, masters, salary setup, salary assignments, employee/leave/attendance operations, approvals, payouts, salary-advice generation/draft/monthly processing/import, reports, notifications, and tickets now run natively in `platform/backend`; the Payroll catch-all sidecar proxy and `5106` auto-start dependency were removed; first Payroll Flyway draft exists at `platform/backend/db/migration/V3__payroll_tables.sql`.

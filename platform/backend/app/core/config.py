@@ -42,11 +42,6 @@ class Settings(BaseSettings):
     COMPLIANCE_26AS_BASE_URL: str = "http://127.0.0.1:3310/api/compliance_26as"
     COMPLIANCE_26AS_TIMEOUT_SECONDS: float = 180.0
     COMPLIANCE_26AS_GATEWAY_TOKEN: str = "change-me-26as-gateway-token"
-    PAYROLL_BASE_URL: str = "http://127.0.0.1:5106"
-    PAYROLL_TIMEOUT_SECONDS: float = 90.0
-    PAYROLL_GATEWAY_TOKEN: str = "change-me-payroll-gateway-token"
-    PAYROLL_AUTO_START: bool = True
-    PAYROLL_PORT: int = 5106
     STARTUP_SCHEMA_MIGRATIONS_ENABLED: bool = True
     STARTUP_SCHEMA_MIGRATIONS_MAX_SECONDS: int = 25
     STARTUP_SCHEMA_MIGRATIONS_LOCK_TIMEOUT_MS: int = 2000

@@ -8,8 +8,8 @@ This document tracks the Payroll move into the single platform backend after Tra
 | --- | --- | --- |
 | Frontend route | `platform/frontend/src/modules/PayRoll/*` | Browser routes stay under `/module/payroll/*`. |
 | Platform API | `platform/backend/app/api/payroll.py` | Public API stays under `/api/payroll/*`. |
-| Native platform routes | `platform/backend/app/api/payroll.py` | Shell/access routes, `business-settings/company-details`, `business-settings/payout-date`, business-settings master/user routes, salary-structure setup routes, salary-assignment routes, employee-management master routes, leave-management master routes, leave dashboard/balances/ledger, leave applications, attendance-management master routes, attendance operation reads, attendance record mutations, attendance bulk-import batch mutations, attendance approval-request mutations, self check-in/out, voucher approvals, self-service approval routes, payout batch reads, payout creation from salary advice, payout approve/hold/release mutations, payout payment recording, payout operation forms, salary-advice draft workflow, salary processing settings, monthly-processing read/export/mutation routes, and payroll generation/regeneration are served without starting the Node sidecar. |
-| Internal sidecar | `modules/PayRoll/backend/src/server.js` | Remaining Payroll business routes are still proxied through the platform backend to the localhost-only Node service. |
+| Native platform routes | `platform/backend/app/api/payroll.py` | All known Payroll routes are served without starting the Node sidecar. |
+| Legacy/parity source | `modules/PayRoll/backend/src/server.js` | No longer launched or proxied by the platform backend; keep only for parity checks until final retirement. |
 | Auth boundary | Platform permission dependency plus Payroll access context | Platform validates module access and entity access before forwarding requests with a gateway token. |
 
 ## Route Inventory
@@ -41,14 +41,10 @@ All public routes remain under `/api/payroll/*`.
 | `/payouts`, `/payouts/create-from-salary-advice`, `/payouts/:id/approve`, `/payouts/:id/hold`, `/payouts/:id/release-hold`, `/payouts/:id/record-payment` | Platform-native | Payout batch list, creation from locked salary advice, active-batch line reads, approve, hold, release-hold, and payment-record mutations backed by `payroll_salary_advice_batches`, `payroll_salary_advice_lines`, `payroll_payout_batches`, `payroll_payout_lines`, and `payroll_payment_records`; admin-only. |
 | `/advances-loans*`, `/payouts/reimbursements*` | Platform-native | Payout operation list/detail/create/update/status/delete backed by `payroll_employee_loans_advances` and `payroll_reimbursements`; admin-only, with amount/date/month/status validation. |
 | `/salary-advice/processing-settings` | Platform-native | Payroll processing settings read/save backed by a `payroll_master_records` singleton row with record code `DEFAULT`; admin-only, with LOP basis validation and missed-punch treatment defaults. |
-| `/salary-advice/generate-payroll`, `/salary-advice/regenerate-payroll`, `/salary-advice/monthly-processing`, `/salary-advice/monthly-processing/export`, `/salary-advice/monthly-processing/:id`, `/salary-advice/monthly-processing/:id/payment-status` | Platform-native | Monthly payroll generation/regeneration plus stored monthly payroll processing list/detail/export/edit/payment-status/delete backed by salary assignments, salary components, attendance records, loans/advances, `payroll_monthly_processing`, and `payroll_processing_audit_logs`, including filters, settings envelope, salary-register export shape, stored-row recalculation, audit writes, and pending-row delete guard; admin-only. |
+| `/salary-advice/generate-payroll`, `/salary-advice/regenerate-payroll`, `/salary-advice/monthly-processing`, `/salary-advice/monthly-processing/export`, `/salary-advice/monthly-processing/import`, `/salary-advice/monthly-processing/:id`, `/salary-advice/monthly-processing/:id/payment-status` | Platform-native | Monthly payroll generation/regeneration plus stored monthly payroll processing list/detail/export/import/edit/payment-status/delete backed by salary assignments, salary components, attendance records, loans/advances, `payroll_monthly_processing`, and `payroll_processing_audit_logs`, including filters, settings envelope, salary-register export shape, stored-row recalculation, audit writes, processed-row protection, and pending-row delete guard; admin-only. |
 | `/salary-advice`, `/salary-advice/generate-draft`, `/salary-advice/:id/save-draft`, `/salary-advice/:id/lock-draft` | Platform-native | Draft salary-advice batch list, draft generation from active employees, editable placeholder save, and lock-for-review workflow backed by `payroll_salary_advice_batches` and `payroll_salary_advice_lines`; admin-only. |
-| Other `/business-settings/*` | Node sidecar through platform proxy | Remaining business settings workflows outside salary setup. |
-| Other `/employee-management/*` | Node sidecar through platform proxy | Future Employee Management routes outside the current master setup pages, if added. |
-| Other `/leave-management/*` | Node sidecar through platform proxy | Future Leave Management routes outside the current master setup pages, if added. |
-| Other `/attendance-management/*` | Node sidecar through platform proxy | Remaining attendance side-effect engines not yet ported into platform-native routes. |
-| `/salary-advice/monthly-processing/import` | Node sidecar through platform proxy | Monthly payroll import preview/commit remains sidecar-owned. |
-| `/reports/*`, `/notifications/*`, `/tickets/*` | Node sidecar through platform proxy | Output/reporting and support workflows. |
+| `/dashboard`, `/onboarding-status`, `/reports/*`, `/notifications/*`, `/tickets/*` | Platform-native | Dashboard/onboarding, report outputs, notifications, tickets, and ticket comments are served by `platform/backend`; reports are admin-only, dashboard supports mapped self-service users. |
+| Unknown `/api/payroll/*` paths | Platform 404 | The generic Payroll sidecar fallback has been removed. |
 
 ## Database Ownership Inventory
 
@@ -95,18 +91,19 @@ Payroll schema is currently created by `ensurePayrollSchema()` in `modules/PayRo
 28. Move monthly-processing read/export routes. Completed for admin-only stored-row list, detail, export, filters, settings envelope, and stored salary-register recalculation.
 29. Move monthly-processing row mutations. Completed for admin-only row edit, payment-status update, pending-row delete, recalculation, and audit-log inserts.
 30. Move payroll generation/regeneration. Completed for admin-only settings persistence, active assignment/component loading, monthly recovery, native attendance defaults, non-processed upsert, processed-row skip reporting, and audit-log inserts.
-31. Draft Payroll Flyway migrations only after the route/table inventory is stable.
-32. Remove Payroll sidecar startup from `platform/backend` after all proxied routes are replaced.
+31. Draft Payroll Flyway migrations only after the route/table inventory is stable. Completed at `platform/backend/db/migration/V3__payroll_tables.sql`.
+32. Remove Payroll sidecar startup from `platform/backend` after all proxied routes are replaced. Completed; the catch-all proxy and `PAYROLL_*` platform settings were removed.
 
 ## Behavior Lock Coverage
 
 | Coverage | Test |
 | --- | --- |
-| Platform-native Payroll shell routes, access context, leave approver filtering, company details, payout-date settings, business-settings masters/users, salary setup, employee-management masters, leave-management masters, leave dashboard/balances/ledger, leave applications, attendance-management masters, attendance operation reads, attendance record mutations, attendance bulk-import mutations, attendance approval-request mutations, self check-in/out, voucher approvals, self-service approvals, payout batch reads, payout creation from salary advice, payout approve/hold/release mutations, payout payment recording, payout operation forms, salary-advice draft workflow, salary processing settings, monthly-processing reads/export/mutations, payroll generation/regeneration, validation, sync behavior, and entity/access denial | `platform/backend/tests/test_payroll_native_routes.py` |
-| Browser/platform boundary and direct sidecar gateway-token protection | `platform/frontend/tests/edox-jw-payroll-proxy.smoke.spec.ts` |
+| Platform-native Payroll shell routes, access context, leave approver filtering, dashboard, onboarding, company details, payout-date settings, business-settings masters/users, salary setup, employee-management masters, leave-management masters, leave dashboard/balances/ledger, leave applications, attendance-management masters, attendance operation reads, attendance record mutations, attendance bulk-import mutations, attendance approval-request mutations, self check-in/out, voucher approvals, self-service approvals, payout batch reads, payout creation from salary advice, payout approve/hold/release mutations, payout payment recording, payout operation forms, salary-advice draft workflow, salary processing settings, monthly-processing reads/export/import/mutations, payroll generation/regeneration, reports, notifications, tickets, validation, sync behavior, unknown-path 404, and entity/access denial | `platform/backend/tests/test_payroll_native_routes.py` |
+| Browser/platform boundary and no Payroll sidecar fallback | `platform/frontend/tests/edox-jw-payroll-proxy.smoke.spec.ts` |
 
-## Open Checks Before Native Business Routes
+## Open Checks Before Java/Flyway Ownership
 
 - Confirm whether Payroll `entity_id` should always use platform `Company.id`.
-- Inventory heavyweight attendance auto-completion/reconciliation behavior before moving those workflows.
-- Decide Payroll Flyway baseline strategy after Tracker DB validation is complete.
+- Validate the Payroll Flyway draft against an empty database and a current database copy.
+- Inventory heavyweight attendance auto-completion/reconciliation behavior before the Java rewrite.
+- Decide Payroll Flyway baseline strategy after Tracker and Payroll DB validation is complete.

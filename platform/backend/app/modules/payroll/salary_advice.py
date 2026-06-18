@@ -790,6 +790,64 @@ def _load_monthly_processing_row(db: Session, *, entity_id: int, row_id: int) ->
     return _serialize_processing_row(rows[0]) if rows else None
 
 
+def _load_monthly_processing_row_for_employee(
+    db: Session,
+    *,
+    entity_id: int,
+    employee_id: int,
+    payroll_month: str,
+) -> dict[str, Any] | None:
+    rows = _rows(
+        db.execute(
+            text(
+                """
+                SELECT *
+                FROM payroll_monthly_processing
+                WHERE entity_id = :entity_id
+                  AND employee_id = :employee_id
+                  AND payroll_month = :payroll_month
+                LIMIT 1
+                """
+            ),
+            {"entity_id": entity_id, "employee_id": employee_id, "payroll_month": payroll_month},
+        )
+    )
+    return _serialize_processing_row(rows[0]) if rows else None
+
+
+def _load_employee_id_by_code(db: Session, *, entity_id: int, employee_code: str) -> int | None:
+    rows = _rows(
+        db.execute(
+            text(
+                """
+                SELECT id
+                FROM payroll_master_records
+                WHERE entity_id = :entity_id
+                  AND master_type = 'employee'
+                  AND deleted_at IS NULL
+                  AND (lower(record_code) = lower(:employee_code) OR lower(payload->>'employee_code') = lower(:employee_code))
+                LIMIT 1
+                """
+            ),
+            {"entity_id": entity_id, "employee_code": employee_code},
+        )
+    )
+    return _parse_positive_int(rows[0].get("id")) if rows else None
+
+
+def _load_active_assignment_for_employee(
+    db: Session,
+    *,
+    entity_id: int,
+    payroll_month: str,
+    employee_id: int,
+) -> dict[str, Any] | None:
+    for assignment in _load_active_assignments(db, entity_id=entity_id, payroll_month=payroll_month):
+        if _parse_positive_int(assignment.get("employee_id")) == employee_id:
+            return assignment
+    return None
+
+
 def _insert_processing_audit(
     db: Session,
     *,
@@ -1643,6 +1701,277 @@ def export_monthly_processing_rows(
         payment_status=status_filter,
     )
     return {"success": True, "data": _export_processing_rows(rows, settings.get("lop_calculation_basis") or "calendar_days")}
+
+
+def _read_import_value(row: dict[str, Any], *labels: str) -> Any:
+    normalized = {_normalize_token(key): value for key, value in row.items()}
+    for label in labels:
+        if label in row:
+            return row.get(label)
+        token = _normalize_token(label)
+        if token in normalized:
+            return normalized[token]
+    return None
+
+
+def _parse_import_amount(label: str, value: Any, errors: list[str]) -> float:
+    token = str(value or "").strip()
+    if not token:
+        return 0.0
+    try:
+        parsed = float(token)
+    except (TypeError, ValueError):
+        errors.append(f"{label} must be a valid non-negative number.")
+        return 0.0
+    if parsed < 0 or parsed != parsed or parsed in {float("inf"), float("-inf")}:
+        errors.append(f"{label} must be a valid non-negative number.")
+        return 0.0
+    return _round_money(parsed)
+
+
+def _create_processing_row_for_import(
+    db: Session,
+    *,
+    entity_id: int,
+    payroll_month: str,
+    assignment: dict[str, Any],
+    settings: dict[str, Any],
+    user_id: int | None,
+) -> dict[str, Any] | None:
+    employee_id = _parse_positive_int(assignment.get("employee_id"))
+    structure_id = _parse_positive_int(assignment.get("salary_structure_id"))
+    components = _load_components_by_structure(db, entity_id=entity_id, structure_ids=[structure_id or 0]).get(structure_id or 0, [])
+    recovery = _load_recovery_summary(db, entity_id=entity_id, payroll_month=payroll_month).get(employee_id or 0, {"advance": 0.0, "loan": 0.0})
+    attendance = _attendance_rows_by_employee(
+        _load_generation_attendance_rows(db, entity_id=entity_id, payroll_month=payroll_month),
+        payroll_month,
+    ).get(employee_id or 0, [])
+    base_row = _build_generated_processing_row(
+        assignment=assignment,
+        components=components,
+        recovery=recovery,
+        payroll_month=payroll_month,
+        lop_basis=settings.get("lop_calculation_basis") or "calendar_days",
+        missed_punch_treatment=settings.get("missed_punch_payroll_treatment") or "treat_as_lop",
+        attendance_rows=attendance,
+    )
+    return _upsert_generated_processing_row(db, base_row, user_id)
+
+
+def _update_processing_row_from_import(
+    db: Session,
+    *,
+    entity_id: int,
+    source_row: dict[str, Any],
+    values: dict[str, float],
+    user_id: int | None,
+) -> dict[str, Any] | None:
+    next_row = _recalculate_processing_row({**source_row, **values})
+    updated_rows = _rows(
+        db.execute(
+            text(
+                """
+                UPDATE payroll_monthly_processing
+                SET bonus_incentive = :bonus_incentive,
+                    ot_amount = :ot_amount,
+                    advance_deduction = :advance_deduction,
+                    loan_recovery = :loan_recovery,
+                    food_other_deduction = :food_other_deduction,
+                    other_deduction = :other_deduction,
+                    gross_earnings = :gross_earnings,
+                    gross_salary = :gross_salary,
+                    basic_da = :basic_da,
+                    worked_days = :worked_days,
+                    basic_da_earned = :basic_da_earned,
+                    basic_da_for_pf = :basic_da_for_pf,
+                    per_day_salary = :per_day_salary,
+                    gross_earned = :gross_earned,
+                    employee_pf = :employee_pf,
+                    employer_pf = :employer_pf,
+                    pf_employee = :pf_employee,
+                    pf_employer = :pf_employer,
+                    total_deductions = :total_deductions,
+                    payable_after_deduction = :payable_after_deduction,
+                    total_earnings = :total_earnings,
+                    net_payable = :net_payable,
+                    processing_status = 'import_adjusted',
+                    updated_by = :user_id,
+                    updated_at = NOW()
+                WHERE id = :row_id
+                  AND entity_id = :entity_id
+                  AND payment_status <> 'processed'
+                RETURNING *
+                """
+            ),
+            {
+                "bonus_incentive": next_row.get("bonus_incentive"),
+                "ot_amount": next_row.get("ot_amount"),
+                "advance_deduction": next_row.get("advance_deduction"),
+                "loan_recovery": next_row.get("loan_recovery"),
+                "food_other_deduction": next_row.get("food_other_deduction"),
+                "other_deduction": next_row.get("other_deduction"),
+                "gross_earnings": next_row.get("gross_earnings"),
+                "gross_salary": next_row.get("gross_salary"),
+                "basic_da": next_row.get("basic_da"),
+                "worked_days": next_row.get("worked_days"),
+                "basic_da_earned": next_row.get("basic_da_earned"),
+                "basic_da_for_pf": next_row.get("basic_da_for_pf"),
+                "per_day_salary": next_row.get("per_day_salary"),
+                "gross_earned": next_row.get("gross_earned"),
+                "employee_pf": next_row.get("employee_pf"),
+                "employer_pf": next_row.get("employer_pf"),
+                "pf_employee": next_row.get("pf_employee"),
+                "pf_employer": next_row.get("pf_employer"),
+                "total_deductions": next_row.get("total_deductions"),
+                "payable_after_deduction": next_row.get("payable_after_deduction"),
+                "total_earnings": next_row.get("total_earnings"),
+                "net_payable": next_row.get("net_payable"),
+                "user_id": user_id,
+                "row_id": _parse_positive_int(source_row.get("id")),
+                "entity_id": entity_id,
+            },
+        )
+    )
+    return _serialize_processing_row(updated_rows[0]) if updated_rows else None
+
+
+def import_monthly_processing_rows(db: Session, user: LocalAuthUser, *, payload: dict[str, Any]) -> dict[str, Any]:
+    entity_id = _require_salary_advice_admin(db, user, _parse_positive_int(payload.get("entity_id")))
+    _assert_entity_exists(db, entity_id)
+    input_rows = payload.get("rows") if isinstance(payload.get("rows"), list) else []
+    commit = _to_bool(payload.get("commit"))
+    row_errors: list[dict[str, Any]] = []
+    valid_rows: list[dict[str, Any]] = []
+
+    for index, raw_row in enumerate(input_rows):
+        row = raw_row if isinstance(raw_row, dict) else {}
+        row_number = index + 2
+        employee_code = _nullable_string(_read_import_value(row, "Employee Code"))
+        payroll_month = _nullable_string(_read_import_value(row, "Payroll Month"))
+        errors: list[str] = []
+        if not employee_code:
+            errors.append("Employee Code is required.")
+        try:
+            valid_month = _validate_month(payroll_month)
+        except HTTPException as exc:
+            detail = exc.detail if isinstance(exc.detail, dict) else {}
+            message = detail.get("message") if isinstance(detail, dict) else None
+            errors.append(str(message or "Payroll month must be in YYYY-MM format."))
+            valid_month = payroll_month or ""
+
+        combined_bonus = _read_import_value(row, "Bonus / Incentive", "Bonus Incentive")
+        if combined_bonus is not None and str(combined_bonus).strip():
+            bonus_incentive = _parse_import_amount("Bonus / Incentive", combined_bonus, errors)
+        else:
+            bonus_incentive = _parse_import_amount("Bonus", _read_import_value(row, "Bonus"), errors) + _parse_import_amount(
+                "Incentive", _read_import_value(row, "Incentive"), errors
+            )
+        values = {
+            "bonus_incentive": _round_money(bonus_incentive),
+            "ot_amount": _parse_import_amount("OT Amount", _read_import_value(row, "OT Amount"), errors),
+            "food_other_deduction": _parse_import_amount(
+                "Food & Other Deduction",
+                _read_import_value(row, "Food & Other Deduction", "Food Other Deduction", "Food Deduction"),
+                errors,
+            ),
+            "advance_deduction": _parse_import_amount("Advance", _read_import_value(row, "Advance"), errors),
+            "loan_recovery": _parse_import_amount("Loan Recovery", _read_import_value(row, "Loan Recovery"), errors),
+            "other_deduction": _parse_import_amount(
+                "Other Deductions",
+                _read_import_value(row, "Other Deductions", "Other Deduction"),
+                errors,
+            ),
+        }
+
+        processing_row = None
+        assignment = None
+        if not errors and employee_code:
+            employee_id = _load_employee_id_by_code(db, entity_id=entity_id, employee_code=employee_code)
+            if not employee_id:
+                errors.append("Employee Code does not exist.")
+            else:
+                processing_row = _load_monthly_processing_row_for_employee(
+                    db,
+                    entity_id=entity_id,
+                    employee_id=employee_id,
+                    payroll_month=valid_month,
+                )
+                if processing_row and processing_row.get("payment_status") == "processed":
+                    errors.append("Processed payroll row cannot be imported.")
+                if not processing_row:
+                    assignment = _load_active_assignment_for_employee(
+                        db,
+                        entity_id=entity_id,
+                        payroll_month=valid_month,
+                        employee_id=employee_id,
+                    )
+                    if not assignment:
+                        errors.append("Active salary assignment does not exist for employee and month.")
+
+        if errors:
+            row_errors.append({"row_number": row_number, "employee_code": employee_code or "", "errors": errors})
+        else:
+            valid_rows.append(
+                {
+                    "row_number": row_number,
+                    "payroll_month": valid_month,
+                    "row": processing_row,
+                    "assignment": assignment,
+                    "values": values,
+                }
+            )
+
+    imported: list[dict[str, Any]] = []
+    if commit and valid_rows:
+        user_id = _parse_positive_int(getattr(user, "id", None))
+        settings = _load_processing_settings(db, entity_id)
+        for item in valid_rows:
+            source_row = item["row"]
+            if not source_row and item["assignment"]:
+                source_row = _create_processing_row_for_import(
+                    db,
+                    entity_id=entity_id,
+                    payroll_month=item["payroll_month"],
+                    assignment=item["assignment"],
+                    settings=settings,
+                    user_id=user_id,
+                )
+            if not source_row:
+                continue
+            updated = _update_processing_row_from_import(
+                db,
+                entity_id=entity_id,
+                source_row=source_row,
+                values=item["values"],
+                user_id=user_id,
+            )
+            if not updated:
+                continue
+            imported.append(updated)
+            _insert_processing_audit(
+                db,
+                entity_id=entity_id,
+                payroll_month=updated.get("payroll_month"),
+                row_id=_parse_positive_int(updated.get("id")),
+                employee_id=_parse_positive_int(updated.get("employee_id")),
+                action="import_adjustment",
+                previous_value=source_row,
+                new_value=updated,
+                user_id=user_id,
+            )
+        db.commit()
+
+    return {
+        "success": True,
+        "data": {
+            "total_rows": len(input_rows),
+            "valid_rows": len(valid_rows),
+            "error_rows": len(row_errors),
+            "row_errors": row_errors,
+            "imported": imported,
+        },
+        "message": "Payroll import completed." if commit else "Payroll import preview completed.",
+    }
 
 
 def list_salary_advice_batches(

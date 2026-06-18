@@ -1,22 +1,26 @@
 # Payroll Backend (Node.js)
 
-This module runs as a Node.js sidecar backend for Payroll.
+This folder is retained as a legacy parity reference only.
+
+The canonical Payroll API is now served by `platform/backend` under
+`/api/payroll/*`. The platform backend no longer starts or proxies this Node
+service.
 
 ## Stack
 - Node.js + Express
 - PostgreSQL via `pg`
 
-## Run
+## Legacy Run
 ```bash
 npm install
 npm run start
 ```
 
-Default port: `5106`
+Default legacy port: `5106`
 
-## Required env
+## Legacy env
 - `DATABASE_URL`
-- `PAYROLL_GATEWAY_TOKEN` (must match platform backend)
+- `PAYROLL_GATEWAY_TOKEN`
 - Optional: `PAYROLL_PORT`, `PAYROLL_HOST`
 
 ## Routes

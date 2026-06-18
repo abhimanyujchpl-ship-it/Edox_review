@@ -2295,6 +2295,215 @@ class PayrollNativeRoutesTests(unittest.TestCase):
         self.assertEqual(response.status_code, 403)
         self.assertEqual(response.json(), {"detail": "You do not have permission to access this payroll resource."})
 
+    def test_unknown_payroll_route_returns_platform_404_without_sidecar_fallback(self):
+        response = self.make_client().get("/api/payroll/not-a-native-route")
+
+        self.assertEqual(response.status_code, 404)
+
+    def test_payroll_dashboard_runs_natively_for_self_service_user(self):
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row(role="Payroll User")]
+            if "SELECT 1 FROM companies" in sql:
+                self.assertEqual(params, {"entity_id": 42})
+                return [{"exists": 1}]
+            if "COUNT(*) AS value" in sql and "payroll_attendance_records" in sql:
+                self.assertEqual(params["entity_id"], 42)
+                self.assertEqual(params["month"], "2026-01")
+                return [{"value": 1}]
+            if "COUNT(*) AS value" in sql and "payroll_leave_applications" in sql:
+                self.assertEqual(params["entity_id"], 42)
+                return [{"value": 2}]
+            if "SELECT status AS label" in sql and "payroll_attendance_records" in sql:
+                return [{"label": "missed_punch", "value": 1}]
+            if "SELECT status AS label" in sql and "payroll_leave_applications" in sql:
+                return [{"label": "pending", "value": 2}]
+            return None
+
+        response = self.make_client(db=FakeDb(handler)).get("/api/payroll/dashboard?entity_id=42&month=2026-01")
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertTrue(payload["success"])
+        self.assertEqual(payload["data"]["cards"]["salary_advice_status"], "self_service")
+        self.assertEqual(payload["data"]["cards"]["attendance_pending"], 1)
+        self.assertEqual(payload["data"]["charts"]["department_employee_count"], [{"label": "My Department", "value": 1}])
+
+    def test_payroll_report_runs_natively(self):
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row()]
+            if "SELECT 1 FROM companies" in sql:
+                return [{"exists": 1}]
+            if "FROM payroll_salary_advice_lines l" in sql:
+                self.assertEqual(params, {"entity_id": 42, "month": "2026-01"})
+                return [
+                    {
+                        "employee_code": "EMP-21",
+                        "employee_name": "Payroll Employee",
+                        "department": "Finance",
+                        "designation": "Manager",
+                        "payroll_month": "2026-01",
+                        "pay_days": 31,
+                        "lop_days": 0,
+                        "earnings_placeholder": 70000,
+                        "deductions_placeholder": 10000,
+                        "reimbursements": 0,
+                        "loan_advance_recovery_placeholder": 0,
+                        "draft_net_payable_placeholder": 60000,
+                        "status": "locked_for_review",
+                    }
+                ]
+            return None
+
+        response = self.make_client(db=FakeDb(handler)).get("/api/payroll/reports/payment-advice?entity_id=42&month=2026-01")
+
+        self.assertEqual(response.status_code, 200)
+        data = response.json()["data"]
+        self.assertEqual(data["report_key"], "payment-advice")
+        self.assertEqual(data["title"], "Payment Advice")
+        self.assertEqual(data["rows"][0]["employee_code"], "EMP-21")
+        self.assertEqual(data["totals"]["draft_net_payable_placeholder"], 60000)
+
+    def test_payroll_notifications_save_and_status_run_natively(self):
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row()]
+            if "INSERT INTO payroll_notifications" in sql:
+                saved_payload = json.loads(params["payload"])
+                self.assertEqual(params["entity_id"], 42)
+                self.assertEqual(params["title"], "Payroll update")
+                self.assertEqual(saved_payload["audience_detail"], "Finance")
+                return [self.notification_row(payload=saved_payload)]
+            if "UPDATE payroll_notifications" in sql:
+                self.assertEqual(params, {"status": "sent", "user_id": 7, "record_id": 1500, "entity_id": 42})
+                return [self.notification_row(status="sent")]
+            return None
+
+        db = FakeDb(handler)
+        create_response = self.make_client(db=db).post(
+            "/api/payroll/notifications",
+            json={
+                "entity_id": 42,
+                "title": "Payroll update",
+                "message": "Payroll processed",
+                "audience": "department",
+                "audience_detail": "Finance",
+                "notification_type": "email",
+                "status": "draft",
+            },
+        )
+        status_response = self.make_client(db=db).patch(
+            "/api/payroll/notifications/1500/status",
+            json={"entity_id": 42, "status": "sent"},
+        )
+
+        self.assertEqual(create_response.status_code, 200)
+        self.assertEqual(create_response.json()["message"], "Notification saved successfully.")
+        self.assertEqual(status_response.status_code, 200)
+        self.assertEqual(status_response.json()["data"]["status"], "sent")
+        self.assertEqual(db.commits, 2)
+
+    def test_payroll_tickets_create_and_comment_run_natively(self):
+        def handler(sql, params):
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row()]
+            if "INSERT INTO payroll_tickets" in sql:
+                saved_payload = json.loads(params["payload"])
+                self.assertEqual(params["category"], "Salary")
+                self.assertEqual(params["priority"], "high")
+                return [self.ticket_row(payload=saved_payload)]
+            if "INSERT INTO payroll_ticket_comments" in sql:
+                self.assertEqual(params["ticket_id"], 1600)
+                self.assertEqual(params["comment_text"], "Checking this")
+                return [self.ticket_comment_row()]
+            if "UPDATE payroll_tickets SET updated_at = NOW()" in sql:
+                self.assertEqual(params, {"user_id": 7, "ticket_id": 1600, "entity_id": 42})
+                return []
+            return None
+
+        db = FakeDb(handler)
+        create_response = self.make_client(db=db).post(
+            "/api/payroll/tickets",
+            json={"entity_id": 42, "category": "Salary", "description": "Need payslip help", "priority": "high"},
+        )
+        comment_response = self.make_client(db=db).post(
+            "/api/payroll/tickets/1600/comments",
+            json={"entity_id": 42, "comment_text": "Checking this"},
+        )
+
+        self.assertEqual(create_response.status_code, 200)
+        self.assertEqual(create_response.json()["message"], "Ticket created successfully.")
+        self.assertEqual(comment_response.status_code, 200)
+        self.assertEqual(comment_response.json()["message"], "Ticket comment added successfully.")
+        self.assertEqual(db.commits, 2)
+
+    def test_salary_advice_monthly_processing_import_commit_runs_natively(self):
+        settings_reads = 0
+        audit_writes = 0
+
+        def handler(sql, params):
+            nonlocal settings_reads, audit_writes
+            if "lower(payload->>'email')" in sql:
+                return [self.payroll_user_row()]
+            if "SELECT 1 FROM companies" in sql:
+                return [{"exists": 1}]
+            if "SELECT id FROM payroll_master_records" in sql and "master_type = 'employee'" in sql:
+                self.assertEqual(params, {"entity_id": 42, "employee_code": "EMP-21"})
+                return [{"id": 21}]
+            if "FROM payroll_monthly_processing" in sql and "employee_id = :employee_id" in sql:
+                self.assertEqual(params["payroll_month"], "2026-01")
+                return [self.monthly_processing_row()]
+            if "FROM payroll_master_records" in sql and "master_type = 'payroll_processing_settings'" in sql:
+                settings_reads += 1
+                return []
+            if "UPDATE payroll_monthly_processing" in sql and "processing_status = 'import_adjusted'" in sql:
+                self.assertEqual(params["row_id"], 1400)
+                self.assertEqual(params["bonus_incentive"], 2000.0)
+                self.assertEqual(params["ot_amount"], 750.0)
+                self.assertEqual(params["advance_deduction"], 300.0)
+                return [
+                    self.monthly_processing_row(
+                        bonus_incentive=2000,
+                        ot_amount=750,
+                        advance_deduction=300,
+                        processing_status="import_adjusted",
+                    )
+                ]
+            if "INSERT INTO payroll_processing_audit_logs" in sql:
+                audit_writes += 1
+                self.assertEqual(params["action"], "import_adjustment")
+                return []
+            return None
+
+        db = FakeDb(handler)
+        response = self.make_client(db=db).post(
+            "/api/payroll/salary-advice/monthly-processing/import",
+            json={
+                "entity_id": 42,
+                "commit": True,
+                "rows": [
+                    {
+                        "Employee Code": "EMP-21",
+                        "Payroll Month": "2026-01",
+                        "Bonus / Incentive": "2000",
+                        "OT Amount": "750",
+                        "Advance": "300",
+                    }
+                ],
+            },
+        )
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertEqual(payload["message"], "Payroll import completed.")
+        self.assertEqual(payload["data"]["valid_rows"], 1)
+        self.assertEqual(payload["data"]["error_rows"], 0)
+        self.assertEqual(payload["data"]["imported"][0]["processing_status"], "import_adjusted")
+        self.assertEqual(settings_reads, 1)
+        self.assertEqual(audit_writes, 1)
+        self.assertEqual(db.commits, 1)
+
     def payroll_user_row(self, *, role: str = "Payroll Admin") -> dict:
         return {
             "id": 11,
@@ -2688,6 +2897,66 @@ class PayrollNativeRoutesTests(unittest.TestCase):
             "payload": {"pf_applicable": False},
             "created_at": "2026-01-04T09:00:00Z",
             "updated_at": "2026-01-04T09:10:00Z",
+            "created_by": 7,
+            "updated_by": 7,
+        }
+        row.update(overrides)
+        return row
+
+    def notification_row(self, **overrides) -> dict:
+        record_id = overrides.pop("record_id", 1500)
+        row = {
+            "id": record_id,
+            "entity_id": 42,
+            "audience": "department",
+            "notification_type": "email",
+            "title": "Payroll update",
+            "message": "Payroll processed",
+            "scheduled_at": None,
+            "status": "draft",
+            "payload": {"audience_detail": "Finance"},
+            "created_at": "2026-01-04T09:00:00Z",
+            "updated_at": "2026-01-04T09:10:00Z",
+            "deleted_at": None,
+            "created_by": 7,
+            "updated_by": 7,
+        }
+        row.update(overrides)
+        return row
+
+    def ticket_row(self, **overrides) -> dict:
+        record_id = overrides.pop("record_id", 1600)
+        row = {
+            "id": record_id,
+            "entity_id": 42,
+            "employee_id": None,
+            "employee_code": None,
+            "employee_name": None,
+            "category": "Salary",
+            "priority": "high",
+            "description": "Need payslip help",
+            "assigned_to": None,
+            "status": "open",
+            "payload": {"attachment_placeholder": None},
+            "created_at": "2026-01-04T09:00:00Z",
+            "updated_at": "2026-01-04T09:10:00Z",
+            "deleted_at": None,
+            "created_by": 7,
+            "updated_by": 7,
+        }
+        row.update(overrides)
+        return row
+
+    def ticket_comment_row(self, **overrides) -> dict:
+        record_id = overrides.pop("record_id", 1601)
+        row = {
+            "id": record_id,
+            "entity_id": 42,
+            "ticket_id": 1600,
+            "comment_text": "Checking this",
+            "payload": {},
+            "created_at": "2026-01-04T09:15:00Z",
+            "updated_at": "2026-01-04T09:15:00Z",
             "created_by": 7,
             "updated_by": 7,
         }

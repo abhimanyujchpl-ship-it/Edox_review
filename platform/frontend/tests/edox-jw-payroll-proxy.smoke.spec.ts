@@ -44,9 +44,8 @@ test("Payroll stays behind the platform backend API", async ({ request }) => {
     backend: "platform",
   });
 
-  const directSidecarResponse = await request.get("http://127.0.0.1:5106/api/payroll/menu");
-  expect(directSidecarResponse.status()).toBe(401);
-  await expect(await directSidecarResponse.json()).toMatchObject({
-    detail: "Unauthorized gateway token",
+  const unknownPayrollRouteResponse = await request.get("/api/payroll/not-a-native-route", {
+    headers: authHeaders,
   });
+  expect(unknownPayrollRouteResponse.status()).toBe(404);
 });

@@ -1,18 +1,12 @@
 from __future__ import annotations
 
 import json
-import os
-import subprocess
-import time
-from pathlib import Path
 from typing import Any
 
-import httpx
-from fastapi import APIRouter, Body, Depends, HTTPException, Request, Response, status
+from fastapi import APIRouter, Body, Depends, HTTPException, Request, status
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from app.core.config import get_settings
 from app.core.database import get_db
 from app.core.permissions import can_access_entity_id
 from app.core.security import LocalAuthUser, get_current_user
@@ -77,6 +71,17 @@ from app.modules.payroll.operation_records import (
     update_attendance_import_batch_status,
     update_attendance_record_operation_status,
 )
+from app.modules.payroll.output import (
+    add_payroll_ticket_comment,
+    get_payroll_dashboard,
+    get_payroll_onboarding_status,
+    get_payroll_report,
+    list_payroll_notifications,
+    list_payroll_tickets,
+    save_payroll_notification,
+    save_payroll_ticket,
+    update_payroll_notification_status,
+)
 from app.modules.payroll.payout_control import (
     approve_payout_batch,
     create_payout_from_salary_advice,
@@ -108,6 +113,7 @@ from app.modules.payroll.salary_advice import (
     generate_monthly_payroll,
     get_monthly_processing_row,
     get_payroll_processing_settings,
+    import_monthly_processing_rows,
     list_salary_advice_batches,
     list_monthly_processing_rows,
     lock_draft_salary_advice,
@@ -134,34 +140,6 @@ from app.modules.payroll.salary_structures import (
 )
 
 router = APIRouter(prefix="/api/payroll", tags=["Payroll"])
-
-HOP_BY_HOP_HEADERS = {
-    "connection",
-    "keep-alive",
-    "proxy-authenticate",
-    "proxy-authorization",
-    "te",
-    "trailer",
-    "transfer-encoding",
-    "upgrade",
-    "host",
-    "content-length",
-}
-
-FORWARDED_RESPONSE_HEADERS = {
-    "content-type",
-    "content-disposition",
-    "cache-control",
-    "etag",
-    "last-modified",
-}
-
-BASE_DIR = Path(__file__).resolve().parents[4]
-PAYROLL_BACKEND_DIR = BASE_DIR / "modules" / "PayRoll" / "backend"
-PAYROLL_NODE_ENTRY = PAYROLL_BACKEND_DIR / "src" / "server.js"
-
-_LAST_NODE_START_TS = 0.0
-
 
 PAYROLL_MENU_ITEMS = [
     "Onboarding Assistant",
@@ -255,166 +233,6 @@ def _load_payroll_entity_scope(db: Session, user: LocalAuthUser) -> tuple[bool, 
     return True, allow_all, scoped_ids
 
 
-def _extract_entity_id(request: Request, body_bytes: bytes) -> int | None:
-    query_id = _parse_positive_int(request.query_params.get("entity_id"))
-    if query_id is not None:
-        return query_id
-
-    if not body_bytes:
-        return None
-
-    content_type = (request.headers.get("content-type") or "").lower()
-    if "application/json" not in content_type:
-        return None
-
-    try:
-        payload = json.loads(body_bytes.decode("utf-8"))
-    except Exception:
-        return None
-
-    if isinstance(payload, dict):
-        return _parse_positive_int(payload.get("entity_id"))
-
-    return None
-
-
-def _build_forward_headers(request: Request, user: LocalAuthUser, gateway_token: str) -> dict[str, str]:
-    blocked = HOP_BY_HOP_HEADERS.union(
-        {
-            "authorization",
-            "x-platform-gateway-token",
-            "x-payroll-user-id",
-            "x-payroll-username",
-            "x-payroll-user-email",
-        }
-    )
-    headers: dict[str, str] = {}
-
-    for key, value in request.headers.items():
-        if key.lower() in blocked:
-            continue
-        headers[key] = value
-
-    headers["x-platform-gateway-token"] = gateway_token
-    headers["x-payroll-user-id"] = str(user.id)
-    headers["x-payroll-username"] = user.username
-    headers["x-payroll-user-email"] = user.email
-    return headers
-
-
-async def _is_payroll_node_alive(base_url: str, timeout_seconds: float = 2.0) -> bool:
-    health_url = f"{base_url.rstrip('/')}/api/health"
-    try:
-        timeout = httpx.Timeout(timeout_seconds)
-        async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
-            response = await client.get(health_url)
-        return response.status_code == 200
-    except Exception:
-        return False
-
-
-def _start_payroll_node_server(settings) -> None:
-    global _LAST_NODE_START_TS
-
-    now = time.time()
-    if now - _LAST_NODE_START_TS < 3.0:
-        return
-    _LAST_NODE_START_TS = now
-
-    if not PAYROLL_NODE_ENTRY.exists():
-        raise FileNotFoundError(f"Payroll node server entry missing at {PAYROLL_NODE_ENTRY}")
-
-    env = {
-        **os.environ,
-        "DATABASE_URL": settings.DATABASE_URL,
-        "PORT": str(settings.PAYROLL_PORT),
-        "PAYROLL_HOST": "127.0.0.1",
-        "PAYROLL_GATEWAY_TOKEN": settings.PAYROLL_GATEWAY_TOKEN,
-    }
-
-    creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-    subprocess.Popen(
-        ["node", str(PAYROLL_NODE_ENTRY)],
-        cwd=str(PAYROLL_BACKEND_DIR),
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        creationflags=creation_flags,
-        env=env,
-    )
-
-
-async def _ensure_payroll_node_server(settings) -> None:
-    base_url = settings.PAYROLL_BASE_URL
-    if await _is_payroll_node_alive(base_url):
-        return
-
-    if not settings.PAYROLL_AUTO_START:
-        raise RuntimeError("Payroll node backend is not reachable.")
-
-    _start_payroll_node_server(settings)
-
-    deadline = time.time() + 25
-    while time.time() < deadline:
-        if await _is_payroll_node_alive(base_url):
-            return
-        time.sleep(0.5)
-
-    raise RuntimeError("Payroll node backend failed to start.")
-
-
-async def _forward_request(request: Request, target_path: str, user: LocalAuthUser, _db: Session) -> Response:
-    settings = get_settings()
-    await _ensure_payroll_node_server(settings)
-
-    raw_body = await request.body()
-    entity_id = _extract_entity_id(request, raw_body)
-    if entity_id is not None and not can_access_entity_id(user, entity_id):
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied for selected entity.")
-
-    upstream_base = settings.PAYROLL_BASE_URL.rstrip("/")
-    trimmed_target = target_path.strip("/")
-    if trimmed_target:
-        upstream_url = f"{upstream_base}/api/payroll/{trimmed_target}"
-    else:
-        upstream_url = f"{upstream_base}/api/payroll"
-
-    timeout = httpx.Timeout(settings.PAYROLL_TIMEOUT_SECONDS)
-    headers = _build_forward_headers(request, user=user, gateway_token=settings.PAYROLL_GATEWAY_TOKEN)
-    params = list(request.query_params.multi_items())
-
-    try:
-        async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
-            upstream_response = await client.request(
-                method=request.method,
-                url=upstream_url,
-                headers=headers,
-                params=params,
-                content=raw_body if raw_body else None,
-            )
-    except httpx.TimeoutException as exc:
-        raise HTTPException(
-            status_code=status.HTTP_504_GATEWAY_TIMEOUT,
-            detail=f"Payroll sidecar timeout: {exc}",
-        ) from exc
-    except httpx.HTTPError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=f"Payroll sidecar request failed: {exc}",
-        ) from exc
-
-    response_headers = {
-        key: value
-        for key, value in upstream_response.headers.items()
-        if key.lower() in FORWARDED_RESPONSE_HEADERS
-    }
-
-    return Response(
-        content=upstream_response.content,
-        status_code=upstream_response.status_code,
-        headers=response_headers,
-    )
-
-
 @router.get("/health")
 def payroll_health() -> dict[str, str]:
     return {"module": "Payroll", "status": "ready", "backend": "platform"}
@@ -439,6 +257,33 @@ def payroll_overview(
         "status": "shell_ready",
         "message": "Payroll module shell is ready. Business logic will be added phase by phase.",
     }
+
+
+@router.get("/dashboard")
+def payroll_dashboard(
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return get_payroll_dashboard(
+        db,
+        user,
+        entity_id=_parse_positive_int(request.query_params.get("entity_id")),
+        month=request.query_params.get("month"),
+    )
+
+
+@router.get("/onboarding-status")
+def payroll_onboarding_status(
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return get_payroll_onboarding_status(
+        db,
+        user,
+        entity_id=_parse_positive_int(request.query_params.get("entity_id")),
+    )
 
 
 @router.get("/entities")
@@ -2766,6 +2611,15 @@ def payroll_salary_advice_monthly_processing_export(
     )
 
 
+@router.post("/salary-advice/monthly-processing/import")
+def payroll_salary_advice_monthly_processing_import(
+    payload: dict[str, Any] = Body(default_factory=dict),
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return import_monthly_processing_rows(db, user, payload=payload)
+
+
 @router.get("/salary-advice/monthly-processing/{row_id}")
 def payroll_salary_advice_monthly_processing_row(
     row_id: str,
@@ -2905,6 +2759,124 @@ def payroll_salary_advice_lock_draft(
     )
 
 
+@router.get("/reports/{report_key}")
+def payroll_report(
+    report_key: str,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return get_payroll_report(
+        db,
+        user,
+        entity_id=_parse_positive_int(request.query_params.get("entity_id")),
+        report_key=report_key,
+        month=request.query_params.get("month"),
+        status_filter=request.query_params.get("status"),
+        date_from=request.query_params.get("date_from"),
+        date_to=request.query_params.get("date_to"),
+        department=request.query_params.get("department"),
+        designation=request.query_params.get("designation"),
+        employee=request.query_params.get("employee"),
+    )
+
+
+@router.get("/notifications")
+def payroll_notifications_list(
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return list_payroll_notifications(
+        db,
+        user,
+        entity_id=_parse_positive_int(request.query_params.get("entity_id")),
+    )
+
+
+@router.post("/notifications")
+def payroll_notifications_save(
+    payload: dict[str, Any] = Body(default_factory=dict),
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return save_payroll_notification(db, user, payload=payload)
+
+
+@router.patch("/notifications/{record_id}/status")
+def payroll_notifications_status(
+    record_id: str,
+    request: Request,
+    payload: dict[str, Any] = Body(default_factory=dict),
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    parsed_record_id = _parse_positive_int(record_id)
+    if not parsed_record_id:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="entity_id and notification id are required.")
+    return update_payroll_notification_status(
+        db,
+        user,
+        entity_id=_parse_positive_int(payload.get("entity_id")) or _parse_positive_int(request.query_params.get("entity_id")),
+        record_id=parsed_record_id,
+        status_value=payload.get("status"),
+    )
+
+
+@router.get("/tickets")
+def payroll_tickets_list(
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return list_payroll_tickets(
+        db,
+        user,
+        entity_id=_parse_positive_int(request.query_params.get("entity_id")),
+    )
+
+
+@router.post("/tickets")
+def payroll_tickets_create(
+    payload: dict[str, Any] = Body(default_factory=dict),
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return save_payroll_ticket(db, user, payload=payload)
+
+
+@router.put("/tickets/{record_id}")
+def payroll_tickets_update(
+    record_id: str,
+    payload: dict[str, Any] = Body(default_factory=dict),
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    parsed_record_id = _parse_positive_int(record_id)
+    if not parsed_record_id:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="entity_id and ticket id are required.")
+    return save_payroll_ticket(db, user, payload=payload, record_id=parsed_record_id)
+
+
+@router.post("/tickets/{record_id}/comments")
+def payroll_tickets_comment(
+    record_id: str,
+    payload: dict[str, Any] = Body(default_factory=dict),
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    parsed_record_id = _parse_positive_int(record_id)
+    if not parsed_record_id:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="entity_id and ticket id are required.")
+    return add_payroll_ticket_comment(
+        db,
+        user,
+        entity_id=_parse_positive_int(payload.get("entity_id")),
+        ticket_id=parsed_record_id,
+        comment_text=payload.get("comment_text"),
+    )
+
+
 for _approval_operation_route in NATIVE_APPROVAL_ROUTES:
     _approval_operation_path = f"/approvals/{_approval_operation_route}"
     router.add_api_route(
@@ -2971,28 +2943,3 @@ for _payout_operation_route in NATIVE_PAYOUT_OPERATION_ROUTES:
         _payout_operation_delete_handler(_payout_operation_route),
         methods=["DELETE"],
     )
-
-
-@router.api_route(
-    "",
-    methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-)
-async def proxy_payroll_root(
-    request: Request,
-    user: LocalAuthUser = Depends(get_current_user),
-    db: Session = Depends(get_db),
-) -> Response:
-    return await _forward_request(request, "", user=user, _db=db)
-
-
-@router.api_route(
-    "/{target_path:path}",
-    methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-)
-async def proxy_payroll(
-    target_path: str,
-    request: Request,
-    user: LocalAuthUser = Depends(get_current_user),
-    db: Session = Depends(get_db),
-) -> Response:
-    return await _forward_request(request, target_path, user=user, _db=db)
