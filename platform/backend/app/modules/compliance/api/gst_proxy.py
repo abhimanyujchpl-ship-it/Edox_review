@@ -4078,6 +4078,497 @@ def _return_period_in_financial_year(return_period: Any, financial_year: dict[st
     return start_month <= period_date <= end_month
 
 
+BOOKS_SALES_SORT_COLUMNS = {
+    "invoice_number": "invoice_number",
+    "invoice_date": "invoice_date",
+    "book_date": "book_date",
+    "customer_name": "customer_name",
+    "customer_gstin": "customer_gstin",
+    "voucher_reference": "voucher_reference",
+    "vch_type": "vch_type",
+    "taxable_value": "taxable_value",
+    "igst": "igst",
+    "cgst": "cgst",
+    "sgst": "sgst",
+    "cess": "cess",
+    "invoice_value": "invoice_value",
+    "return_period": "return_period",
+    "created_at": "created_at",
+}
+BOOKS_PURCHASE_SORT_COLUMNS = {
+    "invoice_number": "invoice_number",
+    "invoice_date": "invoice_date",
+    "book_voucher_date": "book_voucher_date",
+    "supplier_name": "supplier_name",
+    "supplier_gstin": "supplier_gstin",
+    "book_voucher_number": "book_voucher_number",
+    "voucher_type": "voucher_type",
+    "taxable_value": "taxable_value",
+    "igst": "igst",
+    "cgst": "cgst",
+    "sgst": "sgst",
+    "cess": "cess",
+    "invoice_value": "invoice_value",
+    "return_period": "return_period",
+    "created_at": "created_at",
+}
+BOOKS_CONFIG = {
+    "sales": {
+        "table": "books_sales",
+        "party_field": "customer_name",
+        "gstin_field": "customer_gstin",
+        "date_expr": "COALESCE(book_date, invoice_date, to_date(return_period, 'MMYYYY'))",
+        "date_column": "book_date",
+        "sort_columns": BOOKS_SALES_SORT_COLUMNS,
+        "sort_default": "book_date",
+    },
+    "purchases": {
+        "table": "books_purchases",
+        "party_field": "supplier_name",
+        "gstin_field": "supplier_gstin",
+        "date_expr": "COALESCE(book_voucher_date, invoice_date, to_date(return_period, 'MMYYYY'))",
+        "date_column": "book_voucher_date",
+        "sort_columns": BOOKS_PURCHASE_SORT_COLUMNS,
+        "sort_default": "book_voucher_date",
+    },
+}
+
+
+def _books_query_text(query: Any, *keys: str) -> str:
+    for key in keys:
+        value = query.get(key)
+        if value is not None:
+            return str(value).strip()
+    return ""
+
+
+def _books_parse_bool(value: Any) -> bool | None:
+    if value is None or value == "":
+        return None
+    normalized = str(value).strip().lower()
+    if normalized in {"true", "1", "yes", "y"}:
+        return True
+    if normalized in {"false", "0", "no", "n"}:
+        return False
+    return None
+
+
+def _books_parse_number(value: Any, fallback: float | None = None) -> float | None:
+    return _einvoice_parse_number(value, fallback)
+
+
+def _books_sort_column(value: Any, module_key: str) -> str:
+    config = BOOKS_CONFIG[module_key]
+    key = str(value or "").strip().lower()
+    return config["sort_columns"].get(key) or config["sort_default"]
+
+
+def _books_sort_direction(value: Any) -> str:
+    return "ASC" if str(value or "").strip().upper() == "ASC" else "DESC"
+
+
+def _books_parse_filter_date(value: Any) -> str | None:
+    raw = str(value or "").strip()
+    if not raw:
+        return None
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", raw):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid date format. Use YYYY-MM-DD.")
+    try:
+        date.fromisoformat(raw)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid date format. Use YYYY-MM-DD.") from exc
+    return raw
+
+
+def _books_validate_date_range(start_date: str | None, end_date: str | None) -> None:
+    if start_date and end_date and date.fromisoformat(start_date) > date.fromisoformat(end_date):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Start date cannot be after end date.")
+
+
+def _books_return_period_from_date(value: Any) -> str | None:
+    parsed = _einvoice_parse_date_value(value)
+    if not parsed:
+        return None
+    parts = parsed.split("-")
+    if len(parts) < 2:
+        return None
+    return f"{parts[1].zfill(2)}{parts[0]}"
+
+
+def _books_body_text(payload: dict[str, Any], key: str) -> str | None:
+    if key not in payload:
+        return None
+    value = payload.get(key)
+    if value is None:
+        return None
+    return str(value)
+
+
+def _books_payload_get(payload: dict[str, Any], *keys: str) -> Any:
+    for key in keys:
+        if key in payload:
+            return payload.get(key)
+    return None
+
+
+def _books_body_date(payload: dict[str, Any], key: str) -> str | None:
+    if key not in payload:
+        return None
+    return _einvoice_parse_date_value(payload.get(key))
+
+
+def _books_body_number(payload: dict[str, Any], key: str, fallback: float | None = None) -> float | None:
+    if key not in payload:
+        return None
+    return _books_parse_number(payload.get(key), fallback)
+
+
+def _books_body_bool(payload: dict[str, Any], key: str, fallback: bool = True) -> bool:
+    if key not in payload:
+        return fallback
+    parsed = _books_parse_bool(payload.get(key))
+    if parsed is None:
+        return bool(payload.get(key)) if isinstance(payload.get(key), bool) else fallback
+    return parsed
+
+
+def _books_parse_filters(db: Session, company: Company, request: Request, module_key: str) -> dict[str, Any]:
+    query = request.query_params
+    financial_year_id = _query_financial_year_id(query)
+    start_date = _books_parse_filter_date(_books_query_text(query, "start_date", "startDate"))
+    end_date = _books_parse_filter_date(_books_query_text(query, "end_date", "endDate"))
+    _books_validate_date_range(start_date, end_date)
+
+    raw_gstin_id = _parse_positive_int(_books_query_text(query, "gstin_id", "gstinId"))
+    gstin_id: int | None = None
+    force_no_rows = False
+    if raw_gstin_id:
+        row = db.execute(
+            text("SELECT id FROM client_gstins WHERE client_id = :client_id AND id = :gstin_id LIMIT 1"),
+            {"client_id": int(company.id), "gstin_id": raw_gstin_id},
+        ).mappings().first()
+        if row:
+            gstin_id = int(row["id"])
+        else:
+            platform_gstin = (
+                db.query(EntityGstin)
+                .filter(EntityGstin.entity_id == int(company.id), EntityGstin.id == raw_gstin_id)
+                .first()
+            )
+            mapped_gstin = _clean_text(platform_gstin.gstin, uppercase=True) if platform_gstin else ""
+            mapped = None
+            if mapped_gstin:
+                mapped = db.execute(
+                    text(
+                        """
+                        SELECT id
+                          FROM client_gstins
+                         WHERE client_id = :client_id AND UPPER(COALESCE(gstin, '')) = :gstin
+                         LIMIT 1
+                        """
+                    ),
+                    {"client_id": int(company.id), "gstin": mapped_gstin},
+                ).mappings().first()
+            if mapped:
+                gstin_id = int(mapped["id"])
+            else:
+                force_no_rows = True
+
+    return {
+        "financialYearId": financial_year_id,
+        "returnPeriod": _books_query_text(query, "returnPeriod", "return_period") or None,
+        "startDate": start_date,
+        "endDate": end_date,
+        "search": _books_query_text(query, "search") or None,
+        "invoiceNumber": _books_query_text(query, "invoice_number", "invoiceNumber") or None,
+        "partyName": _books_query_text(query, "party_name", "partyName") or None,
+        "gstin": _books_query_text(query, "gstin").upper() or None,
+        "voucherType": _books_query_text(query, "voucher_type", "voucherType") or None,
+        "minTaxable": _books_parse_number(_books_query_text(query, "min_taxable", "minTaxable"), None),
+        "maxTaxable": _books_parse_number(_books_query_text(query, "max_taxable", "maxTaxable"), None),
+        "gstinId": gstin_id,
+        "forceNoRows": force_no_rows,
+        "itcEligible": _books_parse_bool(_books_query_text(query, "itc_eligible", "itcEligible"))
+        if module_key == "purchases"
+        else None,
+        "sortBy": _books_sort_column(_books_query_text(query, "sort_by", "sortBy"), module_key),
+        "sortDir": _books_sort_direction(_books_query_text(query, "sort_dir", "sortDir")),
+    }
+
+
+def _books_append_where(
+    *,
+    where_clauses: list[str],
+    params: dict[str, Any],
+    filters: dict[str, Any],
+    module_key: str,
+) -> None:
+    config = BOOKS_CONFIG[module_key]
+    where_clauses.append("financial_year_id = :financial_year_id")
+    params["financial_year_id"] = filters["financialYearId"]
+
+    if filters.get("forceNoRows"):
+        where_clauses.append("1 = 0")
+    if filters.get("returnPeriod"):
+        where_clauses.append("return_period = :return_period")
+        params["return_period"] = filters["returnPeriod"]
+    if filters.get("startDate"):
+        where_clauses.append(f"{config['date_expr']} >= CAST(:start_date AS date)")
+        params["start_date"] = filters["startDate"]
+    if filters.get("endDate"):
+        where_clauses.append(f"{config['date_expr']} <= CAST(:end_date AS date)")
+        params["end_date"] = filters["endDate"]
+    if filters.get("search"):
+        where_clauses.append(
+            f"""(
+              invoice_number ILIKE :search
+              OR {config['party_field']} ILIKE :search
+              OR {config['gstin_field']} ILIKE :search
+              OR {"voucher_reference" if module_key == "sales" else "book_voucher_number"} ILIKE :search
+              OR {"vch_type" if module_key == "sales" else "voucher_type"} ILIKE :search
+            )"""
+        )
+        params["search"] = f"%{filters['search']}%"
+    if filters.get("invoiceNumber"):
+        where_clauses.append("invoice_number ILIKE :invoice_number")
+        params["invoice_number"] = f"%{filters['invoiceNumber']}%"
+    if filters.get("partyName"):
+        where_clauses.append(f"{config['party_field']} ILIKE :party_name")
+        params["party_name"] = f"%{filters['partyName']}%"
+    if filters.get("gstin"):
+        where_clauses.append(f"UPPER(COALESCE({config['gstin_field']}, '')) = :party_gstin")
+        params["party_gstin"] = filters["gstin"]
+    if filters.get("voucherType"):
+        voucher_field = "vch_type" if module_key == "sales" else "voucher_type"
+        where_clauses.append(f"{voucher_field} ILIKE :voucher_type")
+        params["voucher_type"] = f"%{filters['voucherType']}%"
+    if filters.get("minTaxable") is not None:
+        where_clauses.append("COALESCE(taxable_value, 0) >= :min_taxable")
+        params["min_taxable"] = filters["minTaxable"]
+    if filters.get("maxTaxable") is not None:
+        where_clauses.append("COALESCE(taxable_value, 0) <= :max_taxable")
+        params["max_taxable"] = filters["maxTaxable"]
+    if filters.get("gstinId"):
+        where_clauses.append("gstin_id = :gstin_id")
+        params["gstin_id"] = filters["gstinId"]
+    if module_key == "purchases" and filters.get("itcEligible") is not None:
+        where_clauses.append("COALESCE(itc_eligible, TRUE) = :itc_eligible")
+        params["itc_eligible"] = filters["itcEligible"]
+
+
+def _books_sales_note_signal_sql(alias: str = "") -> str:
+    prefix = f"{alias}." if alias else ""
+    return (
+        f"LOWER(CONCAT_WS(' ', {prefix}note_type, {prefix}invoice_type, "
+        f"{prefix}vch_type, {prefix}voucher_reference, {prefix}invoice_number))"
+    )
+
+
+def _books_sales_credit_note_sql(alias: str = "") -> str:
+    prefix = f"{alias}." if alias else ""
+    signal = _books_sales_note_signal_sql(alias)
+    return (
+        f"({signal} ~ '\\m(credit|cr[ ._-]?note|cn)\\M' "
+        f"OR COALESCE({prefix}taxable_value, 0) < 0 "
+        f"OR COALESCE({prefix}invoice_value, 0) < 0)"
+    )
+
+
+def _books_sales_debit_note_sql(alias: str = "") -> str:
+    return f"({_books_sales_note_signal_sql(alias)} ~ '\\m(debit|dr[ ._-]?note|dn)\\M')"
+
+
+def _books_sales_signed_amount_sql(column: str, alias: str = "") -> str:
+    prefix = f"{alias}." if alias else ""
+    value = f"COALESCE({prefix}{column}, 0)"
+    return f"""CASE
+      WHEN {_books_sales_debit_note_sql(alias)} THEN ABS({value})
+      WHEN {_books_sales_credit_note_sql(alias)} THEN -ABS({value})
+      ELSE {value}
+    END"""
+
+
+def _books_select_fields_sql(module_key: str) -> str:
+    config = BOOKS_CONFIG[module_key]
+    gstin_field = config["gstin_field"]
+    date_expr = config["date_expr"]
+    sales_note_fields = ""
+    if module_key == "sales":
+        sales_note_fields = f""",
+    CASE WHEN {_books_sales_credit_note_sql()} AND NOT {_books_sales_debit_note_sql()} THEN TRUE ELSE FALSE END AS is_credit_note,
+    CASE WHEN {_books_sales_debit_note_sql()} THEN TRUE ELSE FALSE END AS is_debit_note,
+    {_books_sales_signed_amount_sql('invoice_value')} AS signed_invoice_value,
+    {_books_sales_signed_amount_sql('taxable_value')} AS signed_taxable_value,
+    {_books_sales_signed_amount_sql('igst')} AS signed_igst,
+    {_books_sales_signed_amount_sql('cgst')} AS signed_cgst,
+    {_books_sales_signed_amount_sql('sgst')} AS signed_sgst,
+    {_books_sales_signed_amount_sql('cess')} AS signed_cess"""
+    purchase_fields = ", COALESCE(itc_eligible, TRUE) AS itc_eligible_normalized" if module_key == "purchases" else ""
+    return f"""
+    *,
+    CASE
+      WHEN COALESCE({gstin_field}, '') = '' THEN FALSE
+      ELSE NOT (UPPER({gstin_field}) ~ '^[0-9]{{2}}[A-Z]{{5}}[0-9]{{4}}[A-Z][1-9A-Z]Z[0-9A-Z]$')
+    END AS invalid_gstin,
+    CASE
+      WHEN COALESCE(return_period, '') = '' THEN FALSE
+      ELSE return_period <> to_char({date_expr}, 'MMYYYY')
+    END AS out_of_period,
+    CASE
+      WHEN COALESCE(invoice_value, 0) + 1 < (
+        COALESCE(taxable_value, 0) +
+        COALESCE(igst, 0) +
+        COALESCE(cgst, 0) +
+        COALESCE(sgst, 0) +
+        COALESCE(cess, 0) +
+        COALESCE(other_amount, 0)
+      ) THEN TRUE ELSE FALSE
+    END AS amount_mismatch,
+    COUNT(*) OVER (
+      PARTITION BY client_id, financial_year_id, return_period,
+      LOWER(REGEXP_REPLACE(COALESCE(invoice_number, ''), '[^a-z0-9]', '', 'g')),
+      UPPER(REGEXP_REPLACE(COALESCE({gstin_field}, ''), '[^A-Z0-9]', '', 'g'))
+    )::int AS duplicate_count
+    {sales_note_fields}
+    {purchase_fields}
+    """
+
+
+def _books_summary_fields_sql(module_key: str) -> str:
+    if module_key == "sales":
+        return f"""
+      COALESCE(SUM({_books_sales_signed_amount_sql('taxable_value')}), 0) AS total_taxable,
+      COALESCE(SUM({_books_sales_signed_amount_sql('igst')}), 0) AS total_igst,
+      COALESCE(SUM({_books_sales_signed_amount_sql('cgst')}), 0) AS total_cgst,
+      COALESCE(SUM({_books_sales_signed_amount_sql('sgst')}), 0) AS total_sgst,
+      COALESCE(SUM({_books_sales_signed_amount_sql('cess')}), 0) AS total_cess,
+      COALESCE(SUM({_books_sales_signed_amount_sql('invoice_value')}), 0) AS total_value"""
+    return """
+      COALESCE(SUM(taxable_value), 0) AS total_taxable,
+      COALESCE(SUM(igst), 0) AS total_igst,
+      COALESCE(SUM(cgst), 0) AS total_cgst,
+      COALESCE(SUM(sgst), 0) AS total_sgst,
+      COALESCE(SUM(cess), 0) AS total_cess,
+      COALESCE(SUM(invoice_value), 0) AS total_value,
+      COALESCE(SUM(CASE WHEN COALESCE(itc_eligible, TRUE) THEN COALESCE(igst,0)+COALESCE(cgst,0)+COALESCE(sgst,0)+COALESCE(cess,0) ELSE 0 END), 0) AS eligible_itc
+    """
+
+
+def _books_load_dataset(
+    db: Session,
+    *,
+    module_key: str,
+    client_id: int,
+    filters: dict[str, Any],
+    page: int,
+    limit: int,
+) -> dict[str, Any]:
+    config = BOOKS_CONFIG[module_key]
+    params: dict[str, Any] = {"client_id": client_id}
+    where_clauses = ["client_id = :client_id"]
+    _books_append_where(where_clauses=where_clauses, params=params, filters=filters, module_key=module_key)
+    where_sql = " AND ".join(where_clauses)
+
+    data_params = dict(params)
+    limit_sql = ""
+    if limit > 0:
+        data_params["limit"] = limit
+        data_params["offset"] = (max(1, page) - 1) * limit
+        limit_sql = " LIMIT :limit OFFSET :offset"
+
+    records = db.execute(
+        text(
+            f"""
+            SELECT {_books_select_fields_sql(module_key)}
+              FROM {config['table']}
+             WHERE {where_sql}
+             ORDER BY {filters['sortBy']} {filters['sortDir']} NULLS LAST, id DESC
+             {limit_sql}
+            """
+        ),
+        data_params,
+    ).mappings().all()
+    summary = db.execute(
+        text(
+            f"""
+            SELECT
+              COUNT(*)::int AS total_invoices,
+              {_books_summary_fields_sql(module_key)}
+              FROM {config['table']}
+             WHERE {where_sql}
+            """
+        ),
+        params,
+    ).mappings().first()
+    total_row = db.execute(
+        text(f"SELECT COUNT(*)::int AS total FROM {config['table']} WHERE {where_sql}"),
+        params,
+    ).mappings().first()
+    total_records = int((total_row or {}).get("total") or 0)
+    return {
+        "records": [_sql_row_dict(row) for row in records],
+        "summary": _sql_row_dict(summary) if summary else None,
+        "totalRecords": total_records,
+        "pagination": {
+            "page": max(1, page),
+            "limit": limit if limit > 0 else total_records or len(records) or 25,
+            "totalRecords": total_records,
+            "totalPages": max(1, (total_records + limit - 1) // limit) if limit > 0 else 1,
+        },
+    }
+
+
+def _books_selected_gstin_id(
+    db: Session,
+    company: Company,
+    request: Request,
+    payload: dict[str, Any],
+) -> int | None:
+    requested_id = _parse_positive_int(str(payload.get("gstin_id") or payload.get("gstinId") or ""))
+    gstin_payload = {
+        "gstinId": requested_id,
+        "selectedGstin": payload.get("selectedGstin") or payload.get("selected_gstin") or payload.get("gstinNumber"),
+        "selected_gstin": payload.get("selected_gstin"),
+    }
+    scope = _resolve_return_gstin_scope(
+        db,
+        company,
+        request,
+        gstin_payload,
+        requested_gstin_id=requested_id,
+        fallback_to_primary=True,
+    )
+    if scope.gstin_id:
+        row = db.execute(
+            text("SELECT id FROM client_gstins WHERE client_id = :client_id AND id = :gstin_id LIMIT 1"),
+            {"client_id": int(company.id), "gstin_id": scope.gstin_id},
+        ).mappings().first()
+        if row:
+            return int(row["id"])
+    if _has_requested_gstin_scope(request, gstin_payload, requested_gstin_id=requested_id):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Selected GSTIN does not belong to selected client.")
+    return None
+
+
+def _books_scoped_record(
+    db: Session,
+    request: Request,
+    user: LocalAuthUser,
+    *,
+    table_name: str,
+    record_id: int,
+) -> dict[str, Any]:
+    row = db.execute(
+        text(f"SELECT id, client_id FROM {table_name} WHERE id = :record_id LIMIT 1"),
+        {"record_id": record_id},
+    ).mappings().first()
+    if not row:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Record not found.")
+    workspace = _resolve_workspace_for_compliance_gst(db, request, user)
+    _company_or_404(db, workspace.id, int(row["client_id"]))
+    return _sql_row_dict(row)
+
+
 def _cache_get_scope(key: str) -> ScopeSnapshot | None:
     now = time.monotonic()
     with _scope_cache_lock:
@@ -7763,6 +8254,578 @@ async def gst_books_import_from_connector(
         status_code=upstream.status_code,
         headers=response_headers,
     )
+
+
+@router.get("/books/sales/client/{client_id}")
+async def gst_books_sales_for_client(
+    client_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    workspace = _resolve_workspace_for_compliance_gst(db, request, user)
+    company = _company_or_404(db, workspace.id, client_id)
+    filters = _books_parse_filters(db, company, request, "sales")
+    if not filters.get("financialYearId"):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Financial year is required.")
+    page = _parse_page(request.query_params.get("page"))
+    requested_limit = _parse_positive_int(request.query_params.get("limit")) or 25
+    limit = min(1000, max(1, requested_limit))
+    dataset = _books_load_dataset(db, module_key="sales", client_id=client_id, filters=filters, page=page, limit=limit)
+    return _http_success(
+        {
+            "records": dataset["records"],
+            "summary": dataset["summary"],
+            "total": dataset["totalRecords"],
+            "pagination": dataset["pagination"],
+        }
+    )
+
+
+@router.post("/books/sales", status_code=status.HTTP_201_CREATED)
+async def gst_create_books_sale(
+    payload: Dict[str, Any],
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    data = payload or {}
+    client_id = _parse_positive_int(str(_books_payload_get(data, "client_id", "clientId") or ""))
+    invoice_number = _clean_optional_text(_books_payload_get(data, "invoice_number", "invoiceNumber"))
+    if not client_id or not invoice_number:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Client ID and Invoice Number are required.")
+
+    book_date_raw = _books_payload_get(data, "book_date", "bookDate")
+    book_date = _einvoice_parse_date_value(book_date_raw)
+    if not book_date:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Book Date is required.")
+    record_return_period = _books_return_period_from_date(book_date)
+    if not record_return_period:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Book Date is required.")
+
+    workspace = _resolve_workspace_for_compliance_gst(db, request, user)
+    company = _company_or_404(db, workspace.id, client_id)
+    gstin_id = _books_selected_gstin_id(db, company, request, data)
+    row = db.execute(
+        text(
+            """
+            INSERT INTO books_sales (
+                client_id, financial_year_id, return_period, invoice_number, invoice_date, book_date,
+                customer_name, customer_gstin, place_of_supply, reverse_charge, applicable_tax_rate_pct,
+                invoice_type, note_type, ecommerce_gstin, other_amount, sales_ledger_name, vch_type, voucher_reference,
+                invoice_value, taxable_value, igst, cgst, sgst, cess, rate, hsn_code, description, gstin_id
+            ) VALUES (
+                :client_id, :financial_year_id, :return_period, :invoice_number, :invoice_date, :book_date,
+                :customer_name, :customer_gstin, :place_of_supply, :reverse_charge, :applicable_tax_rate_pct,
+                :invoice_type, :note_type, :ecommerce_gstin, :other_amount, :sales_ledger_name, :vch_type, :voucher_reference,
+                :invoice_value, :taxable_value, :igst, :cgst, :sgst, :cess, :rate, :hsn_code, :description, :gstin_id
+            )
+            RETURNING *
+            """
+        ),
+        {
+            "client_id": client_id,
+            "financial_year_id": _parse_positive_int(str(_books_payload_get(data, "financial_year_id", "financialYearId") or "")),
+            "return_period": record_return_period,
+            "invoice_number": invoice_number,
+            "invoice_date": _einvoice_parse_date_value(_books_payload_get(data, "invoice_date", "invoiceDate")),
+            "book_date": book_date,
+            "customer_name": _books_payload_get(data, "customer_name", "customerName"),
+            "customer_gstin": _books_payload_get(data, "customer_gstin", "customerGstin"),
+            "place_of_supply": _books_payload_get(data, "place_of_supply", "placeOfSupply"),
+            "reverse_charge": _books_payload_get(data, "reverse_charge", "reverseCharge"),
+            "applicable_tax_rate_pct": _books_parse_number(_books_payload_get(data, "applicable_tax_rate_pct", "applicableTaxRatePct"), None),
+            "invoice_type": _books_payload_get(data, "invoice_type", "invoiceType"),
+            "note_type": _books_payload_get(data, "note_type", "noteType"),
+            "ecommerce_gstin": _books_payload_get(data, "ecommerce_gstin", "ecommerceGstin"),
+            "other_amount": _books_parse_number(_books_payload_get(data, "other_amount", "otherAmount"), 0) or 0,
+            "sales_ledger_name": _books_payload_get(data, "sales_ledger_name", "salesLedgerName"),
+            "vch_type": _books_payload_get(data, "vch_type", "vchType"),
+            "voucher_reference": _books_payload_get(data, "voucher_reference", "voucherReference"),
+            "invoice_value": _books_parse_number(_books_payload_get(data, "invoice_value", "invoiceValue"), 0) or 0,
+            "taxable_value": _books_parse_number(_books_payload_get(data, "taxable_value", "taxableValue"), 0) or 0,
+            "igst": _books_parse_number(_books_payload_get(data, "igst"), 0) or 0,
+            "cgst": _books_parse_number(_books_payload_get(data, "cgst"), 0) or 0,
+            "sgst": _books_parse_number(_books_payload_get(data, "sgst"), 0) or 0,
+            "cess": _books_parse_number(_books_payload_get(data, "cess"), 0) or 0,
+            "rate": _books_parse_number(_books_payload_get(data, "rate"), 0) or 0,
+            "hsn_code": _books_payload_get(data, "hsn_code", "hsnCode"),
+            "description": _books_payload_get(data, "description"),
+            "gstin_id": gstin_id,
+        },
+    ).mappings().first()
+    db.commit()
+    return _http_success({"record": _sql_row_dict(row)}, message="Sales record added.")
+
+
+@router.put("/books/sales/{record_id}")
+async def gst_update_books_sale(
+    record_id: int,
+    payload: Dict[str, Any],
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    if record_id <= 0:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Valid record id is required.")
+    scoped = _books_scoped_record(db, request, user, table_name="books_sales", record_id=record_id)
+    data = payload or {}
+    has_book_date = "book_date" in data or "bookDate" in data
+    book_date = None
+    next_return_period = None
+    if has_book_date:
+        raw_book_date = _books_payload_get(data, "book_date", "bookDate")
+        book_date = _einvoice_parse_date_value(raw_book_date)
+        if not book_date:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Book Date is required.")
+        next_return_period = _books_return_period_from_date(book_date)
+
+    row = db.execute(
+        text(
+            """
+            UPDATE books_sales SET
+                invoice_number = COALESCE(:invoice_number, invoice_number),
+                invoice_date = COALESCE(:invoice_date, invoice_date),
+                book_date = COALESCE(:book_date, book_date),
+                return_period = COALESCE(:return_period, return_period),
+                customer_name = COALESCE(:customer_name, customer_name),
+                customer_gstin = COALESCE(:customer_gstin, customer_gstin),
+                place_of_supply = COALESCE(:place_of_supply, place_of_supply),
+                reverse_charge = COALESCE(:reverse_charge, reverse_charge),
+                applicable_tax_rate_pct = COALESCE(:applicable_tax_rate_pct, applicable_tax_rate_pct),
+                invoice_type = COALESCE(:invoice_type, invoice_type),
+                note_type = COALESCE(:note_type, note_type),
+                ecommerce_gstin = COALESCE(:ecommerce_gstin, ecommerce_gstin),
+                other_amount = COALESCE(:other_amount, other_amount),
+                sales_ledger_name = COALESCE(:sales_ledger_name, sales_ledger_name),
+                vch_type = COALESCE(:vch_type, vch_type),
+                voucher_reference = COALESCE(:voucher_reference, voucher_reference),
+                invoice_value = COALESCE(:invoice_value, invoice_value),
+                taxable_value = COALESCE(:taxable_value, taxable_value),
+                igst = COALESCE(:igst, igst),
+                cgst = COALESCE(:cgst, cgst),
+                sgst = COALESCE(:sgst, sgst),
+                cess = COALESCE(:cess, cess),
+                rate = COALESCE(:rate, rate),
+                hsn_code = COALESCE(:hsn_code, hsn_code),
+                description = COALESCE(:description, description)
+             WHERE id = :record_id AND client_id = :client_id
+             RETURNING *
+            """
+        ),
+        {
+            "record_id": record_id,
+            "client_id": int(scoped["client_id"]),
+            "invoice_number": _books_body_text(data, "invoice_number") if "invoice_number" in data else _books_body_text(data, "invoiceNumber"),
+            "invoice_date": _einvoice_parse_date_value(_books_payload_get(data, "invoice_date", "invoiceDate"))
+            if ("invoice_date" in data or "invoiceDate" in data)
+            else None,
+            "book_date": book_date,
+            "return_period": next_return_period,
+            "customer_name": _books_body_text(data, "customer_name") if "customer_name" in data else _books_body_text(data, "customerName"),
+            "customer_gstin": _books_body_text(data, "customer_gstin") if "customer_gstin" in data else _books_body_text(data, "customerGstin"),
+            "place_of_supply": _books_body_text(data, "place_of_supply") if "place_of_supply" in data else _books_body_text(data, "placeOfSupply"),
+            "reverse_charge": _books_body_text(data, "reverse_charge") if "reverse_charge" in data else _books_body_text(data, "reverseCharge"),
+            "applicable_tax_rate_pct": _books_body_number(data, "applicable_tax_rate_pct")
+            if "applicable_tax_rate_pct" in data
+            else _books_body_number(data, "applicableTaxRatePct"),
+            "invoice_type": _books_body_text(data, "invoice_type") if "invoice_type" in data else _books_body_text(data, "invoiceType"),
+            "note_type": _books_body_text(data, "note_type") if "note_type" in data else _books_body_text(data, "noteType"),
+            "ecommerce_gstin": _books_body_text(data, "ecommerce_gstin") if "ecommerce_gstin" in data else _books_body_text(data, "ecommerceGstin"),
+            "other_amount": _books_body_number(data, "other_amount") if "other_amount" in data else _books_body_number(data, "otherAmount"),
+            "sales_ledger_name": _books_body_text(data, "sales_ledger_name") if "sales_ledger_name" in data else _books_body_text(data, "salesLedgerName"),
+            "vch_type": _books_body_text(data, "vch_type") if "vch_type" in data else _books_body_text(data, "vchType"),
+            "voucher_reference": _books_body_text(data, "voucher_reference") if "voucher_reference" in data else _books_body_text(data, "voucherReference"),
+            "invoice_value": _books_body_number(data, "invoice_value") if "invoice_value" in data else _books_body_number(data, "invoiceValue"),
+            "taxable_value": _books_body_number(data, "taxable_value") if "taxable_value" in data else _books_body_number(data, "taxableValue"),
+            "igst": _books_body_number(data, "igst"),
+            "cgst": _books_body_number(data, "cgst"),
+            "sgst": _books_body_number(data, "sgst"),
+            "cess": _books_body_number(data, "cess"),
+            "rate": _books_body_number(data, "rate"),
+            "hsn_code": _books_body_text(data, "hsn_code") if "hsn_code" in data else _books_body_text(data, "hsnCode"),
+            "description": _books_body_text(data, "description"),
+        },
+    ).mappings().first()
+    if not row:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Sales record not found.")
+    db.commit()
+    return _http_success({"record": _sql_row_dict(row)}, message="Sales record updated.")
+
+
+@router.delete("/books/sales/{record_id}")
+async def gst_delete_books_sale(
+    record_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    if record_id <= 0:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Valid record id is required.")
+    scoped = _books_scoped_record(db, request, user, table_name="books_sales", record_id=record_id)
+    result = db.execute(
+        text("DELETE FROM books_sales WHERE id = :record_id AND client_id = :client_id"),
+        {"record_id": record_id, "client_id": int(scoped["client_id"])},
+    )
+    db.commit()
+    if not int(result.rowcount or 0):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Sales record not found.")
+    return _http_success(message="Sales record deleted.")
+
+
+@router.delete("/books/sales/client/{client_id}")
+async def gst_delete_books_sales_for_client(
+    client_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    workspace = _resolve_workspace_for_compliance_gst(db, request, user)
+    _company_or_404(db, workspace.id, client_id)
+    db.execute(text("DELETE FROM books_sales WHERE client_id = :client_id"), {"client_id": client_id})
+    db.commit()
+    return _http_success(message="All sales records deleted.")
+
+
+@router.delete("/books/sales/client/{client_id}/period/{return_period}")
+async def gst_delete_books_sales_period(
+    client_id: int,
+    return_period: str,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    workspace = _resolve_workspace_for_compliance_gst(db, request, user)
+    _company_or_404(db, workspace.id, client_id)
+    filters = ["client_id = :client_id", "return_period = :return_period"]
+    params: dict[str, Any] = {"client_id": client_id, "return_period": return_period}
+    financial_year_id = _query_financial_year_id(request.query_params)
+    if financial_year_id:
+        filters.append("financial_year_id = :financial_year_id")
+        params["financial_year_id"] = financial_year_id
+    db.execute(text(f"DELETE FROM books_sales WHERE {' AND '.join(filters)}"), params)
+    db.commit()
+    return _http_success(message="Sales records for the period deleted.")
+
+
+@router.delete("/books/sales/client/{client_id}/range")
+async def gst_delete_books_sales_range(
+    client_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    workspace = _resolve_workspace_for_compliance_gst(db, request, user)
+    _company_or_404(db, workspace.id, client_id)
+    start_date = _books_parse_filter_date(_books_query_text(request.query_params, "start_date", "startDate"))
+    end_date = _books_parse_filter_date(_books_query_text(request.query_params, "end_date", "endDate"))
+    if not start_date or not end_date:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="start_date and end_date are required")
+    _books_validate_date_range(start_date, end_date)
+    filters = ["client_id = :client_id", "COALESCE(book_date, invoice_date) BETWEEN CAST(:start_date AS date) AND CAST(:end_date AS date)"]
+    params: dict[str, Any] = {"client_id": client_id, "start_date": start_date, "end_date": end_date}
+    financial_year_id = _query_financial_year_id(request.query_params)
+    if financial_year_id:
+        filters.append("financial_year_id = :financial_year_id")
+        params["financial_year_id"] = financial_year_id
+    db.execute(text(f"DELETE FROM books_sales WHERE {' AND '.join(filters)}"), params)
+    db.commit()
+    return _http_success(message="Sales records for the range deleted.")
+
+
+@router.get("/books/purchases/client/{client_id}")
+async def gst_books_purchases_for_client(
+    client_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    workspace = _resolve_workspace_for_compliance_gst(db, request, user)
+    company = _company_or_404(db, workspace.id, client_id)
+    filters = _books_parse_filters(db, company, request, "purchases")
+    if not filters.get("financialYearId"):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Financial year is required.")
+    page = _parse_page(request.query_params.get("page"))
+    requested_limit = _parse_positive_int(request.query_params.get("limit")) or 25
+    limit = min(1000, max(1, requested_limit))
+    dataset = _books_load_dataset(db, module_key="purchases", client_id=client_id, filters=filters, page=page, limit=limit)
+    return _http_success(
+        {
+            "records": dataset["records"],
+            "summary": dataset["summary"],
+            "total": dataset["totalRecords"],
+            "pagination": dataset["pagination"],
+        }
+    )
+
+
+@router.post("/books/purchases", status_code=status.HTTP_201_CREATED)
+async def gst_create_books_purchase(
+    payload: Dict[str, Any],
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    data = payload or {}
+    client_id = _parse_positive_int(str(_books_payload_get(data, "client_id", "clientId") or ""))
+    invoice_number = _clean_optional_text(_books_payload_get(data, "invoice_number", "invoiceNumber"))
+    if not client_id or not invoice_number:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Client ID and Invoice Number are required.")
+
+    book_voucher_date_raw = _books_payload_get(data, "book_voucher_date", "bookVoucherDate")
+    book_voucher_date = _einvoice_parse_date_value(book_voucher_date_raw)
+    if not book_voucher_date:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Book Voucher Date is required.")
+    record_return_period = _books_return_period_from_date(book_voucher_date)
+    if not record_return_period:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Book Voucher Date is required.")
+
+    workspace = _resolve_workspace_for_compliance_gst(db, request, user)
+    company = _company_or_404(db, workspace.id, client_id)
+    gstin_id = _books_selected_gstin_id(db, company, request, data)
+    row = db.execute(
+        text(
+            """
+            INSERT INTO books_purchases (
+                client_id, financial_year_id, return_period, invoice_number, invoice_date,
+                supplier_name, supplier_gstin, book_voucher_number, book_voucher_date, voucher_type,
+                ledger_name, expense_category, place_of_supply, reverse_charge, applicable_tax_rate_pct,
+                note_type, other_amount, boe_date, boe_number, invoice_value,
+                taxable_value, igst, cgst, sgst, cess, rate, hsn_code, description, itc_eligible, gstin_id
+            ) VALUES (
+                :client_id, :financial_year_id, :return_period, :invoice_number, :invoice_date,
+                :supplier_name, :supplier_gstin, :book_voucher_number, :book_voucher_date, :voucher_type,
+                :ledger_name, :expense_category, :place_of_supply, :reverse_charge, :applicable_tax_rate_pct,
+                :note_type, :other_amount, :boe_date, :boe_number, :invoice_value,
+                :taxable_value, :igst, :cgst, :sgst, :cess, :rate, :hsn_code, :description, :itc_eligible, :gstin_id
+            )
+            RETURNING *
+            """
+        ),
+        {
+            "client_id": client_id,
+            "financial_year_id": _parse_positive_int(str(_books_payload_get(data, "financial_year_id", "financialYearId") or "")),
+            "return_period": record_return_period,
+            "invoice_number": invoice_number,
+            "invoice_date": _einvoice_parse_date_value(_books_payload_get(data, "invoice_date", "invoiceDate")),
+            "supplier_name": _books_payload_get(data, "supplier_name", "supplierName"),
+            "supplier_gstin": _books_payload_get(data, "supplier_gstin", "supplierGstin"),
+            "book_voucher_number": _books_payload_get(data, "book_voucher_number", "bookVoucherNumber"),
+            "book_voucher_date": book_voucher_date,
+            "voucher_type": _books_payload_get(data, "voucher_type", "voucherType"),
+            "ledger_name": _books_payload_get(data, "ledger_name", "ledgerName"),
+            "expense_category": _books_payload_get(data, "expense_category", "expenseCategory"),
+            "place_of_supply": _books_payload_get(data, "place_of_supply", "placeOfSupply"),
+            "reverse_charge": _books_payload_get(data, "reverse_charge", "reverseCharge"),
+            "applicable_tax_rate_pct": _books_parse_number(_books_payload_get(data, "applicable_tax_rate_pct", "applicableTaxRatePct"), None),
+            "note_type": _books_payload_get(data, "note_type", "noteType"),
+            "other_amount": _books_parse_number(_books_payload_get(data, "other_amount", "otherAmount"), 0) or 0,
+            "boe_date": _einvoice_parse_date_value(_books_payload_get(data, "boe_date", "boeDate")),
+            "boe_number": _books_payload_get(data, "boe_number", "boeNumber"),
+            "invoice_value": _books_parse_number(_books_payload_get(data, "invoice_value", "invoiceValue"), 0) or 0,
+            "taxable_value": _books_parse_number(_books_payload_get(data, "taxable_value", "taxableValue"), 0) or 0,
+            "igst": _books_parse_number(_books_payload_get(data, "igst"), 0) or 0,
+            "cgst": _books_parse_number(_books_payload_get(data, "cgst"), 0) or 0,
+            "sgst": _books_parse_number(_books_payload_get(data, "sgst"), 0) or 0,
+            "cess": _books_parse_number(_books_payload_get(data, "cess"), 0) or 0,
+            "rate": _books_parse_number(_books_payload_get(data, "rate"), 0) or 0,
+            "hsn_code": _books_payload_get(data, "hsn_code", "hsnCode"),
+            "description": _books_payload_get(data, "description"),
+            "itc_eligible": _books_body_bool(data, "itc_eligible", True)
+            if "itc_eligible" in data
+            else _books_body_bool(data, "itcEligible", True),
+            "gstin_id": gstin_id,
+        },
+    ).mappings().first()
+    db.commit()
+    return _http_success({"record": _sql_row_dict(row)}, message="Purchase record added.")
+
+
+@router.put("/books/purchases/{record_id}")
+async def gst_update_books_purchase(
+    record_id: int,
+    payload: Dict[str, Any],
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    if record_id <= 0:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Valid record id is required.")
+    scoped = _books_scoped_record(db, request, user, table_name="books_purchases", record_id=record_id)
+    data = payload or {}
+    has_book_voucher_date = "book_voucher_date" in data or "bookVoucherDate" in data
+    book_voucher_date = None
+    next_return_period = None
+    if has_book_voucher_date:
+        raw_book_voucher_date = _books_payload_get(data, "book_voucher_date", "bookVoucherDate")
+        book_voucher_date = _einvoice_parse_date_value(raw_book_voucher_date)
+        if not book_voucher_date:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Book Voucher Date is required.")
+        next_return_period = _books_return_period_from_date(book_voucher_date)
+
+    row = db.execute(
+        text(
+            """
+            UPDATE books_purchases SET
+                invoice_number = COALESCE(:invoice_number, invoice_number),
+                invoice_date = COALESCE(:invoice_date, invoice_date),
+                return_period = COALESCE(:return_period, return_period),
+                supplier_name = COALESCE(:supplier_name, supplier_name),
+                supplier_gstin = COALESCE(:supplier_gstin, supplier_gstin),
+                book_voucher_number = COALESCE(:book_voucher_number, book_voucher_number),
+                book_voucher_date = COALESCE(:book_voucher_date, book_voucher_date),
+                voucher_type = COALESCE(:voucher_type, voucher_type),
+                ledger_name = COALESCE(:ledger_name, ledger_name),
+                expense_category = COALESCE(:expense_category, expense_category),
+                place_of_supply = COALESCE(:place_of_supply, place_of_supply),
+                reverse_charge = COALESCE(:reverse_charge, reverse_charge),
+                applicable_tax_rate_pct = COALESCE(:applicable_tax_rate_pct, applicable_tax_rate_pct),
+                note_type = COALESCE(:note_type, note_type),
+                other_amount = COALESCE(:other_amount, other_amount),
+                boe_date = COALESCE(:boe_date, boe_date),
+                boe_number = COALESCE(:boe_number, boe_number),
+                invoice_value = COALESCE(:invoice_value, invoice_value),
+                taxable_value = COALESCE(:taxable_value, taxable_value),
+                igst = COALESCE(:igst, igst),
+                cgst = COALESCE(:cgst, cgst),
+                sgst = COALESCE(:sgst, sgst),
+                cess = COALESCE(:cess, cess),
+                rate = COALESCE(:rate, rate),
+                hsn_code = COALESCE(:hsn_code, hsn_code),
+                description = COALESCE(:description, description),
+                itc_eligible = COALESCE(:itc_eligible, itc_eligible)
+             WHERE id = :record_id AND client_id = :client_id
+             RETURNING *
+            """
+        ),
+        {
+            "record_id": record_id,
+            "client_id": int(scoped["client_id"]),
+            "invoice_number": _books_body_text(data, "invoice_number") if "invoice_number" in data else _books_body_text(data, "invoiceNumber"),
+            "invoice_date": _einvoice_parse_date_value(_books_payload_get(data, "invoice_date", "invoiceDate"))
+            if ("invoice_date" in data or "invoiceDate" in data)
+            else None,
+            "return_period": next_return_period,
+            "supplier_name": _books_body_text(data, "supplier_name") if "supplier_name" in data else _books_body_text(data, "supplierName"),
+            "supplier_gstin": _books_body_text(data, "supplier_gstin") if "supplier_gstin" in data else _books_body_text(data, "supplierGstin"),
+            "book_voucher_number": _books_body_text(data, "book_voucher_number")
+            if "book_voucher_number" in data
+            else _books_body_text(data, "bookVoucherNumber"),
+            "book_voucher_date": book_voucher_date,
+            "voucher_type": _books_body_text(data, "voucher_type") if "voucher_type" in data else _books_body_text(data, "voucherType"),
+            "ledger_name": _books_body_text(data, "ledger_name") if "ledger_name" in data else _books_body_text(data, "ledgerName"),
+            "expense_category": _books_body_text(data, "expense_category")
+            if "expense_category" in data
+            else _books_body_text(data, "expenseCategory"),
+            "place_of_supply": _books_body_text(data, "place_of_supply") if "place_of_supply" in data else _books_body_text(data, "placeOfSupply"),
+            "reverse_charge": _books_body_text(data, "reverse_charge") if "reverse_charge" in data else _books_body_text(data, "reverseCharge"),
+            "applicable_tax_rate_pct": _books_body_number(data, "applicable_tax_rate_pct")
+            if "applicable_tax_rate_pct" in data
+            else _books_body_number(data, "applicableTaxRatePct"),
+            "note_type": _books_body_text(data, "note_type") if "note_type" in data else _books_body_text(data, "noteType"),
+            "other_amount": _books_body_number(data, "other_amount") if "other_amount" in data else _books_body_number(data, "otherAmount"),
+            "boe_date": _einvoice_parse_date_value(_books_payload_get(data, "boe_date", "boeDate"))
+            if ("boe_date" in data or "boeDate" in data)
+            else None,
+            "boe_number": _books_body_text(data, "boe_number") if "boe_number" in data else _books_body_text(data, "boeNumber"),
+            "invoice_value": _books_body_number(data, "invoice_value") if "invoice_value" in data else _books_body_number(data, "invoiceValue"),
+            "taxable_value": _books_body_number(data, "taxable_value") if "taxable_value" in data else _books_body_number(data, "taxableValue"),
+            "igst": _books_body_number(data, "igst"),
+            "cgst": _books_body_number(data, "cgst"),
+            "sgst": _books_body_number(data, "sgst"),
+            "cess": _books_body_number(data, "cess"),
+            "rate": _books_body_number(data, "rate"),
+            "hsn_code": _books_body_text(data, "hsn_code") if "hsn_code" in data else _books_body_text(data, "hsnCode"),
+            "description": _books_body_text(data, "description"),
+            "itc_eligible": _books_parse_bool(_books_payload_get(data, "itc_eligible", "itcEligible"))
+            if ("itc_eligible" in data or "itcEligible" in data)
+            else None,
+        },
+    ).mappings().first()
+    if not row:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Purchase record not found.")
+    db.commit()
+    return _http_success({"record": _sql_row_dict(row)}, message="Purchase record updated.")
+
+
+@router.delete("/books/purchases/{record_id}")
+async def gst_delete_books_purchase(
+    record_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    if record_id <= 0:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Valid record id is required.")
+    scoped = _books_scoped_record(db, request, user, table_name="books_purchases", record_id=record_id)
+    result = db.execute(
+        text("DELETE FROM books_purchases WHERE id = :record_id AND client_id = :client_id"),
+        {"record_id": record_id, "client_id": int(scoped["client_id"])},
+    )
+    db.commit()
+    if not int(result.rowcount or 0):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Purchase record not found.")
+    return _http_success(message="Purchase record deleted.")
+
+
+@router.delete("/books/purchases/client/{client_id}")
+async def gst_delete_books_purchases_for_client(
+    client_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    workspace = _resolve_workspace_for_compliance_gst(db, request, user)
+    _company_or_404(db, workspace.id, client_id)
+    db.execute(text("DELETE FROM books_purchases WHERE client_id = :client_id"), {"client_id": client_id})
+    db.commit()
+    return _http_success(message="All purchase records deleted.")
+
+
+@router.delete("/books/purchases/client/{client_id}/period/{return_period}")
+async def gst_delete_books_purchases_period(
+    client_id: int,
+    return_period: str,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    workspace = _resolve_workspace_for_compliance_gst(db, request, user)
+    _company_or_404(db, workspace.id, client_id)
+    filters = ["client_id = :client_id", "return_period = :return_period"]
+    params: dict[str, Any] = {"client_id": client_id, "return_period": return_period}
+    financial_year_id = _query_financial_year_id(request.query_params)
+    if financial_year_id:
+        filters.append("financial_year_id = :financial_year_id")
+        params["financial_year_id"] = financial_year_id
+    db.execute(text(f"DELETE FROM books_purchases WHERE {' AND '.join(filters)}"), params)
+    db.commit()
+    return _http_success(message="Purchase records for the period deleted.")
+
+
+@router.delete("/books/purchases/client/{client_id}/range")
+async def gst_delete_books_purchases_range(
+    client_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    workspace = _resolve_workspace_for_compliance_gst(db, request, user)
+    _company_or_404(db, workspace.id, client_id)
+    start_date = _books_parse_filter_date(_books_query_text(request.query_params, "start_date", "startDate"))
+    end_date = _books_parse_filter_date(_books_query_text(request.query_params, "end_date", "endDate"))
+    if not start_date or not end_date:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="start_date and end_date are required")
+    _books_validate_date_range(start_date, end_date)
+    filters = ["client_id = :client_id", "COALESCE(book_voucher_date, invoice_date) BETWEEN CAST(:start_date AS date) AND CAST(:end_date AS date)"]
+    params: dict[str, Any] = {"client_id": client_id, "start_date": start_date, "end_date": end_date}
+    financial_year_id = _query_financial_year_id(request.query_params)
+    if financial_year_id:
+        filters.append("financial_year_id = :financial_year_id")
+        params["financial_year_id"] = financial_year_id
+    db.execute(text(f"DELETE FROM books_purchases WHERE {' AND '.join(filters)}"), params)
+    db.commit()
+    return _http_success(message="Purchase records for the range deleted.")
 
 
 @router.post("/gstr1/import")
