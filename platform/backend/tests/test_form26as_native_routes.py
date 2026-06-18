@@ -545,6 +545,257 @@ class Form26ASNativeRoutesTests(unittest.TestCase):
         self.assertEqual(db.state["auditLogs"][-1]["action"], "BOOKS_DATA_SAVE")
         self.assertEqual(len(db.state["booksDataEntries"]), 3)
 
+    def test_26as_data_dock_preview_save_batches_and_export_are_native(self):
+        parsed = {
+            "header": {
+                "pan": "ABCDE1234F",
+                "financial_year": "2025-26",
+                "assessment_year": "2026-27",
+                "name_of_assessee": "Acme Ltd",
+            },
+            "parts": [
+                {
+                    "part_name": "PART-I",
+                    "part_title": "TDS Details",
+                    "status": "HAS_DATA",
+                    "order_no": 1,
+                    "tables": [
+                        {
+                            "table_name": "Data",
+                            "columns": ["deductor_name", "tan", "section_code"],
+                            "rows": [
+                                {
+                                    "deductor_name": "ABC Deductor",
+                                    "tan": "ABCD12345E",
+                                    "section_code": "194J",
+                                    "raw_row": "tds-raw",
+                                }
+                            ],
+                        }
+                    ],
+                },
+                {
+                    "part_name": "PART-VI",
+                    "part_title": "TCS Details",
+                    "status": "HAS_DATA",
+                    "order_no": 2,
+                    "tables": [
+                        {
+                            "table_name": "Data",
+                            "columns": ["collector_name", "tan", "section_code"],
+                            "rows": [
+                                {
+                                    "collector_name": "XYZ Collector",
+                                    "tan": "BCDE12345F",
+                                    "section_code": "206C",
+                                    "raw_row": "tcs-raw",
+                                }
+                            ],
+                        }
+                    ],
+                },
+            ],
+            "summary": [
+                {"part_name": "PART-I", "part_title": "TDS Details", "status": "HAS_DATA", "table_count": 1, "record_count": 1},
+                {"part_name": "PART-VI", "part_title": "TCS Details", "status": "HAS_DATA", "table_count": 1, "record_count": 1},
+            ],
+            "normalized": {
+                "tds": [
+                    {
+                        "deductor_name": "ABC Deductor",
+                        "tan": "ABCD12345E",
+                        "section_code": "194J",
+                        "transaction_date": "2026-04-01",
+                        "booking_status": "Booked",
+                        "booking_date": "2026-04-02",
+                        "remarks": "",
+                        "amount_paid_or_credited": 1000,
+                        "tds_deducted": 100,
+                        "tds_deposited": 100,
+                        "raw_row": "tds-raw",
+                    }
+                ],
+                "tcs": [
+                    {
+                        "collector_name": "XYZ Collector",
+                        "tan": "BCDE12345F",
+                        "section_code": "206C",
+                        "transaction_date": "2026-04-03",
+                        "booking_status": "Booked",
+                        "booking_date": "2026-04-04",
+                        "remarks": "",
+                        "amount_paid_or_debited": 500,
+                        "tax_collected": 50,
+                        "tcs_deposited": 50,
+                        "raw_row": "tcs-raw",
+                    }
+                ],
+                "defaults": [
+                    {
+                        "financial_year": "2025-26",
+                        "tan": "ABCD12345E",
+                        "short_payment": 1,
+                        "short_deduction_or_collection": 2,
+                        "interest_payment_default": 3,
+                        "interest_deduction_collection_default": 4,
+                        "late_filing_fee_234e": 5,
+                        "interest_220_2": 6,
+                        "total_default": 21,
+                        "raw_row": "default-raw",
+                    }
+                ],
+            },
+        }
+        state = empty_state()
+        state["clientYears"] = [{"id": "Y1", "clientId": "C1", "financialYear": "2025-26"}]
+        state["form26ASImportBatch"] = [
+            {
+                "id": "IB1",
+                "import_batch_id": "BATCH1",
+                "entity_id": "E1",
+                "entity_name": "Acme Ltd",
+                "client_id": "C1",
+                "client_year_id": "Y1",
+                "pan": "ABCDE1234F",
+                "financial_year": "2025-26",
+                "assessment_year": "2026-27",
+                "uploaded_file_name": "26as.zip",
+                "createdAt": "2026-01-01T00:00:00Z",
+                "updatedAt": "2026-01-01T00:00:00Z",
+            }
+        ]
+        state["form26ASDocument"] = [{"id": "DOC1", "import_batch_id": "BATCH1", "parsed_json": parsed}]
+        state["form26ASData"] = [
+            {
+                "id": "OLD1",
+                "entity_id": "E1",
+                "entity_name": "Acme Ltd",
+                "client_id": "C1",
+                "client_year_id": "Y1",
+                "pan": "ABCDE1234F",
+                "financial_year": "2025-26",
+                "assessment_year": "2026-27",
+                "import_batch_id": "OLD_BATCH",
+                "deductor_name": "ABC Deductor",
+                "tan": "ABCD12345E",
+                "section_code": "194J",
+                "transaction_date": "2026-04-01",
+                "booking_status": "Booked",
+                "booking_date": "2026-04-02",
+                "remarks": "",
+                "amount_paid_or_credited": 1000,
+                "tds_deducted": 100,
+                "tds_deposited": 100,
+                "status": "Saved",
+            }
+        ]
+        db = FakeDb(state)
+        client = self.make_client(db)
+
+        batches = client.get("/api/compliance_26as/data-dock/26as/import-batches")
+        self.assertEqual(batches.status_code, 200)
+        self.assertEqual(batches.json()[0]["import_batch_id"], "BATCH1")
+
+        by_batch = client.get("/api/compliance_26as/data-dock/26as/preview/BATCH1")
+        self.assertEqual(by_batch.status_code, 200)
+        self.assertEqual(by_batch.json()["header"]["pan"], "ABCDE1234F")
+
+        scoped_preview = client.get(
+            "/api/compliance_26as/data-dock/26as/preview?client_id=C1&client_year_id=Y1&entity_id=E1&financial_year=2025-26"
+        )
+        self.assertEqual(scoped_preview.status_code, 200)
+        self.assertEqual(scoped_preview.json()["preview_source"], "parsed_batch")
+
+        duplicate_warning = client.post(
+            "/api/compliance_26as/data-dock/26as/save",
+            json={
+                "import_batch_id": "BATCH1",
+                "entity_id": "E1",
+                "entity_name": "Acme Ltd",
+                "client_id": "C1",
+                "client_year_id": "Y1",
+                "financial_year": "2025-26",
+                "assessment_year": "2026-27",
+            },
+        )
+        self.assertEqual(duplicate_warning.status_code, 201)
+        self.assertTrue(duplicate_warning.json()["duplicate_warning"])
+        self.assertEqual(duplicate_warning.json()["duplicate_count"], 1)
+
+        saved = client.post(
+            "/api/compliance_26as/data-dock/26as/save",
+            json={
+                "import_batch_id": "BATCH1",
+                "duplicate_action": "overwrite_all",
+                "entity_id": "E1",
+                "entity_name": "Acme Ltd",
+                "client_id": "C1",
+                "client_year_id": "Y1",
+                "financial_year": "2025-26",
+                "assessment_year": "2026-27",
+            },
+            headers={"x-user-id": "sai"},
+        )
+        self.assertEqual(saved.status_code, 201)
+        self.assertTrue(saved.json()["saved"])
+        self.assertEqual(saved.json()["duplicate_count"], 1)
+        self.assertEqual(db.state["form26ASImportBatch"][0]["save_status"], "Saved")
+        self.assertEqual(len(db.state["form26ASData"]), 1)
+        self.assertEqual(len(db.state["form26ASTCSData"]), 1)
+        self.assertEqual(len(db.state["form26ASDefaultData"]), 1)
+        self.assertEqual(db.state["auditLogs"][-1]["action"], "FORM26AS_RECORDS_SAVED")
+
+        saved_preview = client.get(
+            "/api/compliance_26as/data-dock/26as/preview?client_id=C1&client_year_id=Y1&entity_id=E1&financial_year=2025-26"
+        )
+        self.assertEqual(saved_preview.status_code, 200)
+        self.assertEqual(saved_preview.json()["preview_source"], "parsed_batch")
+
+        exported = client.get("/api/compliance_26as/data-dock/26as/download/BATCH1/excel")
+        self.assertEqual(exported.status_code, 200)
+        self.assertIn("spreadsheetml", exported.headers["content-type"])
+        self.assertIn('"ABC Deductor"', exported.text)
+        self.assertEqual(db.state["auditLogs"][-1]["action"], "FORM26AS_DOWNLOAD_EXCEL")
+
+    def test_26as_saved_db_preview_fallback_is_native(self):
+        state = empty_state()
+        state["clientYears"] = [{"id": "Y1", "clientId": "C1", "financialYear": "2025-26"}]
+        state["form26ASData"] = [
+            {
+                "id": "TDS1",
+                "entity_id": "E1",
+                "entity_name": "Acme Ltd",
+                "client_id": "C1",
+                "client_year_id": "Y1",
+                "pan": "ABCDE1234F",
+                "financial_year": "2025-26",
+                "assessment_year": "2026-27",
+                "import_batch_id": "SAVED1",
+                "deductor_name": "ABC Deductor",
+                "tan": "ABCD12345E",
+                "section_code": "194J",
+                "transaction_date": "2026-04-01",
+                "booking_status": "Booked",
+                "booking_date": "2026-04-02",
+                "amount_paid_or_credited": 1000,
+                "tds_deducted": 100,
+                "tds_deposited": 100,
+                "status": "Saved",
+                "updatedAt": "2026-01-01T00:00:00Z",
+            }
+        ]
+        client = self.make_client(FakeDb(state))
+
+        preview = client.get(
+            "/api/compliance_26as/data-dock/26as/preview?client_id=C1&client_year_id=Y1&entity_id=E1&financial_year=2025-26&pan=ABCDE1234F"
+        )
+
+        self.assertEqual(preview.status_code, 200)
+        body = preview.json()
+        self.assertEqual(body["preview_source"], "saved_db")
+        self.assertEqual(body["normalized"]["tds"][0]["deductor_name"], "ABC Deductor")
+        self.assertEqual(body["summary"][0]["record_count"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

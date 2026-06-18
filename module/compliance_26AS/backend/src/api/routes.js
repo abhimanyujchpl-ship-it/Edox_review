@@ -2155,7 +2155,7 @@ router.get('/data-dock/books/template', (req, res) => {
   return res.send(Buffer.from(csv, 'utf8'));
 });
 
-router.post('/data-dock/books/upload-preview', upload.single('file'), (req, res) => {
+router.post('/data-dock/books/upload-preview', upload.single('file'), async (req, res) => {
   try {
     if (!req.file) return res.status(400).json({ error: 'Books file is required' });
     const uploadDataSource = normalizeBooksSourceValue(req.body.data_source || req.body.books_source || 'edox_books');
@@ -2177,6 +2177,7 @@ router.post('/data-dock/books/upload-preview', upload.single('file'), (req, res)
       rows: validatedRows
     });
     db.booksUploadDrafts.push(draft);
+    await flushDbToDatabase(true);
     const errors = validatedRows.flatMap((row) => row._errors.map((message) => ({ row: row._row_no, message })));
     return res.status(201).json({
       draft_id: draft.id,
@@ -2680,6 +2681,7 @@ router.post('/data-dock/26as/upload-zip', upload.single('file'), async (req, res
       payload: req.body || {},
       actorId: req.headers['x-user-id'] || 'system'
     });
+    await flushDbToDatabase(true);
     return res.status(201).json(result);
   } catch (error) {
     return res.status(400).json({ error: error.message });

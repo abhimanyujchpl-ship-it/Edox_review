@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import csv
 import io
+import json
 import re
 from copy import deepcopy
 from datetime import datetime
@@ -90,9 +91,15 @@ def _error(status_code: int, message: str) -> JSONResponse:
 
 
 def _normalize_financial_year(value: Any) -> str:
-    text_value = str(value or "").strip().upper().replace(" ", "")
+    text_value = re.sub(r"^F\.?\s*Y\.?\s*:?", "", str(value or "").strip().upper()).replace(" ", "")
     if not text_value:
         return ""
+    full_match = re.search(r"(20\d{2})[-/:](20\d{2})", text_value)
+    if full_match:
+        return f"{full_match.group(1)}-{full_match.group(2)[-2:]}"
+    short_match = re.search(r"(20\d{2})[-/:](\d{2})", text_value)
+    if short_match:
+        return f"{short_match.group(1)}-{short_match.group(2)}"
     if len(text_value) == 7 and text_value[4] in {"-", "/"}:
         return f"{text_value[:4]}-{text_value[-2:]}"
     return text_value
@@ -821,6 +828,431 @@ def _books_export_response(rows: list[dict[str, Any]], format_value: str) -> Res
         content=csv_body.encode("utf-8"),
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" if as_xlsx else "text/csv",
         headers={"Content-Disposition": f'attachment; filename="{"books_saved_data.xlsx" if as_xlsx else "books_saved_data.csv"}"'},
+    )
+
+
+def _as_dict(value: Any) -> dict[str, Any]:
+    if isinstance(value, dict):
+        return value
+    if isinstance(value, str) and value.strip():
+        try:
+            parsed = json.loads(value)
+        except json.JSONDecodeError:
+            return {}
+        return parsed if isinstance(parsed, dict) else {}
+    return {}
+
+
+def _form26as_preview_from_document(state: dict[str, list[Any]], import_batch_id: str) -> dict[str, Any]:
+    batch = next(
+        (row for row in state["form26ASImportBatch"] if str(row.get("import_batch_id") or "") == import_batch_id),
+        None,
+    )
+    if not batch:
+        raise ValueError("Import batch not found")
+    document = next(
+        (row for row in state["form26ASDocument"] if str(row.get("import_batch_id") or "") == import_batch_id),
+        None,
+    )
+    if not document:
+        raise ValueError("Document not found")
+    parsed = _as_dict(document.get("parsed_json"))
+    if not parsed:
+        raise ValueError("Parsed document not found")
+    return parsed
+
+
+def _form26as_matches_scope(
+    row: dict[str, Any],
+    scope: dict[str, Any],
+    entity_id: str = "",
+    pan: str = "",
+) -> bool:
+    if _matches_books_scope(
+        {
+            "clientId": row.get("client_id") or row.get("clientId"),
+            "clientYearId": row.get("client_year_id") or row.get("clientYearId"),
+            "financial_year": row.get("financial_year") or row.get("financialYear"),
+            "entity_id": row.get("entity_id"),
+        },
+        scope,
+        entity_id,
+    ):
+        return True
+    if not scope.get("financialYear") or not PAN_RE.match(_profile_pan(pan)):
+        return False
+    return (
+        _normalize_financial_year(row.get("financial_year") or row.get("financialYear") or "") == scope["financialYear"]
+        and _profile_pan(row.get("pan")) == _profile_pan(pan)
+    )
+
+
+def _normal_saved_tds(row: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "deductor_name": row.get("deductor_name") or "",
+        "tan": row.get("tan") or "",
+        "section_code": row.get("section_code") or "",
+        "transaction_date": row.get("transaction_date") or "",
+        "booking_status": row.get("booking_status") or "",
+        "booking_date": row.get("booking_date") or "",
+        "remarks": row.get("remarks") or "",
+        "amount_paid_or_credited": _num(row.get("amount_paid_or_credited")),
+        "tds_deducted": _num(row.get("tds_deducted")),
+        "tds_deposited": _num(row.get("tds_deposited")),
+        "raw_row": row.get("raw_row") or "",
+    }
+
+
+def _normal_saved_tcs(row: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "collector_name": row.get("collector_name") or "",
+        "tan": row.get("tan") or "",
+        "section_code": row.get("section_code") or "",
+        "transaction_date": row.get("transaction_date") or "",
+        "booking_status": row.get("booking_status") or "",
+        "booking_date": row.get("booking_date") or "",
+        "remarks": row.get("remarks") or "",
+        "amount_paid_or_debited": _num(row.get("amount_paid_or_debited")),
+        "tax_collected": _num(row.get("tax_collected")),
+        "tcs_deposited": _num(row.get("tcs_deposited")),
+        "raw_row": row.get("raw_row") or "",
+    }
+
+
+def _normal_saved_default(row: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "financial_year": row.get("financial_year") or "",
+        "tan": row.get("tan") or "",
+        "short_payment": _num(row.get("short_payment")),
+        "short_deduction_or_collection": _num(row.get("short_deduction_or_collection")),
+        "interest_payment_default": _num(row.get("interest_payment_default")),
+        "interest_deduction_collection_default": _num(row.get("interest_deduction_collection_default")),
+        "late_filing_fee_234e": _num(row.get("late_filing_fee_234e")),
+        "interest_220_2": _num(row.get("interest_220_2")),
+        "total_default": _num(row.get("total_default")),
+        "raw_row": row.get("raw_row") or "",
+    }
+
+
+def _saved_26as_preview(
+    tds_rows: list[dict[str, Any]],
+    tcs_rows: list[dict[str, Any]],
+    default_rows: list[dict[str, Any]],
+    latest: dict[str, Any],
+    financial_year: str,
+) -> dict[str, Any]:
+    latest_batch_id = str(latest.get("import_batch_id") or "")
+    scoped_tds = [row for row in tds_rows if str(row.get("import_batch_id") or "") == latest_batch_id] if latest_batch_id else tds_rows
+    scoped_tcs = [row for row in tcs_rows if str(row.get("import_batch_id") or "") == latest_batch_id] if latest_batch_id else tcs_rows
+    scoped_defaults = [row for row in default_rows if str(row.get("import_batch_id") or "") == latest_batch_id] if latest_batch_id else default_rows
+    normalized = {
+        "tds": [_normal_saved_tds(row) for row in scoped_tds],
+        "tcs": [_normal_saved_tcs(row) for row in scoped_tcs],
+        "defaults": [_normal_saved_default(row) for row in scoped_defaults],
+    }
+    parts = [
+        {
+            "part_name": "PART-I",
+            "part_title": "TDS Details",
+            "status": "HAS_DATA" if normalized["tds"] else "NO_TRANSACTIONS",
+            "order_no": 1,
+            "tables": [
+                {
+                    "table_name": "Saved Preview",
+                    "columns": [
+                        "deductor_name",
+                        "tan",
+                        "section_code",
+                        "transaction_date",
+                        "booking_status",
+                        "booking_date",
+                        "remarks",
+                        "amount_paid_or_credited",
+                        "tds_deducted",
+                        "tds_deposited",
+                    ],
+                    "rows": normalized["tds"],
+                }
+            ] if normalized["tds"] else [],
+        },
+        {
+            "part_name": "PART-VI",
+            "part_title": "TCS Details",
+            "status": "HAS_DATA" if normalized["tcs"] else "NO_TRANSACTIONS",
+            "order_no": 2,
+            "tables": [
+                {
+                    "table_name": "Saved Preview",
+                    "columns": [
+                        "collector_name",
+                        "tan",
+                        "section_code",
+                        "transaction_date",
+                        "booking_status",
+                        "booking_date",
+                        "remarks",
+                        "amount_paid_or_debited",
+                        "tax_collected",
+                        "tcs_deposited",
+                    ],
+                    "rows": normalized["tcs"],
+                }
+            ] if normalized["tcs"] else [],
+        },
+        {
+            "part_name": "PART-X",
+            "part_title": "Defaults",
+            "status": "HAS_DATA" if normalized["defaults"] else "NO_TRANSACTIONS",
+            "order_no": 3,
+            "tables": [
+                {
+                    "table_name": "Saved Preview",
+                    "columns": [
+                        "financial_year",
+                        "tan",
+                        "short_payment",
+                        "short_deduction_or_collection",
+                        "interest_payment_default",
+                        "interest_deduction_collection_default",
+                        "late_filing_fee_234e",
+                        "interest_220_2",
+                        "total_default",
+                    ],
+                    "rows": normalized["defaults"],
+                }
+            ] if normalized["defaults"] else [],
+        },
+    ]
+    summary = [
+        {
+            "part_name": part["part_name"],
+            "part_title": part["part_title"],
+            "status": part["status"],
+            "table_count": len(part["tables"]),
+            "record_count": sum(len(table.get("rows") or []) for table in part["tables"]),
+        }
+        for part in parts
+    ]
+    return {
+        "import_batch_id": "",
+        "preview_source": "saved_db",
+        "header": {
+            "pan": str(latest.get("pan") or ""),
+            "financial_year": str(latest.get("financial_year") or financial_year or ""),
+            "assessment_year": str(latest.get("assessment_year") or ""),
+            "name_of_assessee": str(latest.get("entity_name") or ""),
+            "file_creation_date": "",
+            "address": "",
+        },
+        "parts": parts,
+        "summary": summary,
+        "normalized": normalized,
+    }
+
+
+def _form26as_duplicate_key(record: dict[str, Any], batch: dict[str, Any]) -> str:
+    return "|".join(
+        [
+            str(batch.get("pan") or ""),
+            str(batch.get("financial_year") or ""),
+            str(record.get("tan") or ""),
+            str(record.get("section_code") or ""),
+            str(record.get("transaction_date") or ""),
+            str(record.get("amount") or ""),
+            str(record.get("tax_value") or ""),
+            str(record.get("booking_date") or ""),
+        ]
+    )
+
+
+def _form26as_existing_duplicate_keys(state: dict[str, list[Any]], batch: dict[str, Any]) -> set[str]:
+    def _in_scope(record: dict[str, Any]) -> bool:
+        return str(record.get("pan") or "") == str(batch.get("pan") or "") and str(record.get("financial_year") or "") == str(batch.get("financial_year") or "")
+
+    keys: set[str] = set()
+    for record in state["form26ASData"]:
+        if _in_scope(record):
+            keys.add(
+                _form26as_duplicate_key(
+                    {
+                        "tan": record.get("tan"),
+                        "section_code": record.get("section_code"),
+                        "transaction_date": record.get("transaction_date"),
+                        "amount": record.get("amount_paid_or_credited") or record.get("amount_paid_or_debited"),
+                        "tax_value": record.get("tds_deducted") if record.get("tds_deducted") is not None else record.get("tax_collected"),
+                        "booking_date": record.get("booking_date"),
+                    },
+                    batch,
+                )
+            )
+    for record in state["form26ASTCSData"]:
+        if _in_scope(record):
+            keys.add(
+                _form26as_duplicate_key(
+                    {
+                        "tan": record.get("tan"),
+                        "section_code": record.get("section_code"),
+                        "transaction_date": record.get("transaction_date"),
+                        "amount": record.get("amount_paid_or_credited") or record.get("amount_paid_or_debited"),
+                        "tax_value": record.get("tds_deducted") if record.get("tds_deducted") is not None else record.get("tax_collected"),
+                        "booking_date": record.get("booking_date"),
+                    },
+                    batch,
+                )
+            )
+    for record in state["form26ASDefaultData"]:
+        if _in_scope(record):
+            keys.add(
+                _form26as_duplicate_key(
+                    {
+                        "tan": record.get("tan"),
+                        "section_code": "",
+                        "transaction_date": "",
+                        "amount": record.get("short_payment"),
+                        "tax_value": record.get("short_deduction_or_collection"),
+                        "booking_date": "",
+                    },
+                    batch,
+                )
+            )
+    return keys
+
+
+def _form26as_normalized_rows(parsed: dict[str, Any]) -> list[dict[str, Any]]:
+    normalized = _as_dict(parsed.get("normalized"))
+    rows: list[dict[str, Any]] = []
+    for row in normalized.get("tds") if isinstance(normalized.get("tds"), list) else []:
+        rows.append({**row, "part": "PART-I", "amount": row.get("amount_paid_or_credited"), "tax_value": row.get("tds_deducted"), "booking_date": row.get("booking_date")})
+    for row in normalized.get("tcs") if isinstance(normalized.get("tcs"), list) else []:
+        rows.append({**row, "part": "PART-VI", "amount": row.get("amount_paid_or_debited"), "tax_value": row.get("tax_collected"), "booking_date": row.get("booking_date")})
+    for row in normalized.get("defaults") if isinstance(normalized.get("defaults"), list) else []:
+        rows.append({**row, "part": "PART-X", "amount": row.get("short_payment"), "tax_value": row.get("short_deduction_or_collection"), "booking_date": ""})
+    return rows
+
+
+def _form26as_clear_batch_parse_tables(state: dict[str, list[Any]], import_batch_id: str) -> None:
+    state["form26ASPart"] = [row for row in state["form26ASPart"] if str(row.get("import_batch_id") or "") != import_batch_id]
+    state["form26ASTable"] = [row for row in state["form26ASTable"] if str(row.get("import_batch_id") or "") != import_batch_id]
+    state["form26ASRow"] = [row for row in state["form26ASRow"] if str(row.get("import_batch_id") or "") != import_batch_id]
+
+
+def _form26as_persist_parse_tables(state: dict[str, list[Any]], import_batch_id: str, parsed: dict[str, Any]) -> None:
+    _form26as_clear_batch_parse_tables(state, import_batch_id)
+    for part in parsed.get("parts") if isinstance(parsed.get("parts"), list) else []:
+        part_entity = create_entity(
+            {
+                "import_batch_id": import_batch_id,
+                "part_name": part.get("part_name"),
+                "part_title": part.get("part_title"),
+                "status": part.get("status"),
+                "order_no": part.get("order_no"),
+                "created_at": now_iso(),
+            }
+        )
+        state["form26ASPart"].append(part_entity)
+        table_order = 0
+        for table in part.get("tables") if isinstance(part.get("tables"), list) else []:
+            table_order += 1
+            table_entity = create_entity(
+                {
+                    "import_batch_id": import_batch_id,
+                    "part_id": part_entity["id"],
+                    "table_name": table.get("table_name"),
+                    "columns_json": table.get("columns") if isinstance(table.get("columns"), list) else [],
+                    "row_count": len(table.get("rows") if isinstance(table.get("rows"), list) else []),
+                    "order_no": table_order,
+                    "created_at": now_iso(),
+                }
+            )
+            state["form26ASTable"].append(table_entity)
+            parent_row_id = None
+            for row_index, row in enumerate(table.get("rows") if isinstance(table.get("rows"), list) else []):
+                row_entity = create_entity(
+                    {
+                        "import_batch_id": import_batch_id,
+                        "part_id": part_entity["id"],
+                        "table_id": table_entity["id"],
+                        "parent_row_id": None if table.get("table_name") == "Summary" else parent_row_id,
+                        "row_index": row_index + 1,
+                        "row_data_json": row,
+                        "raw_row": row.get("raw_row") if isinstance(row, dict) else "",
+                        "created_at": now_iso(),
+                    }
+                )
+                if table.get("table_name") == "Summary" and row_index == 0:
+                    parent_row_id = row_entity["id"]
+                state["form26ASRow"].append(row_entity)
+
+
+def _form26as_csv_export_response(batch: dict[str, Any], part_i: list[dict[str, Any]], part_vi: list[dict[str, Any]]) -> Response:
+    export_rows = [
+        {
+            "part": "PART-I",
+            "name": row.get("deductor_name"),
+            "tan": row.get("tan"),
+            "section": row.get("section_code"),
+            "transaction_date": row.get("transaction_date"),
+            "booking_date": row.get("booking_date"),
+            "booking_status": row.get("booking_status"),
+            "remarks": row.get("remarks"),
+            "amount": row.get("amount_paid_or_credited"),
+            "tax": row.get("tds_deducted"),
+            "deposited": row.get("tds_deposited"),
+            "status": row.get("status"),
+        }
+        for row in part_i
+    ] + [
+        {
+            "part": "PART-VI",
+            "name": row.get("collector_name"),
+            "tan": row.get("tan"),
+            "section": row.get("section_code"),
+            "transaction_date": row.get("transaction_date"),
+            "booking_date": row.get("booking_date"),
+            "booking_status": row.get("booking_status"),
+            "remarks": row.get("remarks"),
+            "amount": row.get("amount_paid_or_debited"),
+            "tax": row.get("tax_collected"),
+            "deposited": row.get("tcs_deposited"),
+            "status": row.get("status"),
+        }
+        for row in part_vi
+    ]
+    csv_body = "\n".join(
+        [
+            "Entity Name,PAN,Financial Year,Assessment Year,Part,Deductor/Collector Name,TAN,Section,Transaction Date,Booking Date,Booking Status,Remarks,Amount,TDS/TCS,Deposited,Source File,Status",
+            *[
+                ",".join(
+                    _csv_cell(value)
+                    for value in [
+                        batch.get("entity_name"),
+                        batch.get("pan"),
+                        batch.get("financial_year"),
+                        batch.get("assessment_year"),
+                        row.get("part"),
+                        row.get("name"),
+                        row.get("tan"),
+                        row.get("section"),
+                        row.get("transaction_date"),
+                        row.get("booking_date"),
+                        row.get("booking_status"),
+                        row.get("remarks"),
+                        row.get("amount"),
+                        row.get("tax"),
+                        row.get("deposited"),
+                        batch.get("uploaded_file_name"),
+                        row.get("status"),
+                    ]
+                )
+                for row in export_rows
+            ],
+        ]
+    )
+    file_name = f"26AS_{batch.get('financial_year')}_{re.sub(r'[^a-zA-Z0-9]', '_', str(batch.get('entity_name') or 'ENTITY'))}.xlsx"
+    return Response(
+        content=csv_body.encode("utf-8"),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="{file_name}"'},
     )
 
 
@@ -2104,3 +2536,299 @@ def export_saved_books(export_format: str, request: Request, db: Session = Depen
         )
     ]
     return _books_export_response(rows, export_format)
+
+
+@router.get("/data-dock/26as/preview")
+def form26as_data_dock_preview(request: Request, db: Session = Depends(get_db)) -> dict[str, Any]:
+    state = load_state(db)
+    query = request.query_params
+    import_batch_id = str(query.get("import_batch_id") or "")
+    if import_batch_id:
+        try:
+            parsed = _form26as_preview_from_document(state, import_batch_id)
+        except ValueError as error:
+            return _error(status.HTTP_404_NOT_FOUND, str(error))
+        return {"import_batch_id": import_batch_id, **parsed}
+
+    client_id = str(query.get("client_id") or "")
+    client_year_id = str(query.get("client_year_id") or "")
+    entity_id = str(query.get("entity_id") or "")
+    financial_year = str(query.get("financial_year") or "")
+    pan = str(query.get("pan") or "").strip().upper()
+    scope = _resolve_client_year_scope(state, client_id, client_year_id, financial_year)
+
+    matching_batches = sorted(
+        [
+            batch
+            for batch in state["form26ASImportBatch"]
+            if _form26as_matches_scope(
+                {
+                    "client_id": batch.get("client_id"),
+                    "client_year_id": batch.get("client_year_id"),
+                    "financial_year": batch.get("financial_year"),
+                    "entity_id": batch.get("entity_id"),
+                    "pan": batch.get("pan"),
+                },
+                scope,
+                entity_id,
+                pan,
+            )
+        ],
+        key=lambda row: str(row.get("updatedAt") or row.get("createdAt") or ""),
+        reverse=True,
+    )
+    latest_batch = next(
+        (
+            batch
+            for batch in matching_batches
+            if any(str(doc.get("import_batch_id") or "") == str(batch.get("import_batch_id") or "") for doc in state["form26ASDocument"])
+        ),
+        None,
+    )
+    if latest_batch:
+        import_batch_id = str(latest_batch.get("import_batch_id") or "")
+        try:
+            parsed = _form26as_preview_from_document(state, import_batch_id)
+        except ValueError as error:
+            return _error(status.HTTP_404_NOT_FOUND, str(error))
+        return {"import_batch_id": import_batch_id, "preview_source": "parsed_batch", **parsed}
+
+    tds_rows = [
+        row
+        for row in state["form26ASData"]
+        if _form26as_matches_scope(row, scope, entity_id, pan)
+    ]
+    tcs_rows = [
+        row
+        for row in state["form26ASTCSData"]
+        if _form26as_matches_scope(row, scope, entity_id, pan)
+    ]
+    default_rows = [
+        row
+        for row in state["form26ASDefaultData"]
+        if _form26as_matches_scope(row, scope, entity_id, pan)
+    ]
+    if not tds_rows and not tcs_rows and not default_rows:
+        return _error(status.HTTP_404_NOT_FOUND, "26AS preview not found for selected scope")
+
+    sorted_saved_rows = sorted(
+        [*tds_rows, *tcs_rows, *default_rows],
+        key=lambda row: str(row.get("updatedAt") or row.get("updated_at") or row.get("createdAt") or row.get("created_at") or ""),
+        reverse=True,
+    )
+    return _saved_26as_preview(tds_rows, tcs_rows, default_rows, sorted_saved_rows[0], financial_year)
+
+
+@router.get("/data-dock/26as/preview/{import_batch_id}")
+def form26as_data_dock_preview_by_batch(import_batch_id: str, db: Session = Depends(get_db)) -> dict[str, Any]:
+    state = load_state(db)
+    try:
+        parsed = _form26as_preview_from_document(state, import_batch_id)
+    except ValueError as error:
+        return _error(status.HTTP_400_BAD_REQUEST, str(error))
+    return {"import_batch_id": import_batch_id, **parsed}
+
+
+@router.post("/data-dock/26as/save", status_code=status.HTTP_201_CREATED)
+def save_form26as_preview(request: Request, payload: dict[str, Any], db: Session = Depends(get_db)) -> dict[str, Any]:
+    state = load_state(db)
+    import_batch_id = str(payload.get("import_batch_id") or "")
+    batch = next(
+        (row for row in state["form26ASImportBatch"] if str(row.get("import_batch_id") or "") == import_batch_id),
+        None,
+    )
+    if not batch:
+        return _error(status.HTTP_400_BAD_REQUEST, "Import batch not found")
+
+    if "entity_id" in payload:
+        batch["entity_id"] = payload.get("entity_id")
+    if "entity_name" in payload:
+        batch["entity_name"] = payload.get("entity_name")
+    if "client_id" in payload:
+        batch["client_id"] = payload.get("client_id")
+    if "client_year_id" in payload:
+        batch["client_year_id"] = payload.get("client_year_id")
+    if "financial_year" in payload:
+        batch["financial_year"] = _normalize_financial_year(payload.get("financial_year"))
+    if "assessment_year" in payload:
+        batch["assessment_year"] = _normalize_financial_year(payload.get("assessment_year"))
+
+    try:
+        parsed = _form26as_preview_from_document(state, import_batch_id)
+    except ValueError as error:
+        return _error(status.HTTP_400_BAD_REQUEST, str(error))
+
+    header = _as_dict(parsed.get("header"))
+    parsed_financial_year = _normalize_financial_year(header.get("financial_year"))
+    parsed_assessment_year = _normalize_financial_year(header.get("assessment_year"))
+    if parsed_financial_year:
+        batch["financial_year"] = parsed_financial_year
+    if parsed_assessment_year:
+        batch["assessment_year"] = parsed_assessment_year
+
+    _form26as_persist_parse_tables(state, import_batch_id, parsed)
+    existing_keys = _form26as_existing_duplicate_keys(state, batch)
+    normalized_rows = _form26as_normalized_rows(parsed)
+    duplicates = [row for row in normalized_rows if _form26as_duplicate_key(row, batch) in existing_keys]
+    duplicate_action = str(payload.get("duplicate_action") or "")
+    if duplicates and not duplicate_action:
+        return {
+            "duplicate_warning": True,
+            "duplicate_count": len(duplicates),
+            "options": ["skip", "overwrite_all", "append", "replace", "new_version"],
+        }
+
+    def _in_batch_scope(record: dict[str, Any]) -> bool:
+        return (
+            str(record.get("pan") or "") == str(batch.get("pan") or "")
+            and str(record.get("financial_year") or "") == str(batch.get("financial_year") or "")
+        )
+
+    if duplicate_action in {"replace", "overwrite_all"}:
+        state["form26ASData"] = [row for row in state["form26ASData"] if not _in_batch_scope(row)]
+        state["form26ASTCSData"] = [row for row in state["form26ASTCSData"] if not _in_batch_scope(row)]
+        state["form26ASDefaultData"] = [row for row in state["form26ASDefaultData"] if not _in_batch_scope(row)]
+
+    skip_set: set[str] = set()
+    if duplicate_action == "skip":
+        skip_set = {_form26as_duplicate_key(row, batch) for row in duplicates}
+
+    normalized = _as_dict(parsed.get("normalized"))
+    timestamp = now_iso()
+    for row in normalized.get("tds") if isinstance(normalized.get("tds"), list) else []:
+        if _form26as_duplicate_key({**row, "amount": row.get("amount_paid_or_credited"), "tax_value": row.get("tds_deducted"), "booking_date": row.get("booking_date")}, batch) in skip_set:
+            continue
+        state["form26ASData"].append(
+            create_entity(
+                {
+                    "entity_id": batch.get("entity_id"),
+                    "entity_name": batch.get("entity_name"),
+                    "client_id": batch.get("client_id"),
+                    "client_year_id": batch.get("client_year_id") or "",
+                    "pan": batch.get("pan"),
+                    "financial_year": batch.get("financial_year"),
+                    "assessment_year": batch.get("assessment_year"),
+                    "source_type": "ZIP Upload",
+                    "source_file_name": batch.get("uploaded_file_name"),
+                    "import_batch_id": import_batch_id,
+                    "deductor_name": row.get("deductor_name"),
+                    "tan": row.get("tan"),
+                    "section_code": row.get("section_code"),
+                    "transaction_date": row.get("transaction_date"),
+                    "booking_status": row.get("booking_status"),
+                    "booking_date": row.get("booking_date"),
+                    "remarks": row.get("remarks"),
+                    "amount_paid_or_credited": row.get("amount_paid_or_credited"),
+                    "tds_deducted": row.get("tds_deducted"),
+                    "tds_deposited": row.get("tds_deposited"),
+                    "raw_row": row.get("raw_row"),
+                    "status": "Saved",
+                    "created_at": timestamp,
+                    "updated_at": timestamp,
+                }
+            )
+        )
+
+    for row in normalized.get("tcs") if isinstance(normalized.get("tcs"), list) else []:
+        if _form26as_duplicate_key({**row, "amount": row.get("amount_paid_or_debited"), "tax_value": row.get("tax_collected"), "booking_date": row.get("booking_date")}, batch) in skip_set:
+            continue
+        state["form26ASTCSData"].append(
+            create_entity(
+                {
+                    "entity_id": batch.get("entity_id"),
+                    "entity_name": batch.get("entity_name"),
+                    "client_id": batch.get("client_id"),
+                    "client_year_id": batch.get("client_year_id") or "",
+                    "pan": batch.get("pan"),
+                    "financial_year": batch.get("financial_year"),
+                    "assessment_year": batch.get("assessment_year"),
+                    "source_type": "ZIP Upload",
+                    "source_file_name": batch.get("uploaded_file_name"),
+                    "import_batch_id": import_batch_id,
+                    "collector_name": row.get("collector_name"),
+                    "tan": row.get("tan"),
+                    "section_code": row.get("section_code"),
+                    "transaction_date": row.get("transaction_date"),
+                    "booking_status": row.get("booking_status"),
+                    "booking_date": row.get("booking_date"),
+                    "remarks": row.get("remarks"),
+                    "amount_paid_or_debited": row.get("amount_paid_or_debited"),
+                    "tax_collected": row.get("tax_collected"),
+                    "tcs_deposited": row.get("tcs_deposited"),
+                    "raw_row": row.get("raw_row"),
+                    "status": "Saved",
+                    "created_at": timestamp,
+                    "updated_at": timestamp,
+                }
+            )
+        )
+
+    for row in normalized.get("defaults") if isinstance(normalized.get("defaults"), list) else []:
+        state["form26ASDefaultData"].append(
+            create_entity(
+                {
+                    "entity_id": batch.get("entity_id"),
+                    "entity_name": batch.get("entity_name"),
+                    "client_id": batch.get("client_id"),
+                    "client_year_id": batch.get("client_year_id") or "",
+                    "pan": batch.get("pan"),
+                    "financial_year": batch.get("financial_year"),
+                    "assessment_year": batch.get("assessment_year"),
+                    "source_file_name": batch.get("uploaded_file_name"),
+                    "import_batch_id": import_batch_id,
+                    "tan": row.get("tan"),
+                    **row,
+                    "raw_row": row.get("raw_row"),
+                    "status": "Saved",
+                    "created_at": timestamp,
+                    "updated_at": timestamp,
+                }
+            )
+        )
+
+    batch["save_status"] = "Saved"
+    batch["error_count"] = 0
+    batch["updatedAt"] = now_iso()
+    push_audit(
+        state,
+        _actor_id(request),
+        "FORM26AS_RECORDS_SAVED",
+        "Form26ASImportBatch",
+        import_batch_id,
+        None,
+        {"duplicate_action": duplicate_action or "none"},
+    )
+    save_state(db, state)
+    db.commit()
+    return {"import_batch_id": import_batch_id, "saved": True, "duplicate_count": len(duplicates)}
+
+
+@router.get("/data-dock/26as/import-batches")
+def list_form26as_import_batches(db: Session = Depends(get_db)) -> list[dict[str, Any]]:
+    return load_state(db)["form26ASImportBatch"]
+
+
+@router.get("/data-dock/26as/download/{import_batch_id}/excel")
+def download_form26as_excel(import_batch_id: str, db: Session = Depends(get_db)) -> Response:
+    state = load_state(db)
+    batch = next(
+        (row for row in state["form26ASImportBatch"] if str(row.get("import_batch_id") or "") == import_batch_id),
+        None,
+    )
+    if not batch:
+        return _error(status.HTTP_404_NOT_FOUND, "Batch not found")
+    part_i = [row for row in state["form26ASData"] if str(row.get("import_batch_id") or "") == import_batch_id]
+    part_vi = [row for row in state["form26ASTCSData"] if str(row.get("import_batch_id") or "") == import_batch_id]
+    response = _form26as_csv_export_response(batch, part_i, part_vi)
+    push_audit(
+        state,
+        "system",
+        "FORM26AS_DOWNLOAD_EXCEL",
+        "Form26ASImportBatch",
+        import_batch_id,
+        None,
+        {"fileName": response.headers.get("Content-Disposition", "")},
+    )
+    save_state(db, state)
+    db.commit()
+    return response
