@@ -6,6 +6,7 @@
 CREATE TABLE IF NOT EXISTS tracker_entities (
   id UUID PRIMARY KEY,
   license_id INTEGER,
+  platform_company_id INTEGER,
   entity_name TEXT NOT NULL,
   entity_code TEXT,
   financial_year TEXT,
@@ -17,6 +18,7 @@ CREATE TABLE IF NOT EXISTS tracker_entities (
 
 ALTER TABLE tracker_entities
   ADD COLUMN IF NOT EXISTS license_id INTEGER,
+  ADD COLUMN IF NOT EXISTS platform_company_id INTEGER,
   ADD COLUMN IF NOT EXISTS entity_name TEXT NOT NULL DEFAULT '',
   ADD COLUMN IF NOT EXISTS entity_code TEXT,
   ADD COLUMN IF NOT EXISTS financial_year TEXT,
@@ -101,6 +103,31 @@ CREATE TABLE IF NOT EXISTS tracker_investments (LIKE tracker_rents INCLUDING ALL
 CREATE TABLE IF NOT EXISTS tracker_deposits (LIKE tracker_rents INCLUDING ALL);
 CREATE TABLE IF NOT EXISTS tracker_share_capital (LIKE tracker_rents INCLUDING ALL);
 CREATE TABLE IF NOT EXISTS tracker_provisions (LIKE tracker_rents INCLUDING ALL);
+CREATE TABLE IF NOT EXISTS tracker_fixed_asset_register (LIKE tracker_rents INCLUDING ALL);
+
+ALTER TABLE tracker_insurance
+  ADD COLUMN IF NOT EXISTS entity_id UUID REFERENCES tracker_entities(id);
+
+ALTER TABLE tracker_prepaid_expenses
+  ADD COLUMN IF NOT EXISTS entity_id UUID REFERENCES tracker_entities(id);
+
+ALTER TABLE tracker_loans
+  ADD COLUMN IF NOT EXISTS entity_id UUID REFERENCES tracker_entities(id);
+
+ALTER TABLE tracker_investments
+  ADD COLUMN IF NOT EXISTS entity_id UUID REFERENCES tracker_entities(id);
+
+ALTER TABLE tracker_deposits
+  ADD COLUMN IF NOT EXISTS entity_id UUID REFERENCES tracker_entities(id);
+
+ALTER TABLE tracker_share_capital
+  ADD COLUMN IF NOT EXISTS entity_id UUID REFERENCES tracker_entities(id);
+
+ALTER TABLE tracker_provisions
+  ADD COLUMN IF NOT EXISTS entity_id UUID REFERENCES tracker_entities(id);
+
+ALTER TABLE tracker_fixed_asset_register
+  ADD COLUMN IF NOT EXISTS entity_id UUID REFERENCES tracker_entities(id);
 
 CREATE TABLE IF NOT EXISTS tracker_module_records (
   id UUID PRIMARY KEY,

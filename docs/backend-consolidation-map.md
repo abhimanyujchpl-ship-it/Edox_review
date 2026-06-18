@@ -96,13 +96,14 @@ The Tracker consolidation prep slice is tracked in `docs/tracker-consolidation-p
 
 The Tracker API behavior-locking slice is now in place. Tracker platform-native extraction phase 1 moved read-only `health`, `ping`, `entities`, and `dashboard` behavior into `platform/backend`. Phase 2 moved validation TB mock and fixed-assets read/report/status/master GET routes into `platform/backend`. Phase 3 moved fixed-assets master mutations into `platform/backend`. Phase 4 moved fixed-assets delete, attachment append, and tracker-status update into `platform/backend`. Phase 5 moved fixed-assets asset create/update into `platform/backend`. Phase 6 moved fixed-assets import into `platform/backend`. Phase 7 moved core rent record routes into `platform/backend`. Phase 8 moved entity writes, rent import/upload-batch history, and generic Tracker module records/imports/upload batches into `platform/backend`. Phase 9 removed Tracker sidecar startup/watch behavior from the platform launch scripts. Phase 10 removed the remaining unknown-path sidecar fallback and Tracker sidecar config. Phase 11 added the Tracker Flyway draft at `platform/backend/db/migration/V2__tracker_tables.sql`.
 
-The next implementation slice should validate Tracker and Payroll database ownership and then start the next sidecar merge:
+Tracker and Payroll Flyway validation is complete. Details are in `docs/flyway-validation-tracker-payroll.md`.
 
-1. Confirm whether legacy tables such as `tracker_insurance`, `tracker_loans`, and similar LIKE tables contain production rows.
-2. Apply the Tracker Flyway draft to an empty database and reconcile it against a copy of the current database.
-3. Apply the Payroll Flyway draft to an empty database and reconcile it against a copy of the current database.
-4. Decide the Flyway baseline strategy for the current database.
-5. Start the 26AS backend merge.
+The next implementation slice should close Flyway baseline planning and then start the next sidecar merge:
+
+1. Decide the Flyway baseline strategy for the current database: `V1__baseline_existing_schema.sql` versus Flyway `baselineOnMigrate`.
+2. Confirm whether Java/Spring Boot should own Flyway from day one or whether FastAPI should run the first baseline validation before Java starts.
+3. Start the 26AS backend merge.
+4. Continue GST planning separately for top-level GST Portal and Compliance GST.
 
 ## Current Guard Coverage
 
@@ -110,7 +111,7 @@ The next implementation slice should validate Tracker and Payroll database owner
 | --- | --- |
 | Master Admin | Platform route and static import guard in place. |
 | Tracker | Frontend calls platform route; Tracker routes for health, ping, entity list/write, dashboard, validation TB mock, rent, generic modules, upload batches, and fixed-assets now run natively in `platform/backend`; platform launch scripts no longer start/watch `5201`; unknown Tracker paths return platform 404; first Flyway draft exists at `platform/backend/db/migration/V2__tracker_tables.sql`. |
-| Payroll | All known Payroll routes now run natively in `platform/backend`; the platform catch-all sidecar proxy and auto-start settings were removed; unknown Payroll paths return platform 404; first Flyway draft exists at `platform/backend/db/migration/V3__payroll_tables.sql`; single-surface tests still block browser calls to `5106`. |
+| Payroll | All known Payroll routes now run natively in `platform/backend`; the platform catch-all sidecar proxy and auto-start settings were removed; unknown Payroll paths return platform 404; first Flyway draft exists at `platform/backend/db/migration/V3__payroll_tables.sql`; Tracker/Payroll Flyway validation passed on 2026-06-18; single-surface tests still block browser calls to `5106`. |
 | 26AS | Frontend uses platform route; sidecar gateway token is required; single-surface tests include `3310`. |
 | Compliance GST | Platform route smoke coverage exists separately from GST Portal. |
 | GST Portal | Platform route smoke coverage exists for the top-level GST Portal module. |

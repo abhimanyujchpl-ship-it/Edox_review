@@ -49,9 +49,9 @@ These folders are retained for reference or bridge parity while the app is conso
 ## Next Slices
 
 1. Keep tightening guards around legacy standalone folders without deleting them prematurely.
-2. Validate the Tracker Flyway draft against an empty database and a copy of the current database.
-3. Validate the Payroll Flyway draft against an empty database and a copy of the current database.
-4. Start the 26AS backend merge after Tracker/Payroll DB validation.
+2. Decide the Flyway baseline strategy now that Tracker and Payroll drafts have passed validation.
+3. Start the 26AS backend merge.
+4. Keep GST Portal and Compliance GST planning separate because they are different GST surfaces.
 5. Create Spring Boot/Flyway foundation only after the single public frontend/backend surface and first sidecar merge pattern are stable.
 
 ## Completed Slices
@@ -75,3 +75,4 @@ These folders are retained for reference or bridge parity while the app is conso
 - Tracker sidecar fallback/config was removed from the platform backend; unknown Tracker paths now return platform 404.
 - Added the first Tracker Flyway draft at `platform/backend/db/migration/V2__tracker_tables.sql` and documented its validation plan in `docs/tracker-flyway-plan.md`.
 - Payroll shell/access, dashboard/onboarding, settings, masters, salary setup, salary assignments, employee/leave/attendance operations, approvals, payouts, salary-advice generation/draft/monthly processing/import, reports, notifications, and tickets now run natively in `platform/backend`; the Payroll catch-all sidecar proxy and `5106` auto-start dependency were removed; first Payroll Flyway draft exists at `platform/backend/db/migration/V3__payroll_tables.sql`.
+- Tracker and Payroll Flyway drafts were applied cleanly to a disposable empty PostgreSQL database, re-applied idempotently, and compared against the current app database shape on 2026-06-18. Details are in `docs/flyway-validation-tracker-payroll.md`.

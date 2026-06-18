@@ -104,6 +104,6 @@ Payroll schema is currently created by `ensurePayrollSchema()` in `modules/PayRo
 ## Open Checks Before Java/Flyway Ownership
 
 - Confirm whether Payroll `entity_id` should always use platform `Company.id`.
-- Validate the Payroll Flyway draft against an empty database and a current database copy.
+- Payroll Flyway validation against an empty PostgreSQL database and the current database shape was completed on 2026-06-18. Details are in `docs/flyway-validation-tracker-payroll.md`.
 - Inventory heavyweight attendance auto-completion/reconciliation behavior before the Java rewrite.
 - Decide Payroll Flyway baseline strategy after Tracker and Payroll DB validation is complete.

@@ -37,7 +37,8 @@ WHERE relname IN (
   'tracker_investments',
   'tracker_deposits',
   'tracker_share_capital',
-  'tracker_provisions'
+  'tracker_provisions',
+  'tracker_fixed_asset_register'
 )
 ORDER BY relname;
 ```
@@ -52,9 +53,21 @@ Also compare the draft with the current live schema for:
 - Null values in `tracker_entities.license_id` before adding stricter ownership rules.
 - Duplicate fixed asset numbers per entity before relying on `ux_fixed_assets_entity_asset_no`.
 
+## Validation Result
+
+`V2__tracker_tables.sql` was validated on 2026-06-18 with `platform/backend/tools/validate_flyway_drafts.py`.
+
+- Clean empty PostgreSQL apply passed.
+- Idempotent re-apply on the same scratch schema passed.
+- Current database comparison has no current Tracker tables or columns missing from the draft after adding `tracker_entities.platform_company_id` and the legacy `tracker_fixed_asset_register` compatibility table.
+- Legacy LIKE tables currently have `0` rows and will receive nullable `entity_id` columns when the draft is applied.
+- `fixed_asset_schedule_master` and `fixed_asset_status_history` are new draft-owned tables and are not in the current database yet.
+
+Detailed validation notes are in `docs/flyway-validation-tracker-payroll.md`.
+
 ## Acceptance
 
 - Tracker application tests stay green using the platform-native routes.
-- The migration applies cleanly to an empty database.
-- The migration is reconciled against a copy of the current database without data loss.
+- The migration applies cleanly to an empty database. Completed on 2026-06-18.
+- The migration is reconciled against the current database shape without draft gaps. Completed on 2026-06-18; final live apply should still use a database copy.
 - New Tracker schema changes stop being added from application startup once Flyway ownership starts.
