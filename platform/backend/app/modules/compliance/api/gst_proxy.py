@@ -4746,6 +4746,1170 @@ def _books_scoped_record(
     return _sql_row_dict(row)
 
 
+BOOKS_GSTR1_JSON_VERSION = "GST3.2.2"
+BOOKS_GSTR1_B2CL_INVOICE_THRESHOLD = 250000
+BOOKS_GSTR1_STATE_NAME_TO_CODE = {
+    re.sub(r"[^a-z0-9]+", "", name.lower()): code
+    for code, name in GSTR1_STATE_CODE_TO_NAME.items()
+}
+
+
+def _books_gstr1_round_money(value: Any) -> float:
+    parsed = _books_parse_number(value, 0)
+    return round(float(parsed or 0), 2)
+
+
+def _books_gstr1_normalize_token(value: Any) -> str:
+    return re.sub(r"[^a-z0-9]+", "", str(value or "").strip().lower())
+
+
+def _books_gstr1_normalize_gstin(value: Any) -> str:
+    gstin = _clean_text(value, uppercase=True)
+    return gstin if GSTIN_RE.match(gstin) else ""
+
+
+def _books_gstr1_format_date(value: Any) -> str:
+    parsed = _einvoice_parse_date_value(value)
+    if parsed:
+        try:
+            return date.fromisoformat(parsed).strftime("%d-%m-%Y")
+        except ValueError:
+            return parsed
+    text_value = str(value or "").strip()
+    dmy = re.match(r"^(\d{2})-(\d{2})-(\d{4})", text_value)
+    return f"{dmy.group(1)}-{dmy.group(2)}-{dmy.group(3)}" if dmy else text_value
+
+
+def _books_gstr1_resolve_state_code(value: Any, fallback_code: str = "") -> str:
+    raw = str(value or "").strip()
+    if not raw:
+        return fallback_code
+    code_match = re.match(r"^([0-9]{2})", raw)
+    if code_match and code_match.group(1) in GSTR1_STATE_CODE_TO_NAME:
+        return code_match.group(1)
+    return BOOKS_GSTR1_STATE_NAME_TO_CODE.get(_books_gstr1_normalize_token(raw), fallback_code)
+
+
+def _books_gstr1_sale_pos_code(row: dict[str, Any], supplier_state_code: str) -> str:
+    customer_gstin = _books_gstr1_normalize_gstin(row.get("customer_gstin"))
+    fallback = customer_gstin[:2] if customer_gstin else supplier_state_code
+    return _books_gstr1_resolve_state_code(row.get("place_of_supply"), fallback)
+
+
+def _books_gstr1_invoice_value(row: dict[str, Any], *, absolute: bool = False) -> float:
+    calculated = sum(
+        _books_gstr1_round_money(row.get(field))
+        for field in ("taxable_value", "igst", "cgst", "sgst", "cess", "other_amount")
+    )
+    value = _books_gstr1_round_money(row.get("invoice_value")) or _books_gstr1_round_money(calculated)
+    return abs(value) if absolute else value
+
+
+def _books_gstr1_note_kind(row: dict[str, Any]) -> str | None:
+    signal = " ".join(
+        str(row.get(field) or "").lower()
+        for field in ("note_type", "invoice_type", "vch_type", "voucher_reference", "invoice_number")
+    )
+    if re.search(r"\b(credit|cr[ ._-]?note|cn)\b", signal):
+        return "C"
+    if re.search(r"\b(debit|dr[ ._-]?note|dn)\b", signal):
+        return "D"
+    if _books_gstr1_round_money(row.get("taxable_value")) < 0 or _books_gstr1_round_money(row.get("invoice_value")) < 0:
+        return "C"
+    return None
+
+
+def _books_gstr1_signed_amount(row: dict[str, Any], field: str, note_kind: str | None) -> float:
+    value = _books_gstr1_round_money(row.get(field))
+    if note_kind == "C" and value > 0:
+        return -value
+    if note_kind == "D" and value < 0:
+        return abs(value)
+    return value
+
+
+def _books_gstr1_rate(row: dict[str, Any]) -> float:
+    return _books_gstr1_round_money(
+        row.get("rate") or row.get("tax_rate") or row.get("applicable_tax_rate_pct")
+    )
+
+
+def _books_gstr1_yes_no(value: Any) -> str:
+    normalized = str(value or "").strip().lower()
+    return "Yes" if normalized in {"yes", "y", "true", "1"} else "No"
+
+
+def _books_gstr1_item(row: dict[str, Any], index: int, *, absolute: bool = False, sign_multiplier: float = 1) -> dict[str, Any]:
+    def amount(field: str) -> float:
+        value = _books_gstr1_round_money(row.get(field))
+        return abs(value) if absolute else _books_gstr1_round_money(value * sign_multiplier)
+
+    detail: dict[str, Any] = {"txval": amount("taxable_value"), "rt": _books_gstr1_rate(row)}
+    taxes = {
+        "iamt": amount("igst"),
+        "camt": amount("cgst"),
+        "samt": amount("sgst"),
+        "csamt": amount("cess"),
+    }
+    detail.update({key: value for key, value in taxes.items() if value != 0})
+    return {"num": index, "itm_det": detail}
+
+
+def _books_gstr1_append_hsn_row(
+    bucket: dict[str, dict[str, Any]],
+    row: dict[str, Any],
+    supply_group: str,
+    note_kind: str | None,
+) -> None:
+    hsn = str(row.get("hsn_code") or "").strip()
+    if not hsn:
+        return
+    rate = _books_gstr1_rate(row)
+    key = f"{supply_group}|{hsn}|{rate}"
+    current = bucket.setdefault(
+        key,
+        {
+            "hsn_sc": hsn,
+            "uqc": "NA",
+            "qty": 0,
+            "txval": 0,
+            "rt": rate,
+            "iamt": 0,
+            "samt": 0,
+            "camt": 0,
+            "csamt": 0,
+        },
+    )
+    sign = -1 if note_kind == "C" else 1
+    current["txval"] = _books_gstr1_round_money(current["txval"] + abs(_books_gstr1_round_money(row.get("taxable_value"))) * sign)
+    current["iamt"] = _books_gstr1_round_money(current["iamt"] + abs(_books_gstr1_round_money(row.get("igst"))) * sign)
+    current["camt"] = _books_gstr1_round_money(current["camt"] + abs(_books_gstr1_round_money(row.get("cgst"))) * sign)
+    current["samt"] = _books_gstr1_round_money(current["samt"] + abs(_books_gstr1_round_money(row.get("sgst"))) * sign)
+    current["csamt"] = _books_gstr1_round_money(current["csamt"] + abs(_books_gstr1_round_money(row.get("cess"))) * sign)
+
+
+def _books_gstr1_append_doc_issue(
+    bucket: dict[int, list[dict[str, Any]]],
+    row: dict[str, Any],
+    note_kind: str | None,
+) -> None:
+    invoice_number = str(row.get("invoice_number") or "").strip()
+    if not invoice_number:
+        return
+    doc_num = 4 if note_kind == "D" else 5 if note_kind == "C" else 1
+    docs = bucket.setdefault(doc_num, [])
+    if any(doc.get("from") == invoice_number and doc.get("to") == invoice_number for doc in docs):
+        return
+    docs.append({"num": len(docs) + 1, "from": invoice_number, "to": invoice_number, "totnum": 1, "cancel": 0, "net_issue": 1})
+
+
+def _books_gstr1_json_list(value: Any) -> list[Any] | None:
+    if isinstance(value, list):
+        return value
+    if isinstance(value, str) and value.strip():
+        try:
+            parsed = json.loads(value)
+        except json.JSONDecodeError:
+            return None
+        return parsed if isinstance(parsed, list) else None
+    return None
+
+
+def _books_gstr1_manual_document_summary(value: Any) -> list[dict[str, Any]] | None:
+    items = _books_gstr1_json_list(value)
+    if items is None:
+        return None
+    groups: dict[int, list[dict[str, Any]]] = {}
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        doc_num = _parse_positive_int(str(item.get("docNum") or item.get("doc_num") or item.get("docType") or item.get("doc_type") or ""))
+        if not doc_num or doc_num < 1 or doc_num > 12:
+            continue
+        from_value = _clean_text(item.get("from") or item.get("srFrom") or item.get("sr_from"))
+        to_value = _clean_text(item.get("to") or item.get("srTo") or item.get("sr_to"))
+        total = max(0, int(_books_gstr1_round_money(item.get("total") or item.get("totalNumber") or item.get("total_number"))))
+        cancelled = max(0, int(_books_gstr1_round_money(item.get("cancelled") or item.get("cancel") or item.get("cancelledNumber"))))
+        if not from_value or not to_value or total <= 0:
+            continue
+        safe_cancelled = min(cancelled, total)
+        groups.setdefault(doc_num, []).append(
+            {"from": from_value, "to": to_value, "totnum": total, "cancel": safe_cancelled, "net_issue": max(0, total - safe_cancelled)}
+        )
+    result = [
+        {"doc_num": doc_num, "docs": [{"num": index + 1, **doc} for index, doc in enumerate(docs)]}
+        for doc_num, docs in sorted(groups.items())
+        if docs
+    ]
+    return result
+
+
+def _books_gstr1_manual_hsn_summary(value: Any) -> dict[str, list[dict[str, Any]]] | None:
+    items = _books_gstr1_json_list(value)
+    if items is None:
+        return None
+    hsn: dict[str, list[dict[str, Any]]] = {"hsn_b2b": [], "hsn_b2c": []}
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        bucket = "hsn_b2b" if _clean_text(item.get("supplyType") or item.get("supply_type"), uppercase=True) == "B2B" else "hsn_b2c"
+        hsn_code = _clean_text(item.get("hsnCode") or item.get("hsn_code") or item.get("hsn_sc"))
+        taxable_value = _books_gstr1_round_money(item.get("taxableValue") or item.get("taxable_value") or item.get("txval"))
+        if not hsn_code or taxable_value <= 0:
+            continue
+        row = {
+            "hsn_sc": hsn_code,
+            "uqc": _clean_text(item.get("uqc") or "NA") or "NA",
+            "qty": _books_gstr1_round_money(item.get("quantity") or item.get("qty")),
+            "txval": taxable_value,
+            "rt": _books_gstr1_round_money(item.get("rate") or item.get("rt")),
+            "iamt": _books_gstr1_round_money(item.get("igst") or item.get("iamt")),
+            "camt": _books_gstr1_round_money(item.get("cgst") or item.get("camt")),
+            "samt": _books_gstr1_round_money(item.get("sgst") or item.get("samt")),
+            "csamt": _books_gstr1_round_money(item.get("cess") or item.get("csamt")),
+        }
+        description = _clean_optional_text(item.get("description") or item.get("desc") or item.get("productName") or item.get("product_name"))
+        if description:
+            row["desc"] = description
+        hsn[bucket].append(row)
+    hsn["hsn_b2b"] = [{"num": index + 1, **row} for index, row in enumerate(hsn["hsn_b2b"])]
+    hsn["hsn_b2c"] = [{"num": index + 1, **row} for index, row in enumerate(hsn["hsn_b2c"])]
+    return hsn if hsn["hsn_b2b"] or hsn["hsn_b2c"] else None
+
+
+def _books_gstr1_finalize_hsn(bucket: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
+    rows = sorted(bucket.values(), key=lambda row: f"{row.get('hsn_sc')}-{row.get('rt')}")
+    return [{"num": index + 1, **row} for index, row in enumerate(rows)]
+
+
+def _books_gstr1_build_json(
+    rows: list[dict[str, Any]],
+    supplier_profile: dict[str, Any],
+    *,
+    document_summary: Any = None,
+    hsn_summary: Any = None,
+) -> dict[str, Any]:
+    if not rows:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Select at least one Books Sales transaction.")
+    return_periods = sorted({str(row.get("return_period") or "").strip() for row in rows if str(row.get("return_period") or "").strip()})
+    if len(return_periods) != 1:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Selected rows must belong to one return period before generating GSTR-1 JSON.",
+        )
+    unsupported_exports = [row for row in rows if re.search(r"export|exp", str(row.get("invoice_type") or ""), flags=re.IGNORECASE)]
+    if unsupported_exports:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Export invoice JSON is not enabled yet. Remove export rows from the selection for this first GSTR-1 JSON flow.",
+        )
+    invalid_gstins = [
+        row for row in rows
+        if str(row.get("customer_gstin") or "").strip() and not _books_gstr1_normalize_gstin(row.get("customer_gstin"))
+    ]
+    if invalid_gstins:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Selected rows include {len(invalid_gstins)} invalid customer GSTIN value(s). Fix or exclude them before generating GSTR-1 JSON.",
+        )
+    missing_invoice_fields = [
+        row for row in rows
+        if not str(row.get("invoice_number") or "").strip() or not _books_gstr1_format_date(row.get("invoice_date") or row.get("book_date"))
+    ]
+    if missing_invoice_fields:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Selected rows include {len(missing_invoice_fields)} row(s) without invoice number or invoice/book date.",
+        )
+
+    manual_doc_summary = _books_gstr1_manual_document_summary(document_summary)
+    has_manual_doc_summary = manual_doc_summary is not None
+    manual_hsn_summary = _books_gstr1_manual_hsn_summary(hsn_summary)
+    supplier_gstin = _books_gstr1_normalize_gstin(supplier_profile.get("gstin"))
+    supplier_state_code = _books_gstr1_resolve_state_code(supplier_profile.get("state_code"), supplier_gstin[:2])
+
+    b2b_by_gstin: dict[str, dict[str, Any]] = {}
+    b2cl_by_pos: dict[str, dict[str, Any]] = {}
+    cdnr_by_gstin: dict[str, dict[str, Any]] = {}
+    cdnur: list[dict[str, Any]] = []
+    b2cs_by_key: dict[str, dict[str, Any]] = {}
+    hsn_b2b: dict[str, dict[str, Any]] = {}
+    hsn_b2c: dict[str, dict[str, Any]] = {}
+    doc_issue_by_type: dict[int, list[dict[str, Any]]] = {}
+
+    for row in rows:
+        invoice_number = str(row.get("invoice_number") or "").strip()
+        invoice_date = _books_gstr1_format_date(row.get("invoice_date") or row.get("book_date"))
+        pos = _books_gstr1_sale_pos_code(row, supplier_state_code)
+        supply_type = "INTRA" if pos == supplier_state_code else "INTER"
+        customer_gstin = _books_gstr1_normalize_gstin(row.get("customer_gstin"))
+        note_kind = _books_gstr1_note_kind(row)
+        invoice_value = _books_gstr1_invoice_value(row, absolute=bool(note_kind))
+        is_b2c_large = (
+            not customer_gstin
+            and supply_type == "INTER"
+            and abs(_books_gstr1_invoice_value(row, absolute=True)) > BOOKS_GSTR1_B2CL_INVOICE_THRESHOLD
+        )
+        _books_gstr1_append_hsn_row(hsn_b2b if customer_gstin else hsn_b2c, row, "b2b" if customer_gstin else "b2c", note_kind)
+        if not has_manual_doc_summary:
+            _books_gstr1_append_doc_issue(doc_issue_by_type, row, note_kind)
+
+        if customer_gstin:
+            if note_kind:
+                party = cdnr_by_gstin.setdefault(customer_gstin, {"ctin": customer_gstin, "nt": []})
+                party["nt"].append(
+                    {
+                        "ntty": note_kind,
+                        "nt_num": invoice_number,
+                        "nt_dt": invoice_date,
+                        "p_gst": "N",
+                        "val": invoice_value,
+                        "pos": pos,
+                        "rchrg": "Y" if _books_gstr1_yes_no(row.get("reverse_charge")) == "Yes" else "N",
+                        "itms": [_books_gstr1_item(row, 1, absolute=True)],
+                    }
+                )
+            else:
+                party = b2b_by_gstin.setdefault(customer_gstin, {"ctin": customer_gstin, "inv": []})
+                party["inv"].append(
+                    {
+                        "inum": invoice_number,
+                        "idt": invoice_date,
+                        "val": invoice_value,
+                        "pos": pos,
+                        "rchrg": "Y" if _books_gstr1_yes_no(row.get("reverse_charge")) == "Yes" else "N",
+                        "inv_typ": "R",
+                        "itms": [_books_gstr1_item(row, 1)],
+                    }
+                )
+            continue
+
+        if note_kind and is_b2c_large:
+            cdnur.append(
+                {
+                    "typ": "B2CL",
+                    "ntty": note_kind,
+                    "nt_num": invoice_number,
+                    "nt_dt": invoice_date,
+                    "p_gst": "N",
+                    "val": invoice_value,
+                    "pos": pos,
+                    "itms": [_books_gstr1_item(row, 1, absolute=True)],
+                }
+            )
+            continue
+        if not note_kind and is_b2c_large:
+            state = b2cl_by_pos.setdefault(pos, {"pos": pos, "inv": []})
+            state["inv"].append({"inum": invoice_number, "idt": invoice_date, "val": invoice_value, "itms": [_books_gstr1_item(row, 1)]})
+            continue
+
+        rate = _books_gstr1_rate(row)
+        b2cs_key = f"{supply_type}|{pos}|{rate}|OE"
+        summary = b2cs_by_key.setdefault(
+            b2cs_key,
+            {"sply_ty": supply_type, "rt": rate, "typ": "OE", "pos": pos, "txval": 0, "iamt": 0, "camt": 0, "samt": 0, "csamt": 0},
+        )
+        summary["txval"] = _books_gstr1_round_money(summary["txval"] + _books_gstr1_signed_amount(row, "taxable_value", note_kind))
+        summary["iamt"] = _books_gstr1_round_money(summary["iamt"] + _books_gstr1_signed_amount(row, "igst", note_kind))
+        summary["camt"] = _books_gstr1_round_money(summary["camt"] + _books_gstr1_signed_amount(row, "cgst", note_kind))
+        summary["samt"] = _books_gstr1_round_money(summary["samt"] + _books_gstr1_signed_amount(row, "sgst", note_kind))
+        summary["csamt"] = _books_gstr1_round_money(summary["csamt"] + _books_gstr1_signed_amount(row, "cess", note_kind))
+
+    payload: dict[str, Any] = {
+        "gstin": supplier_gstin,
+        "fp": return_periods[0],
+        "version": BOOKS_GSTR1_JSON_VERSION,
+        "hash": "hash",
+    }
+    b2b = sorted(b2b_by_gstin.values(), key=lambda row: row["ctin"])
+    b2cl = sorted(b2cl_by_pos.values(), key=lambda row: row["pos"])
+    cdnr = sorted(cdnr_by_gstin.values(), key=lambda row: row["ctin"])
+    b2cs_rows: list[dict[str, Any]] = []
+    for row in sorted(b2cs_by_key.values(), key=lambda item: f"{item.get('pos')}-{item.get('rt')}"):
+        next_row = dict(row)
+        for tax_key in ("iamt", "camt", "samt", "csamt"):
+            if next_row.get(tax_key) == 0:
+                next_row.pop(tax_key, None)
+        if next_row.get("txval") != 0 or any(next_row.get(key) for key in ("iamt", "camt", "samt", "csamt")):
+            b2cs_rows.append(next_row)
+    if b2b:
+        payload["b2b"] = b2b
+    if b2cl:
+        payload["b2cl"] = b2cl
+    if b2cs_rows:
+        payload["b2cs"] = b2cs_rows
+    if cdnr:
+        payload["cdnr"] = cdnr
+    if cdnur:
+        payload["cdnur"] = cdnur
+
+    hsn = {"hsn_b2b": _books_gstr1_finalize_hsn(hsn_b2b), "hsn_b2c": _books_gstr1_finalize_hsn(hsn_b2c)}
+    if manual_hsn_summary:
+        payload["hsn"] = manual_hsn_summary
+    elif hsn["hsn_b2b"] or hsn["hsn_b2c"]:
+        payload["hsn"] = hsn
+
+    doc_det = manual_doc_summary if has_manual_doc_summary else [
+        {"doc_num": doc_num, "docs": [{"num": index + 1, **doc} for index, doc in enumerate(docs)]}
+        for doc_num, docs in sorted(doc_issue_by_type.items())
+    ]
+    if doc_det:
+        payload["doc_issue"] = {"doc_det": doc_det}
+    return payload
+
+
+def _books_gstr1_section_summary(payload: dict[str, Any]) -> dict[str, int]:
+    def count_invoices(parties: Any) -> int:
+        return sum(len(party.get("inv") or []) for party in parties) if isinstance(parties, list) else 0
+
+    def count_notes(parties: Any) -> int:
+        return sum(len(party.get("nt") or []) for party in parties) if isinstance(parties, list) else 0
+
+    doc_det = payload.get("doc_issue", {}).get("doc_det") if isinstance(payload.get("doc_issue"), dict) else []
+    return {
+        "b2b_parties": len(payload.get("b2b") or []) if isinstance(payload.get("b2b"), list) else 0,
+        "b2b_invoices": count_invoices(payload.get("b2b")),
+        "b2cl_states": len(payload.get("b2cl") or []) if isinstance(payload.get("b2cl"), list) else 0,
+        "b2cl_invoices": count_invoices(payload.get("b2cl")),
+        "b2cs_rows": len(payload.get("b2cs") or []) if isinstance(payload.get("b2cs"), list) else 0,
+        "cdnr_parties": len(payload.get("cdnr") or []) if isinstance(payload.get("cdnr"), list) else 0,
+        "cdnr_notes": count_notes(payload.get("cdnr")),
+        "cdnur_notes": len(payload.get("cdnur") or []) if isinstance(payload.get("cdnur"), list) else 0,
+        "hsn_b2b_rows": len(payload.get("hsn", {}).get("hsn_b2b") or []) if isinstance(payload.get("hsn"), dict) else 0,
+        "hsn_b2c_rows": len(payload.get("hsn", {}).get("hsn_b2c") or []) if isinstance(payload.get("hsn"), dict) else 0,
+        "doc_issue_types": len(doc_det) if isinstance(doc_det, list) else 0,
+        "doc_issue_rows": sum(len(doc.get("docs") or []) for doc in doc_det) if isinstance(doc_det, list) else 0,
+    }
+
+
+def _books_gstr1_totals(rows: list[dict[str, Any]]) -> dict[str, float]:
+    totals = {"taxable": 0.0, "igst": 0.0, "cgst": 0.0, "sgst": 0.0, "cess": 0.0, "invoice_value": 0.0}
+    for row in rows:
+        note_kind = _books_gstr1_note_kind(row)
+        invoice_value = _books_gstr1_invoice_value(row)
+        totals["taxable"] = _books_gstr1_round_money(totals["taxable"] + _books_gstr1_signed_amount(row, "taxable_value", note_kind))
+        totals["igst"] = _books_gstr1_round_money(totals["igst"] + _books_gstr1_signed_amount(row, "igst", note_kind))
+        totals["cgst"] = _books_gstr1_round_money(totals["cgst"] + _books_gstr1_signed_amount(row, "cgst", note_kind))
+        totals["sgst"] = _books_gstr1_round_money(totals["sgst"] + _books_gstr1_signed_amount(row, "sgst", note_kind))
+        totals["cess"] = _books_gstr1_round_money(totals["cess"] + _books_gstr1_signed_amount(row, "cess", note_kind))
+        if note_kind == "C" and invoice_value > 0:
+            invoice_value = -invoice_value
+        elif note_kind == "D" and invoice_value < 0:
+            invoice_value = abs(invoice_value)
+        totals["invoice_value"] = _books_gstr1_round_money(totals["invoice_value"] + invoice_value)
+    return totals
+
+
+def _books_gstr1_safe_download_filename(value: Any, fallback: str = "gstr1_books_selected.json") -> str:
+    raw = str(value or fallback).replace("\\", "/").split("?")[0].split("#")[0]
+    base = Path(raw).name or fallback
+    cleaned = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', "-", base)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip().lstrip(".")[:180]
+    return cleaned or fallback
+
+
+def _books_gstr1_save_download_file(
+    *,
+    client_id: int,
+    financial_year_id: int | None,
+    filename: str,
+    payload: dict[str, Any],
+) -> dict[str, Any]:
+    safe_filename = _books_gstr1_safe_download_filename(filename)
+    buffer = json.dumps(_einvoice_json_safe(payload), indent=2).encode("utf-8")
+    uploads_root = _compliance_uploads_root().resolve()
+    generated_root = (uploads_root / "generated" / "gstr1").resolve()
+    target_dir = (generated_root / f"client-{client_id or 'unknown'}" / f"fy-{financial_year_id or 'unknown'}").resolve()
+    try:
+        target_dir.relative_to(generated_root)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid generated GSTR-1 download directory.") from exc
+    target_dir.mkdir(parents=True, exist_ok=True)
+    timestamp = datetime.utcnow().strftime("%Y%m%dT%H%M%SZ")
+    target_path = (target_dir / f"{timestamp}_{safe_filename}").resolve()
+    try:
+        target_path.relative_to(generated_root)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid generated GSTR-1 download path.") from exc
+    target_path.write_bytes(buffer)
+    return {
+        "path": target_path.relative_to(uploads_root).as_posix(),
+        "filename": safe_filename,
+        "contentType": "application/json; charset=utf-8",
+        "bytes": len(buffer),
+    }
+
+
+def _books_gstr1_resolve_download_path(stored_path: Any) -> Path | None:
+    normalized = str(stored_path or "").replace("\\", "/").strip()
+    if not normalized or "\x00" in normalized or normalized.startswith("/") or re.match(r"^[A-Za-z]:", normalized):
+        return None
+    if not normalized.startswith("generated/gstr1/"):
+        return None
+    uploads_root = _compliance_uploads_root().resolve()
+    generated_root = (uploads_root / "generated" / "gstr1").resolve()
+    target = (uploads_root / normalized).resolve()
+    try:
+        target.relative_to(generated_root)
+    except ValueError:
+        return None
+    return target
+
+
+def _books_log_gst_activity(
+    db: Session,
+    *,
+    client_id: int,
+    financial_year_id: int | None,
+    module_key: str,
+    action_type: str,
+    severity: str = "info",
+    entity_type: str | None = None,
+    entity_ids: dict[str, Any] | None = None,
+    details: dict[str, Any] | None = None,
+    created_by: int | None = None,
+) -> int | None:
+    row = db.execute(
+        text(
+            """
+            INSERT INTO gst_activity_log (
+                client_id, financial_year_id, module_key, action_type, severity,
+                entity_type, entity_ids, details, created_by
+            ) VALUES (
+                :client_id, :financial_year_id, :module_key, :action_type, :severity,
+                :entity_type, CAST(:entity_ids AS jsonb), CAST(:details AS jsonb), :created_by
+            )
+            RETURNING id
+            """
+        ),
+        {
+            "client_id": client_id,
+            "financial_year_id": financial_year_id,
+            "module_key": module_key,
+            "action_type": action_type,
+            "severity": severity,
+            "entity_type": entity_type,
+            "entity_ids": json.dumps(_einvoice_json_safe(entity_ids), default=str) if entity_ids is not None else None,
+            "details": json.dumps(_einvoice_json_safe(details), default=str) if details is not None else None,
+            "created_by": created_by,
+        },
+    ).mappings().first()
+    return int(row["id"]) if row and row.get("id") is not None else None
+
+
+def _books_gstr1_file_filters(financial_year_id: int, return_period: str, gstin_id: int | None) -> dict[str, Any]:
+    return {
+        "financialYearId": financial_year_id,
+        "returnPeriod": return_period,
+        "startDate": None,
+        "endDate": None,
+        "search": None,
+        "invoiceNumber": None,
+        "partyName": None,
+        "gstin": None,
+        "voucherType": None,
+        "minTaxable": None,
+        "maxTaxable": None,
+        "gstinId": gstin_id,
+        "forceNoRows": False,
+        "itcEligible": None,
+        "sortBy": "book_date",
+        "sortDir": "ASC",
+    }
+
+
+def _books_gstr1_row_issue(row: dict[str, Any], code: str, message: str, severity: str = "error") -> dict[str, Any]:
+    return {
+        "code": code,
+        "severity": severity,
+        "message": message,
+        "rowId": row.get("id"),
+        "invoiceNumber": row.get("invoice_number"),
+        "party": row.get("customer_name"),
+    }
+
+
+def _books_gstr1_file_issues(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    issues: list[dict[str, Any]] = []
+    for row in rows:
+        invoice_number = str(row.get("invoice_number") or "").strip()
+        invoice_date = _books_gstr1_format_date(row.get("invoice_date") or row.get("book_date"))
+        if not invoice_number or not invoice_date:
+            issues.append(_books_gstr1_row_issue(row, "MISSING_INVOICE_FIELDS", "Invoice number and invoice/book date are required."))
+        if row.get("invalid_gstin"):
+            issues.append(_books_gstr1_row_issue(row, "INVALID_CUSTOMER_GSTIN", "Customer GSTIN is invalid."))
+        if row.get("out_of_period"):
+            issues.append(_books_gstr1_row_issue(row, "OUT_OF_PERIOD", "Invoice/book date does not match the return period.", "warning"))
+        if row.get("amount_mismatch"):
+            issues.append(_books_gstr1_row_issue(row, "AMOUNT_MISMATCH", "Invoice value is lower than taxable value plus tax.", "warning"))
+        if int(row.get("duplicate_count") or 0) > 1:
+            issues.append(_books_gstr1_row_issue(row, "DUPLICATE_INVOICE", "Possible duplicate invoice for the same customer GSTIN.", "warning"))
+        if re.search(r"export|exp", str(row.get("invoice_type") or ""), flags=re.IGNORECASE):
+            issues.append(_books_gstr1_row_issue(row, "EXPORT_NOT_SUPPORTED", "Export invoice JSON is not enabled yet."))
+    return issues
+
+
+def _books_gstr1_issue_counts(issues: list[dict[str, Any]]) -> dict[str, int]:
+    return {
+        "errors": sum(1 for issue in issues if issue.get("severity") == "error"),
+        "warnings": sum(1 for issue in issues if issue.get("severity") != "error"),
+    }
+
+
+def _books_gstr1_sort_value(return_period: Any) -> int:
+    normalized = _einvoice_normalize_return_period(return_period)
+    if not normalized:
+        return 10**12
+    return int(normalized[2:]) * 12 + int(normalized[:2])
+
+
+def _books_gstr1_month_name(return_period: Any) -> str:
+    return PORTAL_MONTH_NAME_BY_MM.get(str(return_period or "")[:2], "").title()
+
+
+def _books_gstr1_label(return_period: Any) -> str:
+    normalized = _einvoice_normalize_return_period(return_period)
+    if not normalized:
+        return str(return_period or "")
+    month = _books_gstr1_month_name(normalized)[:3] or normalized[:2]
+    return f"{month} {normalized[2:]}"
+
+
+def _books_gstr1_financial_year_periods(financial_year: dict[str, Any]) -> list[str]:
+    start = _normalize_gst_date(financial_year.get("year_start") or financial_year.get("start_date"))
+    end = _normalize_gst_date(financial_year.get("year_end") or financial_year.get("end_date"))
+    if not start or not end:
+        return []
+    try:
+        cursor = date.fromisoformat(start).replace(day=1)
+        end_date = date.fromisoformat(end).replace(day=1)
+    except ValueError:
+        return []
+    periods: list[str] = []
+    while cursor <= end_date:
+        periods.append(f"{cursor.month:02d}{cursor.year}")
+        cursor = date(cursor.year + 1, 1, 1) if cursor.month == 12 else date(cursor.year, cursor.month + 1, 1)
+    return periods
+
+
+def _books_gstr1_normalize_filing_status(value: Any) -> str:
+    normalized = re.sub(r"[^A-Z_]+", "", str(value or "").strip().upper().replace("-", "_").replace(" ", "_"))
+    if not normalized:
+        return "NOT_FILED"
+    if normalized in {"FILED", "SUBMITTED", "DONE", "YES"}:
+        return "FILED"
+    if normalized in {"NIL", "NILRETURN", "NIL_FILED"}:
+        return "NIL_FILED"
+    if normalized in {"NOTAPPLICABLE", "NOT_APPLICABLE", "NA"}:
+        return "NOT_APPLICABLE"
+    if normalized in {"PENDING", "IN_PROGRESS", "DUE", "OVERDUE"}:
+        return "PENDING"
+    return "NOT_FILED"
+
+
+def _books_gstr1_status_is_filed(value: Any) -> bool:
+    return _books_gstr1_normalize_filing_status(value) in {"FILED", "NIL_FILED"}
+
+
+def _books_gstr1_filing_status_map(
+    db: Session,
+    *,
+    client_id: int,
+    financial_year_id: int,
+    periods: list[str],
+) -> dict[str, dict[str, Any]]:
+    if not periods:
+        return {}
+    summary_rows = db.execute(
+        text(
+            """
+            SELECT return_period, filing_status, filed_date, arn, source, synced_at, updated_at
+              FROM gst_filing_summary
+             WHERE client_id = :client_id
+               AND financial_year_id = :financial_year_id
+               AND return_period = ANY(:periods)
+               AND UPPER(REPLACE(COALESCE(return_type, ''), '-', '')) = 'GSTR1'
+            """
+        ),
+        {"client_id": client_id, "financial_year_id": financial_year_id, "periods": periods},
+    ).mappings().all()
+    imported_rows = db.execute(
+        text(
+            """
+            SELECT return_period,
+                   MAX(filing_date) AS filing_date,
+                   MAX(arn) AS arn,
+                   BOOL_OR(
+                     filing_date IS NOT NULL
+                     OR NULLIF(TRIM(COALESCE(arn, '')), '') IS NOT NULL
+                   ) AS is_filed
+              FROM gstr1_data
+             WHERE client_id = :client_id
+               AND financial_year_id = :financial_year_id
+               AND return_period = ANY(:periods)
+             GROUP BY return_period
+            """
+        ),
+        {"client_id": client_id, "financial_year_id": financial_year_id, "periods": periods},
+    ).mappings().all()
+    summary_by_period = {str(row.get("return_period")): _sql_row_dict(row) for row in summary_rows}
+    imported_by_period = {str(row.get("return_period")): _sql_row_dict(row) for row in imported_rows}
+    status_map: dict[str, dict[str, Any]] = {}
+    for period in periods:
+        summary = summary_by_period.get(period)
+        imported = imported_by_period.get(period)
+        has_summary_filed_evidence = bool(summary and (summary.get("filed_date") or _clean_text(summary.get("arn"))))
+        if summary:
+            filing_status = "FILED" if has_summary_filed_evidence else _books_gstr1_normalize_filing_status(summary.get("filing_status"))
+        elif imported and imported.get("is_filed"):
+            filing_status = "FILED"
+        else:
+            filing_status = "NOT_FILED"
+        status_map[period] = {
+            "returnPeriod": period,
+            "label": _books_gstr1_label(period),
+            "filingStatus": filing_status,
+            "filed": _books_gstr1_status_is_filed(filing_status),
+            "filedDate": (summary or {}).get("filed_date") or (imported or {}).get("filing_date"),
+            "arn": (summary or {}).get("arn") or (imported or {}).get("arn"),
+            "source": (summary or {}).get("source") or ("DERIVED_DATA" if imported and imported.get("is_filed") else "NONE"),
+            "syncedAt": (summary or {}).get("synced_at"),
+            "updatedAt": (summary or {}).get("updated_at"),
+        }
+    return status_map
+
+
+def _books_gstr1_eligible_periods(financial_year: dict[str, Any], filing_map: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
+    periods = sorted(_books_gstr1_financial_year_periods(financial_year), key=_books_gstr1_sort_value)
+    first_open = next((period for period in periods if not filing_map.get(period, {}).get("filed")), None)
+    if not first_open:
+        return []
+    row = filing_map.get(first_open) or {"returnPeriod": first_open, "filingStatus": "NOT_FILED", "filed": False}
+    return [{"returnPeriod": first_open, "label": _books_gstr1_label(first_open), "filingStatus": row.get("filingStatus") or "NOT_FILED", "filed": False}]
+
+
+def _books_effective_gstin(
+    db: Session,
+    company: Company,
+    request: Request,
+    payload: dict[str, Any],
+) -> dict[str, Any] | None:
+    gstin_id = _books_selected_gstin_id(db, company, request, payload)
+    if not gstin_id:
+        return None
+    row = db.execute(
+        text(
+            """
+            SELECT id, gstin, state_code, trade_name, NULL::text AS legal_name
+              FROM client_gstins
+             WHERE client_id = :client_id AND id = :gstin_id
+             LIMIT 1
+            """
+        ),
+        {"client_id": int(company.id), "gstin_id": gstin_id},
+    ).mappings().first()
+    return _sql_row_dict(row) if row else None
+
+
+def _books_gstr1_export_profile(
+    db: Session,
+    company: Company,
+    *,
+    requested_gstin_id: int | None,
+    rows: list[dict[str, Any]],
+) -> dict[str, Any]:
+    row_gstin_ids = sorted({int(row.get("gstin_id")) for row in rows if _parse_positive_int(str(row.get("gstin_id") or ""))})
+    target_gstin_id = requested_gstin_id
+    if not target_gstin_id and len(row_gstin_ids) == 1:
+        target_gstin_id = row_gstin_ids[0]
+    if not target_gstin_id and len(row_gstin_ids) > 1:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Selected rows contain multiple supplier GSTINs. Select one GSTIN scope before generating GSTR-1 JSON.",
+        )
+    if target_gstin_id and any(row_id != target_gstin_id for row_id in row_gstin_ids):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Selected rows do not match the selected supplier GSTIN scope.")
+
+    row = None
+    if target_gstin_id:
+        row = db.execute(
+            text(
+                """
+                SELECT id, gstin, state_code, trade_name, NULL::text AS legal_name
+                  FROM client_gstins
+                 WHERE client_id = :client_id AND id = :gstin_id
+                 LIMIT 1
+                """
+            ),
+            {"client_id": int(company.id), "gstin_id": target_gstin_id},
+        ).mappings().first()
+    if not row:
+        row = db.execute(
+            text(
+                """
+                SELECT id, gstin, state_code, trade_name, NULL::text AS legal_name
+                  FROM client_gstins
+                 WHERE client_id = :client_id
+                 ORDER BY COALESCE(is_primary, false) DESC, created_at, id
+                 LIMIT 1
+                """
+            ),
+            {"client_id": int(company.id)},
+        ).mappings().first()
+    profile = _sql_row_dict(row) if row else {}
+    if not profile:
+        entity_gstin = None
+        if target_gstin_id:
+            entity_gstin = (
+                db.query(EntityGstin)
+                .filter(EntityGstin.entity_id == int(company.id), EntityGstin.id == target_gstin_id)
+                .first()
+            )
+        entity_gstin = entity_gstin or (
+            db.query(EntityGstin)
+            .filter(EntityGstin.entity_id == int(company.id))
+            .order_by(EntityGstin.is_primary.desc(), EntityGstin.id.asc())
+            .first()
+        )
+        if entity_gstin:
+            profile = {
+                "id": None,
+                "gstin": entity_gstin.gstin,
+                "state_code": getattr(entity_gstin, "state_code", None),
+                "trade_name": getattr(company, "display_name", None),
+                "legal_name": getattr(company, "legal_name", None),
+            }
+    if not profile:
+        profile = {
+            "id": None,
+            "gstin": getattr(company, "gstin", None),
+            "state_code": getattr(company, "state_code", None),
+            "trade_name": getattr(company, "display_name", None),
+            "legal_name": getattr(company, "legal_name", None),
+        }
+    gstin = _books_gstr1_normalize_gstin(profile.get("gstin"))
+    if not gstin:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="A valid supplier GSTIN is required before generating GSTR-1 JSON.")
+    return {**profile, "gstin": gstin, "state_code": _books_gstr1_resolve_state_code(profile.get("state_code"), gstin[:2])}
+
+
+def _books_generate_gstr1_file(
+    db: Session,
+    *,
+    user: LocalAuthUser,
+    company: Company,
+    client_id: int,
+    financial_year_id: int,
+    return_period: str,
+    gstin_id: int | None,
+    selected_ids: Any,
+    document_summary: Any = None,
+    hsn_summary: Any = None,
+) -> dict[str, Any]:
+    filters = _books_gstr1_file_filters(financial_year_id, return_period, gstin_id)
+    ids = _books_parse_ids(selected_ids)
+    dataset = _books_load_dataset(db, module_key="sales", client_id=client_id, filters=filters, page=1, limit=0, ids=ids)
+    if not dataset["records"]:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="No Books Sales transactions found for selected GSTR-1 period.")
+    if ids and len(dataset["records"]) != len(ids):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Some selected Books Sales rows are outside the selected client, FY, period, or GSTIN scope.",
+        )
+    supplier_profile = _books_gstr1_export_profile(db, company, requested_gstin_id=filters.get("gstinId"), rows=dataset["records"])
+    issues = _books_gstr1_file_issues(dataset["records"])
+    issue_counts = _books_gstr1_issue_counts(issues)
+    if issue_counts["errors"] > 0:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Resolve {issue_counts['errors']} blocking issue(s) before generating GSTR-1 JSON.",
+        )
+    payload = _books_gstr1_build_json(dataset["records"], supplier_profile, document_summary=document_summary, hsn_summary=hsn_summary)
+    filename = f"gstr1_books_{payload['gstin']}_{payload['fp']}_{'selected' if ids else 'period'}.json"
+    generated_file = _books_gstr1_save_download_file(
+        client_id=client_id,
+        financial_year_id=financial_year_id,
+        filename=filename,
+        payload=payload,
+    )
+    section_summary = _books_gstr1_section_summary(payload)
+    totals = _books_gstr1_totals(dataset["records"])
+    activity_id = _books_log_gst_activity(
+        db,
+        client_id=client_id,
+        financial_year_id=financial_year_id,
+        module_key="gstr1",
+        action_type="gstr1_json_generated",
+        severity="info",
+        entity_type="books_sales",
+        entity_ids={"booksSalesIds": [row.get("id") for row in dataset["records"]]},
+        details={
+            "source": "file_gstr1_selected" if ids else "file_gstr1_period",
+            "format": "json",
+            "version": payload.get("version"),
+            "gstin": payload.get("gstin"),
+            "returnPeriod": payload.get("fp"),
+            "selectedCount": len(dataset["records"]),
+            "filename": filename,
+            "generatedFile": generated_file,
+            "sections": section_summary,
+            "totals": totals,
+            "issueCounts": issue_counts,
+        },
+        created_by=int(user.id) if getattr(user, "id", None) else None,
+    )
+    db.commit()
+    return {
+        "payload": payload,
+        "filename": filename,
+        "generatedFile": generated_file,
+        "downloadId": activity_id,
+        "recordCount": len(dataset["records"]),
+        "sectionSummary": section_summary,
+        "totals": totals,
+        "issueCounts": issue_counts,
+    }
+
+
+def _books_direct_import_fingerprint(record: dict[str, Any], module: str) -> str:
+    if module == "sales":
+        return _create_import_fingerprint(
+            [
+                record.get("invoice_type") or "",
+                record.get("customer_gstin") or "",
+                record.get("invoice_number") or "",
+                record.get("invoice_date") or "",
+                record.get("taxable_value") or 0,
+                record.get("igst") or 0,
+                record.get("cgst") or 0,
+                record.get("sgst") or 0,
+                record.get("cess") or 0,
+                record.get("invoice_value") or 0,
+                record.get("voucher_reference") or "",
+            ]
+        )
+    return _create_import_fingerprint(
+        [
+            record.get("invoice_type") or "",
+            record.get("supplier_gstin") or "",
+            record.get("invoice_number") or "",
+            record.get("invoice_date") or "",
+            record.get("taxable_value") or 0,
+            record.get("igst") or 0,
+            record.get("cgst") or 0,
+            record.get("sgst") or 0,
+            record.get("cess") or 0,
+            record.get("invoice_value") or 0,
+            record.get("book_voucher_number") or "",
+        ]
+    )
+
+
+def _books_direct_import_insert_sql(module: str) -> Any:
+    if module == "sales":
+        return text(
+            """
+            INSERT INTO books_sales (
+                client_id, financial_year_id, return_period, invoice_number, invoice_date, book_date,
+                customer_name, customer_gstin, place_of_supply, reverse_charge, applicable_tax_rate_pct,
+                invoice_type, note_type, ecommerce_gstin, other_amount, sales_ledger_name, vch_type, voucher_reference,
+                invoice_value, taxable_value, igst, cgst, sgst, cess, rate, hsn_code, description, gstin_id, fingerprint
+            ) VALUES (
+                :client_id, :financial_year_id, :return_period, :invoice_number, :invoice_date, :book_date,
+                :customer_name, :customer_gstin, :place_of_supply, :reverse_charge, :applicable_tax_rate_pct,
+                :invoice_type, :note_type, :ecommerce_gstin, :other_amount, :sales_ledger_name, :vch_type, :voucher_reference,
+                :invoice_value, :taxable_value, :igst, :cgst, :sgst, :cess, :rate, :hsn_code, :description, :gstin_id, :fingerprint
+            )
+            ON CONFLICT (client_id, financial_year_id, return_period, fingerprint)
+            WHERE fingerprint IS NOT NULL
+            DO NOTHING
+            """
+        )
+    return text(
+        """
+        INSERT INTO books_purchases (
+            client_id, financial_year_id, return_period, invoice_number, invoice_date,
+            supplier_name, supplier_gstin, book_voucher_number, book_voucher_date, voucher_type,
+            ledger_name, expense_category, place_of_supply, reverse_charge, applicable_tax_rate_pct,
+            note_type, other_amount, boe_date, boe_number, invoice_value,
+            taxable_value, igst, cgst, sgst, cess, rate, hsn_code, description, itc_eligible, gstin_id, fingerprint
+        ) VALUES (
+            :client_id, :financial_year_id, :return_period, :invoice_number, :invoice_date,
+            :supplier_name, :supplier_gstin, :book_voucher_number, :book_voucher_date, :voucher_type,
+            :ledger_name, :expense_category, :place_of_supply, :reverse_charge, :applicable_tax_rate_pct,
+            :note_type, :other_amount, :boe_date, :boe_number, :invoice_value,
+            :taxable_value, :igst, :cgst, :sgst, :cess, :rate, :hsn_code, :description, :itc_eligible, :gstin_id, :fingerprint
+        )
+        ON CONFLICT (client_id, financial_year_id, return_period, fingerprint)
+        WHERE fingerprint IS NOT NULL
+        DO NOTHING
+        """
+    )
+
+
+def _books_direct_import_params(
+    *,
+    module: str,
+    client_id: int,
+    financial_year_id: int,
+    gstin_id: int | None,
+    return_period: str,
+    record: dict[str, Any],
+    fingerprint: str,
+) -> dict[str, Any]:
+    base = {
+        "client_id": client_id,
+        "financial_year_id": financial_year_id,
+        "return_period": return_period,
+        "gstin_id": gstin_id,
+        "fingerprint": fingerprint,
+    }
+    if module == "sales":
+        return {
+            **base,
+            **{field: record.get(field) for field in BOOKS_IMPORT_SALES_STAGE_FIELDS},
+        }
+    return {
+        **base,
+        **{field: record.get(field) for field in BOOKS_IMPORT_PURCHASE_STAGE_FIELDS},
+    }
+
+
+async def _books_direct_file_import(
+    *,
+    module: str,
+    request: Request,
+    db: Session,
+    user: LocalAuthUser,
+) -> dict[str, Any]:
+    form = await request.form()
+    file_item = form.get("file")
+    if file_item is None or not hasattr(file_item, "filename"):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="No file uploaded.")
+    client_id = _parse_positive_int(_multipart_form_text(form, "clientId", "client_id"))
+    financial_year_id = _parse_positive_int(_multipart_form_text(form, "financialYearId", "financial_year_id"))
+    requested_return_period = _einvoice_normalize_return_period(_multipart_form_text(form, "returnPeriod", "return_period"))
+    if not client_id:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Client ID is required.")
+    if not financial_year_id:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Financial year is required.")
+
+    workspace = _resolve_workspace_for_compliance_gst(db, request, user)
+    company = _company_or_404(db, workspace.id, client_id)
+    financial_year = _portal_financial_year_context(
+        db,
+        workspace_id=int(workspace.id),
+        client_id=client_id,
+        financial_year_id=financial_year_id,
+    )
+    gstin_id = _books_selected_gstin_id(
+        db,
+        company,
+        request,
+        {
+            "gstinId": _multipart_form_text(form, "gstinId", "gstin_id"),
+            "selectedGstin": _multipart_form_text(form, "selectedGstin", "selected_gstin", "gstinNumber", "gstin_number"),
+        },
+    )
+
+    original_filename = _books_gstr1_safe_download_filename(getattr(file_item, "filename", None), f"books_{module}_upload.xlsx")
+    content = await file_item.read()
+    stored_filename = _books_import_store_uploaded_file(original_filename, content)
+    upload = _create_gst_upload_record(
+        db,
+        client_id=client_id,
+        financial_year_id=financial_year_id,
+        user_id=int(user.id) if getattr(user, "id", None) else None,
+        upload_type=f"books_{module}",
+        return_period=requested_return_period,
+        original_filename=original_filename,
+        stored_filename=stored_filename,
+        file_size=len(content),
+        content_type=getattr(file_item, "content_type", "") or "",
+    )
+    upload_id = int(upload["id"])
+    imported_count = 0
+    errors: list[dict[str, Any]] = []
+    date_field = "book_date" if module == "sales" else "book_voucher_date"
+    date_label = "Book Date" if module == "sales" else "Book Voucher Date"
+    normalizer = _books_import_normalize_sales_row if module == "sales" else _books_import_normalize_purchase_row
+    insert_sql = _books_direct_import_insert_sql(module)
+    try:
+        parsed = _books_import_parse_tabular_file(original_filename, content)
+        data_rows = parsed.get("data") if isinstance(parsed.get("data"), list) else []
+        sample_row = next((row for row in data_rows if isinstance(row, dict)), {})
+        mapping = _books_import_detect_column_mapping(sample_row, module)
+        mapped_rows = _books_import_upload_rows_for_staging(data_rows, mapping)
+        for index, mapped_row in enumerate(mapped_rows, start=1):
+            row_number = _parse_positive_int(str(mapped_row.get("_source_row_number") or "")) or index + 1
+            record = normalizer(mapped_row)
+            record_date = record.get(date_field)
+            if not record_date:
+                errors.append({"row_number": row_number, "field_name": date_label, "field_value": record_date or "", "error": f"{date_label} is required"})
+                continue
+            record_return_period = _books_return_period_from_date(record_date)
+            if not _return_period_in_financial_year(record_return_period, financial_year):
+                errors.append(
+                    {
+                        "row_number": row_number,
+                        "field_name": "Return Period",
+                        "field_value": record_return_period or "",
+                        "error": f"{date_label} maps to period {record_return_period or '-'} outside financial year {financial_year.get('name') or financial_year_id}",
+                    }
+                )
+                continue
+            try:
+                params = _books_direct_import_params(
+                    module=module,
+                    client_id=client_id,
+                    financial_year_id=financial_year_id,
+                    gstin_id=gstin_id,
+                    return_period=record_return_period or "",
+                    record=record,
+                    fingerprint=_books_direct_import_fingerprint(record, module),
+                )
+                with db.begin_nested():
+                    result = db.execute(insert_sql, params)
+                imported_count += int(result.rowcount or 0)
+            except Exception as exc:
+                errors.append(
+                    {
+                        "row_number": row_number,
+                        "field_name": "Invoice Number",
+                        "field_value": record.get("invoice_number"),
+                        "error": str(exc),
+                    }
+                )
+        if errors:
+            _record_gst_upload_validation_errors(db, upload_id, errors)
+        _finalize_gst_upload(
+            db,
+            upload_id,
+            processed=imported_count + len(errors),
+            success_count=imported_count,
+            failed_count=len(errors),
+            error_message=errors[0]["error"] if errors else None,
+            return_period=requested_return_period,
+        )
+        label = "sales" if module == "sales" else "purchase"
+        return _http_success(
+            {"imported": imported_count, "errors": len(errors), "errorDetails": errors[:10]},
+            message=f"Imported {imported_count} {label} records.",
+        )
+    except Exception as exc:
+        db.rollback()
+        _finalize_gst_upload(
+            db,
+            upload_id,
+            processed=0,
+            success_count=0,
+            failed_count=1,
+            error_message=str(getattr(exc, "detail", exc)),
+            final_status="error",
+        )
+        raise
+
+
 BOOKS_IMPORT_STAGING_TABLES = {
     "sales": "books_import_staging_sales",
     "purchases": "books_import_staging_purchases",
@@ -13194,6 +14358,467 @@ async def gst_books_import_template(
     if module_name not in {"sales", "purchases"}:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Module must be sales or purchases")
     return _xlsx_stream_response(_books_import_template_workbook(module_name), f"books_{module_name}_template.xlsx")
+
+
+@router.get("/books/sales/client/{client_id}/file-gstr1/options")
+async def gst_books_sales_file_gstr1_options(
+    client_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    financial_year_id = _query_financial_year_id(request.query_params, required=True)
+    workspace = _resolve_workspace_for_compliance_gst(db, request, user)
+    company = _company_or_404(db, workspace.id, client_id)
+    financial_year = _portal_financial_year_context(
+        db,
+        workspace_id=int(workspace.id),
+        client_id=client_id,
+        financial_year_id=int(financial_year_id),
+    )
+    periods = sorted(_books_gstr1_financial_year_periods(financial_year), key=_books_gstr1_sort_value)
+    filing_map = _books_gstr1_filing_status_map(db, client_id=client_id, financial_year_id=int(financial_year_id), periods=periods)
+    gstin = _books_effective_gstin(db, company, request, {"gstinId": request.query_params.get("gstinId") or request.query_params.get("gstin_id")})
+    return _http_success(
+        {
+            "financialYear": financial_year,
+            "financialYearId": financial_year_id,
+            "requestedFinancialYearId": financial_year_id,
+            "financialYearRemapped": False,
+            "financialYearResolutionReason": None,
+            "gstin": gstin,
+            "eligiblePeriods": _books_gstr1_eligible_periods(financial_year, filing_map),
+            "periods": [
+                filing_map.get(period)
+                or {"returnPeriod": period, "label": _books_gstr1_label(period), "filingStatus": "NOT_FILED", "filed": False}
+                for period in periods
+            ],
+        }
+    )
+
+
+@router.get("/books/sales/client/{client_id}/file-gstr1/preview")
+async def gst_books_sales_file_gstr1_preview(
+    client_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    financial_year_id = _query_financial_year_id(request.query_params, required=True)
+    return_period = _einvoice_normalize_return_period(request.query_params.get("returnPeriod") or request.query_params.get("return_period"))
+    if not return_period:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Valid returnPeriod is required.")
+    workspace = _resolve_workspace_for_compliance_gst(db, request, user)
+    company = _company_or_404(db, workspace.id, client_id)
+    financial_year = _portal_financial_year_context(
+        db,
+        workspace_id=int(workspace.id),
+        client_id=client_id,
+        financial_year_id=int(financial_year_id),
+    )
+    if not _return_period_in_financial_year(return_period, financial_year):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Return period is outside the selected financial year.")
+    gstin = _books_effective_gstin(db, company, request, {"gstinId": request.query_params.get("gstinId") or request.query_params.get("gstin_id")})
+    filters = _books_gstr1_file_filters(int(financial_year_id), return_period, int(gstin["id"]) if gstin and gstin.get("id") else None)
+    page = _parse_page(request.query_params.get("page"))
+    limit = min(500, max(1, _parse_positive_int(str(request.query_params.get("limit") or "")) or 50))
+    dataset = _books_load_dataset(db, module_key="sales", client_id=client_id, filters=filters, page=page, limit=limit)
+    all_dataset = _books_load_dataset(db, module_key="sales", client_id=client_id, filters=filters, page=1, limit=0)
+    issues = _books_gstr1_file_issues(all_dataset["records"])
+    issue_counts = _books_gstr1_issue_counts(issues)
+    can_generate = bool(all_dataset["records"]) and issue_counts["errors"] == 0
+    json_preview = None
+    if can_generate:
+        try:
+            supplier_profile = _books_gstr1_export_profile(
+                db,
+                company,
+                requested_gstin_id=filters.get("gstinId"),
+                rows=all_dataset["records"],
+            )
+            payload = _books_gstr1_build_json(all_dataset["records"], supplier_profile)
+            json_preview = {
+                "gstin": payload.get("gstin"),
+                "returnPeriod": payload.get("fp"),
+                "sections": _books_gstr1_section_summary(payload),
+                "totals": _books_gstr1_totals(all_dataset["records"]),
+            }
+        except HTTPException as exc:
+            can_generate = False
+            issues.insert(
+                0,
+                {
+                    "code": "JSON_BUILD_ERROR",
+                    "severity": "error",
+                    "message": str(exc.detail),
+                    "rowId": None,
+                    "invoiceNumber": None,
+                    "party": None,
+                },
+            )
+    return _http_success(
+        {
+            "gstin": gstin,
+            "financialYearId": financial_year_id,
+            "requestedFinancialYearId": financial_year_id,
+            "financialYearRemapped": False,
+            "returnPeriod": return_period,
+            "label": _books_gstr1_label(return_period),
+            "month": _books_gstr1_month_name(return_period),
+            "records": dataset["records"],
+            "summary": dataset["summary"],
+            "total": all_dataset["totalRecords"],
+            "pagination": dataset["pagination"],
+            "issues": issues,
+            "issueCounts": _books_gstr1_issue_counts(issues),
+            "canGenerate": can_generate,
+            "noTransactions": all_dataset["totalRecords"] == 0,
+            "jsonPreview": json_preview,
+        }
+    )
+
+
+@router.post("/books/sales/client/{client_id}/file-gstr1/generate")
+async def gst_books_sales_file_gstr1_generate(
+    client_id: int,
+    payload: Dict[str, Any],
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    data = payload or {}
+    financial_year_id = _parse_positive_int(str(data.get("financialYearId") or data.get("financial_year_id") or request.query_params.get("financialYearId") or ""))
+    return_period = _einvoice_normalize_return_period(data.get("returnPeriod") or data.get("return_period") or request.query_params.get("returnPeriod"))
+    if not financial_year_id:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="financialYearId is required.")
+    if not return_period:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Valid returnPeriod is required.")
+    workspace = _resolve_workspace_for_compliance_gst(db, request, user)
+    company = _company_or_404(db, workspace.id, client_id)
+    financial_year = _portal_financial_year_context(
+        db,
+        workspace_id=int(workspace.id),
+        client_id=client_id,
+        financial_year_id=financial_year_id,
+    )
+    if not _return_period_in_financial_year(return_period, financial_year):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Return period is outside the selected financial year.")
+    gstin = _books_effective_gstin(
+        db,
+        company,
+        request,
+        {"gstinId": data.get("gstinId") or data.get("gstin_id") or request.query_params.get("gstinId") or request.query_params.get("gstin_id")},
+    )
+    generated = _books_generate_gstr1_file(
+        db,
+        user=user,
+        company=company,
+        client_id=client_id,
+        financial_year_id=financial_year_id,
+        return_period=return_period,
+        gstin_id=int(gstin["id"]) if gstin and gstin.get("id") else None,
+        selected_ids=data.get("selectedIds") or data.get("ids") or request.query_params.get("ids"),
+        document_summary=data.get("documentSummary") or data.get("document_summary"),
+        hsn_summary=data.get("hsnSummary") or data.get("hsn_summary"),
+    )
+    return _http_success(
+        {
+            "downloadId": generated["downloadId"],
+            "financialYearId": financial_year_id,
+            "requestedFinancialYearId": financial_year_id,
+            "financialYearRemapped": False,
+            "filename": generated["filename"],
+            "generatedFile": generated["generatedFile"],
+            "recordCount": generated["recordCount"],
+            "sectionSummary": generated["sectionSummary"],
+            "totals": generated["totals"],
+            "issueCounts": generated["issueCounts"],
+            "payload": generated["payload"],
+        },
+        message="GSTR-1 JSON generated.",
+    )
+
+
+@router.post("/books/sales/client/{client_id}/file-gstr1/mark-filed")
+async def gst_books_sales_file_gstr1_mark_filed(
+    client_id: int,
+    payload: Dict[str, Any],
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    data = payload or {}
+    financial_year_id = _parse_positive_int(str(data.get("financialYearId") or data.get("financial_year_id") or ""))
+    return_period = _einvoice_normalize_return_period(data.get("returnPeriod") or data.get("return_period"))
+    filed_date = _einvoice_parse_date_value(data.get("filedDate") or data.get("filed_date") or date.today().isoformat())
+    arn = (_clean_optional_text(data.get("arn")) or "")[:64] or None
+    if not financial_year_id:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="financialYearId is required.")
+    if not return_period:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Valid returnPeriod is required.")
+    if not filed_date:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Valid filedDate is required.")
+    workspace = _resolve_workspace_for_compliance_gst(db, request, user)
+    _company_or_404(db, workspace.id, client_id)
+    financial_year = _portal_financial_year_context(
+        db,
+        workspace_id=int(workspace.id),
+        client_id=client_id,
+        financial_year_id=financial_year_id,
+    )
+    if not _return_period_in_financial_year(return_period, financial_year):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Return period is outside the selected financial year.")
+    db.execute(
+        text(
+            """
+            INSERT INTO gst_filing_summary (
+                client_id, financial_year_id, return_period, return_type, filing_status,
+                filed_date, arn, source, raw_data, synced_at, created_by, updated_at
+            ) VALUES (
+                :client_id, :financial_year_id, :return_period, 'GSTR1', 'FILED',
+                CAST(:filed_date AS date), :arn, 'MANUAL_FILE_GSTR1', CAST(:raw_data AS jsonb), CURRENT_TIMESTAMP, :created_by, CURRENT_TIMESTAMP
+            )
+            ON CONFLICT (client_id, financial_year_id, return_period, return_type)
+            DO UPDATE SET
+                filing_status = 'FILED',
+                filed_date = EXCLUDED.filed_date,
+                arn = EXCLUDED.arn,
+                source = EXCLUDED.source,
+                raw_data = EXCLUDED.raw_data,
+                synced_at = CURRENT_TIMESTAMP,
+                created_by = EXCLUDED.created_by,
+                updated_at = CURRENT_TIMESTAMP
+            """
+        ),
+        {
+            "client_id": client_id,
+            "financial_year_id": financial_year_id,
+            "return_period": return_period,
+            "filed_date": filed_date,
+            "arn": arn,
+            "raw_data": json.dumps({"updatedFrom": "file_gstr1", "filedDate": filed_date, "arn": arn}),
+            "created_by": int(user.id) if getattr(user, "id", None) else None,
+        },
+    )
+    db.execute(
+        text(
+            """
+            UPDATE gstr1_data
+               SET filing_date = COALESCE(CAST(:filed_date AS date), filing_date),
+                   arn = COALESCE(:arn, arn)
+             WHERE client_id = :client_id
+               AND financial_year_id = :financial_year_id
+               AND return_period = :return_period
+            """
+        ),
+        {"client_id": client_id, "financial_year_id": financial_year_id, "return_period": return_period, "filed_date": filed_date, "arn": arn},
+    )
+    _books_log_gst_activity(
+        db,
+        client_id=client_id,
+        financial_year_id=financial_year_id,
+        module_key="gstr1",
+        action_type="gstr1_return_marked_filed",
+        severity="info",
+        entity_type="gst_filing_summary",
+        entity_ids={"returnPeriod": return_period},
+        details={"returnPeriod": return_period, "filedDate": filed_date, "arn": arn},
+        created_by=int(user.id) if getattr(user, "id", None) else None,
+    )
+    db.commit()
+    return _http_success(
+        {"returnPeriod": return_period, "filedDate": filed_date, "arn": arn, "filingStatus": "FILED"},
+        message=f"GSTR-1 marked filed for {_books_gstr1_label(return_period)}.",
+    )
+
+
+@router.get("/books/sales/client/{client_id}/gstr1-json")
+async def gst_books_sales_gstr1_json(
+    client_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> StreamingResponse:
+    workspace = _resolve_workspace_for_compliance_gst(db, request, user)
+    company = _company_or_404(db, workspace.id, client_id)
+    filters = _books_parse_filters(db, company, request, "sales")
+    if not filters.get("financialYearId"):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Financial year is required.")
+    ids = _books_parse_ids(request.query_params.get("ids"))
+    if not ids:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Select Books Sales transactions before generating GSTR-1 JSON.")
+    dataset = _books_load_dataset(db, module_key="sales", client_id=client_id, filters=filters, page=1, limit=0, ids=ids)
+    if not dataset["records"]:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No selected Books Sales rows were found for the current scope.")
+    if len(dataset["records"]) != len(ids):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Some selected rows are outside the current client, financial year, period, or GSTIN scope.",
+        )
+    supplier_profile = _books_gstr1_export_profile(db, company, requested_gstin_id=filters.get("gstinId"), rows=dataset["records"])
+    payload = _books_gstr1_build_json(dataset["records"], supplier_profile)
+    filename = f"gstr1_books_{payload.get('gstin') or 'gstin'}_{payload.get('fp') or filters.get('returnPeriod') or 'period'}_selected.json"
+    generated_file = _books_gstr1_save_download_file(
+        client_id=client_id,
+        financial_year_id=int(filters["financialYearId"]),
+        filename=filename,
+        payload=payload,
+    )
+    _books_log_gst_activity(
+        db,
+        client_id=client_id,
+        financial_year_id=int(filters["financialYearId"]),
+        module_key="gstr1",
+        action_type="gstr1_json_generated",
+        severity="info",
+        entity_type="books_sales",
+        entity_ids={"booksSalesIds": ids},
+        details={
+            "source": "books_sales_selected",
+            "format": "json",
+            "version": payload.get("version"),
+            "gstin": payload.get("gstin"),
+            "returnPeriod": payload.get("fp"),
+            "selectedCount": len(dataset["records"]),
+            "filename": filename,
+            "generatedFile": generated_file,
+            "sections": _books_gstr1_section_summary(payload),
+            "totals": _books_gstr1_totals(dataset["records"]),
+        },
+        created_by=int(user.id) if getattr(user, "id", None) else None,
+    )
+    db.commit()
+    return StreamingResponse(
+        io.BytesIO(json.dumps(_einvoice_json_safe(payload), indent=2).encode("utf-8")),
+        media_type="application/json; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{_books_gstr1_safe_download_filename(filename)}"'},
+    )
+
+
+@router.get("/books/downloads/client/{client_id}")
+async def gst_books_generated_downloads(
+    client_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    workspace = _resolve_workspace_for_compliance_gst(db, request, user)
+    _company_or_404(db, workspace.id, client_id)
+    financial_year_id = _query_financial_year_id(request.query_params)
+    page = _parse_page(request.query_params.get("page"))
+    page_size = _parse_page_size(request.query_params.get("pageSize") or request.query_params.get("page_size"), default=50, maximum=200)
+    offset = (page - 1) * page_size
+    filters = ["a.client_id = :client_id", "a.module_key = 'gstr1'", "a.action_type = 'gstr1_json_generated'"]
+    params: dict[str, Any] = {"client_id": client_id}
+    if financial_year_id:
+        filters.append("a.financial_year_id = :financial_year_id")
+        params["financial_year_id"] = financial_year_id
+    where_sql = " AND ".join(filters)
+    summary = db.execute(
+        text(
+            f"""
+            SELECT COUNT(*)::int AS total,
+                   COALESCE(SUM(CASE WHEN a.severity = 'info' THEN 1 ELSE 0 END), 0)::int AS completed,
+                   COALESCE(SUM(CASE WHEN (a.details->>'source') = 'books_sales_selected' THEN 1 ELSE 0 END), 0)::int AS books_sales,
+                   COALESCE(SUM(CASE WHEN (a.details->'generatedFile'->>'path') IS NOT NULL THEN 1 ELSE 0 END), 0)::int AS available_files
+              FROM gst_activity_log a
+             WHERE {where_sql}
+            """
+        ),
+        params,
+    ).mappings().first()
+    rows = db.execute(
+        text(
+            f"""
+            SELECT a.id,
+                   a.client_id,
+                   a.financial_year_id,
+                   NULL::text AS financial_year_name,
+                   a.action_type,
+                   a.severity,
+                   a.entity_type,
+                   a.entity_ids,
+                   a.details,
+                   a.created_by,
+                   COALESCE(u.name, u.email, CONCAT('User #', a.created_by::text)) AS actor_name,
+                   a.created_at
+              FROM gst_activity_log a
+              LEFT JOIN users u ON u.id = a.created_by
+             WHERE {where_sql}
+             ORDER BY a.created_at DESC, a.id DESC
+             LIMIT :limit OFFSET :offset
+            """
+        ),
+        {**params, "limit": page_size, "offset": offset},
+    ).mappings().all()
+    summary_data = _sql_row_dict(summary) if summary else {"total": 0, "completed": 0, "books_sales": 0, "available_files": 0}
+    return _http_success(
+        {
+            "rows": [_sql_row_dict(row) for row in rows],
+            "summary": summary_data,
+            "pagination": {
+                "page": page,
+                "pageSize": page_size,
+                "total": int(summary_data.get("total") or 0),
+                "totalPages": max(1, (int(summary_data.get("total") or 0) + page_size - 1) // page_size),
+            },
+        }
+    )
+
+
+@router.get("/books/downloads/client/{client_id}/{download_id}/download")
+async def gst_books_generated_download_file(
+    client_id: int,
+    download_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> FileResponse:
+    workspace = _resolve_workspace_for_compliance_gst(db, request, user)
+    _company_or_404(db, workspace.id, client_id)
+    row = db.execute(
+        text(
+            """
+            SELECT id, client_id, financial_year_id, action_type, details, created_at
+              FROM gst_activity_log
+             WHERE id = :download_id
+               AND client_id = :client_id
+               AND module_key = 'gstr1'
+               AND action_type = 'gstr1_json_generated'
+             LIMIT 1
+            """
+        ),
+        {"download_id": download_id, "client_id": client_id},
+    ).mappings().first()
+    if not row:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Generated GSTR-1 JSON download not found.")
+    details = row.get("details") if isinstance(row.get("details"), dict) else {}
+    file_info = details.get("generatedFile") if isinstance(details.get("generatedFile"), dict) else {}
+    file_path = _books_gstr1_resolve_download_path(file_info.get("path"))
+    if not file_info.get("path") or not file_path:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Generated GSTR-1 JSON file is not available.")
+    if not file_path.exists():
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Generated GSTR-1 JSON file was not found on server.")
+    download_name = _books_gstr1_safe_download_filename(file_info.get("filename") or details.get("filename") or file_path.name)
+    return FileResponse(file_path, filename=download_name, media_type="application/json; charset=utf-8")
+
+
+@router.post("/books/sales/import")
+async def gst_books_sales_direct_import(
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return await _books_direct_file_import(module="sales", request=request, db=db, user=user)
+
+
+@router.post("/books/purchases/import")
+async def gst_books_purchases_direct_import(
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return await _books_direct_file_import(module="purchases", request=request, db=db, user=user)
 
 
 def _books_export_response(

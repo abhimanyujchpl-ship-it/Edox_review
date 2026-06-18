@@ -90,6 +90,66 @@ class ComplianceGstBooksImportStageHelperTests(unittest.TestCase):
         self.assertEqual(mapped["invoice_date"], "2025-04-03")
         self.assertEqual(mapped["_source_row_number"], 8)
 
+    def test_gstr1_json_builder_creates_b2b_payload(self):
+        rows = [
+            {
+                "id": 10,
+                "return_period": "042025",
+                "invoice_number": "INV-1",
+                "invoice_date": "2025-04-03",
+                "book_date": "2025-04-03",
+                "customer_gstin": "29ABCDE1234F1Z5",
+                "place_of_supply": "29-Karnataka",
+                "taxable_value": 1000,
+                "igst": 180,
+                "cgst": 0,
+                "sgst": 0,
+                "cess": 0,
+                "invoice_value": 1180,
+                "rate": 18,
+                "hsn_code": "9983",
+            }
+        ]
+
+        payload = gst_proxy._books_gstr1_build_json(
+            rows,
+            {"gstin": "29AAAAA0000A1Z5", "state_code": "29"},
+        )
+
+        self.assertEqual(payload["gstin"], "29AAAAA0000A1Z5")
+        self.assertEqual(payload["fp"], "042025")
+        self.assertEqual(payload["b2b"][0]["ctin"], "29ABCDE1234F1Z5")
+        self.assertEqual(payload["b2b"][0]["inv"][0]["inum"], "INV-1")
+        self.assertEqual(payload["b2b"][0]["inv"][0]["itms"][0]["itm_det"]["iamt"], 180)
+        self.assertEqual(payload["hsn"]["hsn_b2b"][0]["hsn_sc"], "9983")
+
+    def test_direct_import_fingerprint_changes_with_key_fields(self):
+        base = {
+            "invoice_type": "Regular",
+            "customer_gstin": "29ABCDE1234F1Z5",
+            "invoice_number": "INV-1",
+            "invoice_date": "2025-04-03",
+            "taxable_value": 1000,
+            "igst": 180,
+            "cgst": 0,
+            "sgst": 0,
+            "cess": 0,
+            "invoice_value": 1180,
+            "voucher_reference": "VR-1",
+        }
+
+        same = dict(base)
+        changed = {**base, "invoice_number": "INV-2"}
+
+        self.assertEqual(
+            gst_proxy._books_direct_import_fingerprint(base, "sales"),
+            gst_proxy._books_direct_import_fingerprint(same, "sales"),
+        )
+        self.assertNotEqual(
+            gst_proxy._books_direct_import_fingerprint(base, "sales"),
+            gst_proxy._books_direct_import_fingerprint(changed, "sales"),
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
