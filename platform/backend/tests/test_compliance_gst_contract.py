@@ -1,0 +1,153 @@
+import re
+import unittest
+from pathlib import Path
+
+from app.modules.compliance.api import gst_proxy
+
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+COMPLIANCE_GST_SERVER = REPO_ROOT / "modules" / "compliance_gst" / "Finance Tool" / "server"
+COMPLIANCE_GST_INDEX = COMPLIANCE_GST_SERVER / "index.js"
+COMPLIANCE_GST_ROUTES = COMPLIANCE_GST_SERVER / "routes"
+
+EXPECTED_SIDECAR_MOUNTS = [
+    ("/api/auth", "auth.js"),
+    ("/api/workspaces", "workspaces.js"),
+    ("/api/clients", "clients.js"),
+    ("/api/financial-years", "financialYears.js"),
+    ("/api/gstr1", "gstr1.js"),
+    ("/api/gstr2b", "gstr2b.js"),
+    ("/api/gstr3b", "gstr3b.js"),
+    ("/api/einvoice", "einvoice.js"),
+    ("/api/books", "books.js"),
+    ("/api/reconciliation", "reconciliation.js"),
+    ("/api/reports", "reports.js"),
+    ("/api/advanced-reports", "advancedReports.js"),
+    ("/api/core-reports", "coreReports.js"),
+    ("/api/operational-reports", "operationalReports.js"),
+    ("/api/uploads", "uploads.js"),
+    ("/api/tagging", "tagging.js"),
+    ("/api/reports", "filingReports.js"),
+    ("/api/books-import", "booksImport.js"),
+    ("/api/portal-import", "portalImport.js"),
+    ("/api/reconciliation-v2", "reconciliationOptimized.js"),
+    ("/api/ledgers", "ledgers.js"),
+    ("/api/ims", "ims.js"),
+    ("/api/month-close", "monthClose.js"),
+    ("/api/platform", "platform.js"),
+]
+
+EXPECTED_ENDPOINT_COUNTS_BY_ROUTE_FILE = {
+    "advancedReports.js": 22,
+    "auth.js": 10,
+    "books.js": 25,
+    "booksImport.js": 23,
+    "clients.js": 9,
+    "coreReports.js": 23,
+    "einvoice.js": 4,
+    "filingReports.js": 4,
+    "financialYears.js": 6,
+    "gstr1.js": 4,
+    "gstr2b.js": 7,
+    "gstr3b.js": 9,
+    "ims.js": 18,
+    "ledgers.js": 17,
+    "monthClose.js": 9,
+    "operationalReports.js": 8,
+    "platform.js": 2,
+    "portalImport.js": 6,
+    "reconciliation.js": 4,
+    "reconciliationOptimized.js": 6,
+    "reports.js": 22,
+    "tagging.js": 32,
+    "uploads.js": 5,
+    "workspaces.js": 9,
+}
+
+EXPECTED_SCHEMA_STARTUP_ORDER = [
+    "ensureAuthSchema",
+    "ensureUploadsSchema",
+    "ensureBooksSchema",
+    "ensureTaggingSchema",
+    "ensureGstinsSchema",
+    "ensureLedgersSchema",
+    "createBooksImportSchema",
+    "runSchemaMigrations",
+]
+
+
+def route_methods_by_path() -> dict[str, set[str]]:
+    paths: dict[str, set[str]] = {}
+    for route in gst_proxy.router.routes:
+        methods = set(getattr(route, "methods", set()) or set())
+        path = getattr(route, "path", "")
+        paths.setdefault(path, set()).update(methods)
+    return paths
+
+
+class ComplianceGstContractTests(unittest.TestCase):
+    def test_platform_proxy_boundary_is_explicit_before_catch_all(self):
+        routes = route_methods_by_path()
+        catch_all_methods = {"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"}
+        expected = {
+            "/api/compliance/gst/platform/entities": {"GET"},
+            "/api/compliance/gst/books-import/from-connector": {"POST"},
+            "/api/compliance/gst": catch_all_methods,
+            "/api/compliance/gst/{target_path:path}": catch_all_methods,
+        }
+
+        self.assertEqual(set(routes), set(expected))
+        for path, methods in expected.items():
+            self.assertEqual(routes[path], methods, path)
+
+        route_paths = [getattr(route, "path", "") for route in gst_proxy.router.routes]
+        self.assertEqual(route_paths[-2:], ["/api/compliance/gst", "/api/compliance/gst/{target_path:path}"])
+
+    def test_sidecar_mounts_are_inventoried(self):
+        index_source = COMPLIANCE_GST_INDEX.read_text(encoding="utf-8")
+        requires = {
+            variable: f"{route_file}.js"
+            for variable, route_file in re.findall(
+                r"const\s+(\w+)\s*=\s*require\('./routes/([^']+)'\)",
+                index_source,
+            )
+        }
+        mounts = []
+        for mount, variable in re.findall(r"app\.use\('([^']+)',\s*(\w+)", index_source):
+            route_file = requires.get(variable)
+            if route_file:
+                mounts.append((mount, route_file))
+
+        self.assertEqual(mounts, EXPECTED_SIDECAR_MOUNTS)
+        self.assertIn("app.get('/api/health'", index_source)
+
+    def test_sidecar_route_file_endpoint_counts_are_locked(self):
+        route_pattern = re.compile(r"router\.(get|post|put|patch|delete|all)\s*\(")
+        counts = {}
+        for route_file in sorted(COMPLIANCE_GST_ROUTES.glob("*.js")):
+            source = route_file.read_text(encoding="utf-8")
+            counts[route_file.name] = len(route_pattern.findall(source))
+
+        self.assertEqual(counts, EXPECTED_ENDPOINT_COUNTS_BY_ROUTE_FILE)
+        self.assertEqual(sum(counts.values()), 284)
+
+    def test_sidecar_schema_startup_order_is_inventoried(self):
+        index_source = COMPLIANCE_GST_INDEX.read_text(encoding="utf-8")
+        startup_calls = re.findall(
+            r"await\s+(ensure\w+Schema|createBooksImportSchema|runSchemaMigrations)\(",
+            index_source,
+        )
+        self.assertEqual(startup_calls, EXPECTED_SCHEMA_STARTUP_ORDER)
+
+    def test_sidecar_routes_stay_gateway_token_protected(self):
+        auth_source = (COMPLIANCE_GST_SERVER / "middleware" / "auth.js").read_text(encoding="utf-8")
+        gateway_source = (COMPLIANCE_GST_SERVER / "middleware" / "trustedGateway.js").read_text(encoding="utf-8")
+
+        self.assertIn("isTrustedGatewayRequest(req)", auth_source)
+        self.assertIn("ensureGatewayTenantContext(req)", auth_source)
+        self.assertIn("x-platform-gateway-token", gateway_source)
+        self.assertIn("COMPLIANCE_GST_GATEWAY_TOKEN", gateway_source)
+
+
+if __name__ == "__main__":
+    unittest.main()
