@@ -8,7 +8,7 @@ This document tracks the 26AS backend move into the single platform backend.
 | --- | --- | --- |
 | Frontend route | `platform/frontend/src/modules/compliance/pages/TaxLens26ASBridgePage.tsx` bridging `module/compliance_26AS/frontend` | Browser routes stay inside the platform frontend. |
 | Public API | `platform/backend` | Public API stays under `/api/compliance_26as/*`. |
-| Native platform routes | `platform/backend/app/modules/compliance/api/form26as_native.py` | Low-risk state-backed routes, 26AS profile routes, non-upload Books Data Dock routes, and non-upload 26AS Data Dock routes now run without the Node sidecar. |
+| Native platform routes | `platform/backend/app/modules/compliance/api/form26as_native.py` | Low-risk state-backed routes, 26AS profile routes, non-upload Data Dock routes, Recon Hub, Credit Link, reconciliation, and gaps now run without the Node sidecar. |
 | Temporary fallback | `platform/backend/app/modules/compliance/api/form26as_proxy.py` | Unknown and not-yet-migrated 26AS routes still proxy to the localhost sidecar. |
 | Legacy/parity source | `module/compliance_26AS/backend/src` | Keep as source of truth until route groups are migrated and tested. |
 
@@ -38,12 +38,15 @@ Future Flyway work should split this state into reviewed tables only after the r
 | `/data-dock/26as/preview*`, `/data-dock/26as/save`, `/data-dock/26as/import-batches`, `/data-dock/26as/download/*/excel` | Platform-native | Uses parsed JSON and saved rows from the shared state row. Multipart ZIP upload still uses the sidecar. |
 | `/data-dock/26as/upload-zip` | Proxy fallback | Multipart ZIP extraction/parsing remains on the sidecar until parser parity is moved. |
 | `/portal/form26as/*` | Proxy fallback | Includes portal sync/download and automation state. |
-| `/reconciliation/*`, `/gaps/*`, `/recon-hub/*`, `/credilink/*` | Proxy fallback | Larger matching/reporting workflows; move after data/parser groups. |
+| `/recon-hub/*` | Platform-native | Saved Recon Hub table snapshots use the shared state row and audit log. |
+| `/credilink/*` | Platform-native | Workspace/report/mapping/audit/export routes use saved Books/26AS rows, mappings, split allocations, and audit entries. |
+| `/reconciliation/*` | Platform-native | Run/read/dashboard/results/match/manual action routes use the shared state row. The native run path uses deterministic saved Books/26AS matching; live TDS Receivables enrichment remains part of the separate `/tds-receivables/*` slice. |
+| `/gaps/*` | Platform-native | Gap filters, review/ignore/resolve/assign/comment, bulk update, and CSV export use shared mismatch state and audit entries. |
 
 ## Next Route Slices
 
-1. Move reconciliation, gaps, Recon Hub, and Credit Link workflows.
-2. Move `/tds-receivables/*` router behavior.
+1. Move `/tds-receivables/*` router behavior.
+2. Move portal automation routes under `/portal/form26as/*` where they are backend-owned; keep workstation/browser automation separate if user-machine interaction is required.
 3. Move remaining generic data/demo routes and document upload behavior.
 4. Move multipart parser/upload routes after Python parser parity is covered: Books upload-preview, 26AS upload-zip, and TRACES parse/export.
 5. Remove `form26as_proxy` and 26AS sidecar launch only after every route group is native.
@@ -52,5 +55,5 @@ Future Flyway work should split this state into reviewed tables only after the r
 
 | Coverage | Test |
 | --- | --- |
-| Platform-native health/dashboard/client/year/client-room/document/user/notification/profile/books/26AS Data Dock behavior | `platform/backend/tests/test_form26as_native_routes.py` |
+| Platform-native health/dashboard/client/year/client-room/document/user/notification/profile/books/26AS Data Dock/Recon Hub/Credit Link/reconciliation/gaps behavior | `platform/backend/tests/test_form26as_native_routes.py` |
 | Existing sidecar parser/reconciliation parity source | `module/compliance_26AS/tests/backend.test.js` |

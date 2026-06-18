@@ -80,6 +80,8 @@ BOOKS_NUMERIC_FIELDS = {
     "tds_payable_amount",
     "tds_receivable_amount",
 }
+TAXBRIDGE_ACTIONS = {"connect", "auto_connect", "split_connect", "review", "ignore", "bulk_connect"}
+TAXBRIDGE_CONNECT_ACTIONS = {"connect", "auto_connect", "split_connect", "bulk_connect"}
 
 
 def _actor_id(request: Request) -> str:
@@ -1254,6 +1256,906 @@ def _form26as_csv_export_response(batch: dict[str, Any], part_i: list[dict[str, 
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={"Content-Disposition": f'attachment; filename="{file_name}"'},
     )
+
+
+def _date_key(value: Any) -> str:
+    text_value = _books_text(value)
+    if not text_value or text_value == "-":
+        return ""
+    if re.match(r"^\d{4}-\d{2}-\d{2}$", text_value):
+        return text_value
+    match = re.match(r"^(\d{1,2})[-/](\d{1,2}|[A-Za-z]{3,9})[-/](\d{2,4})$", text_value, re.IGNORECASE)
+    if match:
+        months = {
+            "jan": "01",
+            "january": "01",
+            "feb": "02",
+            "february": "02",
+            "mar": "03",
+            "march": "03",
+            "apr": "04",
+            "april": "04",
+            "may": "05",
+            "jun": "06",
+            "june": "06",
+            "jul": "07",
+            "july": "07",
+            "aug": "08",
+            "august": "08",
+            "sep": "09",
+            "sept": "09",
+            "september": "09",
+            "oct": "10",
+            "october": "10",
+            "nov": "11",
+            "november": "11",
+            "dec": "12",
+            "december": "12",
+        }
+        month_token = match.group(2).lower()
+        month = months.get(month_token) or (month_token.zfill(2) if month_token.isdigit() else "")
+        if not month:
+            return ""
+        year = f"20{match.group(3)}" if len(match.group(3)) == 2 else match.group(3)
+        return f"{year}-{month}-{match.group(1).zfill(2)}"
+    try:
+        parsed = datetime.fromisoformat(text_value.replace("Z", "+00:00"))
+    except ValueError:
+        return ""
+    return parsed.date().isoformat()
+
+
+def _date_key_sort(value: Any) -> str:
+    return _date_key(value) or _books_text(value)
+
+
+def _reconhub_scope(input_data: Any) -> dict[str, str]:
+    get_value = input_data.get
+    return {
+        "entityId": _books_text(
+            get_value("entity_id") or get_value("entityId") or get_value("client_id") or get_value("clientId")
+        ),
+        "clientYearId": _books_text(get_value("client_year_id") or get_value("clientYearId")),
+        "financialYear": _normalize_financial_year(get_value("financial_year") or get_value("financialYear")),
+    }
+
+
+def _matches_reconhub_scope(row: dict[str, Any], scope: dict[str, str]) -> bool:
+    if scope.get("entityId") and _books_text(row.get("entity_id") or row.get("entityId")) != scope["entityId"]:
+        return False
+    if scope.get("clientYearId") and _books_text(row.get("client_year_id") or row.get("clientYearId")) != scope["clientYearId"]:
+        return False
+    if scope.get("financialYear") and _normalize_financial_year(row.get("financial_year") or row.get("financialYear")) != scope["financialYear"]:
+        return False
+    return True
+
+
+def _latest_reconhub_snapshot(state: dict[str, list[Any]], scope: dict[str, str]) -> dict[str, Any] | None:
+    rows = [row for row in state["reconHubSavedSnapshots"] if _matches_reconhub_scope(row, scope)]
+    rows.sort(key=lambda row: _books_text(row.get("saved_at") or row.get("updatedAt") or row.get("createdAt")), reverse=True)
+    return rows[0] if rows else None
+
+
+def _reconciliation_runs(
+    state: dict[str, list[Any]],
+    client_id: str = "",
+    client_year_id: str = "",
+) -> list[dict[str, Any]]:
+    rows = list(state["reconciliationRuns"])
+    if client_id:
+        rows = [
+            row
+            for row in rows
+            if _books_text(row.get("clientId") or row.get("client_id")) == _books_text(client_id)
+        ]
+    if client_year_id:
+        rows = [
+            row
+            for row in rows
+            if _books_text(row.get("clientYearId") or row.get("client_year_id")) == _books_text(client_year_id)
+        ]
+    rows.sort(key=lambda row: _books_text(row.get("startedAt") or row.get("createdAt") or row.get("updatedAt")), reverse=True)
+    return rows
+
+
+def _run_rows(state: dict[str, list[Any]], run_id: str) -> tuple[dict[str, Any] | None, list[dict[str, Any]], list[dict[str, Any]]]:
+    run = find_by_id(state["reconciliationRuns"], run_id)
+    matches = [row for row in state["matchResults"] if _books_text(row.get("runId")) == _books_text(run_id)]
+    mismatches = [row for row in state["mismatches"] if _books_text(row.get("runId")) == _books_text(run_id)]
+    return run, matches, mismatches
+
+
+def _impact_summary(state: dict[str, list[Any]], run_id: str) -> dict[str, Any]:
+    return next(
+        (
+            row
+            for row in state["reconciliationImpactSummaries"]
+            if _books_text(row.get("runId") or row.get("reconciliationRunId")) == _books_text(run_id)
+        ),
+        {},
+    )
+
+
+def _reconciliation_tax_totals(matches: list[dict[str, Any]], mismatches: list[dict[str, Any]], impact: dict[str, Any]) -> dict[str, float]:
+    impact_26as = _num(impact.get("total26AS") or impact.get("total26as") or impact.get("total26ASTDS"))
+    impact_books = _num(impact.get("totalBooks") or impact.get("totalBooksTDS"))
+    if impact_26as or impact_books:
+        return {"total26AS": round(impact_26as, 2), "totalBooks": round(impact_books, 2)}
+    total_26as = sum(
+        _first_amount(row, ("row26Tds", "row26ASTds", "tdsDelta", "tdsAmount", "tds_amount")) for row in [*matches, *mismatches]
+    )
+    total_books = sum(_first_amount(row, ("rowBooksTds", "booksTds", "booksAmount", "tdsAmount", "tds_amount")) for row in matches)
+    return {"total26AS": round(total_26as, 2), "totalBooks": round(total_books, 2)}
+
+
+def _gap_type(row: dict[str, Any]) -> str:
+    return _books_text(row.get("type") or row.get("gapType"))
+
+
+def _gap_financial_impact(row: dict[str, Any]) -> float:
+    return _first_amount(row, ("financialImpact", "tdsImpact", "tdsDelta", "row26Tds", "amount"))
+
+
+def _risk_level_from_score(score: float) -> str:
+    if score >= 70:
+        return "High"
+    if score >= 30:
+        return "Medium"
+    return "Low"
+
+
+def _reconciliation_metrics(state: dict[str, list[Any]], run_id: str) -> dict[str, Any] | None:
+    run, matches, mismatches = _run_rows(state, run_id)
+    if not run:
+        return None
+    impact = _impact_summary(state, run_id)
+    matched_count = len(
+        [
+            row
+            for row in matches
+            if _books_text(row.get("status") or "Matched").lower() in {"matched", "confirmed", "auto matched"}
+        ]
+    )
+    partial_count = len(
+        [
+            row
+            for row in matches
+            if "partial" in _books_text(row.get("matchType") or row.get("matchingType") or row.get("status")).lower()
+        ]
+    )
+    needs_review_count = len(
+        [
+            row
+            for row in [*matches, *mismatches]
+            if _books_text(row.get("workflowStatus") or row.get("status")).lower() in {"needs review", "in review", "review required"}
+        ]
+    )
+    missing_books_count = len([row for row in mismatches if "book" in _gap_type(row).lower()])
+    missing_26as_count = len(
+        [
+            row
+            for row in mismatches
+            if "26" in _gap_type(row).lower() or "form" in _gap_type(row).lower() or "as" in _gap_type(row).lower()
+        ]
+    )
+    duplicate_count = len([row for row in mismatches if "duplicate" in _gap_type(row).lower()])
+    grouped_match_count = len([row for row in matches if "group" in _books_text(row.get("matchType") or row.get("matchingType")).lower()])
+    total_mismatch_value = round(sum(_gap_financial_impact(row) for row in mismatches), 2)
+    total_26_rows = int(_num(run.get("total26Rows") or run.get("total26ASRows") or run.get("total_26as_rows") or 0)) or len(matches) + missing_books_count
+    total_books_rows = int(_num(run.get("totalBooksRows") or run.get("total_books_rows") or 0)) or len(matches) + missing_26as_count
+    denominator = max(total_26_rows, total_books_rows, len(matches) + len(mismatches), 1)
+    match_percentage = _num(run.get("matchPercentage") or run.get("match_percentage"))
+    if not match_percentage:
+        match_percentage = round((matched_count / denominator) * 100, 2)
+    tax_totals = _reconciliation_tax_totals(matches, mismatches, impact)
+    risk_score = _num(impact.get("clientRiskScore") or run.get("riskScore") or run.get("risk_score"))
+    if not risk_score and mismatches:
+        high_count = len([row for row in mismatches if _books_text(row.get("riskLevel")).lower() == "high"])
+        risk_score = min(100, high_count * 20 + len(mismatches) * 5)
+    return {
+        "run": run,
+        "total26Rows": total_26_rows,
+        "totalBooksRows": total_books_rows,
+        "matchedCount": matched_count,
+        "partialCount": partial_count,
+        "needsReviewCount": needs_review_count,
+        "missingBooksCount": missing_books_count,
+        "missing26ASCount": missing_26as_count,
+        "duplicateCount": duplicate_count,
+        "groupedMatchCount": grouped_match_count,
+        "totalMismatchValue": total_mismatch_value,
+        "total26ASTDS": tax_totals["total26AS"],
+        "totalBooksTDS": tax_totals["totalBooks"],
+        "matchPercentage": match_percentage,
+        "reconciliationImpact": impact,
+        "riskScore": risk_score,
+        "riskLevel": impact.get("riskLevel") or run.get("riskLevel") or _risk_level_from_score(risk_score),
+    }
+
+
+def _zero_reconciliation_dashboard() -> dict[str, Any]:
+    return {
+        "total26Rows": 0,
+        "totalBooksRows": 0,
+        "matchedCount": 0,
+        "partialCount": 0,
+        "needsReviewCount": 0,
+        "missingBooksCount": 0,
+        "missing26ASCount": 0,
+        "duplicateCount": 0,
+        "groupedMatchCount": 0,
+        "totalMismatchValue": 0,
+        "total26ASTDS": 0,
+        "totalBooksTDS": 0,
+        "claimableTDS": 0,
+        "blockedTDS": 0,
+        "matchPercentage": 0,
+        "riskScore": 0,
+        "riskLevel": "Low",
+    }
+
+
+def _taxbridge_find_client(state: dict[str, list[Any]], *values: Any) -> dict[str, Any] | None:
+    candidates = {_books_text(value) for value in values if _books_text(value)}
+    pan_candidates = {_profile_pan(value) for value in values if _profile_pan(value)}
+    if not candidates and not pan_candidates:
+        return None
+    return next(
+        (
+            row
+            for row in state["clients"]
+            if _books_text(row.get("id")) in candidates
+            or _books_text(row.get("externalEntityId") or row.get("external_entity_id")) in candidates
+            or _profile_pan(row.get("pan") or row.get("entity_pan")) in pan_candidates
+        ),
+        None,
+    )
+
+
+def _taxbridge_scope(state: dict[str, list[Any]], input_data: Any) -> dict[str, str]:
+    get_value = input_data.get
+    selected_year = next(
+        (
+            row
+            for row in state["clientYears"]
+            if _books_text(row.get("id")) == _books_text(get_value("client_year_id") or get_value("clientYearId"))
+        ),
+        None,
+    )
+    requested_entity_id = _books_text(
+        get_value("entity_id")
+        or get_value("entityId")
+        or get_value("client_id")
+        or get_value("clientId")
+        or (selected_year or {}).get("clientId")
+        or (selected_year or {}).get("client_id")
+    )
+    selected_client = _taxbridge_find_client(
+        state,
+        requested_entity_id,
+        get_value("pan") or get_value("entity_pan") or get_value("entityPan"),
+    )
+    external_entity_id = _books_text((selected_client or {}).get("externalEntityId") or (selected_client or {}).get("external_entity_id"))
+    entity_id = external_entity_id or requested_entity_id
+    client_id = _books_text(
+        get_value("client_id")
+        or get_value("clientId")
+        or (selected_year or {}).get("clientId")
+        or (selected_year or {}).get("client_id")
+        or (selected_client or {}).get("id")
+        or entity_id
+    )
+    client_year_id = _books_text(get_value("client_year_id") or get_value("clientYearId") or (selected_year or {}).get("id"))
+    financial_year = _normalize_financial_year(
+        get_value("financial_year")
+        or get_value("financialYear")
+        or (selected_year or {}).get("financialYear")
+        or (selected_year or {}).get("financial_year")
+    )
+    assessment_year = _books_text(get_value("assessment_year") or get_value("assessmentYear") or _assessment_year_from_fy(financial_year))
+    books_source = _normalize_books_source_value(get_value("books_source") or get_value("booksSource") or "edox_connector")
+    return {
+        "entityId": entity_id,
+        "clientId": client_id,
+        "clientYearId": client_year_id,
+        "financialYear": financial_year,
+        "assessmentYear": assessment_year,
+        "booksSource": books_source,
+    }
+
+
+def _taxbridge_mapping_matches_scope(row: dict[str, Any], scope: dict[str, str]) -> bool:
+    row_entity = _books_text(row.get("entity_id") or row.get("entityId") or row.get("client_id") or row.get("clientId"))
+    row_client = _books_text(row.get("client_id") or row.get("clientId"))
+    if scope.get("entityId") and row_entity not in {scope["entityId"], scope.get("clientId", "")}:
+        return False
+    if scope.get("clientId") and row_client and row_client != scope["clientId"] and row_client != scope.get("entityId", ""):
+        return False
+    row_client_year = _books_text(row.get("client_year_id") or row.get("clientYearId"))
+    if scope.get("clientYearId") and row_client_year and row_client_year != scope["clientYearId"]:
+        return False
+    row_financial_year = _normalize_financial_year(row.get("financial_year") or row.get("financialYear"))
+    if scope.get("financialYear") and row_financial_year and row_financial_year != scope["financialYear"]:
+        return False
+    row_source = _normalize_books_source_value(row.get("books_source") or row.get("booksSource"))
+    if scope.get("booksSource") and row_source and row_source != scope["booksSource"]:
+        return False
+    return True
+
+
+def _taxbridge_mappings(state: dict[str, list[Any]], scope: dict[str, str]) -> list[dict[str, Any]]:
+    rows = [row for row in state["taxBridgeMappings"] if _taxbridge_mapping_matches_scope(row, scope)]
+    rows.sort(key=lambda row: _books_text(row.get("updatedAt") or row.get("createdAt")), reverse=True)
+    return rows
+
+
+def _taxbridge_status_maps(mappings: list[dict[str, Any]]) -> dict[str, dict[str, dict[str, str]]]:
+    books: dict[str, dict[str, str]] = {}
+    dock: dict[str, dict[str, str]] = {}
+    for mapping in mappings:
+        state = {
+            "status": _books_text(mapping.get("status")),
+            "action": _books_text(mapping.get("action")),
+            "mapping_id": _books_text(mapping.get("id")),
+            "mappedAt": _books_text(mapping.get("updatedAt") or mapping.get("createdAt")),
+        }
+        for row_id in mapping.get("books_ids") if isinstance(mapping.get("books_ids"), list) else []:
+            books.setdefault(_books_text(row_id), state)
+        for row_id in mapping.get("data_dock_ids") if isinstance(mapping.get("data_dock_ids"), list) else []:
+            dock.setdefault(_books_text(row_id), state)
+    return {"books": books, "dock": dock}
+
+
+def _taxbridge_book_status(mapping_state: dict[str, str] | None) -> str:
+    if not mapping_state:
+        return "Unlinked"
+    if mapping_state.get("action") == "review":
+        return "Review Required"
+    if mapping_state.get("action") == "ignore":
+        return "Ignored"
+    if mapping_state.get("action") == "split_connect":
+        return "Partial"
+    return "Connected"
+
+
+def _taxbridge_dock_status(mapping_state: dict[str, str] | None) -> str:
+    if not mapping_state:
+        return "Available"
+    if mapping_state.get("action") == "review":
+        return "Exception"
+    if mapping_state.get("action") == "ignore":
+        return "Ignored"
+    return "Linked"
+
+
+def _taxbridge_book_row(row: dict[str, Any], scope: dict[str, str]) -> dict[str, Any]:
+    date_value = _date_key(row.get("accounting_date") or row.get("transaction_date") or row.get("invoice_date") or row.get("date"))
+    tds_amount = _first_amount(row, ("tds_receivable_amount", "tds_accounted", "tds_tcs_accounted", "tdsDeducted", "tds_amount"))
+    gross_amount = _first_amount(row, ("taxable_value", "taxableAmount", "total_invoice_amount", "amount_paid_or_credited", "grossAmount"))
+    row_id = _books_text(row.get("id") or row.get("record_key") or row.get("receivable_record_key") or f"{row.get('party_tan')}-{date_value}-{tds_amount}")
+    return {
+        "id": row_id,
+        "source_id": _books_text(row.get("id")),
+        "date": date_value,
+        "partyName": _books_text(row.get("party_name") or row.get("deductorName") or row.get("deductor_name")) or "-",
+        "tan": _books_text(row.get("party_tan") or row.get("tan")).upper(),
+        "pan": _books_text(row.get("party_pan") or row.get("pan")).upper(),
+        "section": _books_text(row.get("section") or row.get("section_code") or "-").upper(),
+        "grossAmount": round(gross_amount, 2),
+        "tdsAmount": round(tds_amount, 2),
+        "status": "Unlinked",
+        "voucherNo": _books_text(row.get("voucher_no") or row.get("voucherNo") or row.get("ref_no") or row.get("invoice_no")),
+        "voucherType": _books_text(row.get("voucher_type") or row.get("voucherType") or row.get("manual_voucher_type")),
+        "refNo": _books_text(row.get("ref_no") or row.get("refNo") or row.get("reference_no") or row.get("referenceNo")),
+        "refType": _books_text(row.get("ref_type") or row.get("refType") or row.get("reference_type") or row.get("referenceType")),
+        "edoxId": _books_text(row.get("edox_id") or row.get("edoxId") or row.get("EDOX ID")),
+        "branch": _books_text(row.get("branch") or row.get("Branch")),
+        "financialYear": _normalize_financial_year(row.get("financial_year") or row.get("financialYear") or scope.get("financialYear")),
+        "assessmentYear": _books_text(row.get("assessment_year") or row.get("assessmentYear") or scope.get("assessmentYear")),
+        "booksSource": _normalize_books_source_value(row.get("books_source") or row.get("data_source") or row.get("source") or scope.get("booksSource")),
+        "raw": row,
+    }
+
+
+def _taxbridge_dock_row(row: dict[str, Any], scope: dict[str, str], source_type: str) -> dict[str, Any]:
+    is_tcs = source_type == "PART-VI" or bool(row.get("collector_name") or row.get("tax_collected") or row.get("amount_paid_or_debited"))
+    date_value = _date_key(row.get("transaction_date") or row.get("date"))
+    tds_amount = _first_amount(row, ("tax_collected", "tds_deducted", "tdsDeducted", "tax", "tds_amount"))
+    gross_amount = _first_amount(row, ("amount_paid_or_debited", "amount_paid_or_credited", "taxableAmount", "amountPaidCredited", "grossAmount"))
+    row_id = _books_text(row.get("id") or row.get("record_key") or row.get("raw_row") or f"{row.get('tan')}-{date_value}-{tds_amount}")
+    return {
+        "id": row_id,
+        "source_id": _books_text(row.get("id")),
+        "source_type": "PART-VI" if is_tcs else "PART-I",
+        "deductorName": _books_text(
+            row.get("collector_name")
+            or row.get("deductor_name")
+            or row.get("name_of_collector")
+            or row.get("name_of_deductor")
+            or row.get("deductorName")
+        )
+        or "-",
+        "tan": _books_text(row.get("tan") or row.get("collector_tan") or row.get("deductor_tan")).upper(),
+        "section": _books_text(row.get("section_code") or row.get("section") or "-").upper(),
+        "transactionDate": date_value,
+        "grossAmount": round(gross_amount, 2),
+        "tdsAmount": round(tds_amount, 2),
+        "assessmentYear": _books_text(row.get("assessment_year") or row.get("assessmentYear") or scope.get("assessmentYear")),
+        "financialYear": _normalize_financial_year(row.get("financial_year") or row.get("financialYear") or scope.get("financialYear")),
+        "importBatch": _books_text(row.get("import_batch_id") or row.get("importBatchId")),
+        "pan": _books_text(row.get("pan")).upper(),
+        "raw": row,
+    }
+
+
+def _taxbridge_date_in_period(date_value: str, period: dict[str, Any]) -> bool:
+    if not period:
+        return True
+    from_date = _date_key(period.get("from_date") or period.get("fromDate"))
+    to_date = _date_key(period.get("to_date") or period.get("toDate"))
+    if from_date and (not date_value or date_value < from_date):
+        return False
+    if to_date and (not date_value or date_value > to_date):
+        return False
+    return True
+
+
+def _taxbridge_source_rows(
+    state: dict[str, list[Any]],
+    scope: dict[str, str],
+    period: dict[str, Any] | None = None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    backend_scope = _resolve_client_year_scope(
+        state,
+        client_id=scope.get("clientId", ""),
+        client_year_id=scope.get("clientYearId", ""),
+        financial_year=scope.get("financialYear", ""),
+    )
+    entity_id = scope.get("entityId", "")
+    books_rows = [
+        _taxbridge_book_row(row, scope)
+        for row in state["booksDataEntries"]
+        if _matches_books_scope(row, backend_scope, entity_id)
+        and (
+            not scope.get("booksSource")
+            or not _normalize_books_source_value(row.get("books_source") or row.get("data_source") or row.get("source"))
+            or _normalize_books_source_value(row.get("books_source") or row.get("data_source") or row.get("source")) == scope["booksSource"]
+        )
+    ]
+    books_rows = [
+        row
+        for row in books_rows
+        if row.get("tdsAmount", 0) > 0 and _taxbridge_date_in_period(row.get("date", ""), period or {})
+    ]
+    dock_rows = [
+        _taxbridge_dock_row(row, scope, "PART-I")
+        for row in state["form26ASData"]
+        if _form26as_matches_scope(row, backend_scope, entity_id)
+    ] + [
+        _taxbridge_dock_row(row, scope, "PART-VI")
+        for row in state["form26ASTCSData"]
+        if _form26as_matches_scope(row, backend_scope, entity_id)
+    ]
+    dock_rows = [
+        row
+        for row in dock_rows
+        if row.get("tdsAmount", 0) > 0 and _taxbridge_date_in_period(row.get("transactionDate", ""), period or {})
+    ]
+    return books_rows, dock_rows
+
+
+def _taxbridge_indicators(books_rows: list[dict[str, Any]], dock_rows: list[dict[str, Any]]) -> dict[str, bool]:
+    books_tds = sum(_num(row.get("tdsAmount")) for row in books_rows)
+    dock_tds = sum(_num(row.get("tdsAmount")) for row in dock_rows)
+    books_gross = sum(_num(row.get("grossAmount")) for row in books_rows)
+    dock_gross = sum(_num(row.get("grossAmount")) for row in dock_rows)
+    book_sections = {_books_text(row.get("section")).upper() for row in books_rows if _books_text(row.get("section"))}
+    dock_sections = {_books_text(row.get("section")).upper() for row in dock_rows if _books_text(row.get("section"))}
+    book_tans = {_books_text(row.get("tan")).upper() for row in books_rows if _books_text(row.get("tan"))}
+    dock_tans = {_books_text(row.get("tan")).upper() for row in dock_rows if _books_text(row.get("tan"))}
+    book_dates = {_books_text(row.get("date")) for row in books_rows if _books_text(row.get("date"))}
+    dock_dates = {_books_text(row.get("transactionDate")) for row in dock_rows if _books_text(row.get("transactionDate"))}
+    return {
+        "amountMatch": abs(books_gross - dock_gross) <= 1,
+        "taxableAmountMatch": abs(books_gross - dock_gross) <= 1,
+        "tdsAmountMatch": abs(books_tds - dock_tds) <= 1,
+        "sectionMatch": bool(book_sections and dock_sections and book_sections & dock_sections),
+        "tanMatch": bool(book_tans and dock_tans and book_tans & dock_tans),
+        "dateMatch": bool(book_dates and dock_dates and book_dates & dock_dates),
+    }
+
+
+def _taxbridge_mapping_type(book_count: int, dock_count: int) -> str:
+    if book_count > 1 and dock_count > 1:
+        return "Many-to-many"
+    if book_count > 1:
+        return "Many-to-one"
+    if dock_count > 1:
+        return "One-to-many"
+    return "One-to-one"
+
+
+def _taxbridge_confidence(indicators: dict[str, bool], books_rows: list[dict[str, Any]], dock_rows: list[dict[str, Any]]) -> int:
+    if not books_rows or not dock_rows:
+        return 0
+    score = 20
+    weights = {
+        "tdsAmountMatch": 30,
+        "tanMatch": 20,
+        "sectionMatch": 15,
+        "dateMatch": 10,
+        "taxableAmountMatch": 5,
+    }
+    return min(100, score + sum(weight for key, weight in weights.items() if indicators.get(key)))
+
+
+def _taxbridge_suggestions(
+    books_rows: list[dict[str, Any]],
+    dock_rows: list[dict[str, Any]],
+    mappings: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    status_maps = _taxbridge_status_maps(mappings)
+    suggestions: list[dict[str, Any]] = []
+    used_dock: set[str] = set()
+    for book in books_rows:
+        if status_maps["books"].get(book["id"]):
+            continue
+        candidates = [
+            dock
+            for dock in dock_rows
+            if not status_maps["dock"].get(dock["id"])
+            and dock["id"] not in used_dock
+            and _books_text(dock.get("tan")).upper() == _books_text(book.get("tan")).upper()
+            and _books_text(dock.get("section")).upper() == _books_text(book.get("section")).upper()
+        ]
+        if not candidates:
+            continue
+        candidates.sort(key=lambda dock: abs(_num(dock.get("tdsAmount")) - _num(book.get("tdsAmount"))))
+        dock = candidates[0]
+        used_dock.add(dock["id"])
+        indicators = _taxbridge_indicators([book], [dock])
+        suggestions.append(
+            {
+                "books_ids": [book["id"]],
+                "data_dock_ids": [dock["id"]],
+                "mappingType": "One-to-one",
+                "confidence": _taxbridge_confidence(indicators, [book], [dock]),
+                "variance": round(abs(_num(book.get("tdsAmount")) - _num(dock.get("tdsAmount"))), 2),
+                "indicators": indicators,
+            }
+        )
+    return suggestions[:100]
+
+
+def _taxbridge_dashboard(books_rows: list[dict[str, Any]], dock_rows: list[dict[str, Any]], mappings: list[dict[str, Any]]) -> dict[str, Any]:
+    connected_book_ids: set[str] = set()
+    reviewed_book_ids: set[str] = set()
+    for mapping in mappings:
+        action = _books_text(mapping.get("action"))
+        if action in TAXBRIDGE_CONNECT_ACTIONS:
+            connected_book_ids.update(_books_text(row_id) for row_id in mapping.get("books_ids", []) if _books_text(row_id))
+        if action == "review":
+            reviewed_book_ids.update(_books_text(row_id) for row_id in mapping.get("books_ids", []) if _books_text(row_id))
+    total_books_tds = sum(_num(row.get("tdsAmount")) for row in books_rows)
+    total_26as_tds = sum(_num(row.get("tdsAmount")) for row in dock_rows)
+    connected_amount = sum(_num(row.get("tdsAmount")) for row in books_rows if row["id"] in connected_book_ids)
+    pending_amount = max(0.0, total_books_tds - connected_amount)
+    exceptions = len(
+        [
+            row
+            for row in books_rows
+            if row.get("status") in {"Partial", "Review Required"} or row.get("id") in reviewed_book_ids
+        ]
+    )
+    return {
+        "totalBooksTds": round(total_books_tds, 2),
+        "total26asTds": round(total_26as_tds, 2),
+        "connectedAmount": round(connected_amount, 2),
+        "pendingAmount": round(pending_amount, 2),
+        "exceptions": exceptions,
+        "progress": round((connected_amount / total_books_tds) * 100, 2) if total_books_tds else 0,
+    }
+
+
+def _taxbridge_workspace(
+    state: dict[str, list[Any]],
+    scope: dict[str, str],
+    period: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    books_rows, dock_rows = _taxbridge_source_rows(state, scope, period)
+    mappings = _taxbridge_mappings(state, scope)
+    status_maps = _taxbridge_status_maps(mappings)
+    decorated_books = [
+        {**row, "status": _taxbridge_book_status(status_maps["books"].get(row["id"])), "mappingId": (status_maps["books"].get(row["id"]) or {}).get("mapping_id")}
+        for row in books_rows
+    ]
+    decorated_dock = [
+        {**row, "status": _taxbridge_dock_status(status_maps["dock"].get(row["id"])), "mappingId": (status_maps["dock"].get(row["id"]) or {}).get("mapping_id")}
+        for row in dock_rows
+    ]
+    return {
+        "booksRows": decorated_books,
+        "dataDockRows": decorated_dock,
+        "mappings": mappings,
+        "suggestions": _taxbridge_suggestions(decorated_books, decorated_dock, mappings),
+        "dashboard": _taxbridge_dashboard(decorated_books, decorated_dock, mappings),
+    }
+
+
+def _contains(value: Any, needle: Any) -> bool:
+    return _books_text(needle).lower() in _books_text(value).lower()
+
+
+def _taxbridge_filter_rows(rows: list[dict[str, Any]], filters: dict[str, Any], row_type: str) -> list[dict[str, Any]]:
+    result = list(rows)
+    search = _books_text(filters.get("search"))
+    if search:
+        result = [
+            row
+            for row in result
+            if any(_contains(row.get(key), search) for key in ("partyName", "deductorName", "tan", "section", "voucherNo", "refNo", "edoxId"))
+        ]
+    if filters.get("section"):
+        result = [row for row in result if _contains(row.get("section"), filters["section"])]
+    if row_type == "books":
+        if filters.get("party"):
+            result = [row for row in result if _contains(row.get("partyName"), filters["party"])]
+        if filters.get("status"):
+            result = [row for row in result if _books_text(row.get("status")) == _books_text(filters["status"])]
+        for filter_key, row_key in (
+            ("voucher_no", "voucherNo"),
+            ("voucher_type", "voucherType"),
+            ("ref_no", "refNo"),
+            ("ref_type", "refType"),
+            ("edox_id", "edoxId"),
+            ("branch", "branch"),
+        ):
+            if filters.get(filter_key):
+                result = [row for row in result if _contains(row.get(row_key), filters[filter_key])]
+        date_from = _date_key(filters.get("date_from"))
+        date_to = _date_key(filters.get("date_to"))
+        if date_from:
+            result = [row for row in result if _books_text(row.get("date")) >= date_from]
+        if date_to:
+            result = [row for row in result if _books_text(row.get("date")) <= date_to]
+    amount_min = filters.get("amount_min")
+    amount_max = filters.get("amount_max")
+    if amount_min not in (None, ""):
+        result = [row for row in result if _num(row.get("tdsAmount")) >= _num(amount_min)]
+    if amount_max not in (None, ""):
+        result = [row for row in result if _num(row.get("tdsAmount")) <= _num(amount_max)]
+    return result
+
+
+def _taxbridge_sort_dock_rows(rows: list[dict[str, Any]], sort_value: str) -> list[dict[str, Any]]:
+    reverse = not sort_value.endswith("-asc")
+    if sort_value.startswith("amount"):
+        return sorted(rows, key=lambda row: _num(row.get("tdsAmount")), reverse=reverse)
+    return sorted(rows, key=lambda row: _date_key_sort(row.get("transactionDate")), reverse=reverse)
+
+
+def _taxbridge_paginate(rows: list[dict[str, Any]], page_raw: Any, page_size_raw: Any) -> dict[str, Any]:
+    page = max(1, int(_num(page_raw) or 1))
+    page_size = min(500, max(10, int(_num(page_size_raw) or 100)))
+    start = (page - 1) * page_size
+    return {
+        "rows": rows[start : start + page_size],
+        "page": page,
+        "page_size": page_size,
+        "total": len(rows),
+        "total_pages": max(1, (len(rows) + page_size - 1) // page_size),
+    }
+
+
+def _unique_sorted(values: list[Any]) -> list[str]:
+    return sorted({_books_text(value) for value in values if _books_text(value)})
+
+
+def _taxbridge_action(value: Any) -> str:
+    action = re.sub(r"[\s-]+", "_", _books_text(value or "connect").lower())
+    return action if action in TAXBRIDGE_ACTIONS else "connect"
+
+
+def _taxbridge_id_list(value: Any) -> list[str]:
+    if isinstance(value, list):
+        return [_books_text(row_id) for row_id in value if _books_text(row_id)]
+    if isinstance(value, str) and value.strip():
+        return [_books_text(part) for part in value.split(",") if _books_text(part)]
+    return []
+
+
+def _taxbridge_allocations(allocations: Any, selected_dock: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    if not isinstance(allocations, list):
+        return []
+    dock_ids = {row["id"] for row in selected_dock}
+    normalized: list[dict[str, Any]] = []
+    for row in allocations:
+        if not isinstance(row, dict):
+            continue
+        dock_id = _books_text(row.get("data_dock_id") or row.get("dataDockId") or row.get("id"))
+        if dock_id not in dock_ids:
+            continue
+        normalized.append(
+            {
+                "data_dock_id": dock_id,
+                "amount": round(_num(row.get("amount")), 2),
+                "notes": _books_text(row.get("notes")),
+            }
+        )
+    return normalized
+
+
+def _gap_response_rows(state: dict[str, list[Any]], query: Any) -> list[dict[str, Any]]:
+    rows = list(state["mismatches"])
+    if query.get("runId"):
+        rows = [row for row in rows if _books_text(row.get("runId")) == _books_text(query.get("runId"))]
+    if query.get("risk"):
+        rows = [row for row in rows if _books_text(row.get("riskLevel")) == _books_text(query.get("risk"))]
+    gap_type = query.get("type") or query.get("gapType")
+    if gap_type:
+        rows = [row for row in rows if _books_text(row.get("type") or row.get("gapType")) == _books_text(gap_type)]
+    if query.get("status"):
+        rows = [
+            row
+            for row in rows
+            if _books_text(row.get("workflowStatus") or row.get("status")) == _books_text(query.get("status"))
+        ]
+    if query.get("owner"):
+        rows = [row for row in rows if _contains(row.get("assignedTo"), query.get("owner"))]
+    if query.get("priority"):
+        rows = [row for row in rows if _books_text(row.get("priority")) == _books_text(query.get("priority"))]
+    if query.get("section"):
+        rows = [row for row in rows if _contains(row.get("sectionGroup"), query.get("section"))]
+    if query.get("deductor"):
+        rows = [row for row in rows if _contains(row.get("deductorGroup"), query.get("deductor"))]
+    if query.get("minImpact") not in (None, ""):
+        rows = [row for row in rows if _gap_financial_impact(row) >= _num(query.get("minImpact"))]
+    if query.get("maxImpact") not in (None, ""):
+        rows = [row for row in rows if _gap_financial_impact(row) <= _num(query.get("maxImpact"))]
+    return rows
+
+
+def _gap_csv_response(rows: list[dict[str, Any]]) -> Response:
+    csv_body = "\n".join(
+        [
+            "Gap ID,Type,Risk,Status,Owner,Financial Impact,TDS Impact,Description,Suggested Action",
+            *[
+                ",".join(
+                    _csv_cell(value)
+                    for value in [
+                        row.get("id"),
+                        row.get("type") or row.get("gapType"),
+                        row.get("riskLevel"),
+                        row.get("workflowStatus") or row.get("status"),
+                        row.get("assignedTo"),
+                        row.get("financialImpact"),
+                        row.get("tdsImpact") or row.get("tdsDelta"),
+                        row.get("description"),
+                        row.get("suggestedAction"),
+                    ]
+                )
+                for row in rows
+            ],
+        ]
+    )
+    return Response(
+        content=csv_body.encode("utf-8"),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="gaps_export.csv"'},
+    )
+
+
+def _apply_gap_action(gap: dict[str, Any], action: str, payload: dict[str, Any], actor_id: str) -> None:
+    timestamp = now_iso()
+    if action == "review":
+        gap["workflowStatus"] = "In Review"
+        gap["status"] = "In Review"
+        gap["reviewed"] = True
+        gap["reviewerComments"] = [*(gap.get("reviewerComments") or []), payload.get("comment") or "Marked as In Review"]
+    elif action == "ignore":
+        gap["ignored"] = True
+        gap["ignoreReason"] = payload.get("reason") or gap.get("ignoreReason")
+        gap["workflowStatus"] = "Ignored"
+        gap["status"] = "Ignored"
+    elif action == "resolve":
+        gap["workflowStatus"] = "Resolved"
+        gap["status"] = "Resolved"
+        gap["resolutionReason"] = payload.get("reason") or gap.get("resolutionReason")
+        gap["reviewed"] = True
+    elif action == "assign":
+        gap["assignedTo"] = payload.get("assignedTo")
+    gap["reviewedBy"] = actor_id
+    gap["reviewedAt"] = timestamp
+    gap["updatedAt"] = timestamp
+
+
+def _run_simple_reconciliation(
+    state: dict[str, list[Any]],
+    scope: dict[str, str],
+    run_id: str,
+    tolerance: float = 1.0,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    workspace = _taxbridge_workspace(state, scope, None)
+    books_rows = workspace["booksRows"]
+    dock_rows = workspace["dataDockRows"]
+    remaining_dock = list(dock_rows)
+    matches: list[dict[str, Any]] = []
+    mismatches: list[dict[str, Any]] = []
+    for book in books_rows:
+        candidates = [
+            dock
+            for dock in remaining_dock
+            if _books_text(dock.get("tan")).upper() == _books_text(book.get("tan")).upper()
+            and _books_text(dock.get("section")).upper() == _books_text(book.get("section")).upper()
+        ]
+        candidates.sort(key=lambda dock: abs(_num(dock.get("tdsAmount")) - _num(book.get("tdsAmount"))))
+        best = candidates[0] if candidates else None
+        if best and abs(_num(best.get("tdsAmount")) - _num(book.get("tdsAmount"))) <= tolerance:
+            remaining_dock = [dock for dock in remaining_dock if dock["id"] != best["id"]]
+            indicators = _taxbridge_indicators([book], [best])
+            confidence = _taxbridge_confidence(indicators, [book], [best])
+            matches.append(
+                create_entity(
+                    {
+                        "runId": run_id,
+                        "rowBooksId": book["id"],
+                        "row26ASId": best["id"],
+                        "rowBooksTds": book.get("tdsAmount"),
+                        "row26Tds": best.get("tdsAmount"),
+                        "matchType": "Auto",
+                        "matchingType": "Auto match",
+                        "status": "Matched",
+                        "confidence": confidence,
+                        "finalScore": confidence,
+                        "explanation": "Matched by TAN, section, and TDS amount tolerance",
+                        "matchReasonCodes": ["TAN_SECTION_TDS_MATCH"],
+                        "trace": "Native platform reconciliation",
+                    }
+                )
+            )
+        else:
+            mismatches.append(
+                create_entity(
+                    {
+                        "runId": run_id,
+                        "type": "Missing 26AS",
+                        "gapType": "Missing 26AS",
+                        "riskLevel": "Medium",
+                        "workflowStatus": "Needs Review",
+                        "status": "Needs Review",
+                        "sectionGroup": book.get("section"),
+                        "deductorGroup": book.get("partyName"),
+                        "financialImpact": book.get("tdsAmount"),
+                        "tdsImpact": book.get("tdsAmount"),
+                        "rowBooksId": book["id"],
+                        "rowBooksTds": book.get("tdsAmount"),
+                        "description": "Books TDS row was not matched with a 26AS row",
+                        "suggestedAction": "Review 26AS data or mark as timing difference",
+                    }
+                )
+            )
+    for dock in remaining_dock:
+        mismatches.append(
+            create_entity(
+                {
+                    "runId": run_id,
+                    "type": "Missing Books",
+                    "gapType": "Missing Books",
+                    "riskLevel": "Medium",
+                    "workflowStatus": "Needs Review",
+                    "status": "Needs Review",
+                    "sectionGroup": dock.get("section"),
+                    "deductorGroup": dock.get("deductorName"),
+                    "financialImpact": dock.get("tdsAmount"),
+                    "tdsImpact": dock.get("tdsAmount"),
+                    "row26ASId": dock["id"],
+                    "row26Tds": dock.get("tdsAmount"),
+                    "description": "26AS row was not matched with a Books row",
+                    "suggestedAction": "Review books entry or claim treatment",
+                }
+            )
+        )
+    return matches, mismatches
 
 
 def _dashboard_payload(state: dict[str, list[Any]], request: Request) -> dict[str, Any]:
@@ -2832,3 +3734,805 @@ def download_form26as_excel(import_batch_id: str, db: Session = Depends(get_db))
     save_state(db, state)
     db.commit()
     return response
+
+
+@router.get("/recon-hub/saved-table")
+def get_reconhub_saved_table(request: Request, db: Session = Depends(get_db)) -> Any:
+    state = load_state(db)
+    scope = _reconhub_scope(request.query_params)
+    if not scope.get("entityId"):
+        return _error(status.HTTP_400_BAD_REQUEST, "entity_id is required")
+    record = _latest_reconhub_snapshot(state, scope)
+    return {"found": bool(record), "record": record}
+
+
+@router.post("/recon-hub/saved-table", status_code=status.HTTP_201_CREATED)
+def save_reconhub_saved_table(
+    request: Request,
+    payload: dict[str, Any],
+    db: Session = Depends(get_db),
+) -> Any:
+    state = load_state(db)
+    scope = _reconhub_scope(payload)
+    if not scope.get("entityId"):
+        return _error(status.HTTP_400_BAD_REQUEST, "entity_id is required")
+    table = payload.get("table") if isinstance(payload.get("table"), dict) else {}
+    if not isinstance(table.get("rows"), list):
+        return _error(status.HTTP_400_BAD_REQUEST, "table.rows is required")
+    actor_id = _actor_id(request) or "recon-hub"
+    timestamp = now_iso()
+    snapshot = {
+        "entity_id": scope["entityId"],
+        "entity_name": payload.get("entity_name") or payload.get("entityName"),
+        "entity_pan": payload.get("entity_pan") or payload.get("entityPan"),
+        "client_id": payload.get("client_id") or payload.get("clientId"),
+        "client_year_id": scope["clientYearId"],
+        "financial_year": scope["financialYear"],
+        "assessment_year": payload.get("assessment_year") or payload.get("assessmentYear"),
+        "books_source": payload.get("books_source") or payload.get("booksSource"),
+        "period": payload.get("period") if isinstance(payload.get("period"), dict) else {},
+        "grouping": payload.get("grouping") if isinstance(payload.get("grouping"), dict) else {},
+        "filters": payload.get("filters") if isinstance(payload.get("filters"), dict) else {},
+        "sort": payload.get("sort") if isinstance(payload.get("sort"), dict) else {},
+        "visible_columns": payload.get("visible_columns") or payload.get("visibleColumns") or [],
+        "table": table,
+        "dashboard": payload.get("dashboard") if isinstance(payload.get("dashboard"), dict) else {},
+        "snapshot": payload.get("snapshot") if isinstance(payload.get("snapshot"), dict) else {},
+        "saved_at": timestamp,
+        "saved_by": actor_id,
+    }
+    existing_index = next(
+        (
+            index
+            for index, row in enumerate(state["reconHubSavedSnapshots"])
+            if _matches_reconhub_scope(row, scope)
+        ),
+        -1,
+    )
+    before = None
+    if existing_index >= 0:
+        before = deepcopy(state["reconHubSavedSnapshots"][existing_index])
+        record = {
+            **state["reconHubSavedSnapshots"][existing_index],
+            **snapshot,
+            "id": state["reconHubSavedSnapshots"][existing_index]["id"],
+            "createdAt": state["reconHubSavedSnapshots"][existing_index].get("createdAt"),
+            "updatedAt": timestamp,
+        }
+        state["reconHubSavedSnapshots"][existing_index] = record
+    else:
+        record = create_entity(snapshot)
+        state["reconHubSavedSnapshots"].append(record)
+    push_audit(
+        state,
+        actor_id,
+        "RECONHUB_TABLE_SAVE",
+        "ReconHubSavedSnapshot",
+        record["id"],
+        before,
+        record,
+        {"clientId": scope["entityId"], "clientYearId": scope["clientYearId"]},
+    )
+    save_state(db, state)
+    db.commit()
+    return {"saved": True, "persisted": True, "record": record}
+
+
+@router.get("/credilink/workspace")
+def get_credilink_workspace(request: Request, db: Session = Depends(get_db)) -> dict[str, Any]:
+    state = load_state(db)
+    scope = _taxbridge_scope(state, request.query_params)
+    workspace = _taxbridge_workspace(
+        state,
+        scope,
+        {"from_date": request.query_params.get("from_date"), "to_date": request.query_params.get("to_date")},
+    )
+    books_filtered = _taxbridge_filter_rows(
+        workspace["booksRows"],
+        {
+            "search": request.query_params.get("books_search"),
+            "section": request.query_params.get("books_section"),
+            "party": request.query_params.get("books_party"),
+            "status": request.query_params.get("books_status"),
+            "amount_min": request.query_params.get("amount_min"),
+            "amount_max": request.query_params.get("amount_max"),
+            "date_from": request.query_params.get("books_date_from"),
+            "date_to": request.query_params.get("books_date_to"),
+            "voucher_no": request.query_params.get("books_voucher_no"),
+            "voucher_type": request.query_params.get("books_voucher_type"),
+            "ref_no": request.query_params.get("books_ref_no"),
+            "ref_type": request.query_params.get("books_ref_type"),
+            "edox_id": request.query_params.get("books_edox_id"),
+            "branch": request.query_params.get("books_branch"),
+        },
+        "books",
+    )
+    dock_filtered = _taxbridge_sort_dock_rows(
+        _taxbridge_filter_rows(
+            workspace["dataDockRows"],
+            {
+                "search": request.query_params.get("dock_search"),
+                "section": request.query_params.get("dock_section"),
+            },
+            "dock",
+        ),
+        request.query_params.get("dock_sort") or "date-desc",
+    )
+    return {
+        "scope": scope,
+        "dashboard": workspace["dashboard"],
+        "books": {
+            **_taxbridge_paginate(
+                books_filtered,
+                request.query_params.get("books_page"),
+                request.query_params.get("books_page_size"),
+            ),
+            "total_unfiltered": len(workspace["booksRows"]),
+        },
+        "dataDock": {
+            **_taxbridge_paginate(
+                dock_filtered,
+                request.query_params.get("dock_page"),
+                request.query_params.get("dock_page_size"),
+            ),
+            "total_unfiltered": len(workspace["dataDockRows"]),
+        },
+        "suggestions": workspace["suggestions"],
+        "mappings": workspace["mappings"],
+        "filters": {
+            "books_sections": _unique_sorted([row.get("section") for row in workspace["booksRows"]]),
+            "books_parties": _unique_sorted([row.get("partyName") for row in workspace["booksRows"]]),
+            "books_branches": _unique_sorted([row.get("branch") for row in workspace["booksRows"]]),
+            "books_voucher_types": _unique_sorted([row.get("voucherType") for row in workspace["booksRows"]]),
+            "books_ref_types": _unique_sorted([row.get("refType") for row in workspace["booksRows"]]),
+            "dock_sections": _unique_sorted([row.get("section") for row in workspace["dataDockRows"]]),
+        },
+    }
+
+
+@router.get("/credilink/report")
+def get_credilink_report(request: Request, db: Session = Depends(get_db)) -> dict[str, Any]:
+    state = load_state(db)
+    scope = _taxbridge_scope(state, request.query_params)
+    workspace = _taxbridge_workspace(
+        state,
+        scope,
+        {"from_date": request.query_params.get("from_date"), "to_date": request.query_params.get("to_date")},
+    )
+    books_mapped = [row for row in workspace["booksRows"] if row.get("status") in {"Connected", "Partial"}]
+    books_unmapped = [row for row in workspace["booksRows"] if row.get("status") == "Unlinked"]
+    books_exceptions = [row for row in workspace["booksRows"] if row.get("status") in {"Review Required", "Ignored"}]
+    dock_mapped = [row for row in workspace["dataDockRows"] if row.get("status") == "Linked"]
+    dock_unmapped = [row for row in workspace["dataDockRows"] if row.get("status") == "Available"]
+    dock_exceptions = [row for row in workspace["dataDockRows"] if row.get("status") in {"Exception", "Ignored"}]
+    sum_tds = lambda rows: round(sum(_num(row.get("tdsAmount")) for row in rows), 2)
+    return {
+        "scope": scope,
+        "summary": {
+            "booksMapped": len(books_mapped),
+            "booksUnmapped": len(books_unmapped),
+            "booksExceptions": len(books_exceptions),
+            "dataDockMapped": len(dock_mapped),
+            "dataDockUnmapped": len(dock_unmapped),
+            "dataDockExceptions": len(dock_exceptions),
+            "booksMappedTds": sum_tds(books_mapped),
+            "booksUnmappedTds": sum_tds(books_unmapped),
+            "dataDockMappedTds": sum_tds(dock_mapped),
+            "dataDockUnmappedTds": sum_tds(dock_unmapped),
+        },
+        "books": {"mapped": books_mapped, "unmapped": books_unmapped, "exceptions": books_exceptions},
+        "dataDock": {"mapped": dock_mapped, "unmapped": dock_unmapped, "exceptions": dock_exceptions},
+        "mappings": workspace["mappings"],
+    }
+
+
+@router.post("/credilink/mappings", status_code=status.HTTP_201_CREATED)
+def save_credilink_mapping(
+    request: Request,
+    payload: dict[str, Any],
+    db: Session = Depends(get_db),
+) -> Any:
+    state = load_state(db)
+    scope = _taxbridge_scope(state, payload)
+    if not scope.get("entityId") and not scope.get("clientId"):
+        return _error(status.HTTP_400_BAD_REQUEST, "entity_id or client_id is required")
+    action = _taxbridge_action(payload.get("action"))
+    books_ids = _taxbridge_id_list(payload.get("books_ids") if "books_ids" in payload else payload.get("booksIds"))
+    data_dock_ids = _taxbridge_id_list(payload.get("data_dock_ids") if "data_dock_ids" in payload else payload.get("dataDockIds"))
+    if not books_ids:
+        return _error(status.HTTP_400_BAD_REQUEST, "At least one Books transaction is required")
+    if action in TAXBRIDGE_CONNECT_ACTIONS and not data_dock_ids:
+        return _error(status.HTTP_400_BAD_REQUEST, "At least one 26AS transaction is required")
+    period = payload.get("period") if isinstance(payload.get("period"), dict) else {}
+    workspace = _taxbridge_workspace(state, scope, period)
+    selected_books = [row for row in workspace["booksRows"] if row["id"] in set(books_ids)]
+    selected_dock = [row for row in workspace["dataDockRows"] if row["id"] in set(data_dock_ids)]
+    if len(selected_books) != len(set(books_ids)):
+        return _error(status.HTTP_404_NOT_FOUND, "One or more Books transactions were not found for the selected scope")
+    if data_dock_ids and len(selected_dock) != len(set(data_dock_ids)):
+        return _error(status.HTTP_404_NOT_FOUND, "One or more 26AS transactions were not found for the selected scope")
+    indicators = _taxbridge_indicators(selected_books, selected_dock) if selected_dock else {
+        "amountMatch": False,
+        "taxableAmountMatch": False,
+        "tdsAmountMatch": False,
+        "sectionMatch": False,
+        "tanMatch": False,
+        "dateMatch": False,
+    }
+    mapping_type = _books_text(payload.get("mapping_type") or payload.get("mappingType") or _taxbridge_mapping_type(len(selected_books), len(selected_dock)))
+    confidence = _num(payload.get("confidence")) or _taxbridge_confidence(indicators, selected_books, selected_dock)
+    books_amount = round(sum(_num(row.get("tdsAmount")) for row in selected_books), 2)
+    data_dock_amount = round(sum(_num(row.get("tdsAmount")) for row in selected_dock), 2)
+    status_value = (
+        "Review Required"
+        if action == "review"
+        else "Ignored"
+        if action == "ignore"
+        else "Partial"
+        if action == "split_connect"
+        else "Connected"
+    )
+    allocations = _taxbridge_allocations(payload.get("allocations"), selected_dock)
+    if action == "split_connect" and selected_dock and not allocations:
+        allocations = [
+            {"data_dock_id": row["id"], "amount": _num(row.get("tdsAmount")), "notes": "Auto allocation from selected 26AS row amount"}
+            for row in selected_dock
+        ]
+    record = create_entity(
+        {
+            "entity_id": scope.get("entityId") or scope.get("clientId"),
+            "client_id": scope.get("clientId") or scope.get("entityId"),
+            "client_year_id": scope.get("clientYearId"),
+            "financial_year": scope.get("financialYear"),
+            "assessment_year": scope.get("assessmentYear"),
+            "books_source": scope.get("booksSource"),
+            "action": action,
+            "status": status_value,
+            "mapping_type": mapping_type,
+            "confidence": confidence,
+            "indicators": indicators,
+            "books_ids": books_ids,
+            "data_dock_ids": data_dock_ids,
+            "books_amount": books_amount,
+            "data_dock_amount": data_dock_amount,
+            "variance": round(abs(books_amount - data_dock_amount), 2),
+            "allocations": allocations,
+            "notes": _books_text(payload.get("notes")),
+        }
+    )
+    state["taxBridgeMappings"].append(record)
+    for allocation in allocations:
+        state["taxBridgeSplitAllocations"].append(
+            create_entity(
+                {
+                    "mapping_id": record["id"],
+                    "entity_id": record["entity_id"],
+                    "financial_year": record["financial_year"],
+                    **allocation,
+                }
+            )
+        )
+    push_audit(
+        state,
+        _actor_id(request) or "taxbridge",
+        "TAXBRIDGE_MAPPING_SAVE",
+        "TaxBridgeMapping",
+        record["id"],
+        None,
+        record,
+        {"clientId": record["client_id"], "clientYearId": record["client_year_id"]},
+    )
+    save_state(db, state)
+    db.commit()
+    return {"saved": True, "persisted": True, "mapping": record}
+
+
+@router.delete("/credilink/mappings/{mapping_id}")
+def delete_credilink_mapping(
+    mapping_id: str,
+    request: Request,
+    db: Session = Depends(get_db),
+) -> Any:
+    state = load_state(db)
+    index = next((idx for idx, row in enumerate(state["taxBridgeMappings"]) if _books_text(row.get("id")) == mapping_id), -1)
+    if index < 0:
+        return _error(status.HTTP_404_NOT_FOUND, "Mapping not found")
+    before = state["taxBridgeMappings"].pop(index)
+    state["taxBridgeSplitAllocations"] = [
+        row
+        for row in state["taxBridgeSplitAllocations"]
+        if _books_text(row.get("mapping_id")) != _books_text(before.get("id"))
+    ]
+    push_audit(
+        state,
+        _actor_id(request) or "taxbridge",
+        "TAXBRIDGE_MAPPING_DELETE",
+        "TaxBridgeMapping",
+        before.get("id"),
+        before,
+        None,
+        {"clientId": before.get("client_id"), "clientYearId": before.get("client_year_id")},
+    )
+    save_state(db, state)
+    db.commit()
+    return {"deleted": True, "persisted": True, "mapping": before}
+
+
+@router.get("/credilink/audit")
+def get_credilink_audit(request: Request, db: Session = Depends(get_db)) -> dict[str, Any]:
+    state = load_state(db)
+    scope = _taxbridge_scope(state, request.query_params)
+    mappings = _taxbridge_mappings(state, scope)
+    mapping_ids = {_books_text(row.get("id")) for row in mappings}
+    limit = int(_num(request.query_params.get("limit")) or 100)
+    audit = [
+        row
+        for row in state["auditLogs"]
+        if _books_text(row.get("entityName") or row.get("entityType")) == "TaxBridgeMapping"
+        and (not mapping_ids or _books_text(row.get("entityId")) in mapping_ids)
+    ]
+    audit.sort(key=lambda row: _books_text(row.get("timestamp") or row.get("createdAt")), reverse=True)
+    return {"audit": audit[:limit], "mappings": mappings}
+
+
+@router.get("/credilink/export")
+def export_credilink(request: Request, db: Session = Depends(get_db)) -> Response:
+    state = load_state(db)
+    scope = _taxbridge_scope(state, request.query_params)
+    workspace = _taxbridge_workspace(
+        state,
+        scope,
+        {"from_date": request.query_params.get("from_date"), "to_date": request.query_params.get("to_date")},
+    )
+    status_maps = _taxbridge_status_maps(workspace["mappings"])
+    rows = []
+    for book in workspace["booksRows"]:
+        mapping_state = status_maps["books"].get(book["id"])
+        mapping = next(
+            (item for item in workspace["mappings"] if _books_text(item.get("id")) == _books_text((mapping_state or {}).get("mapping_id"))),
+            None,
+        )
+        rows.append(
+            [
+                book.get("date"),
+                book.get("branch"),
+                book.get("edoxId"),
+                book.get("voucherType"),
+                book.get("voucherNo"),
+                book.get("refType"),
+                book.get("refNo"),
+                book.get("partyName"),
+                book.get("tan"),
+                book.get("section"),
+                book.get("grossAmount"),
+                book.get("tdsAmount"),
+                book.get("status"),
+                (mapping or {}).get("mapping_type"),
+                (mapping or {}).get("confidence"),
+                "|".join((mapping or {}).get("data_dock_ids") or []),
+                (mapping or {}).get("variance"),
+            ]
+        )
+    csv_body = "\n".join(
+        [
+            "Date,Branch,EDOX ID,Vch Type,Vch No,Ref Type,Ref No,Party Name,TAN,Section,Gross Amount,Books TDS,Status,Mapping Type,Confidence,Mapped 26AS IDs,Variance",
+            *[",".join(_csv_cell(value) for value in row) for row in rows],
+        ]
+    )
+    filename = f"taxbridge-creditlink-{scope.get('financialYear') or 'export'}.csv"
+    return Response(
+        content=csv_body.encode("utf-8"),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@router.post("/reconciliation/run", status_code=status.HTTP_201_CREATED)
+def run_reconciliation(
+    request: Request,
+    payload: dict[str, Any],
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    state = load_state(db)
+    config = payload.get("config") if isinstance(payload.get("config"), dict) else {}
+    scope = _taxbridge_scope(state, {**config, **payload})
+    books_rows, dock_rows = _taxbridge_source_rows(state, scope, None)
+    timestamp = now_iso()
+    run = create_entity(
+        {
+            "clientId": payload.get("clientId") or payload.get("client_id") or scope.get("clientId"),
+            "clientYearId": payload.get("clientYearId") or payload.get("client_year_id") or scope.get("clientYearId"),
+            "entity_id": scope.get("entityId"),
+            "financial_year": scope.get("financialYear"),
+            "assessment_year": scope.get("assessmentYear"),
+            "books_source": scope.get("booksSource"),
+            "initiatedBy": payload.get("initiatedBy") or _actor_id(request),
+            "preset": payload.get("preset"),
+            "config": config,
+            "status": "Completed",
+            "startedAt": timestamp,
+            "completedAt": timestamp,
+            "total26Rows": len(dock_rows),
+            "totalBooksRows": len(books_rows),
+        }
+    )
+    matches, mismatches = _run_simple_reconciliation(state, scope, run["id"], tolerance=_num(config.get("tdsTolerance")) or 1.0)
+    run["matchedCount"] = len(matches)
+    run["mismatchCount"] = len(mismatches)
+    denominator = max(len(books_rows), len(dock_rows), len(matches) + len(mismatches), 1)
+    run["matchPercentage"] = round((len(matches) / denominator) * 100, 2)
+    state["reconciliationRuns"].append(run)
+    state["matchResults"].extend(matches)
+    state["mismatches"].extend(mismatches)
+    push_audit(
+        state,
+        _actor_id(request),
+        "RECONCILIATION_RUN",
+        "ReconciliationRun",
+        run["id"],
+        None,
+        run,
+        {"clientId": run.get("clientId"), "clientYearId": run.get("clientYearId"), "reconciliationRunId": run["id"]},
+    )
+    save_state(db, state)
+    db.commit()
+    return run
+
+
+@router.get("/reconciliation/runs")
+def list_reconciliation_runs(request: Request, db: Session = Depends(get_db)) -> list[dict[str, Any]]:
+    state = load_state(db)
+    return _reconciliation_runs(
+        state,
+        client_id=request.query_params.get("clientId") or request.query_params.get("client_id") or "",
+        client_year_id=request.query_params.get("clientYearId") or request.query_params.get("client_year_id") or "",
+    )
+
+
+@router.get("/reconciliation/metrics/{run_id}")
+def get_reconciliation_metrics(run_id: str, db: Session = Depends(get_db)) -> Any:
+    state = load_state(db)
+    metrics = _reconciliation_metrics(state, run_id)
+    if not metrics:
+        return _error(status.HTTP_404_NOT_FOUND, "Reconciliation run not found")
+    return metrics
+
+
+@router.get("/reconciliation/dashboard")
+def get_reconciliation_dashboard(request: Request, db: Session = Depends(get_db)) -> dict[str, Any]:
+    state = load_state(db)
+    runs = _reconciliation_runs(
+        state,
+        client_id=request.query_params.get("clientId") or request.query_params.get("client_id") or "",
+        client_year_id=request.query_params.get("clientYearId") or request.query_params.get("client_year_id") or "",
+    )
+    if not runs:
+        return _zero_reconciliation_dashboard()
+    metrics = _reconciliation_metrics(state, runs[0]["id"]) or _zero_reconciliation_dashboard()
+    impact = metrics.get("reconciliationImpact") or {}
+    return {
+        "total26Rows": metrics.get("total26Rows", 0),
+        "totalBooksRows": metrics.get("totalBooksRows", 0),
+        "matchedCount": metrics.get("matchedCount", 0),
+        "partialCount": metrics.get("partialCount", 0),
+        "needsReviewCount": metrics.get("needsReviewCount", 0),
+        "missingBooksCount": metrics.get("missingBooksCount", 0),
+        "missing26ASCount": metrics.get("missing26ASCount", 0),
+        "duplicateCount": metrics.get("duplicateCount", 0),
+        "groupedMatchCount": metrics.get("groupedMatchCount", 0),
+        "totalMismatchValue": metrics.get("totalMismatchValue", 0),
+        "total26ASTDS": metrics.get("total26ASTDS", 0),
+        "totalBooksTDS": metrics.get("totalBooksTDS", 0),
+        "claimableTDS": impact.get("claimableTds") or impact.get("claimableTDS") or 0,
+        "blockedTDS": impact.get("blockedTds") or impact.get("blockedTDS") or 0,
+        "matchPercentage": metrics.get("matchPercentage", 0),
+        "riskScore": impact.get("clientRiskScore") or metrics.get("riskScore", 0),
+        "riskLevel": impact.get("riskLevel") or metrics.get("riskLevel", "Low"),
+        "run": runs[0],
+    }
+
+
+@router.get("/reconciliation/results/{run_id}")
+def get_reconciliation_results(run_id: str, db: Session = Depends(get_db)) -> Any:
+    state = load_state(db)
+    run, matches, mismatches = _run_rows(state, run_id)
+    if not run:
+        return _error(status.HTTP_404_NOT_FOUND, "Reconciliation run not found")
+    return {"run": run, "matches": matches, "mismatches": mismatches}
+
+
+@router.get("/reconciliation/match/{match_id}")
+def get_reconciliation_match(match_id: str, db: Session = Depends(get_db)) -> Any:
+    state = load_state(db)
+    match = find_by_id(state["matchResults"], match_id)
+    if not match:
+        return _error(status.HTTP_404_NOT_FOUND, "Match result not found")
+    return match
+
+
+@router.patch("/reconciliation/match/{match_id}/confirm")
+def confirm_reconciliation_match(
+    match_id: str,
+    request: Request,
+    payload: dict[str, Any] | None = None,
+    db: Session = Depends(get_db),
+) -> Any:
+    payload = payload or {}
+    state = load_state(db)
+    match = find_by_id(state["matchResults"], match_id)
+    if not match:
+        return _error(status.HTTP_404_NOT_FOUND, "Match result not found")
+    before = deepcopy(match)
+    match["status"] = "Matched"
+    match["manualOverride"] = True
+    match["confirmedBy"] = _actor_id(request)
+    match["confirmedAt"] = now_iso()
+    match["updatedAt"] = now_iso()
+    push_audit(
+        state,
+        _actor_id(request),
+        "MANUAL_MATCH_OVERRIDE",
+        "MatchResult",
+        match["id"],
+        before,
+        match,
+        {
+            "reconciliationRunId": match.get("runId"),
+            "clientId": payload.get("clientId"),
+            "clientYearId": payload.get("clientYearId"),
+        },
+    )
+    save_state(db, state)
+    db.commit()
+    return match
+
+
+@router.patch("/reconciliation/match/{match_id}/reject")
+def reject_reconciliation_match(
+    match_id: str,
+    request: Request,
+    payload: dict[str, Any] | None = None,
+    db: Session = Depends(get_db),
+) -> Any:
+    payload = payload or {}
+    state = load_state(db)
+    match = find_by_id(state["matchResults"], match_id)
+    if not match:
+        return _error(status.HTTP_404_NOT_FOUND, "Match result not found")
+    before = deepcopy(match)
+    match["status"] = "Needs Review"
+    match["manualOverride"] = True
+    match["rejectedBy"] = _actor_id(request)
+    match["rejectedAt"] = now_iso()
+    match["rejectionReason"] = payload.get("reason") or "Rejected by reviewer"
+    match["updatedAt"] = now_iso()
+    push_audit(
+        state,
+        _actor_id(request),
+        "MANUAL_MATCH_REJECT",
+        "MatchResult",
+        match["id"],
+        before,
+        match,
+        {"reconciliationRunId": match.get("runId")},
+    )
+    save_state(db, state)
+    db.commit()
+    return match
+
+
+@router.post("/reconciliation/manual-match", status_code=status.HTTP_201_CREATED)
+def create_manual_match(
+    request: Request,
+    payload: dict[str, Any] | None = None,
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    payload = payload or {}
+    state = load_state(db)
+    match = create_entity(
+        {
+            **payload,
+            "matchType": payload.get("matchType") or "Manual",
+            "matchingType": "Manual match",
+            "status": "Matched",
+            "confidence": 100,
+            "finalScore": 100,
+            "explanation": payload.get("explanation") or "Manual override",
+            "matchReasonCodes": ["MANUAL_OVERRIDE"],
+            "trace": "Manual override",
+        }
+    )
+    state["matchResults"].append(match)
+    push_audit(
+        state,
+        _actor_id(request),
+        "MANUAL_MATCH",
+        "MatchResult",
+        match["id"],
+        None,
+        match,
+        {"reconciliationRunId": match.get("runId")},
+    )
+    save_state(db, state)
+    db.commit()
+    return match
+
+
+@router.post("/reconciliation/manual-unmatch")
+def manual_unmatch(
+    request: Request,
+    payload: dict[str, Any] | None = None,
+    db: Session = Depends(get_db),
+) -> Any:
+    payload = payload or {}
+    state = load_state(db)
+    match = find_by_id(state["matchResults"], payload.get("matchResultId"))
+    if not match:
+        return _error(status.HTTP_404_NOT_FOUND, "Match result not found")
+    before = deepcopy(match)
+    match["status"] = "Needs Review"
+    match["matchingType"] = "Manual unmatch"
+    match["manualOverride"] = True
+    match["updatedAt"] = now_iso()
+    push_audit(
+        state,
+        _actor_id(request),
+        "MANUAL_UNMATCH",
+        "MatchResult",
+        match["id"],
+        before,
+        match,
+        {"reconciliationRunId": match.get("runId")},
+    )
+    save_state(db, state)
+    db.commit()
+    return match
+
+
+@router.get("/gaps")
+def list_gaps(request: Request, db: Session = Depends(get_db)) -> list[dict[str, Any]]:
+    return _gap_response_rows(load_state(db), request.query_params)
+
+
+@router.patch("/gaps/{gap_id}/review")
+def review_gap(
+    gap_id: str,
+    request: Request,
+    payload: dict[str, Any] | None = None,
+    db: Session = Depends(get_db),
+) -> Any:
+    payload = payload or {}
+    state = load_state(db)
+    gap = find_by_id(state["mismatches"], gap_id)
+    if not gap:
+        return _error(status.HTTP_404_NOT_FOUND, "Mismatch not found")
+    before = deepcopy(gap)
+    _apply_gap_action(gap, "review", payload, _actor_id(request))
+    push_audit(state, _actor_id(request), "GAP_STATUS_CHANGED", "Mismatch", gap["id"], before, gap, {"reconciliationRunId": gap.get("runId")})
+    save_state(db, state)
+    db.commit()
+    return gap
+
+
+@router.patch("/gaps/{gap_id}/ignore")
+def ignore_gap(
+    gap_id: str,
+    request: Request,
+    payload: dict[str, Any] | None = None,
+    db: Session = Depends(get_db),
+) -> Any:
+    payload = payload or {}
+    if not payload.get("reason"):
+        return _error(status.HTTP_400_BAD_REQUEST, "Ignore reason required")
+    state = load_state(db)
+    gap = find_by_id(state["mismatches"], gap_id)
+    if not gap:
+        return _error(status.HTTP_404_NOT_FOUND, "Mismatch not found")
+    before = deepcopy(gap)
+    _apply_gap_action(gap, "ignore", payload, _actor_id(request))
+    push_audit(state, _actor_id(request), "GAP_STATUS_CHANGED", "Mismatch", gap["id"], before, gap, {"reconciliationRunId": gap.get("runId")})
+    save_state(db, state)
+    db.commit()
+    return gap
+
+
+@router.patch("/gaps/{gap_id}/resolve")
+def resolve_gap(
+    gap_id: str,
+    request: Request,
+    payload: dict[str, Any] | None = None,
+    db: Session = Depends(get_db),
+) -> Any:
+    payload = payload or {}
+    if not payload.get("reason"):
+        return _error(status.HTTP_400_BAD_REQUEST, "Resolution reason required")
+    state = load_state(db)
+    gap = find_by_id(state["mismatches"], gap_id)
+    if not gap:
+        return _error(status.HTTP_404_NOT_FOUND, "Mismatch not found")
+    before = deepcopy(gap)
+    _apply_gap_action(gap, "resolve", payload, _actor_id(request))
+    push_audit(state, _actor_id(request), "GAP_STATUS_CHANGED", "Mismatch", gap["id"], before, gap, {"reconciliationRunId": gap.get("runId")})
+    save_state(db, state)
+    db.commit()
+    return gap
+
+
+@router.patch("/gaps/{gap_id}/assign")
+def assign_gap(
+    gap_id: str,
+    request: Request,
+    payload: dict[str, Any] | None = None,
+    db: Session = Depends(get_db),
+) -> Any:
+    payload = payload or {}
+    state = load_state(db)
+    gap = find_by_id(state["mismatches"], gap_id)
+    if not gap:
+        return _error(status.HTTP_404_NOT_FOUND, "Mismatch not found")
+    before = deepcopy(gap)
+    _apply_gap_action(gap, "assign", payload, _actor_id(request))
+    push_audit(state, _actor_id(request), "GAP_ASSIGNED", "Mismatch", gap["id"], before, gap, {"reconciliationRunId": gap.get("runId")})
+    save_state(db, state)
+    db.commit()
+    return gap
+
+
+@router.post("/gaps/{gap_id}/comment")
+def comment_gap(
+    gap_id: str,
+    request: Request,
+    payload: dict[str, Any] | None = None,
+    db: Session = Depends(get_db),
+) -> Any:
+    payload = payload or {}
+    comment = _books_text(payload.get("comment"))
+    if not comment:
+        return _error(status.HTTP_400_BAD_REQUEST, "Comment is required")
+    state = load_state(db)
+    gap = find_by_id(state["mismatches"], gap_id)
+    if not gap:
+        return _error(status.HTTP_404_NOT_FOUND, "Mismatch not found")
+    before = deepcopy(gap)
+    gap["reviewerComments"] = [*(gap.get("reviewerComments") or []), comment]
+    gap["updatedAt"] = now_iso()
+    push_audit(state, _actor_id(request), "REVIEWER_COMMENT_ADDED", "Mismatch", gap["id"], before, gap, {"reconciliationRunId": gap.get("runId")})
+    save_state(db, state)
+    db.commit()
+    return gap
+
+
+@router.patch("/gaps/bulk")
+def bulk_update_gaps(
+    request: Request,
+    payload: dict[str, Any] | None = None,
+    db: Session = Depends(get_db),
+) -> Any:
+    payload = payload or {}
+    ids = _taxbridge_id_list(payload.get("ids"))
+    if not ids:
+        return _error(status.HTTP_400_BAD_REQUEST, "ids are required")
+    action = _books_text(payload.get("action")).lower()
+    if action not in {"assign", "resolve", "ignore", "review"}:
+        return _error(status.HTTP_400_BAD_REQUEST, "Unsupported bulk action")
+    state = load_state(db)
+    updated: list[dict[str, Any]] = []
+    for gap in state["mismatches"]:
+        if _books_text(gap.get("id")) not in set(ids):
+            continue
+        before = deepcopy(gap)
+        _apply_gap_action(gap, action, payload, _actor_id(request))
+        push_audit(state, _actor_id(request), "GAP_BULK_UPDATED", "Mismatch", gap["id"], before, gap, {"reconciliationRunId": gap.get("runId")})
+        updated.append(gap)
+    save_state(db, state)
+    db.commit()
+    return {"updatedCount": len(updated), "rows": updated}
+
+
+@router.post("/gaps/export")
+def export_gaps(payload: dict[str, Any] | None = None, db: Session = Depends(get_db)) -> Response:
+    payload = payload or {}
+    state = load_state(db)
+    ids = set(_taxbridge_id_list(payload.get("ids")))
+    rows = [row for row in state["mismatches"] if not ids or _books_text(row.get("id")) in ids]
+    return _gap_csv_response(rows)

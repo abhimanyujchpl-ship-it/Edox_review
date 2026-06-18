@@ -796,6 +796,223 @@ class Form26ASNativeRoutesTests(unittest.TestCase):
         self.assertEqual(body["normalized"]["tds"][0]["deductor_name"], "ABC Deductor")
         self.assertEqual(body["summary"][0]["record_count"], 1)
 
+    def test_reconhub_and_credilink_workflows_are_native(self):
+        state = empty_state()
+        state["clients"] = [{"id": "C1", "externalEntityId": "E1", "pan": "ABCDE1234F"}]
+        state["clientYears"] = [{"id": "Y1", "clientId": "C1", "financialYear": "2025-26"}]
+        state["booksDataEntries"] = [
+            {
+                "id": "B1",
+                "clientId": "C1",
+                "clientYearId": "Y1",
+                "entity_id": "E1",
+                "financial_year": "2025-26",
+                "accounting_date": "2026-04-01",
+                "party_name": "ABC Deductor",
+                "party_tan": "ABCD12345E",
+                "section": "194J",
+                "taxable_value": 1000,
+                "tds_receivable_amount": 100,
+                "data_source": "edox_connector",
+            }
+        ]
+        state["form26ASData"] = [
+            {
+                "id": "D1",
+                "client_id": "C1",
+                "client_year_id": "Y1",
+                "entity_id": "E1",
+                "financial_year": "2025-26",
+                "deductor_name": "ABC Deductor",
+                "tan": "ABCD12345E",
+                "section_code": "194J",
+                "transaction_date": "2026-04-01",
+                "amount_paid_or_credited": 1000,
+                "tds_deducted": 100,
+            }
+        ]
+        db = FakeDb(state)
+        client = self.make_client(db)
+
+        saved = client.post(
+            "/api/compliance_26as/recon-hub/saved-table",
+            json={
+                "entity_id": "E1",
+                "client_year_id": "Y1",
+                "financial_year": "2025-26",
+                "table": {"rows": [{"id": "row-1"}]},
+            },
+            headers={"x-user-id": "sai"},
+        )
+        self.assertEqual(saved.status_code, 201)
+        self.assertTrue(saved.json()["saved"])
+        fetched = client.get("/api/compliance_26as/recon-hub/saved-table?entity_id=E1&client_year_id=Y1")
+        self.assertTrue(fetched.json()["found"])
+
+        workspace = client.get(
+            "/api/compliance_26as/credilink/workspace?entity_id=E1&client_year_id=Y1&financial_year=2025-26"
+        )
+        self.assertEqual(workspace.status_code, 200)
+        self.assertEqual(workspace.json()["books"]["total"], 1)
+        self.assertEqual(workspace.json()["dataDock"]["total"], 1)
+        self.assertEqual(len(workspace.json()["suggestions"]), 1)
+
+        mapped = client.post(
+            "/api/compliance_26as/credilink/mappings",
+            json={
+                "entity_id": "E1",
+                "client_year_id": "Y1",
+                "financial_year": "2025-26",
+                "books_ids": ["B1"],
+                "data_dock_ids": ["D1"],
+                "action": "connect",
+            },
+            headers={"x-user-id": "sai"},
+        )
+        self.assertEqual(mapped.status_code, 201)
+        mapping_id = mapped.json()["mapping"]["id"]
+        self.assertEqual(mapped.json()["mapping"]["status"], "Connected")
+
+        report = client.get("/api/compliance_26as/credilink/report?entity_id=E1&client_year_id=Y1&financial_year=2025-26")
+        self.assertEqual(report.json()["summary"]["booksMapped"], 1)
+        audit = client.get("/api/compliance_26as/credilink/audit?entity_id=E1&client_year_id=Y1")
+        self.assertEqual(audit.json()["audit"][0]["action"], "TAXBRIDGE_MAPPING_SAVE")
+        exported = client.get("/api/compliance_26as/credilink/export?entity_id=E1&client_year_id=Y1")
+        self.assertIn("ABC Deductor", exported.text)
+
+        deleted = client.delete(f"/api/compliance_26as/credilink/mappings/{mapping_id}", headers={"x-user-id": "sai"})
+        self.assertEqual(deleted.status_code, 200)
+        self.assertTrue(deleted.json()["deleted"])
+
+    def test_reconciliation_run_results_and_manual_actions_are_native(self):
+        state = empty_state()
+        state["clients"] = [{"id": "C1", "externalEntityId": "E1"}]
+        state["clientYears"] = [{"id": "Y1", "clientId": "C1", "financialYear": "2025-26"}]
+        state["booksDataEntries"] = [
+            {
+                "id": "B1",
+                "clientId": "C1",
+                "clientYearId": "Y1",
+                "entity_id": "E1",
+                "financial_year": "2025-26",
+                "accounting_date": "2026-04-01",
+                "party_name": "ABC Deductor",
+                "party_tan": "ABCD12345E",
+                "section": "194J",
+                "tds_receivable_amount": 100,
+                "data_source": "edox_connector",
+            }
+        ]
+        state["form26ASData"] = [
+            {
+                "id": "D1",
+                "client_id": "C1",
+                "client_year_id": "Y1",
+                "entity_id": "E1",
+                "financial_year": "2025-26",
+                "deductor_name": "ABC Deductor",
+                "tan": "ABCD12345E",
+                "section_code": "194J",
+                "transaction_date": "2026-04-01",
+                "tds_deducted": 100,
+            }
+        ]
+        db = FakeDb(state)
+        client = self.make_client(db)
+
+        run = client.post(
+            "/api/compliance_26as/reconciliation/run",
+            json={"clientId": "C1", "clientYearId": "Y1", "entity_id": "E1", "financialYear": "2025-26"},
+            headers={"x-user-id": "sai"},
+        )
+        self.assertEqual(run.status_code, 201)
+        run_id = run.json()["id"]
+        self.assertEqual(run.json()["matchedCount"], 1)
+        self.assertEqual(client.get("/api/compliance_26as/reconciliation/runs?clientId=C1").json()[0]["id"], run_id)
+        self.assertEqual(client.get(f"/api/compliance_26as/reconciliation/metrics/{run_id}").json()["matchedCount"], 1)
+        self.assertEqual(client.get("/api/compliance_26as/reconciliation/dashboard?clientId=C1").json()["matchedCount"], 1)
+
+        results = client.get(f"/api/compliance_26as/reconciliation/results/{run_id}").json()
+        match_id = results["matches"][0]["id"]
+        self.assertEqual(client.get(f"/api/compliance_26as/reconciliation/match/{match_id}").json()["id"], match_id)
+        self.assertEqual(
+            client.patch(f"/api/compliance_26as/reconciliation/match/{match_id}/confirm", json={}, headers={"x-user-id": "sai"}).json()["status"],
+            "Matched",
+        )
+        self.assertEqual(
+            client.patch(
+                f"/api/compliance_26as/reconciliation/match/{match_id}/reject",
+                json={"reason": "Check later"},
+                headers={"x-user-id": "sai"},
+            ).json()["status"],
+            "Needs Review",
+        )
+        manual = client.post(
+            "/api/compliance_26as/reconciliation/manual-match",
+            json={"runId": run_id, "rowBooksId": "B1", "row26ASId": "D1"},
+            headers={"x-user-id": "sai"},
+        )
+        self.assertEqual(manual.status_code, 201)
+        unmatched = client.post(
+            "/api/compliance_26as/reconciliation/manual-unmatch",
+            json={"matchResultId": manual.json()["id"]},
+            headers={"x-user-id": "sai"},
+        )
+        self.assertEqual(unmatched.json()["matchingType"], "Manual unmatch")
+
+    def test_gap_workflow_filters_bulk_and_export_are_native(self):
+        state = empty_state()
+        state["mismatches"] = [
+            {
+                "id": "G1",
+                "runId": "R1",
+                "riskLevel": "High",
+                "type": "Missing Books",
+                "workflowStatus": "Needs Review",
+                "status": "Needs Review",
+                "assignedTo": "Sai",
+                "priority": "P1",
+                "sectionGroup": "194J",
+                "deductorGroup": "ABC Deductor",
+                "financialImpact": 100,
+                "tdsImpact": 100,
+                "description": "Gap",
+                "suggestedAction": "Review",
+            }
+        ]
+        db = FakeDb(state)
+        client = self.make_client(db)
+
+        rows = client.get("/api/compliance_26as/gaps?runId=R1&risk=High&section=194J&minImpact=50").json()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(
+            client.patch("/api/compliance_26as/gaps/G1/review", json={"comment": "Checking"}, headers={"x-user-id": "sai"}).json()["status"],
+            "In Review",
+        )
+        self.assertEqual(
+            client.post("/api/compliance_26as/gaps/G1/comment", json={"comment": "Need document"}, headers={"x-user-id": "sai"}).json()[
+                "reviewerComments"
+            ][-1],
+            "Need document",
+        )
+        self.assertEqual(
+            client.patch("/api/compliance_26as/gaps/G1/assign", json={"assignedTo": "Reviewer"}, headers={"x-user-id": "sai"}).json()[
+                "assignedTo"
+            ],
+            "Reviewer",
+        )
+        bulk = client.patch(
+            "/api/compliance_26as/gaps/bulk",
+            json={"ids": ["G1"], "action": "resolve", "reason": "Closed"},
+            headers={"x-user-id": "sai"},
+        )
+        self.assertEqual(bulk.json()["updatedCount"], 1)
+        self.assertEqual(bulk.json()["rows"][0]["status"], "Resolved")
+        exported = client.post("/api/compliance_26as/gaps/export", json={"ids": ["G1"]})
+        self.assertEqual(exported.status_code, 200)
+        self.assertIn("Gap ID,Type,Risk", exported.text)
+        self.assertIn("Missing Books", exported.text)
+
 
 if __name__ == "__main__":
     unittest.main()
