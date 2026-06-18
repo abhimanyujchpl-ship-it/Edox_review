@@ -34,7 +34,7 @@ Estimated completion for GST Portal: 4 goes, with a possible 5th if the catch-al
 | `/automation/runs/*`, `/automation/einvoice/runs/*`, `/automation/history`, `/automation/version`, `/automation/files*` | Platform-loaded native | Run status/history/file access. Some file paths can retrieve cloud files through Compliance GST. |
 | `/automation/ledgers/*`, `/ledgers/electronic-liability-register/*` | Platform-loaded native | Cash/credit/liability ledger automation and parsed data access. |
 | `/payments/module/*`, `/payments/approvals/*`, `/payments/closing/*` | Platform-loaded native | GST payment workflow, approval, closing, attachment, Excel import, report, and UTR mail flows. |
-| `/{target_path:path}` and root catch-all | Sidecar fallback | Forwards unknown `/api/gst-portal/*` paths to `COMPLIANCE_GST_BASE_URL`. This must be audited and removed or sharply narrowed. |
+| `/{target_path:path}` and root catch-all | Narrowed compatibility bridge | Only forwards audited Compliance GST-owned prefixes used by reused GST Portal screens. Unknown GST Portal paths return platform 404. |
 
 ## Persistence Shape
 
@@ -52,12 +52,11 @@ Flyway work should not start by splitting every file-backed store. First lock ro
 | --- | --- | --- |
 | 1 | Inventory and route registration lock | Route groups are documented, tests prove the current platform loader exposes the expected native groups, and docs show the fallback risk. |
 | 2 | Move/normalize internal source location | Completed. GST Portal backend source lives under `platform/backend/app/modules/external_portals`, while `/api/gst-portal/*` remains unchanged. |
-| 3 | Remove or narrow the catch-all fallback | Unknown GST Portal paths no longer silently proxy to Compliance GST unless a specific audited compatibility path is required. |
+| 3 | Remove or narrow the catch-all fallback | Completed. Unknown GST Portal paths no longer silently proxy to Compliance GST; only audited Compatibility GST prefixes are allowed. |
 | 4 | Final guards and docs | Single-surface/static guards and docs show GST Portal as platform-owned; legacy `modules/gst portal/backend` is reference-only. |
 | 5 if needed | Native replacements for active fallback callers | Only needed if the catch-all audit finds live `/api/gst-portal/*` calls that currently rely on Compliance GST sidecar behavior. |
 
 ## Open Checks
 
-1. Identify whether any frontend route still calls `/api/gst-portal/*` paths that are served only by the catch-all fallback.
-2. Separate GST Portal automation/cloud-file handoff from Compliance GST report/import ownership.
-3. Draft GST Portal Flyway ownership only after the file-backed stores and sidecar handoff are reviewed.
+1. Separate GST Portal automation/cloud-file handoff from Compliance GST report/import ownership.
+2. Draft GST Portal Flyway ownership only after the file-backed stores and sidecar handoff are reviewed.

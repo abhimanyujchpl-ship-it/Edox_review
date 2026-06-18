@@ -74,6 +74,25 @@ SCOPE_CACHE_TTL_SECONDS = 15.0
 SCOPE_CACHE_MAX_ITEMS = 1024
 RESPONSE_CACHE_TTL_SECONDS = 5.0
 RESPONSE_CACHE_MAX_ITEMS = 2048
+COMPLIANCE_GST_COMPATIBILITY_PREFIXES: tuple[str, ...] = (
+    "advanced-reports/",
+    "books/",
+    "books-import/",
+    "clients/",
+    "core-reports/",
+    "einvoice/",
+    "gstr1/",
+    "gstr2b/",
+    "gstr3b/",
+    "ims/",
+    "ledgers/",
+    "operational-reports/",
+    "portal-import/",
+    "reconciliation/",
+    "reports/",
+    "tagging/",
+    "uploads/",
+)
 GST_PORTAL_URL = "https://services.gst.gov.in/"
 GST_PORTAL_LOGIN_URL = "https://services.gst.gov.in/services/login"
 GST_PORTAL_WELCOME_URL = "https://services.gst.gov.in/services/auth/fowelcome"
@@ -461,6 +480,17 @@ def _should_cache_response(method: str, target_path: str) -> bool:
         return False
     cleaned = target_path.strip("/").lower()
     return cleaned.startswith("reports/dashboard/") or cleaned.startswith("reports/dashboard-overall/")
+
+
+def _is_compliance_gst_compatibility_path(target_path: str) -> bool:
+    cleaned = unquote(target_path).strip("/").replace("\\", "/").lower()
+    parts = [part for part in cleaned.split("/") if part]
+    if not parts or ".." in parts:
+        return False
+    if cleaned.startswith("ledgers/electronic-liability-register/"):
+        return False
+    normalized = f"{cleaned}/" if "/" not in cleaned else cleaned
+    return any(normalized.startswith(prefix) for prefix in COMPLIANCE_GST_COMPATIBILITY_PREFIXES)
 
 
 def _cache_get_response(key: str) -> Response | None:
@@ -20222,6 +20252,12 @@ async def _forward_request(
     db: Session,
     user: LocalAuthUser,
 ) -> Response:
+    if not _is_compliance_gst_compatibility_path(target_path):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="GST Portal route is not registered.",
+        )
+
     settings = get_settings()
     # Resolve DB-backed scope in worker thread to keep event loop responsive.
     scope = await run_in_threadpool(_resolve_scope, db, request, user)

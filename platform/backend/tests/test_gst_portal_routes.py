@@ -55,9 +55,39 @@ class GstPortalRouteRegistrationTests(unittest.TestCase):
         self.assertIn("backend", source_path.parts)
         self.assertIn("external_portals", source_path.parts)
 
-    def test_current_catch_all_fallback_is_last_for_audit_removal(self):
+    def test_current_catch_all_fallback_is_last_for_compatibility(self):
         route_paths = [getattr(route, "path", "") for route in gst_proxy.router.routes]
         self.assertEqual(route_paths[-2:], ["/api/gst-portal", "/api/gst-portal/{target_path:path}"])
+
+    def test_compliance_gst_compatibility_fallback_is_allowlisted(self):
+        allowed = [
+            "reports/dashboard/123",
+            "gstr1/client/123",
+            "gstr2b/client/123/supplier-summary",
+            "books-import/batch/b1",
+            "portal-import/files",
+            "reconciliation/sales/123",
+            "tagging/gstr1-books/summary/123",
+            "uploads/client/123",
+            "ledgers/credit/123/2025",
+        ]
+        blocked = [
+            "",
+            "unknown/path",
+            "../reports/dashboard/123",
+            "%2e%2e/reports/dashboard/123",
+            "automation/not-registered",
+            "session/not-registered",
+            "platform/not-registered",
+            "notices/not-registered",
+            "payments/not-registered",
+            "ledgers/electronic-liability-register/not-registered",
+        ]
+
+        for path in allowed:
+            self.assertTrue(gst_portal_source._is_compliance_gst_compatibility_path(path), path)
+        for path in blocked:
+            self.assertFalse(gst_portal_source._is_compliance_gst_compatibility_path(path), path)
 
 
 if __name__ == "__main__":
