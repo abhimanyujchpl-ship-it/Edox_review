@@ -8506,6 +8506,11 @@ COMPLIANCE_GST_TAGGING_CONFIGS: dict[str, dict[str, Any]] = {
         "left_fingerprint_tag_column": "gstr1_fingerprint",
         "right_fingerprint_column": "fingerprint",
         "right_fingerprint_tag_column": "books_fingerprint",
+        "left_invoice_fields": ("invoice_number",),
+        "right_invoice_fields": ("invoice_number",),
+        "left_gstin_fields": ("receiver_gstin", "party_gstin"),
+        "right_gstin_fields": ("customer_gstin",),
+        "auto_conflict_update_fingerprints": True,
         "select_sql": """
             g.invoice_number AS gstr1_invoice,
             g.invoice_date AS gstr1_date,
@@ -8562,6 +8567,12 @@ COMPLIANCE_GST_TAGGING_CONFIGS: dict[str, dict[str, Any]] = {
             f"NOT {TAGGING_BOOKS_SALES_B2C_CONDITION}",
         ),
         "one_to_one_confirmed": True,
+        "left_invoice_fields": ("invoice_number",),
+        "right_invoice_fields": ("invoice_number",),
+        "left_gstin_fields": ("receiver_gstin",),
+        "right_gstin_fields": ("customer_gstin",),
+        "exact_requires_gstin": True,
+        "fuzzy_requires_exact_gstin": True,
         "select_sql": """
             e.invoice_number AS einvoice_invoice,
             e.invoice_date AS einvoice_date,
@@ -8605,6 +8616,12 @@ COMPLIANCE_GST_TAGGING_CONFIGS: dict[str, dict[str, Any]] = {
         "left_fingerprint_tag_column": "gstr2b_fingerprint",
         "right_fingerprint_column": "fingerprint",
         "right_fingerprint_tag_column": "books_fingerprint",
+        "left_invoice_fields": ("invoice_number",),
+        "right_invoice_fields": ("invoice_number",),
+        "left_gstin_fields": ("supplier_gstin",),
+        "right_gstin_fields": ("supplier_gstin",),
+        "exact_requires_gstin": True,
+        "exact_normalized_invoice": False,
         "select_sql": """
             g.invoice_number AS gstr2b_invoice,
             g.invoice_date AS gstr2b_date,
@@ -8669,6 +8686,17 @@ def _tagging_user_id(user: LocalAuthUser) -> int | None:
     return int(user.id) if getattr(user, "id", None) else None
 
 
+def _tagging_period_scope_from_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    start_date = _books_parse_filter_date(payload.get("start_date") or payload.get("startDate"))
+    end_date = _books_parse_filter_date(payload.get("end_date") or payload.get("endDate"))
+    _books_validate_date_range(start_date, end_date)
+    return {
+        "returnPeriod": _einvoice_normalize_return_period(payload.get("returnPeriod") or payload.get("return_period")),
+        "startDate": start_date,
+        "endDate": end_date,
+    }
+
+
 def _tagging_context_from_query(
     db: Session,
     request: Request,
@@ -8711,6 +8739,145 @@ def _tagging_context_from_payload(
     )
     scope = _resolve_return_gstin_scope(db, company, request, payload, fallback_to_primary=False)
     return resolved_client_id, financial_year_id, scope
+
+
+def _tagging_first_value(row: dict[str, Any], fields: tuple[str, ...]) -> Any:
+    for field in fields:
+        value = row.get(field)
+        if value is not None and str(value).strip():
+            return value
+    return ""
+
+
+def _tagging_levenshtein(left: str, right: str) -> int:
+    if left == right:
+        return 0
+    if not left:
+        return len(right)
+    if not right:
+        return len(left)
+    previous_row = list(range(len(right) + 1))
+    for left_index, left_char in enumerate(left, start=1):
+        current_row = [left_index]
+        for right_index, right_char in enumerate(right, start=1):
+            insert_cost = current_row[right_index - 1] + 1
+            delete_cost = previous_row[right_index] + 1
+            replace_cost = previous_row[right_index - 1] + (left_char != right_char)
+            current_row.append(min(insert_cost, delete_cost, replace_cost))
+        previous_row = current_row
+    return previous_row[-1]
+
+
+def _tagging_similarity(left: Any, right: Any) -> float:
+    left_text = _recon_normalize_text(left)
+    right_text = _recon_normalize_text(right)
+    if not left_text and not right_text:
+        return 100.0
+    if not left_text or not right_text:
+        return 0.0
+    max_len = max(len(left_text), len(right_text))
+    if max_len == 0:
+        return 100.0
+    return ((max_len - _tagging_levenshtein(left_text, right_text)) / max_len) * 100
+
+
+def _tagging_invoice_exact(left: Any, right: Any, *, normalized: bool) -> bool:
+    left_text = _recon_normalize_invoice_number(left) if normalized else _recon_normalize_text(left)
+    right_text = _recon_normalize_invoice_number(right) if normalized else _recon_normalize_text(right)
+    return bool(left_text and right_text and left_text == right_text)
+
+
+def _tagging_amount_similarity(left: Any, right: Any) -> float:
+    left_amount = _recon_amount(left)
+    right_amount = _recon_amount(right)
+    if left_amount <= 0:
+        return 0.0
+    amount_diff = abs(left_amount - right_amount)
+    return max(0.0, 100 - ((amount_diff / left_amount) * 100))
+
+
+def _tagging_find_auto_matches(
+    cfg: dict[str, Any],
+    left_rows: list[dict[str, Any]],
+    right_rows: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    exact_matches: list[dict[str, Any]] = []
+    partial_matches: list[dict[str, Any]] = []
+    used_left: set[Any] = set()
+    used_right: set[Any] = set()
+    exact_normalized_invoice = cfg.get("exact_normalized_invoice", True)
+
+    for left_row in left_rows:
+        left_id = left_row.get("id")
+        if left_id in used_left:
+            continue
+        for right_row in right_rows:
+            right_id = right_row.get("id")
+            if right_id in used_right:
+                continue
+            left_invoice = _tagging_first_value(left_row, cfg.get("left_invoice_fields", ("invoice_number",)))
+            right_invoice = _tagging_first_value(right_row, cfg.get("right_invoice_fields", ("invoice_number",)))
+            if not _tagging_invoice_exact(left_invoice, right_invoice, normalized=exact_normalized_invoice):
+                continue
+            left_gstin = _recon_normalize_gstin(_tagging_first_value(left_row, cfg.get("left_gstin_fields", ())))
+            right_gstin = _recon_normalize_gstin(_tagging_first_value(right_row, cfg.get("right_gstin_fields", ())))
+            gstin_match = bool(left_gstin and right_gstin and left_gstin == right_gstin)
+            if cfg.get("exact_requires_gstin") and not gstin_match:
+                continue
+            exact_matches.append(
+                {
+                    cfg["left_id_column"]: left_id,
+                    cfg["right_id_column"]: right_id,
+                    "match_type": "exact",
+                    "match_score": 100,
+                    "match_fields": {"invoice_number": True, "gstin": gstin_match},
+                    "is_confirmed": True,
+                }
+            )
+            used_left.add(left_id)
+            used_right.add(right_id)
+            break
+
+    for left_row in left_rows:
+        left_id = left_row.get("id")
+        if left_id in used_left:
+            continue
+        best_match: dict[str, Any] | None = None
+        best_score = 0.0
+        for right_row in right_rows:
+            right_id = right_row.get("id")
+            if right_id in used_right:
+                continue
+            left_invoice = _tagging_first_value(left_row, cfg.get("left_invoice_fields", ("invoice_number",)))
+            right_invoice = _tagging_first_value(right_row, cfg.get("right_invoice_fields", ("invoice_number",)))
+            left_gstin = _tagging_first_value(left_row, cfg.get("left_gstin_fields", ()))
+            right_gstin = _tagging_first_value(right_row, cfg.get("right_gstin_fields", ()))
+            invoice_similarity = _tagging_similarity(left_invoice, right_invoice)
+            gstin_similarity = _tagging_similarity(left_gstin, right_gstin)
+            amount_similarity = _tagging_amount_similarity(left_row.get("taxable_value"), right_row.get("taxable_value"))
+            score = (invoice_similarity * 0.5) + (gstin_similarity * 0.3) + (amount_similarity * 0.2)
+            if cfg.get("fuzzy_requires_exact_gstin") and gstin_similarity != 100:
+                continue
+            if score >= 80 and score > best_score:
+                best_score = score
+                best_match = {
+                    cfg["left_id_column"]: left_id,
+                    cfg["right_id_column"]: right_id,
+                    "match_type": "partial",
+                    "match_score": round(score, 2),
+                    "match_fields": {
+                        "invoice_number": invoice_similarity >= 80,
+                        "gstin": gstin_similarity >= 80,
+                        "amount": amount_similarity >= 90,
+                    },
+                    "is_confirmed": False,
+                }
+        if best_match:
+            partial_matches.append(best_match)
+            used_left.add(left_id)
+            used_right.add(best_match[cfg["right_id_column"]])
+
+    return exact_matches, partial_matches
 
 
 def _tagging_count_rows(
@@ -9110,6 +9277,178 @@ def _tagging_untagged_response(
         params,
     ).mappings().all()
     return _http_success({"records": [_sql_row_dict(row) for row in rows]})
+
+
+def _tagging_fetch_untagged_records(
+    db: Session,
+    cfg: dict[str, Any],
+    *,
+    client_id: int,
+    financial_year_id: int,
+    period_scope: dict[str, Any],
+    scope: GstinScope,
+    use_left: bool,
+) -> list[dict[str, Any]]:
+    table_name = cfg["left_table"] if use_left else cfg["right_table"]
+    alias = cfg["left_alias"] if use_left else cfg["right_alias"]
+    tag_column = cfg["left_id_column"] if use_left else cfg["right_id_column"]
+    date_expr = cfg["left_date_expr"] if use_left else cfg["right_date_expr"]
+    conditions = cfg.get("left_conditions" if use_left else "right_record_conditions", ())
+    filters = [
+        f"{alias}.client_id = :client_id",
+        f"{alias}.financial_year_id = :financial_year_id",
+        "t.id IS NULL",
+    ]
+    params: dict[str, Any] = {"client_id": client_id, "financial_year_id": financial_year_id}
+    filters.extend(_tagging_format_conditions(conditions, alias))
+    _append_return_gstin_scope(filters, params, scope, alias=alias)
+    _recon_append_period_filters(filters, params, period_scope, alias=alias, date_expr=date_expr)
+    rows = db.execute(
+        text(
+            f"""
+            SELECT {alias}.*
+              FROM {table_name} {alias}
+              LEFT JOIN {cfg['tag_table']} t ON {alias}.id = t.{tag_column}
+             WHERE {' AND '.join(filters)}
+             ORDER BY {alias}.id
+            """
+        ),
+        params,
+    ).mappings().all()
+    return [_sql_row_dict(row) for row in rows]
+
+
+def _tagging_insert_auto_matches(
+    db: Session,
+    cfg: dict[str, Any],
+    *,
+    client_id: int,
+    financial_year_id: int,
+    matches: list[dict[str, Any]],
+    left_rows: list[dict[str, Any]],
+    right_rows: list[dict[str, Any]],
+    user: LocalAuthUser,
+) -> None:
+    if not matches:
+        return
+    left_by_id = {row.get("id"): row for row in left_rows}
+    right_by_id = {row.get("id"): row for row in right_rows}
+    insert_columns = [
+        "client_id",
+        "financial_year_id",
+        cfg["left_id_column"],
+        cfg["right_id_column"],
+        "match_type",
+        "match_score",
+        "match_fields",
+        "is_confirmed",
+        "tagged_by",
+    ]
+    insert_values = [
+        ":client_id",
+        ":financial_year_id",
+        ":left_id",
+        ":right_id",
+        ":match_type",
+        ":match_score",
+        "CAST(:match_fields AS jsonb)",
+        ":is_confirmed",
+        ":tagged_by",
+    ]
+    update_assignments: list[str] = []
+    if cfg.get("left_fingerprint_tag_column"):
+        insert_columns.append(cfg["left_fingerprint_tag_column"])
+        insert_values.append(":left_fingerprint")
+        update_assignments.append(
+            f"{cfg['left_fingerprint_tag_column']} = COALESCE(EXCLUDED.{cfg['left_fingerprint_tag_column']}, {cfg['tag_table']}.{cfg['left_fingerprint_tag_column']})"
+        )
+    if cfg.get("right_fingerprint_tag_column"):
+        insert_columns.append(cfg["right_fingerprint_tag_column"])
+        insert_values.append(":right_fingerprint")
+        update_assignments.append(
+            f"{cfg['right_fingerprint_tag_column']} = COALESCE(EXCLUDED.{cfg['right_fingerprint_tag_column']}, {cfg['tag_table']}.{cfg['right_fingerprint_tag_column']})"
+        )
+    conflict_sql = f"DO UPDATE SET {', '.join(update_assignments)}" if cfg.get("auto_conflict_update_fingerprints") and update_assignments else "DO NOTHING"
+    insert_sql = text(
+        f"""
+        INSERT INTO {cfg['tag_table']} ({', '.join(insert_columns)})
+        VALUES ({', '.join(insert_values)})
+        ON CONFLICT ({cfg['left_id_column']}, {cfg['right_id_column']}) {conflict_sql}
+        """
+    )
+    for match in matches:
+        left_id = match[cfg["left_id_column"]]
+        right_id = match[cfg["right_id_column"]]
+        left_row = left_by_id.get(left_id) or {}
+        right_row = right_by_id.get(right_id) or {}
+        db.execute(
+            insert_sql,
+            {
+                "client_id": client_id,
+                "financial_year_id": financial_year_id,
+                "left_id": left_id,
+                "right_id": right_id,
+                "match_type": match["match_type"],
+                "match_score": match["match_score"],
+                "match_fields": json.dumps(match["match_fields"]),
+                "is_confirmed": match["is_confirmed"],
+                "tagged_by": _tagging_user_id(user),
+                "left_fingerprint": left_row.get(cfg.get("left_fingerprint_column") or ""),
+                "right_fingerprint": right_row.get(cfg.get("right_fingerprint_column") or ""),
+            },
+        )
+
+
+def _tagging_auto_tag_response(
+    db: Session,
+    request: Request,
+    user: LocalAuthUser,
+    cfg: dict[str, Any],
+    *,
+    client_id: int,
+    payload: dict[str, Any],
+) -> dict[str, Any]:
+    client_id, financial_year_id, scope = _tagging_context_from_payload(db, request, user, payload, client_id=client_id)
+    period_scope = _tagging_period_scope_from_payload(payload)
+    left_rows = _tagging_fetch_untagged_records(
+        db,
+        cfg,
+        client_id=client_id,
+        financial_year_id=financial_year_id,
+        period_scope=period_scope,
+        scope=scope,
+        use_left=True,
+    )
+    right_rows = _tagging_fetch_untagged_records(
+        db,
+        cfg,
+        client_id=client_id,
+        financial_year_id=financial_year_id,
+        period_scope=period_scope,
+        scope=scope,
+        use_left=False,
+    )
+    exact_matches, partial_matches = _tagging_find_auto_matches(cfg, left_rows, right_rows)
+    all_matches = [*exact_matches, *partial_matches]
+    _tagging_insert_auto_matches(
+        db,
+        cfg,
+        client_id=client_id,
+        financial_year_id=financial_year_id,
+        matches=all_matches,
+        left_rows=left_rows,
+        right_rows=right_rows,
+        user=user,
+    )
+    db.commit()
+    return _http_success(
+        {
+            "exactMatches": len(exact_matches),
+            "partialMatches": len(partial_matches),
+            "totalProcessed": len(left_rows),
+            "unmatched": len(left_rows) - len(exact_matches) - len(partial_matches),
+        }
+    )
 
 
 def _tagging_ignore_books_sales(
@@ -20952,6 +21291,24 @@ async def gst_reconciliation_gstr3b(
     )
 
 
+@router.post("/tagging/gstr1-books/auto-tag/{client_id}")
+async def gst_tagging_gstr1_books_auto_tag(
+    client_id: int,
+    payload: Dict[str, Any],
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return _tagging_auto_tag_response(
+        db,
+        request,
+        user,
+        COMPLIANCE_GST_TAGGING_CONFIGS["gstr1_books"],
+        client_id=client_id,
+        payload=payload,
+    )
+
+
 @router.get("/tagging/gstr1-books/summary/{client_id}")
 async def gst_tagging_gstr1_books_summary(
     client_id: int,
@@ -21083,6 +21440,24 @@ async def gst_tagging_gstr1_books_tagged(
     )
 
 
+@router.post("/tagging/einvoice-books/auto-tag/{client_id}")
+async def gst_tagging_einvoice_books_auto_tag(
+    client_id: int,
+    payload: Dict[str, Any],
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return _tagging_auto_tag_response(
+        db,
+        request,
+        user,
+        COMPLIANCE_GST_TAGGING_CONFIGS["einvoice_books"],
+        client_id=client_id,
+        payload=payload,
+    )
+
+
 @router.get("/tagging/einvoice-books/summary/{client_id}")
 async def gst_tagging_einvoice_books_summary(
     client_id: int,
@@ -21201,6 +21576,24 @@ async def gst_tagging_einvoice_books_tagged(
                 match_type=match_type,
             )
         }
+    )
+
+
+@router.post("/tagging/gstr2b-purchases/auto-tag/{client_id}")
+async def gst_tagging_gstr2b_purchases_auto_tag(
+    client_id: int,
+    payload: Dict[str, Any],
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return _tagging_auto_tag_response(
+        db,
+        request,
+        user,
+        COMPLIANCE_GST_TAGGING_CONFIGS["gstr2b_purchases"],
+        client_id=client_id,
+        payload=payload,
     )
 
 
