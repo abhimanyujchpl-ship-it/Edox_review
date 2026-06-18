@@ -89,6 +89,54 @@ class GstPortalRouteRegistrationTests(unittest.TestCase):
         for path in blocked:
             self.assertFalse(gst_portal_source._is_compliance_gst_compatibility_path(path), path)
 
+    def test_compliance_gst_compatibility_prefixes_stay_narrow(self):
+        prefixes = list(gst_portal_source.COMPLIANCE_GST_COMPATIBILITY_PREFIXES)
+
+        expected_prefixes = {
+            "advanced-reports/",
+            "books/",
+            "books-import/",
+            "clients/",
+            "core-reports/",
+            "einvoice/",
+            "gstr1/",
+            "gstr2b/",
+            "gstr3b/",
+            "ims/",
+            "ledgers/",
+            "operational-reports/",
+            "portal-import/",
+            "reconciliation/",
+            "reports/",
+            "tagging/",
+            "uploads/",
+        }
+        self.assertEqual(set(prefixes), expected_prefixes)
+        self.assertEqual(len(prefixes), len(expected_prefixes))
+        for prefix in prefixes:
+            self.assertTrue(prefix.endswith("/"), prefix)
+            self.assertFalse(prefix.startswith("/"), prefix)
+            self.assertEqual(prefix, prefix.lower())
+            self.assertNotIn("..", prefix)
+
+        native_prefixes = {
+            "automation/",
+            "notices/",
+            "payments/",
+            "platform/",
+            "session/",
+        }
+        self.assertTrue(native_prefixes.isdisjoint(prefixes))
+
+    def test_legacy_gst_portal_backend_source_is_shim_only(self):
+        repo_root = Path(__file__).resolve().parents[3]
+        legacy_source = repo_root / "modules" / "gst portal" / "backend" / "gst_proxy.py"
+        content = legacy_source.read_text(encoding="utf-8")
+
+        self.assertIn("app.modules.external_portals.gst_portal", content)
+        self.assertNotIn("APIRouter", content)
+        self.assertLessEqual(len(content.splitlines()), 8)
+
 
 if __name__ == "__main__":
     unittest.main()

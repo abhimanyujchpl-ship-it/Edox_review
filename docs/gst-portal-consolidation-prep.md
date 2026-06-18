@@ -6,9 +6,9 @@ This document tracks the GST Portal backend move into the single platform backen
 
 Start with GST Portal before Compliance GST.
 
-GST Portal is already Python and loaded through `platform/backend`, while Compliance GST still runs as the Node sidecar on `5102`. GST Portal can be treated as an external portal connector style module internally, but the public route contract must stay `/api/gst-portal/*`.
+GST Portal is Python and now platform-owned under `platform/backend`, while Compliance GST still runs as the Node sidecar on `5102`. GST Portal can be treated as an external portal connector style module internally, but the public route contract must stay `/api/gst-portal/*`.
 
-Estimated completion for GST Portal: 4 goes, with a possible 5th if the catch-all proxy has active frontend callers that need native replacements.
+Runtime consolidation completed in 4 goes. A 5th go is not needed for the current frontend call shape because the only remaining bridge is the audited Compliance GST compatibility allowlist.
 
 ## Current Runtime Shape
 
@@ -16,10 +16,10 @@ Estimated completion for GST Portal: 4 goes, with a possible 5th if the catch-al
 | --- | --- | --- |
 | Frontend route | `platform/frontend/src/modules/gst-portal/*` re-exporting `modules/gst portal/frontend/src/*` | Browser routes stay under `/module/gst-portal/*`. |
 | Public API | `platform/backend` | Public API stays under `/api/gst-portal/*`. |
-| Platform source | `platform/backend/app/modules/external_portals/gst_portal.py` | Large Python module with portal automation, notices, challan history, ledgers, payment module, and a catch-all fallback. |
+| Platform source | `platform/backend/app/modules/external_portals/gst_portal.py` | Large Python module with portal automation, notices, challan history, ledgers, payment module, and a narrowed Compatibility GST bridge. |
 | Platform loader | `platform/backend/app/modules/gst_portal/api/gst_proxy.py` | Imports the platform-owned source and prefixes its router with `/api/gst-portal`. |
 | Legacy shim | `modules/gst portal/backend/gst_proxy.py` | Compatibility import only; no longer owns implementation. |
-| Compliance GST sidecar dependency | `modules/compliance_gst/Finance Tool/server` on `5102` | Still used by the GST Portal catch-all and cloud-file handoff paths through `COMPLIANCE_GST_BASE_URL`. |
+| Compliance GST sidecar dependency | `modules/compliance_gst/Finance Tool/server` on `5102` | Still used by audited Compliance GST-owned compatibility prefixes and cloud-file handoff paths through `COMPLIANCE_GST_BASE_URL`. |
 
 ## Current Route Groups
 
@@ -53,10 +53,18 @@ Flyway work should not start by splitting every file-backed store. First lock ro
 | 1 | Inventory and route registration lock | Route groups are documented, tests prove the current platform loader exposes the expected native groups, and docs show the fallback risk. |
 | 2 | Move/normalize internal source location | Completed. GST Portal backend source lives under `platform/backend/app/modules/external_portals`, while `/api/gst-portal/*` remains unchanged. |
 | 3 | Remove or narrow the catch-all fallback | Completed. Unknown GST Portal paths no longer silently proxy to Compliance GST; only audited Compatibility GST prefixes are allowed. |
-| 4 | Final guards and docs | Single-surface/static guards and docs show GST Portal as platform-owned; legacy `modules/gst portal/backend` is reference-only. |
-| 5 if needed | Native replacements for active fallback callers | Only needed if the catch-all audit finds live `/api/gst-portal/*` calls that currently rely on Compliance GST sidecar behavior. |
+| 4 | Final guards and docs | Completed. Single-surface/static guards and docs show GST Portal as platform-owned; legacy `modules/gst portal/backend` is reference-only. |
+| 5 if needed | Native replacements for active fallback callers | Not currently required. Add only if a future GST Portal page needs a new `/api/gst-portal/*` path that should not belong to Compliance GST. |
 
-## Open Checks
+## Guard Coverage
+
+- Backend route registration tests lock the native GST Portal route groups under `/api/gst-portal/*`.
+- The Compatibility GST bridge is allowlisted and rejects unknown GST Portal paths with platform 404.
+- Native GST Portal groups such as `automation`, `session`, `platform`, `notices`, and `payments` are blocked from being added to the Compatibility GST prefix list.
+- The legacy `modules/gst portal/backend/gst_proxy.py` file is guarded as a shim-only import.
+- Single-surface frontend tests still block direct browser calls to sidecar ports including `5102`.
+
+## Remaining Checks After Runtime Consolidation
 
 1. Separate GST Portal automation/cloud-file handoff from Compliance GST report/import ownership.
 2. Draft GST Portal Flyway ownership only after the file-backed stores and sidecar handoff are reviewed.
