@@ -275,6 +275,276 @@ class Form26ASNativeRoutesTests(unittest.TestCase):
         self.assertEqual(deleted.json()["database_rows"], 0)
         self.assertEqual(db.state["auditLogs"][-1]["action"], "CUSTOMER_PROFILE_DELETE")
 
+    def test_books_template_preview_saved_edit_export_and_delete_are_native(self):
+        state = empty_state()
+        state["clientYears"] = [{"id": "Y1", "clientId": "C1", "financialYear": "2025-26"}]
+        state["booksDataEntries"] = [
+            {
+                "id": "B1",
+                "clientId": "C1",
+                "clientYearId": "Y1",
+                "entity_id": "E1",
+                "financial_year": "2025-26",
+                "createdAt": "2026-01-01T00:00:00Z",
+                "updatedAt": "2026-01-01T00:00:00Z",
+                "accounting_date": "2026-04-01",
+                "voucher_type": "Journal",
+                "voucher_no": "JV-001",
+                "invoice_date": "2026-04-01",
+                "invoice_no": "INV-001",
+                "party_name": "ABC Traders",
+                "party_pan": "ABCDE1234F",
+                "party_tan": "ABCD12345E",
+                "taxable_value": 10000,
+                "gst_amount": 1800,
+                "other": 200,
+                "total_invoice_amount": 12000,
+                "tds_payable_amount": 1000,
+                "tds_receivable_amount": 0,
+                "narration": "Sample narration",
+                "data_source": "edox_books",
+            }
+        ]
+        db = FakeDb(state)
+        client = self.make_client(db)
+
+        template = client.get("/api/compliance_26as/data-dock/books/template?format=csv")
+        self.assertEqual(template.status_code, 200)
+        self.assertIn("text/csv", template.headers["content-type"])
+        self.assertIn("Accounting date,Vch type,vch no", template.text)
+
+        preview = client.get(
+            "/api/compliance_26as/data-dock/books/preview?client_id=C1&client_year_id=Y1&entity_id=E1&financial_year=2025-26"
+        )
+        self.assertEqual(preview.status_code, 200)
+        self.assertEqual(preview.json()["preview_source"], "saved_db")
+        self.assertEqual(preview.json()["rows"][0]["_source"], "saved_db")
+
+        listed = client.get("/api/compliance_26as/data-dock/books/saved?client_id=C1&financial_year=2025-26")
+        self.assertEqual(listed.status_code, 200)
+        self.assertEqual(listed.json()["total_rows"], 1)
+        self.assertEqual(listed.json()["totals"]["total_invoice_amount"], 12000)
+
+        patched = client.patch("/api/compliance_26as/data-dock/books/saved/B1", json={"party_name": "ABC Updated"})
+        self.assertEqual(patched.status_code, 200)
+        self.assertEqual(patched.json()["party_name"], "ABC Updated")
+
+        exported = client.get("/api/compliance_26as/data-dock/books/export/csv?client_id=C1&financial_year=2025-26")
+        self.assertEqual(exported.status_code, 200)
+        self.assertIn("text/csv", exported.headers["content-type"])
+        self.assertIn('"ABC Updated"', exported.text)
+
+        deleted = client.delete("/api/compliance_26as/data-dock/books/saved/B1")
+        self.assertEqual(deleted.status_code, 200)
+        self.assertEqual(deleted.json(), {"deleted": 1})
+        self.assertEqual(db.state["booksDataEntries"], [])
+
+    def test_books_save_summary_commit_and_draft_save_are_native(self):
+        state = empty_state()
+        state["clientYears"] = [{"id": "Y1", "clientId": "C1", "financialYear": "2025-26"}]
+        state["booksDataEntries"] = [
+            {
+                "id": "B1",
+                "clientId": "C1",
+                "clientYearId": "Y1",
+                "entity_id": "E1",
+                "financial_year": "2025-26",
+                "accounting_date": "2026-04-01",
+                "voucher_type": "Journal",
+                "voucher_no": "JV-001",
+                "invoice_date": "2026-04-01",
+                "invoice_no": "INV-001",
+                "party_name": "ABC Traders",
+                "party_pan": "ABCDE1234F",
+                "party_tan": "ABCD12345E",
+                "taxable_value": 100,
+                "gst_amount": 18,
+                "other": 0,
+                "total_invoice_amount": 118,
+                "tds_payable_amount": 10,
+                "tds_receivable_amount": 0,
+                "narration": "Old",
+                "data_source": "edox_books",
+            },
+            {
+                "id": "B2",
+                "clientId": "C1",
+                "clientYearId": "Y1",
+                "entity_id": "E1",
+                "financial_year": "2025-26",
+                "accounting_date": "2026-04-03",
+                "voucher_type": "Journal",
+                "voucher_no": "JV-003",
+                "invoice_date": "2026-04-03",
+                "invoice_no": "INV-003",
+                "party_name": "Delete Me",
+                "party_pan": "ABCDE1234F",
+                "party_tan": "ABCD12345E",
+                "taxable_value": 50,
+                "gst_amount": 9,
+                "other": 0,
+                "total_invoice_amount": 59,
+                "tds_payable_amount": 5,
+                "tds_receivable_amount": 0,
+                "narration": "Delete",
+                "data_source": "edox_books",
+            },
+        ]
+        state["booksUploadDrafts"] = [
+            {
+                "id": "D1",
+                "clientId": "C1",
+                "clientYearId": "Y1",
+                "rows": [
+                    {
+                        "accounting_date": "2026-04-04",
+                        "voucher_type": "Journal",
+                        "voucher_no": "JV-004",
+                        "invoice_date": "2026-04-04",
+                        "invoice_no": "INV-004",
+                        "party_name": "Draft Party",
+                        "party_pan": "ABCDE1234F",
+                        "party_tan": "ABCD12345E",
+                        "taxable_value": 200,
+                        "gst_amount": 36,
+                        "other": 0,
+                        "total_invoice_amount": 236,
+                        "tds_payable_amount": 20,
+                        "tds_receivable_amount": 0,
+                        "narration": "Draft",
+                        "data_source": "edox_books",
+                        "_is_valid": True,
+                    }
+                ],
+            }
+        ]
+        db = FakeDb(state)
+        client = self.make_client(db)
+
+        rows = [
+            {
+                "_local_id": "modified",
+                "accounting_date": "2026-04-01",
+                "voucher_type": "Journal",
+                "voucher_no": "JV-001",
+                "invoice_date": "2026-04-01",
+                "invoice_no": "INV-001",
+                "party_name": "ABC Traders",
+                "party_pan": "ABCDE1234F",
+                "party_tan": "ABCD12345E",
+                "taxable_value": 100,
+                "gst_amount": 20,
+                "other": 0,
+                "total_invoice_amount": 120,
+                "tds_payable_amount": 12,
+                "tds_receivable_amount": 0,
+                "narration": "Updated",
+            },
+            {
+                "_local_id": "new",
+                "accounting_date": "2026-04-02",
+                "voucher_type": "Journal",
+                "voucher_no": "JV-002",
+                "invoice_date": "2026-04-02",
+                "invoice_no": "INV-002",
+                "party_name": "New Party",
+                "party_pan": "ABCDE1234F",
+                "party_tan": "ABCD12345E",
+                "taxable_value": 300,
+                "gst_amount": 54,
+                "other": 0,
+                "total_invoice_amount": 354,
+                "tds_payable_amount": 30,
+                "tds_receivable_amount": 0,
+                "narration": "New",
+            },
+            {
+                "_local_id": "deleted",
+                "_row_deleted": True,
+                "accounting_date": "2026-04-03",
+                "voucher_type": "Journal",
+                "voucher_no": "JV-003",
+                "invoice_date": "2026-04-03",
+                "invoice_no": "INV-003",
+                "party_name": "Delete Me",
+                "party_pan": "ABCDE1234F",
+                "party_tan": "ABCD12345E",
+                "taxable_value": 50,
+                "gst_amount": 9,
+                "other": 0,
+                "total_invoice_amount": 59,
+                "tds_payable_amount": 5,
+                "tds_receivable_amount": 0,
+                "narration": "Delete",
+            },
+            {
+                "_local_id": "invalid",
+                "accounting_date": "bad-date",
+                "voucher_type": "Journal",
+                "voucher_no": "JV-005",
+                "invoice_date": "2026-04-05",
+                "invoice_no": "INV-005",
+                "party_name": "Invalid Party",
+                "party_pan": "BADPAN",
+                "taxable_value": 1,
+                "gst_amount": 1,
+                "other": 0,
+                "total_invoice_amount": 2,
+            },
+        ]
+        summary = client.post(
+            "/api/compliance_26as/data-dock/books/save-summary",
+            json={"clientId": "C1", "clientYearId": "Y1", "entity_id": "E1", "financial_year": "2025-26", "rows": rows},
+        )
+
+        self.assertEqual(summary.status_code, 200)
+        summary_body = summary.json()
+        self.assertEqual(summary_body["counts"]["modified"], 1)
+        self.assertEqual(summary_body["counts"]["new"], 1)
+        self.assertEqual(summary_body["counts"]["deleted"], 1)
+        self.assertEqual(summary_body["counts"]["invalid"], 1)
+
+        commit = client.post(
+            "/api/compliance_26as/data-dock/books/commit-summary",
+            json={
+                "clientId": "C1",
+                "clientYearId": "Y1",
+                "entity_id": "E1",
+                "entity_name": "Acme Ltd",
+                "financial_year": "2025-26",
+                "assessment_year": "2026-27",
+                "selected_local_ids": ["modified", "new", "deleted"],
+                "items": summary_body["summary_rows"],
+            },
+            headers={"x-user-id": "sai"},
+        )
+
+        self.assertEqual(commit.status_code, 201)
+        commit_body = commit.json()
+        self.assertEqual(commit_body["updated"], 1)
+        self.assertEqual(commit_body["inserted"], 1)
+        self.assertEqual(commit_body["deleted"], 1)
+        self.assertEqual(db.state["auditLogs"][-1]["action"], "BOOKS_DATA_COMMIT_SUMMARY")
+        self.assertEqual(len(db.state["booksDataEntries"]), 2)
+
+        saved = client.post(
+            "/api/compliance_26as/data-dock/books/save",
+            json={
+                "draft_id": "D1",
+                "clientId": "C1",
+                "clientYearId": "Y1",
+                "entity_id": "E1",
+                "entity_name": "Acme Ltd",
+                "financial_year": "2025-26",
+                "assessment_year": "2026-27",
+            },
+        )
+
+        self.assertEqual(saved.status_code, 201)
+        self.assertEqual(saved.json()["saved_count"], 1)
+        self.assertEqual(db.state["auditLogs"][-1]["action"], "BOOKS_DATA_SAVE")
+        self.assertEqual(len(db.state["booksDataEntries"]), 3)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -4,6 +4,7 @@ import csv
 import io
 import re
 from copy import deepcopy
+from datetime import datetime
 from typing import Any
 
 from fastapi import APIRouter, Depends, File, Form, Request, UploadFile, status
@@ -25,6 +26,59 @@ router = APIRouter(prefix="/api/compliance_26as", tags=["Compliance - 26AS"])
 PAN_RE = re.compile(r"^[A-Z]{5}[0-9]{4}[A-Z]$")
 TAN_RE = re.compile(r"^[A-Z]{4}[0-9]{5}[A-Z]$")
 CUSTOMER_PROFILE_COLUMNS = ["Customer Name", "PAN", "TAN", "Ledgers"]
+BOOKS_COLUMNS = [
+    "Accounting date",
+    "Vch type",
+    "vch no",
+    "Invoice date",
+    "Invoice no",
+    "Party name",
+    "Party PAN",
+    "Party TAN",
+    "Party A/cs Classification",
+    "Party - Head Classification",
+    "Books Ledger Name",
+    "Expense A/cs Classification",
+    "Expense - Head Classification",
+    "taxable value",
+    "gst amount",
+    "other",
+    "Total invoice amount",
+    "TDS Payable amount",
+    "TDS Receivable amount",
+    "narration",
+]
+BOOKS_MUTABLE_FIELDS = [
+    "accounting_date",
+    "voucher_type",
+    "voucher_no",
+    "invoice_date",
+    "invoice_no",
+    "party_name",
+    "party_pan",
+    "party_tan",
+    "party_accounts_classification",
+    "party_head_classification",
+    "books_ledger_name",
+    "expense_accounts_classification",
+    "expense_head_classification",
+    "taxable_value",
+    "gst_amount",
+    "other",
+    "total_invoice_amount",
+    "tds_payable_amount",
+    "tds_receivable_amount",
+    "narration",
+    "data_source",
+]
+BOOKS_NUMERIC_FIELDS = {
+    "taxable_value",
+    "gst_amount",
+    "other",
+    "total_invoice_amount",
+    "tds_payable_amount",
+    "tds_receivable_amount",
+}
 
 
 def _actor_id(request: Request) -> str:
@@ -447,6 +501,327 @@ def _parse_profile_upload_rows(file: UploadFile) -> list[dict[str, Any]]:
             }
         )
     return parsed_rows
+
+
+def _books_text(value: Any) -> str:
+    return str(value if value is not None else "").strip()
+
+
+def _books_number(value: Any) -> float:
+    try:
+        parsed = float(str(value if value is not None else "").replace(",", "").strip())
+    except ValueError:
+        return 0.0
+    return round(parsed, 2) if parsed == parsed and parsed not in (float("inf"), float("-inf")) else 0.0
+
+
+def _normalize_books_source_value(value: Any) -> str:
+    text = re.sub(r"[_\s]+", "-", _books_text(value).lower())
+    if not text:
+        return ""
+    if "connector" in text:
+        return "edox_connector"
+    if "edox-books" in text or text in {"edoxbooks", "edox"}:
+        return "edox_books"
+    if "tally" in text and "ledger" in text:
+        return "tally_ledger"
+    if "tally" in text and "transaction" in text:
+        return "tally_transaction"
+    if "zoho" in text and "ledger" in text:
+        return "zoho_ledger"
+    if "zoho" in text and "transaction" in text:
+        return "zoho_transaction"
+    if "tally" in text:
+        return "tally"
+    if "zoho" in text:
+        return "zoho"
+    if text in {"edox_connector", "edox-connector"}:
+        return "edox_connector"
+    if text in {"edox_books", "edox-books"}:
+        return "edox_books"
+    return text.replace("-", "_")
+
+
+def _normalize_books_row_input(row: dict[str, Any]) -> dict[str, Any]:
+    return {field: row.get(field, "") for field in BOOKS_MUTABLE_FIELDS}
+
+
+def _is_valid_date_like(value: Any) -> bool:
+    text = _books_text(value)
+    if not text:
+        return False
+    normalized = text.replace("Z", "+00:00")
+    try:
+        datetime.fromisoformat(normalized)
+        return True
+    except ValueError:
+        pass
+    for fmt in ("%Y-%m-%d", "%Y/%m/%d", "%d-%m-%Y", "%d/%m/%Y", "%m/%d/%Y"):
+        try:
+            datetime.strptime(text, fmt)
+            return True
+        except ValueError:
+            continue
+    return False
+
+
+def _to_float_or_none(value: Any) -> float | None:
+    try:
+        parsed = float(str(value if value is not None else "").replace(",", "").strip())
+    except ValueError:
+        return None
+    return parsed if parsed == parsed and parsed not in (float("inf"), float("-inf")) else None
+
+
+def _validate_books_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    duplicate_count: dict[str, int] = {}
+    for row in rows:
+        key = _books_text(row.get("invoice_no")).upper()
+        if key:
+            duplicate_count[key] = duplicate_count.get(key, 0) + 1
+
+    validated_rows: list[dict[str, Any]] = []
+    for index, row in enumerate(rows):
+        errors: list[str] = []
+        for field in (
+            "accounting_date",
+            "voucher_type",
+            "voucher_no",
+            "invoice_date",
+            "invoice_no",
+            "party_name",
+            "party_pan",
+        ):
+            if not _books_text(row.get(field)):
+                errors.append(f"{field.replace('_', ' ')} is required")
+
+        if row.get("accounting_date") and not _is_valid_date_like(row.get("accounting_date")):
+            errors.append("Invalid accounting date")
+        if row.get("invoice_date") and not _is_valid_date_like(row.get("invoice_date")):
+            errors.append("Invalid invoice date")
+
+        pan = _books_text(row.get("party_pan")).upper()
+        tan = _books_text(row.get("party_tan")).upper()
+        if pan and not PAN_RE.match(pan):
+            errors.append("Invalid Party PAN format")
+        if tan and not TAN_RE.match(tan):
+            errors.append("Invalid Party TAN format")
+
+        for field in BOOKS_NUMERIC_FIELDS:
+            if _books_text(row.get(field)) and _to_float_or_none(row.get(field)) is None:
+                errors.append(f"{field.replace('_', ' ')} must be numeric")
+
+        taxable = _to_float_or_none(row.get("taxable_value") or 0)
+        gst = _to_float_or_none(row.get("gst_amount") or 0)
+        other = _to_float_or_none(row.get("other") or 0)
+        total = _to_float_or_none(row.get("total_invoice_amount") or 0)
+        if None not in (taxable, gst, other, total) and abs((taxable or 0) + (gst or 0) + (other or 0) - (total or 0)) > 0.01:
+            errors.append("Total invoice amount must equal taxable value + gst amount + other")
+
+        invoice_key = _books_text(row.get("invoice_no")).upper()
+        if invoice_key and duplicate_count.get(invoice_key, 0) > 1:
+            errors.append("Duplicate invoice number in upload")
+
+        validated_rows.append(
+            {
+                **row,
+                "party_pan": pan,
+                "party_tan": tan,
+                "_row_no": index + 2,
+                "_errors": errors,
+                "_is_valid": not errors,
+            }
+        )
+    return validated_rows
+
+
+def _build_books_record_key(row: dict[str, Any]) -> str:
+    return "|".join(
+        [
+            _books_text(row.get("accounting_date")),
+            _books_text(row.get("voucher_type")).upper(),
+            _books_text(row.get("voucher_no")).upper(),
+            _books_text(row.get("invoice_no")).upper(),
+            _books_text(row.get("party_pan")).upper(),
+        ]
+    )
+
+
+def _compare_books_row_fields(next_row: dict[str, Any], existing_row: dict[str, Any]) -> list[str]:
+    changed: list[str] = []
+    for field in BOOKS_MUTABLE_FIELDS:
+        current_value = next_row.get(field)
+        previous_value = existing_row.get(field)
+        if field in BOOKS_NUMERIC_FIELDS:
+            if abs(_books_number(current_value) - _books_number(previous_value)) > 0.01:
+                changed.append(field)
+            continue
+        if _books_text(current_value) != _books_text(previous_value):
+            changed.append(field)
+    return changed
+
+
+def _resolve_client_year_scope(
+    state: dict[str, list[Any]],
+    client_id: str = "",
+    client_year_id: str = "",
+    financial_year: str = "",
+) -> dict[str, Any]:
+    selected_year = next(
+        (
+            row
+            for row in state["clientYears"]
+            if str(row.get("id") or "") == str(client_year_id or "")
+        ),
+        None,
+    )
+    scoped_client_id = str(client_id or (selected_year or {}).get("clientId") or (selected_year or {}).get("client_id") or "")
+    scoped_financial_year = _normalize_financial_year(
+        financial_year or (selected_year or {}).get("financialYear") or (selected_year or {}).get("financial_year") or ""
+    )
+    client_year_ids: set[str] = set()
+    if client_year_id:
+        client_year_ids.add(str(client_year_id))
+    if scoped_client_id and scoped_financial_year:
+        for row in state["clientYears"]:
+            if str(row.get("clientId") or row.get("client_id") or "") != scoped_client_id:
+                continue
+            if _normalize_financial_year(row.get("financialYear") or row.get("financial_year") or "") != scoped_financial_year:
+                continue
+            client_year_ids.add(str(row.get("id") or ""))
+    return {
+        "clientId": scoped_client_id,
+        "financialYear": scoped_financial_year,
+        "clientYearIds": client_year_ids,
+        "hasYearFilter": bool(client_year_id or scoped_financial_year),
+    }
+
+
+def _matches_books_scope(row: dict[str, Any], scope: dict[str, Any], entity_id: str = "") -> bool:
+    row_client_id = str(row.get("clientId") or row.get("client_id") or "")
+    row_client_year_id = str(row.get("clientYearId") or row.get("client_year_id") or "")
+    row_financial_year = _normalize_financial_year(row.get("financialYear") or row.get("financial_year") or "")
+    row_entity_id = str(row.get("entity_id") or "")
+    scoped_entity_id = str(entity_id or "")
+
+    if scope.get("clientId") and scoped_entity_id:
+        if row_client_id != scope["clientId"] and row_entity_id != scoped_entity_id:
+            return False
+    elif scope.get("clientId"):
+        if row_client_id != scope["clientId"]:
+            return False
+    elif scoped_entity_id:
+        if row_entity_id != scoped_entity_id:
+            return False
+
+    if not scope.get("hasYearFilter"):
+        return True
+    if row_client_year_id and row_client_year_id in scope["clientYearIds"]:
+        return True
+    if scope.get("financialYear") and row_financial_year and row_financial_year == scope["financialYear"]:
+        return True
+    return False
+
+
+def _books_normalized_payload(row: dict[str, Any], fallback_source: str) -> dict[str, Any]:
+    return {
+        "accounting_date": _books_text(row.get("accounting_date")),
+        "voucher_type": _books_text(row.get("voucher_type")),
+        "voucher_no": _books_text(row.get("voucher_no")),
+        "invoice_date": _books_text(row.get("invoice_date")),
+        "invoice_no": _books_text(row.get("invoice_no")),
+        "party_name": _books_text(row.get("party_name")),
+        "party_pan": _books_text(row.get("party_pan")).upper(),
+        "party_tan": _books_text(row.get("party_tan")).upper(),
+        "party_accounts_classification": _books_text(row.get("party_accounts_classification")),
+        "party_head_classification": _books_text(row.get("party_head_classification")),
+        "books_ledger_name": _books_text(row.get("books_ledger_name")),
+        "expense_accounts_classification": _books_text(row.get("expense_accounts_classification")),
+        "expense_head_classification": _books_text(row.get("expense_head_classification")),
+        "taxable_value": _books_number(row.get("taxable_value")),
+        "gst_amount": _books_number(row.get("gst_amount")),
+        "other": _books_number(row.get("other")),
+        "total_invoice_amount": _books_number(row.get("total_invoice_amount")),
+        "tds_payable_amount": _books_number(row.get("tds_payable_amount")),
+        "tds_receivable_amount": _books_number(row.get("tds_receivable_amount")),
+        "narration": _books_text(row.get("narration")),
+        "data_source": _normalize_books_source_value(row.get("data_source") or fallback_source),
+    }
+
+
+def _csv_cell(value: Any) -> str:
+    return f'"{str(value if value is not None else "").replace(chr(34), chr(34) + chr(34))}"'
+
+
+def _books_template_response(format_value: str) -> Response:
+    sample = [
+        "2026-04-01",
+        "Journal",
+        "JV-001",
+        "2026-04-01",
+        "INV-001",
+        "ABC Traders",
+        "ABCDE1234F",
+        "ABCD12345E",
+        "Sundry Creditors",
+        "Trade Payables",
+        "Expenses Ledger",
+        "Direct Expense",
+        "Professional Fees",
+        "10000",
+        "1800",
+        "200",
+        "12000",
+        "1000",
+        "0",
+        "Sample narration",
+    ]
+    csv_body = f"{','.join(BOOKS_COLUMNS)}\n{','.join(_csv_cell(value) for value in sample)}\n"
+    as_xlsx = _books_text(format_value).lower() == "xlsx"
+    return Response(
+        content=csv_body.encode("utf-8"),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" if as_xlsx else "text/csv",
+        headers={"Content-Disposition": f'attachment; filename="{"books_data_template.xlsx" if as_xlsx else "books_data_template.csv"}"'},
+    )
+
+
+def _books_export_response(rows: list[dict[str, Any]], format_value: str) -> Response:
+    csv_rows = [
+        ",".join(
+            _csv_cell(value)
+            for value in [
+                row.get("accounting_date"),
+                row.get("voucher_type"),
+                row.get("voucher_no"),
+                row.get("invoice_date"),
+                row.get("invoice_no"),
+                row.get("party_name"),
+                row.get("party_pan"),
+                row.get("party_tan"),
+                row.get("party_accounts_classification"),
+                row.get("party_head_classification"),
+                row.get("books_ledger_name"),
+                row.get("expense_accounts_classification"),
+                row.get("expense_head_classification"),
+                row.get("taxable_value"),
+                row.get("gst_amount"),
+                row.get("other"),
+                row.get("total_invoice_amount"),
+                row.get("tds_payable_amount"),
+                row.get("tds_receivable_amount"),
+                row.get("narration"),
+            ]
+        )
+        for row in rows
+    ]
+    csv_body = "\n".join([",".join(BOOKS_COLUMNS), *csv_rows])
+    format_normalized = _books_text(format_value or "csv").lower()
+    as_xlsx = format_normalized == "xlsx"
+    return Response(
+        content=csv_body.encode("utf-8"),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" if as_xlsx else "text/csv",
+        headers={"Content-Disposition": f'attachment; filename="{"books_saved_data.xlsx" if as_xlsx else "books_saved_data.csv"}"'},
+    )
 
 
 def _dashboard_payload(state: dict[str, list[Any]], request: Request) -> dict[str, Any]:
@@ -1203,3 +1578,529 @@ def commit_profile_customers_summary(
         "saved_at": saved_at,
         "rows": rows,
     }
+
+
+@router.get("/data-dock/books/template")
+def download_books_template(request: Request) -> Response:
+    return _books_template_response(str(request.query_params.get("format") or "csv"))
+
+
+@router.get("/data-dock/books/preview")
+def books_preview(request: Request, db: Session = Depends(get_db)) -> dict[str, Any]:
+    state = load_state(db)
+    query = request.query_params
+    client_id = str(query.get("client_id") or "")
+    client_year_id = str(query.get("client_year_id") or "")
+    entity_id = str(query.get("entity_id") or "")
+    financial_year = str(query.get("financial_year") or "")
+    requested_session_id = str(query.get("preview_session_id") or "")
+    scope = _resolve_client_year_scope(state, client_id, client_year_id, financial_year)
+
+    scoped_drafts = sorted(
+        [
+            draft
+            for draft in state["booksUploadDrafts"]
+            if _matches_books_scope(
+                {
+                    "clientId": draft.get("clientId"),
+                    "clientYearId": draft.get("clientYearId"),
+                    "financial_year": draft.get("financial_year"),
+                    "entity_id": draft.get("entity_id"),
+                },
+                scope,
+                entity_id,
+            )
+        ],
+        key=lambda row: str(row.get("updatedAt") or row.get("createdAt") or ""),
+        reverse=True,
+    )
+
+    if not scoped_drafts:
+        scoped_saved_rows = sorted(
+            [
+                row
+                for row in state["booksDataEntries"]
+                if _matches_books_scope(
+                    {
+                        "clientId": row.get("clientId"),
+                        "clientYearId": row.get("clientYearId"),
+                        "financial_year": row.get("financial_year"),
+                        "entity_id": row.get("entity_id"),
+                    },
+                    scope,
+                    entity_id,
+                )
+            ],
+            key=lambda row: str(row.get("updatedAt") or row.get("createdAt") or ""),
+            reverse=True,
+        )
+        if not scoped_saved_rows:
+            return _error(status.HTTP_404_NOT_FOUND, "Books preview not found for selected scope")
+        rows = [
+            {
+                "accounting_date": row.get("accounting_date") or "",
+                "voucher_type": row.get("voucher_type") or "",
+                "voucher_no": row.get("voucher_no") or "",
+                "invoice_date": row.get("invoice_date") or "",
+                "invoice_no": row.get("invoice_no") or "",
+                "party_name": row.get("party_name") or "",
+                "party_pan": row.get("party_pan") or "",
+                "party_tan": row.get("party_tan") or "",
+                "party_accounts_classification": row.get("party_accounts_classification") or "",
+                "party_head_classification": row.get("party_head_classification") or "",
+                "books_ledger_name": row.get("books_ledger_name") or "",
+                "expense_accounts_classification": row.get("expense_accounts_classification") or "",
+                "expense_head_classification": row.get("expense_head_classification") or "",
+                "taxable_value": _books_number(row.get("taxable_value")),
+                "gst_amount": _books_number(row.get("gst_amount")),
+                "other": _books_number(row.get("other")),
+                "total_invoice_amount": _books_number(row.get("total_invoice_amount")),
+                "tds_payable_amount": _books_number(row.get("tds_payable_amount")),
+                "tds_receivable_amount": _books_number(row.get("tds_receivable_amount")),
+                "narration": row.get("narration") or "",
+                "_row_no": index + 1,
+                "_errors": [],
+                "_is_valid": True,
+                "_source": "saved_db",
+            }
+            for index, row in enumerate(scoped_saved_rows)
+        ]
+        return {
+            "preview_session_id": "SAVED_DB",
+            "draft_ids": [],
+            "draft_count": 0,
+            "rows": rows,
+            "total_rows": len(rows),
+            "valid_rows": len(rows),
+            "invalid_rows": 0,
+            "updated_at": str(scoped_saved_rows[0].get("updatedAt") or scoped_saved_rows[0].get("createdAt") or ""),
+            "preview_source": "saved_db",
+        }
+
+    resolved_session_id = requested_session_id or str(scoped_drafts[0].get("preview_session_id") or "")
+    selected_drafts = [
+        draft
+        for draft in scoped_drafts
+        if str(draft.get("preview_session_id") or "") == resolved_session_id
+    ] if resolved_session_id else [scoped_drafts[0]]
+    if not selected_drafts:
+        return _error(status.HTTP_404_NOT_FOUND, "Books preview session not found for selected scope")
+
+    rows = [
+        row
+        for draft in selected_drafts
+        for row in (draft.get("rows") if isinstance(draft.get("rows"), list) else [])
+    ]
+    invalid_rows = len([row for row in rows if not row.get("_is_valid")])
+    latest_updated_at = sorted(
+        [str(draft.get("updatedAt") or draft.get("createdAt") or "") for draft in selected_drafts],
+        reverse=True,
+    )[0] if selected_drafts else ""
+    return {
+        "preview_session_id": resolved_session_id or "",
+        "draft_ids": [draft.get("id") for draft in selected_drafts],
+        "draft_count": len(selected_drafts),
+        "rows": rows,
+        "total_rows": len(rows),
+        "valid_rows": len(rows) - invalid_rows,
+        "invalid_rows": invalid_rows,
+        "updated_at": latest_updated_at,
+        "preview_source": "draft",
+    }
+
+
+@router.post("/data-dock/books/save-summary")
+def books_save_summary(payload: dict[str, Any], db: Session = Depends(get_db)) -> dict[str, Any]:
+    state = load_state(db)
+    raw_rows = payload.get("rows") if isinstance(payload.get("rows"), list) else []
+    request_books_source = _normalize_books_source_value(
+        payload.get("data_source") or payload.get("books_source") or "edox_books"
+    )
+    client_id = str(payload.get("clientId") or payload.get("client_id") or "")
+    client_year_id = str(payload.get("clientYearId") or payload.get("client_year_id") or "")
+    entity_id = str(payload.get("entity_id") or "")
+    financial_year = str(payload.get("financial_year") or "")
+    scope = _resolve_client_year_scope(state, client_id, client_year_id, financial_year)
+
+    rows_for_validation = []
+    for row in raw_rows:
+        source_row = row if isinstance(row, dict) else {}
+        normalized = _normalize_books_row_input(source_row)
+        normalized["data_source"] = _normalize_books_source_value(
+            source_row.get("data_source") or source_row.get("source") or request_books_source
+        )
+        rows_for_validation.append(normalized)
+
+    validated_rows = []
+    for index, row in enumerate(_validate_books_rows(rows_for_validation)):
+        source = raw_rows[index] if index < len(raw_rows) and isinstance(raw_rows[index], dict) else {}
+        validated_rows.append(
+            {
+                **row,
+                "_local_id": str(source.get("_local_id") or f"books-row-{index + 1}"),
+                "_row_deleted": bool(source.get("_row_deleted")),
+                "_row_no": int(source.get("_row_no") or row.get("_row_no") or index + 1),
+            }
+        )
+
+    scoped_saved_rows = [
+        row
+        for row in state["booksDataEntries"]
+        if _matches_books_scope(
+            {
+                "clientId": row.get("clientId"),
+                "clientYearId": row.get("clientYearId"),
+                "financial_year": row.get("financial_year"),
+                "entity_id": row.get("entity_id"),
+            },
+            scope,
+            entity_id,
+        )
+    ]
+    saved_by_key: dict[str, list[dict[str, Any]]] = {}
+    for row in scoped_saved_rows:
+        key = _build_books_record_key(row)
+        if key:
+            saved_by_key.setdefault(key, []).append(row)
+
+    summary_rows: list[dict[str, Any]] = []
+    for row in validated_rows:
+        key = _build_books_record_key(row)
+        matches = saved_by_key.get(key) or []
+        existing = matches[0] if matches else None
+        changed_fields = _compare_books_row_fields(row, existing) if existing else []
+        errors = list(row.get("_errors") if isinstance(row.get("_errors"), list) else [])
+        existing_data = _normalize_books_row_input(existing) if existing else {}
+        new_data = _normalize_books_row_input(row)
+        category = "new"
+        saveable = True
+        row_status = "New"
+
+        if row.get("_row_deleted"):
+            if existing:
+                category = "deleted"
+                row_status = "Deleted"
+            else:
+                category = "invalid"
+                saveable = False
+                row_status = "Delete Skipped"
+                errors.append("Deleted row has no matching saved record in current scope.")
+        elif not row.get("_is_valid"):
+            category = "invalid"
+            saveable = False
+            row_status = "Invalid"
+        elif existing:
+            category = "modified" if changed_fields else "duplicate"
+            row_status = "Modified" if changed_fields else "Duplicate"
+
+        summary_rows.append(
+            {
+                "local_id": row.get("_local_id"),
+                "row_no": int(row.get("_row_no") or 0),
+                "category": category,
+                "row_status": row_status,
+                "saveable": saveable,
+                "record_key": key,
+                "changed_fields": changed_fields,
+                "validation_errors": errors,
+                "existing_id": existing.get("id") if existing else None,
+                "existing_data": existing_data,
+                "new_data": new_data,
+                "row_payload": new_data,
+            }
+        )
+
+    counts = {"total": 0, "new": 0, "modified": 0, "deleted": 0, "duplicate": 0, "invalid": 0, "saveable": 0}
+    for row in summary_rows:
+        counts["total"] += 1
+        counts[row["category"]] = int(counts.get(row["category"], 0)) + 1
+        if row.get("saveable"):
+            counts["saveable"] += 1
+    return {"summary_rows": summary_rows, "counts": counts}
+
+
+@router.post("/data-dock/books/commit-summary", status_code=status.HTTP_201_CREATED)
+def commit_books_summary(
+    request: Request,
+    payload: dict[str, Any],
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    state = load_state(db)
+    items = payload.get("items") if isinstance(payload.get("items"), list) else []
+    selected_local_ids = {str(value) for value in (payload.get("selected_local_ids") if isinstance(payload.get("selected_local_ids"), list) else [])}
+    duplicate_mode = "append" if _books_text(payload.get("duplicate_mode") or "overwrite").lower() == "append" else "overwrite"
+    client_id = str(payload.get("clientId") or payload.get("client_id") or "")
+    client_year_id = str(payload.get("clientYearId") or payload.get("client_year_id") or "")
+    entity_id = str(payload.get("entity_id") or "")
+    entity_name = str(payload.get("entity_name") or "")
+    financial_year = str(payload.get("financial_year") or "")
+    assessment_year = str(payload.get("assessment_year") or "")
+    request_books_source = _normalize_books_source_value(
+        payload.get("data_source") or payload.get("books_source") or "edox_books"
+    )
+    scope = _resolve_client_year_scope(state, client_id, client_year_id, financial_year)
+    selected_year = next((row for row in state["clientYears"] if str(row.get("id") or "") == client_year_id), None)
+    resolved_client_id = client_id or str((selected_year or {}).get("clientId") or "")
+    resolved_client_year_id = client_year_id or str((selected_year or {}).get("id") or "")
+    actor_id = _actor_id(request)
+
+    def _in_scope(row: dict[str, Any]) -> bool:
+        return _matches_books_scope(
+            {
+                "clientId": row.get("clientId"),
+                "clientYearId": row.get("clientYearId"),
+                "financial_year": row.get("financial_year"),
+                "entity_id": row.get("entity_id"),
+            },
+            scope,
+            entity_id,
+        )
+
+    selected_items = [
+        item
+        for item in items
+        if isinstance(item, dict)
+        and (
+            (selected_local_ids and str(item.get("local_id") or "") in selected_local_ids)
+            or (not selected_local_ids and bool(item.get("selected")))
+        )
+    ]
+    result: dict[str, Any] = {"inserted": 0, "updated": 0, "deleted": 0, "skipped": 0, "failed": 0, "errors": []}
+
+    def _remove_rows_by_ids(row_ids: set[str]) -> int:
+        before = len(state["booksDataEntries"])
+        state["booksDataEntries"] = [
+            row for row in state["booksDataEntries"] if str(row.get("id") or "") not in row_ids
+        ]
+        return before - len(state["booksDataEntries"])
+
+    for item in selected_items:
+        local_id = str(item.get("local_id") or "")
+        category = _books_text(item.get("category") or "new").lower()
+        if item.get("saveable") is False or category == "invalid":
+            result["skipped"] += 1
+            continue
+
+        raw_payload = item.get("row_payload") if isinstance(item.get("row_payload"), dict) else item.get("row")
+        payload_row = _normalize_books_row_input(raw_payload if isinstance(raw_payload, dict) else {})
+        payload_row["data_source"] = _normalize_books_source_value(payload_row.get("data_source") or request_books_source)
+        validated = _validate_books_rows([payload_row])[0]
+        key = _build_books_record_key(validated)
+        matching_rows = [
+            row
+            for row in state["booksDataEntries"]
+            if _in_scope(row) and _build_books_record_key(row) == key
+        ]
+
+        if category == "deleted":
+            if not matching_rows:
+                result["skipped"] += 1
+                continue
+            result["deleted"] += _remove_rows_by_ids({str(row.get("id") or "") for row in matching_rows})
+            continue
+
+        if not validated.get("_is_valid"):
+            result["failed"] += 1
+            result["errors"].append({"local_id": local_id, "message": "Row is invalid and cannot be saved."})
+            continue
+
+        normalized_payload = _books_normalized_payload(validated, request_books_source)
+
+        if category == "modified" and matching_rows and duplicate_mode == "overwrite":
+            target = matching_rows[0]
+            target.update({**normalized_payload, "updatedAt": now_iso()})
+            if len(matching_rows) > 1:
+                result["deleted"] += _remove_rows_by_ids({str(row.get("id") or "") for row in matching_rows[1:]})
+            result["updated"] += 1
+            continue
+
+        if matching_rows and duplicate_mode == "overwrite":
+            result["deleted"] += _remove_rows_by_ids({str(row.get("id") or "") for row in matching_rows})
+
+        state["booksDataEntries"].append(
+            create_entity(
+                {
+                    "clientId": resolved_client_id,
+                    "clientYearId": resolved_client_year_id,
+                    "entity_id": entity_id,
+                    "entity_name": entity_name,
+                    "financial_year": financial_year,
+                    "assessment_year": assessment_year,
+                    **normalized_payload,
+                }
+            )
+        )
+        result["inserted"] += 1
+
+    push_audit(
+        state,
+        actor_id,
+        "BOOKS_DATA_COMMIT_SUMMARY",
+        "BooksData",
+        f"{resolved_client_id or 'NA'}::{resolved_client_year_id or 'NA'}",
+        None,
+        {"duplicate_mode": duplicate_mode, "selected_count": len(selected_items), **result},
+    )
+    save_state(db, state)
+    db.commit()
+    return {"detail": "Books summary committed", "duplicate_mode": duplicate_mode, **result}
+
+
+@router.post("/data-dock/books/save", status_code=status.HTTP_201_CREATED)
+def save_books_draft(
+    request: Request,
+    payload: dict[str, Any],
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    state = load_state(db)
+    draft = find_by_id(state["booksUploadDrafts"], str(payload.get("draft_id") or ""))
+    if not draft:
+        return _error(status.HTTP_404_NOT_FOUND, "Upload draft not found")
+
+    invalid = [row for row in (draft.get("rows") if isinstance(draft.get("rows"), list) else []) if not row.get("_is_valid")]
+    if invalid:
+        return JSONResponse(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            content={"error": "Resolve validation errors before saving", "invalid_rows": len(invalid)},
+        )
+
+    scope_client_id = str(payload.get("clientId") or draft.get("clientId") or "")
+    scope_client_year_id = str(payload.get("clientYearId") or draft.get("clientYearId") or "")
+    scope_financial_year = str(payload.get("financial_year") or "")
+    scope_assessment_year = str(payload.get("assessment_year") or "")
+    scope_entity_id = str(payload.get("entity_id") or "")
+    scope_entity_name = str(payload.get("entity_name") or "")
+    request_books_source = _normalize_books_source_value(
+        payload.get("data_source") or payload.get("books_source") or "edox_books"
+    )
+    saved_count = 0
+    for row in draft.get("rows") or []:
+        normalized_payload = _books_normalized_payload(row, row.get("data_source") or request_books_source)
+        state["booksDataEntries"].append(
+            create_entity(
+                {
+                    "clientId": scope_client_id,
+                    "clientYearId": scope_client_year_id,
+                    "entity_id": scope_entity_id,
+                    "entity_name": scope_entity_name,
+                    "financial_year": scope_financial_year,
+                    "assessment_year": scope_assessment_year,
+                    **normalized_payload,
+                }
+            )
+        )
+        saved_count += 1
+    push_audit(
+        state,
+        _actor_id(request),
+        "BOOKS_DATA_SAVE",
+        "BooksData",
+        draft.get("id"),
+        None,
+        {"saved": saved_count, "clientId": scope_client_id, "clientYearId": scope_client_year_id},
+    )
+    save_state(db, state)
+    db.commit()
+    return {"saved_count": saved_count, "clientId": scope_client_id, "clientYearId": scope_client_year_id}
+
+
+@router.get("/data-dock/books/saved")
+def list_saved_books(request: Request, db: Session = Depends(get_db)) -> dict[str, Any]:
+    state = load_state(db)
+    query = request.query_params
+    client_id = str(query.get("client_id") or "")
+    client_year_id = str(query.get("client_year_id") or "")
+    financial_year = str(query.get("financial_year") or "")
+    from_date = str(query.get("from_date") or "")
+    to_date = str(query.get("to_date") or "")
+    party_name = str(query.get("party_name") or "").lower()
+    pan = str(query.get("pan") or "").lower()
+    invoice_no = str(query.get("invoice_no") or "").lower()
+    voucher_type = str(query.get("voucher_type") or "").lower()
+    scope = _resolve_client_year_scope(state, client_id, client_year_id, financial_year)
+    rows: list[dict[str, Any]] = []
+    totals = {
+        "taxable_value": 0.0,
+        "gst_amount": 0.0,
+        "total_invoice_amount": 0.0,
+        "tds_payable_amount": 0.0,
+        "tds_receivable_amount": 0.0,
+    }
+    for row in state["booksDataEntries"]:
+        if not _matches_books_scope(
+            {
+                "clientId": row.get("clientId"),
+                "clientYearId": row.get("clientYearId"),
+                "financial_year": row.get("financial_year"),
+            },
+            scope,
+        ):
+            continue
+        if from_date and str(row.get("accounting_date") or "") < from_date:
+            continue
+        if to_date and str(row.get("accounting_date") or "") > to_date:
+            continue
+        if party_name and party_name not in str(row.get("party_name") or "").lower():
+            continue
+        if pan and pan not in str(row.get("party_pan") or "").lower():
+            continue
+        if invoice_no and invoice_no not in str(row.get("invoice_no") or "").lower():
+            continue
+        if voucher_type and voucher_type not in str(row.get("voucher_type") or "").lower():
+            continue
+        rows.append(row)
+        totals["taxable_value"] += _books_number(row.get("taxable_value"))
+        totals["gst_amount"] += _books_number(row.get("gst_amount"))
+        totals["total_invoice_amount"] += _books_number(row.get("total_invoice_amount"))
+        totals["tds_payable_amount"] += _books_number(row.get("tds_payable_amount"))
+        totals["tds_receivable_amount"] += _books_number(row.get("tds_receivable_amount"))
+    return {"rows": rows, "totals": totals, "total_rows": len(rows)}
+
+
+@router.patch("/data-dock/books/saved/{row_id}")
+def update_saved_books_row(row_id: str, payload: dict[str, Any], db: Session = Depends(get_db)) -> dict[str, Any]:
+    state = load_state(db)
+    row = find_by_id(state["booksDataEntries"], row_id)
+    if not row:
+        return _error(status.HTTP_404_NOT_FOUND, "Books row not found")
+    row.update(payload)
+    row["updatedAt"] = now_iso()
+    save_state(db, state)
+    db.commit()
+    return row
+
+
+@router.delete("/data-dock/books/saved/{row_id}")
+def delete_saved_books_row(row_id: str, db: Session = Depends(get_db)) -> dict[str, int]:
+    state = load_state(db)
+    before = len(state["booksDataEntries"])
+    state["booksDataEntries"] = [row for row in state["booksDataEntries"] if str(row.get("id") or "") != row_id]
+    deleted = before - len(state["booksDataEntries"])
+    save_state(db, state)
+    db.commit()
+    return {"deleted": deleted}
+
+
+@router.get("/data-dock/books/export/{export_format}")
+def export_saved_books(export_format: str, request: Request, db: Session = Depends(get_db)) -> Response:
+    state = load_state(db)
+    query = request.query_params
+    scope = _resolve_client_year_scope(
+        state,
+        str(query.get("client_id") or ""),
+        str(query.get("client_year_id") or ""),
+        str(query.get("financial_year") or ""),
+    )
+    rows = [
+        row
+        for row in state["booksDataEntries"]
+        if _matches_books_scope(
+            {
+                "clientId": row.get("clientId"),
+                "clientYearId": row.get("clientYearId"),
+                "financial_year": row.get("financial_year"),
+            },
+            scope,
+        )
+    ]
+    return _books_export_response(rows, export_format)
