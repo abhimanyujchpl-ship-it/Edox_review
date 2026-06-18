@@ -8472,6 +8472,692 @@ def _recon_append_period_filters(
         params["end_date"] = period_scope["endDate"]
 
 
+TAGGING_BOOKS_SALES_NOT_IGNORED_CONDITION = "COALESCE({alias}.is_ignored, false) = false"
+TAGGING_BOOKS_SALES_B2C_CONDITION = """(
+    UPPER(COALESCE({alias}.invoice_type, '')) LIKE 'B2C%'
+    OR NULLIF(TRIM(COALESCE({alias}.customer_gstin, '')), '') IS NULL
+    OR UPPER(TRIM(COALESCE({alias}.customer_gstin, ''))) IN ('NA', 'B2C', 'URP', 'UNREGISTERED')
+)"""
+TAGGING_EINVOICE_DOCUMENT_CONDITION = """COALESCE(
+    NULLIF(UPPER(TRIM({alias}.document_type)), ''),
+    NULLIF(UPPER(TRIM({alias}.invoice_type)), '')
+) IN ('B2B', 'CDNR')"""
+
+
+COMPLIANCE_GST_TAGGING_CONFIGS: dict[str, dict[str, Any]] = {
+    "gstr1_books": {
+        "tag_table": "gstr1_books_tags",
+        "route_slug": "gstr1-books",
+        "left_table": "gstr1_data",
+        "left_alias": "g",
+        "left_id_column": "gstr1_id",
+        "left_source": "gstr1",
+        "left_total_key": "gstr1Total",
+        "left_unmatched_key": "unmatchedGstr1",
+        "left_date_expr": "COALESCE(g.invoice_date, to_date(g.return_period, 'MMYYYY'))",
+        "right_table": "books_sales",
+        "right_alias": "b",
+        "right_id_column": "books_sales_id",
+        "right_payload_keys": ("booksSalesId", "books_sales_id"),
+        "right_date_expr": "COALESCE(b.book_date, b.invoice_date, to_date(b.return_period, 'MMYYYY'))",
+        "right_record_conditions": (TAGGING_BOOKS_SALES_NOT_IGNORED_CONDITION,),
+        "right_manual_conditions": (TAGGING_BOOKS_SALES_NOT_IGNORED_CONDITION,),
+        "left_fingerprint_column": "fingerprint",
+        "left_fingerprint_tag_column": "gstr1_fingerprint",
+        "right_fingerprint_column": "fingerprint",
+        "right_fingerprint_tag_column": "books_fingerprint",
+        "select_sql": """
+            g.invoice_number AS gstr1_invoice,
+            g.invoice_date AS gstr1_date,
+            g.receiver_gstin AS gstr1_gstin,
+            g.receiver_name AS gstr1_party,
+            g.taxable_value AS gstr1_taxable,
+            g.igst AS gstr1_igst,
+            g.cgst AS gstr1_cgst,
+            g.sgst AS gstr1_sgst,
+            g.cess AS gstr1_cess,
+            b.invoice_number AS books_invoice,
+            b.invoice_date AS books_date,
+            b.customer_gstin AS books_gstin,
+            b.customer_name AS books_party,
+            b.taxable_value AS books_taxable,
+            b.igst AS books_igst,
+            b.cgst AS books_cgst,
+            b.sgst AS books_sgst,
+            b.cess AS books_cess
+        """,
+    },
+    "einvoice_books": {
+        "tag_table": "einvoice_books_tags",
+        "route_slug": "einvoice-books",
+        "left_table": "e_invoice_data",
+        "left_alias": "e",
+        "left_id_column": "einvoice_id",
+        "left_payload_keys": ("einvoiceId", "einvoice_id"),
+        "left_source": "einvoice",
+        "left_total_key": "einvoiceTotal",
+        "left_unmatched_key": "unmatchedEinvoice",
+        "left_date_expr": "COALESCE(e.invoice_date, to_date(e.return_period, 'MMYYYY'))",
+        "left_conditions": (TAGGING_EINVOICE_DOCUMENT_CONDITION,),
+        "right_table": "books_sales",
+        "right_alias": "b",
+        "right_id_column": "books_sales_id",
+        "right_payload_keys": ("booksSalesId", "books_sales_id"),
+        "right_date_expr": "COALESCE(b.book_date, b.invoice_date, to_date(b.return_period, 'MMYYYY'))",
+        "right_summary_conditions": (
+            TAGGING_BOOKS_SALES_NOT_IGNORED_CONDITION,
+            f"NOT {TAGGING_BOOKS_SALES_B2C_CONDITION}",
+        ),
+        "right_record_conditions": (
+            TAGGING_BOOKS_SALES_NOT_IGNORED_CONDITION,
+            f"NOT {TAGGING_BOOKS_SALES_B2C_CONDITION}",
+        ),
+        "right_manual_conditions": (
+            TAGGING_BOOKS_SALES_NOT_IGNORED_CONDITION,
+            f"NOT {TAGGING_BOOKS_SALES_B2C_CONDITION}",
+        ),
+        "tag_left_conditions": (TAGGING_EINVOICE_DOCUMENT_CONDITION,),
+        "tag_right_conditions": (
+            TAGGING_BOOKS_SALES_NOT_IGNORED_CONDITION,
+            f"NOT {TAGGING_BOOKS_SALES_B2C_CONDITION}",
+        ),
+        "one_to_one_confirmed": True,
+        "select_sql": """
+            e.invoice_number AS einvoice_invoice,
+            e.invoice_date AS einvoice_date,
+            e.receiver_gstin AS einvoice_gstin,
+            e.receiver_name AS einvoice_party,
+            e.taxable_value AS einvoice_taxable,
+            e.igst AS einvoice_igst,
+            e.cgst AS einvoice_cgst,
+            e.sgst AS einvoice_sgst,
+            e.cess AS einvoice_cess,
+            e.einvoice_status,
+            e.irn,
+            b.invoice_number AS books_invoice,
+            b.invoice_date AS books_date,
+            b.customer_gstin AS books_gstin,
+            b.customer_name AS books_party,
+            b.taxable_value AS books_taxable,
+            b.igst AS books_igst,
+            b.cgst AS books_cgst,
+            b.sgst AS books_sgst,
+            b.cess AS books_cess
+        """,
+    },
+    "gstr2b_purchases": {
+        "tag_table": "gstr2b_purchases_tags",
+        "route_slug": "gstr2b-purchases",
+        "left_table": "gstr2b_data",
+        "left_alias": "g",
+        "left_id_column": "gstr2b_id",
+        "left_payload_keys": ("gstr2bId", "gstr2b_id"),
+        "left_source": "gstr2b",
+        "left_total_key": "gstr2bTotal",
+        "left_unmatched_key": "unmatchedGstr2b",
+        "left_date_expr": "COALESCE(g.invoice_date, to_date(g.return_period, 'MMYYYY'))",
+        "right_table": "books_purchases",
+        "right_alias": "b",
+        "right_id_column": "books_purchases_id",
+        "right_payload_keys": ("booksPurchasesId", "books_purchases_id"),
+        "right_date_expr": "COALESCE(b.book_voucher_date, b.invoice_date, to_date(b.return_period, 'MMYYYY'))",
+        "left_fingerprint_column": "fingerprint",
+        "left_fingerprint_tag_column": "gstr2b_fingerprint",
+        "right_fingerprint_column": "fingerprint",
+        "right_fingerprint_tag_column": "books_fingerprint",
+        "select_sql": """
+            g.invoice_number AS gstr2b_invoice,
+            g.invoice_date AS gstr2b_date,
+            g.supplier_gstin AS gstr2b_gstin,
+            g.supplier_name AS gstr2b_party,
+            g.taxable_value AS gstr2b_taxable,
+            g.igst AS gstr2b_igst,
+            g.cgst AS gstr2b_cgst,
+            g.sgst AS gstr2b_sgst,
+            g.cess AS gstr2b_cess,
+            b.invoice_number AS books_invoice,
+            b.invoice_date AS books_date,
+            b.supplier_gstin AS books_gstin,
+            b.supplier_name AS books_party,
+            b.taxable_value AS books_taxable,
+            b.igst AS books_igst,
+            b.cgst AS books_cgst,
+            b.sgst AS books_sgst,
+            b.cess AS books_cess
+        """,
+    },
+}
+
+
+def _tagging_format_conditions(conditions: tuple[str, ...], alias: str) -> list[str]:
+    return [condition.format(alias=alias) for condition in conditions]
+
+
+def _tagging_payload_int(payload: dict[str, Any], *keys: str, field_name: str, required: bool = True) -> int | None:
+    for key in keys:
+        parsed = _parse_positive_int(str(payload.get(key) or ""))
+        if parsed:
+            return parsed
+    if required:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"{field_name} is required.")
+    return None
+
+
+def _tagging_clean_id_list(values: Any) -> list[int]:
+    if not isinstance(values, list):
+        return []
+    clean_ids: list[int] = []
+    seen: set[int] = set()
+    for raw_value in values:
+        parsed = _parse_positive_int(str(raw_value or ""))
+        if parsed and parsed not in seen:
+            clean_ids.append(parsed)
+            seen.add(parsed)
+    return clean_ids
+
+
+def _tagging_id_predicate(column: str, values: list[int], params: dict[str, Any], prefix: str) -> str:
+    placeholders: list[str] = []
+    for index, value in enumerate(values):
+        param_name = f"{prefix}_{index}"
+        params[param_name] = value
+        placeholders.append(f":{param_name}")
+    return f"{column} IN ({', '.join(placeholders)})"
+
+
+def _tagging_user_id(user: LocalAuthUser) -> int | None:
+    return int(user.id) if getattr(user, "id", None) else None
+
+
+def _tagging_context_from_query(
+    db: Session,
+    request: Request,
+    user: LocalAuthUser,
+    *,
+    client_id: int,
+) -> tuple[int, GstinScope, dict[str, Any]]:
+    financial_year_id = _query_financial_year_id(request.query_params, required=True)
+    assert financial_year_id is not None
+    workspace = _resolve_workspace_for_compliance_gst(db, request, user)
+    company = _company_or_404(db, workspace.id, client_id)
+    _portal_financial_year_context(
+        db,
+        workspace_id=int(workspace.id),
+        client_id=client_id,
+        financial_year_id=financial_year_id,
+    )
+    scope = _resolve_return_gstin_scope(db, company, request, fallback_to_primary=False)
+    return financial_year_id, scope, _recon_period_scope_from_request(request)
+
+
+def _tagging_context_from_payload(
+    db: Session,
+    request: Request,
+    user: LocalAuthUser,
+    payload: dict[str, Any],
+    *,
+    client_id: int | None = None,
+) -> tuple[int, int, GstinScope]:
+    resolved_client_id = client_id or _tagging_payload_int(payload, "clientId", "client_id", field_name="Client")
+    financial_year_id = _tagging_payload_int(payload, "financialYearId", "financial_year_id", field_name="Financial year")
+    assert resolved_client_id is not None and financial_year_id is not None
+    workspace = _resolve_workspace_for_compliance_gst(db, request, user)
+    company = _company_or_404(db, workspace.id, resolved_client_id)
+    _portal_financial_year_context(
+        db,
+        workspace_id=int(workspace.id),
+        client_id=resolved_client_id,
+        financial_year_id=financial_year_id,
+    )
+    scope = _resolve_return_gstin_scope(db, company, request, payload, fallback_to_primary=False)
+    return resolved_client_id, financial_year_id, scope
+
+
+def _tagging_count_rows(
+    db: Session,
+    *,
+    table_name: str,
+    alias: str,
+    client_id: int,
+    financial_year_id: int,
+    period_scope: dict[str, Any],
+    scope: GstinScope,
+    date_expr: str,
+    conditions: tuple[str, ...] = (),
+) -> int:
+    filters = [f"{alias}.client_id = :client_id", f"{alias}.financial_year_id = :financial_year_id"]
+    params: dict[str, Any] = {"client_id": client_id, "financial_year_id": financial_year_id}
+    filters.extend(_tagging_format_conditions(conditions, alias))
+    _append_return_gstin_scope(filters, params, scope, alias=alias)
+    _recon_append_period_filters(filters, params, period_scope, alias=alias, date_expr=date_expr)
+    row = db.execute(
+        text(
+            f"""
+            SELECT COUNT(*)::int AS count
+              FROM {table_name} {alias}
+             WHERE {' AND '.join(filters)}
+            """
+        ),
+        params,
+    ).mappings().first()
+    return int((row or {}).get("count") or 0)
+
+
+def _tagging_tag_count_summary(
+    db: Session,
+    cfg: dict[str, Any],
+    *,
+    client_id: int,
+    financial_year_id: int,
+    period_scope: dict[str, Any],
+    scope: GstinScope,
+) -> dict[str, int]:
+    left_alias = cfg["left_alias"]
+    right_alias = cfg["right_alias"]
+    filters = [
+        "t.client_id = :client_id",
+        "t.financial_year_id = :financial_year_id",
+    ]
+    params: dict[str, Any] = {"client_id": client_id, "financial_year_id": financial_year_id}
+    _append_return_gstin_scope(filters, params, scope, alias=left_alias)
+    filters.extend(_tagging_format_conditions(cfg.get("tag_left_conditions", ()), left_alias))
+    _recon_append_period_filters(filters, params, period_scope, alias=left_alias, date_expr=cfg["left_date_expr"])
+    if cfg.get("tag_right_conditions") and right_alias:
+        filters.extend(_tagging_format_conditions(cfg.get("tag_right_conditions", ()), right_alias))
+        _append_return_gstin_scope(filters, params, scope, alias=right_alias)
+        _recon_append_period_filters(filters, params, period_scope, alias=right_alias, date_expr=cfg["right_date_expr"])
+
+    row = db.execute(
+        text(
+            f"""
+            SELECT COUNT(*) FILTER (WHERE t.match_type = 'exact' AND COALESCE(t.is_confirmed, false))::int AS exact_confirmed,
+                   COUNT(*) FILTER (WHERE t.match_type = 'partial' AND COALESCE(t.is_confirmed, false))::int AS partial_confirmed,
+                   COUNT(*) FILTER (WHERE t.match_type = 'partial' AND NOT COALESCE(t.is_confirmed, false))::int AS pending_confirmation,
+                   COUNT(*) FILTER (WHERE t.match_type = 'manual')::int AS manual_tagged
+              FROM {cfg['tag_table']} t
+              JOIN {cfg['left_table']} {left_alias} ON {left_alias}.id = t.{cfg['left_id_column']}
+              JOIN {cfg['right_table']} {right_alias} ON {right_alias}.id = t.{cfg['right_id_column']}
+             WHERE {' AND '.join(filters)}
+            """
+        ),
+        params,
+    ).mappings().first()
+    data = _sql_row_dict(row) if row else {}
+    return {
+        "exactConfirmed": int(data.get("exact_confirmed") or 0),
+        "partialConfirmed": int(data.get("partial_confirmed") or 0),
+        "pendingConfirmation": int(data.get("pending_confirmation") or 0),
+        "manualTagged": int(data.get("manual_tagged") or 0),
+    }
+
+
+def _tagging_summary_response(
+    db: Session,
+    cfg: dict[str, Any],
+    *,
+    client_id: int,
+    financial_year_id: int,
+    period_scope: dict[str, Any],
+    scope: GstinScope,
+) -> dict[str, Any]:
+    left_total = _tagging_count_rows(
+        db,
+        table_name=cfg["left_table"],
+        alias=cfg["left_alias"],
+        client_id=client_id,
+        financial_year_id=financial_year_id,
+        period_scope=period_scope,
+        scope=scope,
+        date_expr=cfg["left_date_expr"],
+        conditions=cfg.get("left_conditions", ()),
+    )
+    books_total = _tagging_count_rows(
+        db,
+        table_name=cfg["right_table"],
+        alias=cfg["right_alias"],
+        client_id=client_id,
+        financial_year_id=financial_year_id,
+        period_scope=period_scope,
+        scope=scope,
+        date_expr=cfg["right_date_expr"],
+        conditions=cfg.get("right_summary_conditions", ()),
+    )
+    stats = _tagging_tag_count_summary(
+        db,
+        cfg,
+        client_id=client_id,
+        financial_year_id=financial_year_id,
+        period_scope=period_scope,
+        scope=scope,
+    )
+    total_tagged = stats["exactConfirmed"] + stats["partialConfirmed"] + stats["manualTagged"]
+    return _http_success(
+        {
+            cfg["left_total_key"]: left_total,
+            "booksTotal": books_total,
+            **stats,
+            "totalTagged": total_tagged,
+            cfg["left_unmatched_key"]: left_total - total_tagged,
+            "unmatchedBooks": books_total - total_tagged,
+        }
+    )
+
+
+def _tagging_rows(
+    db: Session,
+    cfg: dict[str, Any],
+    *,
+    client_id: int,
+    financial_year_id: int,
+    period_scope: dict[str, Any],
+    scope: GstinScope,
+    confirmed: bool | None,
+    match_type: str | None = None,
+) -> list[dict[str, Any]]:
+    left_alias = cfg["left_alias"]
+    right_alias = cfg["right_alias"]
+    filters = [
+        "t.client_id = :client_id",
+        "t.financial_year_id = :financial_year_id",
+    ]
+    params: dict[str, Any] = {"client_id": client_id, "financial_year_id": financial_year_id}
+    if confirmed is True:
+        filters.append("COALESCE(t.is_confirmed, false) = true")
+    elif confirmed is False:
+        filters.append("NOT COALESCE(t.is_confirmed, false)")
+    if match_type:
+        filters.append("t.match_type = :match_type")
+        params["match_type"] = match_type
+    _append_return_gstin_scope(filters, params, scope, alias=left_alias)
+    _recon_append_period_filters(filters, params, period_scope, alias=left_alias, date_expr=cfg["left_date_expr"])
+    rows = db.execute(
+        text(
+            f"""
+            SELECT t.*,
+                   {cfg['select_sql']}
+              FROM {cfg['tag_table']} t
+              JOIN {cfg['left_table']} {left_alias} ON t.{cfg['left_id_column']} = {left_alias}.id
+              JOIN {cfg['right_table']} {right_alias} ON t.{cfg['right_id_column']} = {right_alias}.id
+             WHERE {' AND '.join(filters)}
+             ORDER BY {"t.match_score DESC" if confirmed is False else f"{left_alias}.invoice_date DESC NULLS LAST, t.id DESC"}
+            """
+        ),
+        params,
+    ).mappings().all()
+    return [_sql_row_dict(row) for row in rows]
+
+
+def _tagging_confirm(
+    db: Session,
+    request: Request,
+    user: LocalAuthUser,
+    cfg: dict[str, Any],
+    *,
+    tag_id: int,
+    payload: dict[str, Any],
+) -> dict[str, Any]:
+    row = db.execute(text(f"SELECT * FROM {cfg['tag_table']} WHERE id = :tag_id"), {"tag_id": tag_id}).mappings().first()
+    if not row:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Tag not found.")
+    tag = _sql_row_dict(row)
+    workspace = _resolve_workspace_for_compliance_gst(db, request, user)
+    _company_or_404(db, workspace.id, int(tag["client_id"]))
+    parsed_confirm = _books_parse_bool(payload.get("confirm"))
+    confirm = parsed_confirm if parsed_confirm is not None else bool(payload.get("confirm"))
+    if confirm:
+        db.execute(text(f"UPDATE {cfg['tag_table']} SET is_confirmed = true WHERE id = :tag_id"), {"tag_id": tag_id})
+        message = "Tag confirmed."
+    else:
+        db.execute(text(f"DELETE FROM {cfg['tag_table']} WHERE id = :tag_id"), {"tag_id": tag_id})
+        message = "Tag removed."
+    db.commit()
+    return {"success": True, "message": message}
+
+
+def _tagging_delete(
+    db: Session,
+    request: Request,
+    user: LocalAuthUser,
+    cfg: dict[str, Any],
+    *,
+    tag_id: int,
+) -> dict[str, Any]:
+    row = db.execute(text(f"SELECT * FROM {cfg['tag_table']} WHERE id = :tag_id"), {"tag_id": tag_id}).mappings().first()
+    if not row:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Tag not found.")
+    tag = _sql_row_dict(row)
+    workspace = _resolve_workspace_for_compliance_gst(db, request, user)
+    _company_or_404(db, workspace.id, int(tag["client_id"]))
+    db.execute(text(f"DELETE FROM {cfg['tag_table']} WHERE id = :tag_id"), {"tag_id": tag_id})
+    db.commit()
+    return {"success": True, "message": "Tag removed."}
+
+
+def _tagging_manual(
+    db: Session,
+    request: Request,
+    user: LocalAuthUser,
+    cfg: dict[str, Any],
+    payload: dict[str, Any],
+) -> dict[str, Any]:
+    client_id, financial_year_id, scope = _tagging_context_from_payload(db, request, user, payload)
+    left_keys = cfg.get("left_payload_keys") or (f"{cfg['left_source']}Id", cfg["left_id_column"])
+    left_id = _tagging_payload_int(payload, *left_keys, field_name=cfg["left_source"])
+    right_id = _tagging_payload_int(payload, *cfg["right_payload_keys"], field_name="Books")
+    assert left_id is not None and right_id is not None
+    notes = _clean_optional_text(payload.get("notes"))
+
+    pair_filters = [
+        "l.id = :left_id",
+        "l.client_id = :client_id",
+        "l.financial_year_id = :financial_year_id",
+        "r.id = :right_id",
+        "r.client_id = :client_id",
+        "r.financial_year_id = :financial_year_id",
+    ]
+    params: dict[str, Any] = {
+        "client_id": client_id,
+        "financial_year_id": financial_year_id,
+        "left_id": left_id,
+        "right_id": right_id,
+    }
+    pair_filters.extend(_tagging_format_conditions(cfg.get("left_conditions", ()), "l"))
+    pair_filters.extend(_tagging_format_conditions(cfg.get("right_manual_conditions", ()), "r"))
+    _append_return_gstin_scope(pair_filters, params, scope, alias="l")
+    _append_return_gstin_scope(pair_filters, params, scope, alias="r")
+    select_fields = ["l.id AS left_id", "r.id AS right_id"]
+    if cfg.get("left_fingerprint_column"):
+        select_fields.append(f"l.{cfg['left_fingerprint_column']} AS left_fingerprint")
+    if cfg.get("right_fingerprint_column"):
+        select_fields.append(f"r.{cfg['right_fingerprint_column']} AS right_fingerprint")
+    pair = db.execute(
+        text(
+            f"""
+            SELECT {', '.join(select_fields)}
+              FROM {cfg['left_table']} l
+              JOIN {cfg['right_table']} r ON r.id = :right_id
+             WHERE {' AND '.join(pair_filters)}
+             LIMIT 1
+            """
+        ),
+        params,
+    ).mappings().first()
+    if not pair:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Selected records not found or outside tagging scope.")
+
+    if cfg.get("one_to_one_confirmed"):
+        existing = db.execute(
+            text(
+                f"""
+                SELECT id
+                  FROM {cfg['tag_table']}
+                 WHERE client_id = :client_id
+                   AND financial_year_id = :financial_year_id
+                   AND COALESCE(is_confirmed, false) = true
+                   AND ({cfg['left_id_column']} = :left_id OR {cfg['right_id_column']} = :right_id)
+                   AND NOT ({cfg['left_id_column']} = :left_id AND {cfg['right_id_column']} = :right_id)
+                 LIMIT 1
+                """
+            ),
+            params,
+        ).mappings().first()
+        if existing:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="E-Invoice tagging supports one-to-one links only. One selected record is already tagged.",
+            )
+
+    insert_columns = [
+        "client_id",
+        "financial_year_id",
+        cfg["left_id_column"],
+        cfg["right_id_column"],
+        "match_type",
+        "match_score",
+        "is_confirmed",
+        "tagged_by",
+        "notes",
+    ]
+    insert_values = [
+        ":client_id",
+        ":financial_year_id",
+        ":left_id",
+        ":right_id",
+        "'manual'",
+        "100",
+        "true",
+        ":tagged_by",
+        ":notes",
+    ]
+    insert_params = {
+        **params,
+        "tagged_by": _tagging_user_id(user),
+        "notes": notes,
+    }
+    update_assignments = [
+        "match_type = 'manual'",
+        "match_score = 100",
+        "is_confirmed = true",
+        "tagged_by = EXCLUDED.tagged_by",
+        "tagged_at = CURRENT_TIMESTAMP",
+        "notes = EXCLUDED.notes",
+    ]
+    pair_data = _sql_row_dict(pair)
+    if cfg.get("left_fingerprint_tag_column"):
+        insert_columns.append(cfg["left_fingerprint_tag_column"])
+        insert_values.append(":left_fingerprint")
+        insert_params["left_fingerprint"] = pair_data.get("left_fingerprint")
+        update_assignments.append(
+            f"{cfg['left_fingerprint_tag_column']} = COALESCE(EXCLUDED.{cfg['left_fingerprint_tag_column']}, {cfg['tag_table']}.{cfg['left_fingerprint_tag_column']})"
+        )
+    if cfg.get("right_fingerprint_tag_column"):
+        insert_columns.append(cfg["right_fingerprint_tag_column"])
+        insert_values.append(":right_fingerprint")
+        insert_params["right_fingerprint"] = pair_data.get("right_fingerprint")
+        update_assignments.append(
+            f"{cfg['right_fingerprint_tag_column']} = COALESCE(EXCLUDED.{cfg['right_fingerprint_tag_column']}, {cfg['tag_table']}.{cfg['right_fingerprint_tag_column']})"
+        )
+    db.execute(
+        text(
+            f"""
+            INSERT INTO {cfg['tag_table']} ({', '.join(insert_columns)})
+            VALUES ({', '.join(insert_values)})
+            ON CONFLICT ({cfg['left_id_column']}, {cfg['right_id_column']}) DO UPDATE SET
+              {', '.join(update_assignments)}
+            """
+        ),
+        insert_params,
+    )
+    db.commit()
+    return {"success": True, "message": "Manual tag created."}
+
+
+def _tagging_untagged_response(
+    db: Session,
+    cfg: dict[str, Any],
+    *,
+    client_id: int,
+    financial_year_id: int,
+    period_scope: dict[str, Any],
+    scope: GstinScope,
+    source: str,
+) -> dict[str, Any]:
+    use_left = source == cfg["left_source"]
+    table_name = cfg["left_table"] if use_left else cfg["right_table"]
+    alias = cfg["left_alias"] if use_left else cfg["right_alias"]
+    tag_column = cfg["left_id_column"] if use_left else cfg["right_id_column"]
+    date_expr = cfg["left_date_expr"] if use_left else cfg["right_date_expr"]
+    conditions = cfg.get("left_conditions" if use_left else "right_record_conditions", ())
+    filters = [
+        f"{alias}.client_id = :client_id",
+        f"{alias}.financial_year_id = :financial_year_id",
+        "t.id IS NULL",
+    ]
+    params: dict[str, Any] = {"client_id": client_id, "financial_year_id": financial_year_id}
+    filters.extend(_tagging_format_conditions(conditions, alias))
+    _append_return_gstin_scope(filters, params, scope, alias=alias)
+    _recon_append_period_filters(filters, params, period_scope, alias=alias, date_expr=date_expr)
+    rows = db.execute(
+        text(
+            f"""
+            SELECT {alias}.*
+              FROM {table_name} {alias}
+              LEFT JOIN {cfg['tag_table']} t ON {alias}.id = t.{tag_column}
+             WHERE {' AND '.join(filters)}
+             ORDER BY {alias}.invoice_date DESC NULLS LAST, {alias}.id DESC
+            """
+        ),
+        params,
+    ).mappings().all()
+    return _http_success({"records": [_sql_row_dict(row) for row in rows]})
+
+
+def _tagging_ignore_books_sales(
+    db: Session,
+    request: Request,
+    user: LocalAuthUser,
+    payload: dict[str, Any],
+) -> dict[str, Any]:
+    client_id, financial_year_id, _ = _tagging_context_from_payload(db, request, user, payload)
+    ids = _tagging_clean_id_list(payload.get("booksSalesIds") or payload.get("books_sales_ids"))
+    remarks = _clean_text(payload.get("remarks"))
+    if not ids:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Select at least one Books Sales B2C row to ignore.")
+    if not remarks:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Remarks are required for ignoring Books Sales B2C rows.")
+    params: dict[str, Any] = {
+        "client_id": client_id,
+        "financial_year_id": financial_year_id,
+        "remarks": remarks,
+        "user_id": _tagging_user_id(user),
+    }
+    id_filter = _tagging_id_predicate("b.id", ids, params, "books_sales_id")
+    rows = db.execute(
+        text(
+            f"""
+            UPDATE books_sales b
+               SET is_ignored = true,
+                   ignore_reason = :remarks,
+                   ignored_by = :user_id,
+                   ignored_at = CURRENT_TIMESTAMP
+             WHERE b.client_id = :client_id
+               AND b.financial_year_id = :financial_year_id
+               AND {id_filter}
+               AND {TAGGING_BOOKS_SALES_B2C_CONDITION.format(alias='b')}
+             RETURNING b.id, b.invoice_number
+            """
+        ),
+        params,
+    ).mappings().all()
+    db.commit()
+    records = [_sql_row_dict(row) for row in rows]
+    return {
+        "success": True,
+        "message": f"Ignored {len(records)} Books Sales B2C row(s).",
+        "data": {"ignoredCount": len(records), "records": records},
+    }
+
+
 def _recon_gstr3b_aggregate_rows(rows: list[dict[str, Any]]) -> dict[str, Any] | None:
     if not rows:
         return None
@@ -20263,6 +20949,379 @@ async def gst_reconciliation_gstr3b(
             period_scope=period_scope,
             scope=scope,
         )
+    )
+
+
+@router.get("/tagging/gstr1-books/summary/{client_id}")
+async def gst_tagging_gstr1_books_summary(
+    client_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    cfg = COMPLIANCE_GST_TAGGING_CONFIGS["gstr1_books"]
+    financial_year_id, scope, period_scope = _tagging_context_from_query(db, request, user, client_id=client_id)
+    return _tagging_summary_response(
+        db,
+        cfg,
+        client_id=client_id,
+        financial_year_id=financial_year_id,
+        period_scope=period_scope,
+        scope=scope,
+    )
+
+
+@router.get("/tagging/gstr1-books/pending/{client_id}")
+async def gst_tagging_gstr1_books_pending(
+    client_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    cfg = COMPLIANCE_GST_TAGGING_CONFIGS["gstr1_books"]
+    financial_year_id, scope, period_scope = _tagging_context_from_query(db, request, user, client_id=client_id)
+    return _http_success(
+        {
+            "pendingTags": _tagging_rows(
+                db,
+                cfg,
+                client_id=client_id,
+                financial_year_id=financial_year_id,
+                period_scope=period_scope,
+                scope=scope,
+                confirmed=False,
+            )
+        }
+    )
+
+
+@router.patch("/tagging/gstr1-books/{tag_id}/confirm")
+async def gst_tagging_gstr1_books_confirm(
+    tag_id: int,
+    payload: Dict[str, Any],
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return _tagging_confirm(db, request, user, COMPLIANCE_GST_TAGGING_CONFIGS["gstr1_books"], tag_id=tag_id, payload=payload)
+
+
+@router.post("/tagging/gstr1-books/manual")
+async def gst_tagging_gstr1_books_manual(
+    payload: Dict[str, Any],
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return _tagging_manual(db, request, user, COMPLIANCE_GST_TAGGING_CONFIGS["gstr1_books"], payload)
+
+
+@router.post("/tagging/gstr1-books/books-sales/ignore")
+async def gst_tagging_gstr1_books_sales_ignore(
+    payload: Dict[str, Any],
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return _tagging_ignore_books_sales(db, request, user, payload)
+
+
+@router.delete("/tagging/gstr1-books/{tag_id}")
+async def gst_tagging_gstr1_books_delete(
+    tag_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return _tagging_delete(db, request, user, COMPLIANCE_GST_TAGGING_CONFIGS["gstr1_books"], tag_id=tag_id)
+
+
+@router.get("/tagging/gstr1-books/untagged/{client_id}")
+async def gst_tagging_gstr1_books_untagged(
+    client_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    cfg = COMPLIANCE_GST_TAGGING_CONFIGS["gstr1_books"]
+    financial_year_id, scope, period_scope = _tagging_context_from_query(db, request, user, client_id=client_id)
+    source = _clean_text(request.query_params.get("source")) or "books"
+    return _tagging_untagged_response(
+        db,
+        cfg,
+        client_id=client_id,
+        financial_year_id=financial_year_id,
+        period_scope=period_scope,
+        scope=scope,
+        source=source,
+    )
+
+
+@router.get("/tagging/gstr1-books/tagged/{client_id}")
+async def gst_tagging_gstr1_books_tagged(
+    client_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    cfg = COMPLIANCE_GST_TAGGING_CONFIGS["gstr1_books"]
+    financial_year_id, scope, period_scope = _tagging_context_from_query(db, request, user, client_id=client_id)
+    match_type = _clean_text(request.query_params.get("matchType") or request.query_params.get("match_type")) or None
+    return _http_success(
+        {
+            "records": _tagging_rows(
+                db,
+                cfg,
+                client_id=client_id,
+                financial_year_id=financial_year_id,
+                period_scope=period_scope,
+                scope=scope,
+                confirmed=True,
+                match_type=match_type,
+            )
+        }
+    )
+
+
+@router.get("/tagging/einvoice-books/summary/{client_id}")
+async def gst_tagging_einvoice_books_summary(
+    client_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    cfg = COMPLIANCE_GST_TAGGING_CONFIGS["einvoice_books"]
+    financial_year_id, scope, period_scope = _tagging_context_from_query(db, request, user, client_id=client_id)
+    return _tagging_summary_response(
+        db,
+        cfg,
+        client_id=client_id,
+        financial_year_id=financial_year_id,
+        period_scope=period_scope,
+        scope=scope,
+    )
+
+
+@router.get("/tagging/einvoice-books/pending/{client_id}")
+async def gst_tagging_einvoice_books_pending(
+    client_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    cfg = COMPLIANCE_GST_TAGGING_CONFIGS["einvoice_books"]
+    financial_year_id, scope, period_scope = _tagging_context_from_query(db, request, user, client_id=client_id)
+    return _http_success(
+        {
+            "pendingTags": _tagging_rows(
+                db,
+                cfg,
+                client_id=client_id,
+                financial_year_id=financial_year_id,
+                period_scope=period_scope,
+                scope=scope,
+                confirmed=False,
+            )
+        }
+    )
+
+
+@router.patch("/tagging/einvoice-books/{tag_id}/confirm")
+async def gst_tagging_einvoice_books_confirm(
+    tag_id: int,
+    payload: Dict[str, Any],
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return _tagging_confirm(db, request, user, COMPLIANCE_GST_TAGGING_CONFIGS["einvoice_books"], tag_id=tag_id, payload=payload)
+
+
+@router.post("/tagging/einvoice-books/manual")
+async def gst_tagging_einvoice_books_manual(
+    payload: Dict[str, Any],
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return _tagging_manual(db, request, user, COMPLIANCE_GST_TAGGING_CONFIGS["einvoice_books"], payload)
+
+
+@router.delete("/tagging/einvoice-books/{tag_id}")
+async def gst_tagging_einvoice_books_delete(
+    tag_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return _tagging_delete(db, request, user, COMPLIANCE_GST_TAGGING_CONFIGS["einvoice_books"], tag_id=tag_id)
+
+
+@router.get("/tagging/einvoice-books/untagged/{client_id}")
+async def gst_tagging_einvoice_books_untagged(
+    client_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    cfg = COMPLIANCE_GST_TAGGING_CONFIGS["einvoice_books"]
+    financial_year_id, scope, period_scope = _tagging_context_from_query(db, request, user, client_id=client_id)
+    source = _clean_text(request.query_params.get("source")) or "books"
+    return _tagging_untagged_response(
+        db,
+        cfg,
+        client_id=client_id,
+        financial_year_id=financial_year_id,
+        period_scope=period_scope,
+        scope=scope,
+        source=source,
+    )
+
+
+@router.get("/tagging/einvoice-books/tagged/{client_id}")
+async def gst_tagging_einvoice_books_tagged(
+    client_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    cfg = COMPLIANCE_GST_TAGGING_CONFIGS["einvoice_books"]
+    financial_year_id, scope, period_scope = _tagging_context_from_query(db, request, user, client_id=client_id)
+    match_type = _clean_text(request.query_params.get("matchType") or request.query_params.get("match_type")) or None
+    return _http_success(
+        {
+            "records": _tagging_rows(
+                db,
+                cfg,
+                client_id=client_id,
+                financial_year_id=financial_year_id,
+                period_scope=period_scope,
+                scope=scope,
+                confirmed=True,
+                match_type=match_type,
+            )
+        }
+    )
+
+
+@router.get("/tagging/gstr2b-purchases/summary/{client_id}")
+async def gst_tagging_gstr2b_purchases_summary(
+    client_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    cfg = COMPLIANCE_GST_TAGGING_CONFIGS["gstr2b_purchases"]
+    financial_year_id, scope, period_scope = _tagging_context_from_query(db, request, user, client_id=client_id)
+    return _tagging_summary_response(
+        db,
+        cfg,
+        client_id=client_id,
+        financial_year_id=financial_year_id,
+        period_scope=period_scope,
+        scope=scope,
+    )
+
+
+@router.get("/tagging/gstr2b-purchases/pending/{client_id}")
+async def gst_tagging_gstr2b_purchases_pending(
+    client_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    cfg = COMPLIANCE_GST_TAGGING_CONFIGS["gstr2b_purchases"]
+    financial_year_id, scope, period_scope = _tagging_context_from_query(db, request, user, client_id=client_id)
+    return _http_success(
+        {
+            "pendingTags": _tagging_rows(
+                db,
+                cfg,
+                client_id=client_id,
+                financial_year_id=financial_year_id,
+                period_scope=period_scope,
+                scope=scope,
+                confirmed=False,
+            )
+        }
+    )
+
+
+@router.patch("/tagging/gstr2b-purchases/{tag_id}/confirm")
+async def gst_tagging_gstr2b_purchases_confirm(
+    tag_id: int,
+    payload: Dict[str, Any],
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return _tagging_confirm(db, request, user, COMPLIANCE_GST_TAGGING_CONFIGS["gstr2b_purchases"], tag_id=tag_id, payload=payload)
+
+
+@router.post("/tagging/gstr2b-purchases/manual")
+async def gst_tagging_gstr2b_purchases_manual(
+    payload: Dict[str, Any],
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return _tagging_manual(db, request, user, COMPLIANCE_GST_TAGGING_CONFIGS["gstr2b_purchases"], payload)
+
+
+@router.delete("/tagging/gstr2b-purchases/{tag_id}")
+async def gst_tagging_gstr2b_purchases_delete(
+    tag_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return _tagging_delete(db, request, user, COMPLIANCE_GST_TAGGING_CONFIGS["gstr2b_purchases"], tag_id=tag_id)
+
+
+@router.get("/tagging/gstr2b-purchases/untagged/{client_id}")
+async def gst_tagging_gstr2b_purchases_untagged(
+    client_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    cfg = COMPLIANCE_GST_TAGGING_CONFIGS["gstr2b_purchases"]
+    financial_year_id, scope, period_scope = _tagging_context_from_query(db, request, user, client_id=client_id)
+    source = _clean_text(request.query_params.get("source")) or "books"
+    return _tagging_untagged_response(
+        db,
+        cfg,
+        client_id=client_id,
+        financial_year_id=financial_year_id,
+        period_scope=period_scope,
+        scope=scope,
+        source=source,
+    )
+
+
+@router.get("/tagging/gstr2b-purchases/tagged/{client_id}")
+async def gst_tagging_gstr2b_purchases_tagged(
+    client_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    cfg = COMPLIANCE_GST_TAGGING_CONFIGS["gstr2b_purchases"]
+    financial_year_id, scope, period_scope = _tagging_context_from_query(db, request, user, client_id=client_id)
+    match_type = _clean_text(request.query_params.get("matchType") or request.query_params.get("match_type")) or None
+    return _http_success(
+        {
+            "records": _tagging_rows(
+                db,
+                cfg,
+                client_id=client_id,
+                financial_year_id=financial_year_id,
+                period_scope=period_scope,
+                scope=scope,
+                confirmed=True,
+                match_type=match_type,
+            )
+        }
     )
 
 
