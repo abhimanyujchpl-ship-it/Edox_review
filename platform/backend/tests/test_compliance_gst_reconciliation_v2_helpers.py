@@ -1,4 +1,5 @@
 import unittest
+from datetime import date
 from unittest.mock import patch
 
 from app.modules.compliance.api import gst_proxy
@@ -221,6 +222,71 @@ class ComplianceGstReconciliationV2HelperTests(unittest.TestCase):
         )
 
         self.assertEqual(key, "29ABCDE1234F1Z5_PINV001")
+
+    def test_einvoice_books_exclusion_handles_b2c_and_missing_gstin(self):
+        b2c = gst_proxy._recon_einvoice_books_exclusion({"invoice_type": "B2C", "customer_gstin": ""})
+        missing_gstin = gst_proxy._recon_einvoice_books_exclusion({"invoice_type": "B2B", "customer_gstin": ""})
+
+        self.assertEqual(b2c["action_bucket"], "einvoice_excluded_b2c")
+        self.assertEqual(missing_gstin["action_bucket"], "einvoice_gstin_missing")
+
+    def test_einvoice_generation_status_can_create_for_current_invoice(self):
+        status = gst_proxy._recon_einvoice_generation_status(
+            {
+                "invoice_number": "INV-1",
+                "invoice_date": date.today().isoformat(),
+                "customer_gstin": "29ABCDE1234F1Z5",
+                "place_of_supply": "29 - Karnataka",
+                "invoice_value": 1180,
+                "taxable_value": 1000,
+                "igst": 180,
+                "hsn_code": "9983",
+            }
+        )
+
+        self.assertEqual(status["action_bucket"], "can_create_einvoice")
+        self.assertEqual(status["days_since_invoice"], 0)
+
+    def test_einvoice_compare_flags_non_generated_irn_status(self):
+        differences = gst_proxy._recon_einvoice_compare_invoices(
+            {
+                "document_type": "B2B",
+                "invoice_number": "INV-1",
+                "receiver_gstin": "29ABCDE1234F1Z5",
+                "place_of_supply": "29 - Karnataka",
+                "taxable_value": 1000,
+                "igst": 180,
+                "invoice_value": 1180,
+            },
+            {
+                "invoice_type": "B2B",
+                "invoice_number": "INV1",
+                "customer_gstin": "29ABCDE1234F1Z5",
+                "place_of_supply": "29 - Karnataka",
+                "taxable_value": 1000,
+                "igst": 180,
+                "invoice_value": 1180,
+            },
+        )
+
+        self.assertEqual(differences[0]["field"], "IRN Status")
+        self.assertEqual(differences[0]["einvoice"], "Not Generated")
+
+    def test_einvoice_duplicate_warnings_group_irn_and_books_invoice(self):
+        warnings = gst_proxy._recon_einvoice_duplicate_warnings(
+            [
+                {"id": 1, "document_type": "B2B", "receiver_gstin": "29ABCDE1234F1Z5", "invoice_number": "INV-1", "irn": "IRN1"},
+                {"id": 2, "document_type": "B2B", "receiver_gstin": "29ABCDE1234F1Z5", "invoice_number": "INV-2", "irn": "IRN1"},
+            ],
+            [
+                {"id": 3, "invoice_type": "B2B", "customer_gstin": "29ABCDE1234F1Z5", "invoice_number": "INV-3"},
+                {"id": 4, "invoice_type": "B2B", "customer_gstin": "29ABCDE1234F1Z5", "invoice_number": "INV3"},
+            ],
+        )
+
+        warning_keys = {(warning["source"], warning["duplicate_type"]) for warning in warnings}
+        self.assertIn(("einvoice", "IRN"), warning_keys)
+        self.assertIn(("books", "Invoice/GSTIN"), warning_keys)
 
 
 if __name__ == "__main__":

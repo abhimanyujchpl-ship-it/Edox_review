@@ -25,7 +25,7 @@
 | Area | Current state | Target before Java rewrite |
 | --- | --- | --- |
 | Platform backend | Main API and auth on `8116` | Keep as single public API entry point |
-| GST backend | Node service on `5102`, still called through platform backend gateway for remaining Compliance GST IMS, report, standard e-Invoice reconciliation, tagging, ledger, and month-close paths; context, clients/GSTINs, financial years, uploads, database cloud-file handoff, portal candidate file listing, portal preview/apply, GSTR-1/GSTR-2B/GSTR-3B/E-invoice imports, direct books sales/purchases routes/exports/imports, generated GSTR-1 downloads, Books Sales GSTR-1 JSON, File GSTR-1 helpers, all books-import routes, optimized reconciliation-v2 reads, standard sales/purchase reconciliation, and standard GSTR-3B reconciliation now run in `platform/backend` | Continue Compliance GST separately from the top-level GST Portal module; finish Go 6 standard e-Invoice reconciliation and tagging |
+| GST backend | Node service on `5102`, still called through platform backend gateway for remaining Compliance GST IMS, reports, tagging, ledger, and month-close paths; context, clients/GSTINs, financial years, uploads, database cloud-file handoff, portal candidate file listing, portal preview/apply, GSTR-1/GSTR-2B/GSTR-3B/E-invoice imports, direct books sales/purchases routes/exports/imports, generated GSTR-1 downloads, Books Sales GSTR-1 JSON, File GSTR-1 helpers, all books-import routes, optimized reconciliation-v2 reads, and all standard reconciliation routes now run in `platform/backend` | Continue Compliance GST separately from the top-level GST Portal module; finish Go 6 tagging |
 | Payroll backend | All known Payroll routes run inside `platform/backend`; the `5106` sidecar proxy/auto-start dependency was removed; first Flyway draft exists at `platform/backend/db/migration/V3__payroll_tables.sql` | Validate Payroll Flyway ownership, then keep Node source reference-only until parity acceptance |
 | Tracker backend | Tracker routes run inside `platform/backend`; legacy Node source is not launched by platform scripts; first Flyway draft exists at `platform/backend/db/migration/V2__tracker_tables.sql` | Validate Tracker Flyway ownership and retire legacy source after parity acceptance |
 | 26AS backend | Known 26AS public route groups now run in `platform/backend`, including profile, generic data/import/demo, Data Dock upload/preview/save/export, Recon Hub, Credit Link, reconciliation, gaps, TDS Receivables, and Form 26AS portal sync state routes; the proxy fallback and `3310` launch dependency were removed | Keep legacy Node source reference-only until parity acceptance and plan Flyway-owned table split later |
@@ -49,7 +49,7 @@ These folders are retained for reference or bridge parity while the app is conso
 
 1. Keep tightening guards around legacy standalone folders without deleting them prematurely.
 2. Clean or remap the 10 orphan `payroll_master_records` rows found by the Payroll entity audit before hard Payroll foreign keys are added.
-3. Continue Compliance GST consolidation using `docs/compliance-gst-consolidation-prep.md`; finish Go 6 standard e-Invoice reconciliation and tagging before reports.
+3. Continue Compliance GST consolidation using `docs/compliance-gst-consolidation-prep.md`; finish Go 6 tagging before reports.
 4. Create Spring Boot/Flyway foundation only after the single public frontend/backend surface and first sidecar merge pattern are stable.
 
 ## Completed Slices
@@ -95,3 +95,4 @@ These folders are retained for reference or bridge parity while the app is conso
 - Compliance GST Go 6 phase 1 moved optimized reconciliation-v2 sales summary/matched/mismatched/missing and purchase summary reads into `platform/backend`.
 - Compliance GST Go 6 phase 2 moved standard GSTR-3B reconciliation into `platform/backend`.
 - Compliance GST Go 6 phase 3 moved standard sales and purchase reconciliation into `platform/backend`.
+- Compliance GST Go 6 phase 4 moved standard e-Invoice reconciliation into `platform/backend`; the standard reconciliation route group is now native.

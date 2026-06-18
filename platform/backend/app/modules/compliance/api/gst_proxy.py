@@ -7744,6 +7744,656 @@ def _recon_purchase_response(
     }
 
 
+RECON_EINVOICE_APPLICABLE_DOCUMENT_TYPES = {"B2B", "CDNR"}
+RECON_EINVOICE_GENERATION_WINDOW_DAYS = 30
+RECON_EINVOICE_EXPIRING_SOON_DAYS = 5
+
+
+def _recon_einvoice_document_type(value: Any) -> str:
+    return _recon_normalize_text(value)
+
+
+def _recon_einvoice_applicable_document(row: dict[str, Any]) -> bool:
+    return _recon_einvoice_document_type(row.get("document_type") or row.get("invoice_type")) in RECON_EINVOICE_APPLICABLE_DOCUMENT_TYPES
+
+
+def _recon_count_by(rows: list[dict[str, Any]], key_fn) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    for row in rows:
+        key = key_fn(row) or "unknown"
+        counts[key] = counts.get(key, 0) + 1
+    return counts
+
+
+def _recon_einvoice_valid_gstin(value: Any) -> bool:
+    return bool(GSTIN_RE.match(_recon_normalize_gstin(value)))
+
+
+def _recon_einvoice_books_document_type(row: dict[str, Any]) -> str:
+    invoice_type = _recon_normalize_text(row.get("invoice_type"))
+    note_type = _recon_normalize_text(row.get("note_type"))
+    if "EXPORT" in invoice_type or invoice_type in {"EXP", "EXPWP", "EXPWOP"}:
+        return "EXP"
+    if "CREDIT" in note_type or "DEBIT" in note_type:
+        return "CDNR" if _recon_normalize_gstin(row.get("customer_gstin")) else "CDNUR"
+    return "B2B" if _recon_normalize_gstin(row.get("customer_gstin")) else "B2C"
+
+
+def _recon_einvoice_books_exclusion(row: dict[str, Any]) -> dict[str, Any] | None:
+    invoice_type = _recon_normalize_text(row.get("invoice_type"))
+    document_type = _recon_einvoice_books_document_type(row)
+    books_section = _recon_sales_infer_books_section(row)
+    total_tax = sum(_recon_amount(row.get(field)) for field in ("igst", "cgst", "sgst", "cess"))
+    taxable_value = _recon_amount(row.get("taxable_value"))
+    explicit_b2b = "B2B" in invoice_type or document_type == "CDNR"
+
+    if row.get("is_ignored") is True or str(row.get("is_ignored") or "").strip().lower() == "true":
+        return {
+            "action_bucket": "einvoice_excluded_ignored",
+            "action_label": "Ignored in Books",
+            "exclusion_reason": "Books row is marked ignored",
+            "exception_code": "IGNORED",
+        }
+    if document_type == "EXP":
+        return {
+            "action_bucket": "einvoice_excluded_export",
+            "action_label": "Export row excluded",
+            "exclusion_reason": "Export transactions are outside this B2B E-Invoice vs Sales queue",
+            "exception_code": "EXPORT",
+        }
+    if not _recon_normalize_gstin(row.get("customer_gstin")):
+        if explicit_b2b:
+            return {
+                "action_bucket": "einvoice_gstin_missing",
+                "action_label": "GSTIN missing",
+                "exclusion_reason": "B2B transaction is missing customer GSTIN",
+                "exception_code": "GSTIN_MISSING",
+            }
+        return {
+            "action_bucket": "einvoice_excluded_b2c",
+            "action_label": "B2C not required",
+            "exclusion_reason": "B2C sales and B2C credit/debit notes do not require E-Invoice",
+            "exception_code": "B2C",
+        }
+    if _recon_is_b2c_sales_section(books_section) or document_type in {"B2C", "CDNUR"}:
+        return {
+            "action_bucket": "einvoice_excluded_b2c",
+            "action_label": "B2C not required",
+            "exclusion_reason": "B2C sales and B2C credit/debit notes do not require E-Invoice",
+            "exception_code": "B2C",
+        }
+    if document_type not in RECON_EINVOICE_APPLICABLE_DOCUMENT_TYPES:
+        return {
+            "action_bucket": "einvoice_invalid_b2b_data",
+            "action_label": "Invalid document type",
+            "exclusion_reason": f"Document type {document_type or '-'} is not part of the B2B E-Invoice reconciliation queue",
+            "exception_code": "INVALID_DOCUMENT_TYPE",
+        }
+    if abs(taxable_value) <= 0.005 and abs(total_tax) <= 0.005:
+        return {
+            "action_bucket": "einvoice_invalid_b2b_data",
+            "action_label": "Non-taxable row",
+            "exclusion_reason": "Taxable value and tax breakup are both zero",
+            "exception_code": "NON_TAXABLE",
+        }
+    return None
+
+
+def _recon_einvoice_books_candidate(row: dict[str, Any]) -> bool:
+    return _recon_einvoice_books_exclusion(row) is None
+
+
+def _recon_einvoice_match_key(row: dict[str, Any]) -> str:
+    return "_".join(
+        [
+            _recon_einvoice_document_type(row.get("document_type") or row.get("invoice_type")),
+            _recon_normalize_gstin(row.get("receiver_gstin")),
+            _recon_normalize_invoice_number(row.get("invoice_number") or row.get("note_number")),
+        ]
+    )
+
+
+def _recon_books_einvoice_match_key(row: dict[str, Any]) -> str:
+    return "_".join(
+        [
+            _recon_einvoice_books_document_type(row),
+            _recon_normalize_gstin(row.get("customer_gstin")),
+            _recon_normalize_invoice_number(row.get("invoice_number")),
+        ]
+    )
+
+
+def _recon_date_only(value: Any) -> date | None:
+    normalized = _normalize_gst_date(value)
+    if not normalized:
+        return None
+    try:
+        return date.fromisoformat(normalized[:10])
+    except ValueError:
+        return None
+
+
+def _recon_days_between(from_value: Any, to_value: Any | None = None) -> int | None:
+    from_date = _recon_date_only(from_value)
+    to_date = _recon_date_only(to_value) if to_value is not None else date.today()
+    if from_date is None or to_date is None:
+        return None
+    return (to_date - from_date).days
+
+
+def _recon_einvoice_validate_books_generation(books_item: dict[str, Any]) -> dict[str, Any]:
+    document_type = _recon_einvoice_books_document_type(books_item)
+    total_tax = sum(_recon_amount(books_item.get(field)) for field in ("igst", "cgst", "sgst", "cess"))
+    taxable_value = _recon_amount(books_item.get("taxable_value"))
+    invoice_value = _recon_amount(books_item.get("invoice_value"))
+    errors: list[dict[str, str]] = []
+    if document_type not in RECON_EINVOICE_APPLICABLE_DOCUMENT_TYPES:
+        errors.append({"code": "INVALID_DOCUMENT_TYPE", "message": "Document type is not valid for B2B E-Invoice creation."})
+    if not _recon_normalize_invoice_number(books_item.get("invoice_number")):
+        errors.append({"code": "INVOICE_NUMBER_MISSING", "message": "Invoice number is missing."})
+    if not _recon_normalize_gstin(books_item.get("customer_gstin")):
+        errors.append({"code": "GSTIN_MISSING", "message": "Customer GSTIN is missing."})
+    elif not _recon_einvoice_valid_gstin(books_item.get("customer_gstin")):
+        errors.append({"code": "GSTIN_INVALID", "message": "Customer GSTIN format is invalid."})
+    if not books_item.get("invoice_date") and not books_item.get("book_date"):
+        errors.append({"code": "INVOICE_DATE_MISSING", "message": "Invoice date is missing."})
+    if abs(invoice_value) <= 0.005:
+        errors.append({"code": "INVOICE_VALUE_MISSING", "message": "Invoice value must be non-zero."})
+    if abs(taxable_value) <= 0.005 and abs(total_tax) <= 0.005:
+        errors.append({"code": "TAX_BREAKUP_MISSING", "message": "Taxable value or tax breakup is required."})
+    if not str(books_item.get("place_of_supply") or "").strip():
+        errors.append({"code": "PLACE_OF_SUPPLY_MISSING", "message": "Place of supply is missing."})
+    if not str(books_item.get("hsn_code") or books_item.get("description") or "").strip():
+        errors.append({"code": "ITEM_DETAILS_MISSING", "message": "HSN or item description is missing."})
+    return {"valid": not errors, "errors": errors, "document_type": document_type}
+
+
+def _recon_einvoice_generation_status(books_item: dict[str, Any]) -> dict[str, Any]:
+    validation = _recon_einvoice_validate_books_generation(books_item)
+    gstin_error = next((error for error in validation["errors"] if error["code"] in {"GSTIN_MISSING", "GSTIN_INVALID"}), None)
+    if gstin_error:
+        return {
+            "action_bucket": "einvoice_gstin_missing",
+            "action_label": "GSTIN invalid" if gstin_error["code"] == "GSTIN_INVALID" else "GSTIN missing",
+            "validation_errors": validation["errors"],
+            "reason_codes": [error["code"] for error in validation["errors"]],
+            "days_since_invoice": None,
+            "days_remaining": None,
+        }
+    date_error = next((error for error in validation["errors"] if error["code"] == "INVOICE_DATE_MISSING"), None)
+    if date_error:
+        return {
+            "action_bucket": "einvoice_date_missing",
+            "action_label": "Invoice date missing",
+            "validation_errors": validation["errors"],
+            "reason_codes": [error["code"] for error in validation["errors"]],
+            "days_since_invoice": None,
+            "days_remaining": None,
+        }
+    if not validation["valid"]:
+        return {
+            "action_bucket": "einvoice_invalid_b2b_data",
+            "action_label": "Invalid B2B data",
+            "validation_errors": validation["errors"],
+            "reason_codes": [error["code"] for error in validation["errors"]],
+            "days_since_invoice": None,
+            "days_remaining": None,
+        }
+    source_date = books_item.get("invoice_date") or books_item.get("book_date")
+    days_since_invoice = _recon_days_between(source_date)
+    if days_since_invoice is None:
+        return {
+            "action_bucket": "einvoice_date_missing",
+            "action_label": "Invoice date missing",
+            "days_since_invoice": None,
+            "days_remaining": None,
+        }
+    if days_since_invoice <= RECON_EINVOICE_GENERATION_WINDOW_DAYS:
+        normalized_days = max(0, days_since_invoice)
+        days_remaining = max(0, RECON_EINVOICE_GENERATION_WINDOW_DAYS - normalized_days)
+        if days_remaining <= RECON_EINVOICE_EXPIRING_SOON_DAYS:
+            return {
+                "action_bucket": "einvoice_expiring_soon",
+                "action_label": "Expiring soon - create E-Invoice",
+                "validation_errors": [],
+                "reason_codes": [],
+                "days_since_invoice": normalized_days,
+                "days_remaining": days_remaining,
+            }
+        return {
+            "action_bucket": "can_create_einvoice",
+            "action_label": "You can create E-Invoice",
+            "validation_errors": [],
+            "reason_codes": [],
+            "days_since_invoice": normalized_days,
+            "days_remaining": days_remaining,
+        }
+    return {
+        "action_bucket": "einvoice_creation_expired",
+        "action_label": "Invoice creation not possible",
+        "validation_errors": [],
+        "reason_codes": [],
+        "days_since_invoice": days_since_invoice,
+        "days_remaining": 0,
+    }
+
+
+def _recon_einvoice_irn_status(row: dict[str, Any]) -> str:
+    status_text = " ".join(
+        str(row.get(key) or "").strip().upper()
+        for key in ("einvoice_status", "irn_status", "gstr1_autopop_status")
+        if str(row.get(key) or "").strip()
+    )
+    if "CANCEL" in status_text:
+        return "cancelled"
+    if any(token in status_text for token in ("FAIL", "ERROR", "REJECT")):
+        return "failed"
+    if "PENDING" in status_text or "PROCESS" in status_text:
+        return "pending"
+    if str(row.get("irn") or "").strip():
+        return "generated"
+    return "not_generated"
+
+
+def _recon_einvoice_status_label(status_value: str) -> str:
+    return {
+        "generated": "Generated",
+        "cancelled": "Cancelled",
+        "pending": "Pending",
+        "failed": "Failed",
+        "not_generated": "Not Generated",
+    }.get(status_value, "Unknown")
+
+
+def _recon_einvoice_enrich(row: dict[str, Any]) -> dict[str, Any]:
+    status_value = _recon_einvoice_irn_status(row)
+    payload = dict(row)
+    payload["irn_status_bucket"] = status_value
+    payload["irn_status_label"] = _recon_einvoice_status_label(status_value)
+    return payload
+
+
+def _recon_books_einvoice_enrich(row: dict[str, Any]) -> dict[str, Any]:
+    payload = dict(row)
+    payload["einvoice_document_type"] = _recon_einvoice_books_document_type(row)
+    return payload
+
+
+def _recon_einvoice_duplicate_warnings(einvoice_rows: list[dict[str, Any]], books_rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    warnings: list[dict[str, Any]] = []
+
+    def group_rows(rows: list[dict[str, Any]], key_fn) -> list[tuple[str, list[dict[str, Any]]]]:
+        groups: dict[str, list[dict[str, Any]]] = {}
+        for row in rows:
+            key = key_fn(row)
+            if not key:
+                continue
+            groups.setdefault(key, []).append(row)
+        return [(key, items) for key, items in groups.items() if len(items) > 1]
+
+    def add_groups(source: str, duplicate_type: str, groups: list[tuple[str, list[dict[str, Any]]]]) -> None:
+        for key, rows in groups:
+            warnings.append(
+                {
+                    "source": source,
+                    "duplicate_type": duplicate_type,
+                    "duplicate_key": key,
+                    "count": len(rows),
+                    "action_bucket": "duplicate_warning",
+                    "action_label": "Duplicate IRN" if duplicate_type == "IRN" else "Duplicate invoice/GSTIN",
+                    "records": [
+                        {
+                            "id": row.get("id"),
+                            "invoice_number": row.get("invoice_number") or row.get("note_number") or "",
+                            "invoice_date": row.get("invoice_date") or row.get("note_date") or "",
+                            "gstin": row.get("receiver_gstin") or row.get("customer_gstin") or "",
+                            "irn": row.get("irn") or "",
+                        }
+                        for row in rows
+                    ],
+                }
+            )
+
+    add_groups("einvoice", "IRN", group_rows(einvoice_rows, lambda row: _recon_normalize_text(row.get("irn"))))
+    add_groups(
+        "einvoice",
+        "Invoice/GSTIN",
+        group_rows(
+            einvoice_rows,
+            lambda row: _recon_einvoice_match_key(row) if _recon_normalize_invoice_number(row.get("invoice_number") or row.get("note_number")) else "",
+        ),
+    )
+    add_groups(
+        "books",
+        "Invoice/GSTIN",
+        group_rows(
+            books_rows,
+            lambda row: _recon_books_einvoice_match_key(row) if _recon_normalize_invoice_number(row.get("invoice_number")) else "",
+        ),
+    )
+    return warnings
+
+
+def _recon_einvoice_text_difference(
+    differences: list[dict[str, Any]],
+    field: str,
+    einvoice_value: Any,
+    books_value: Any,
+    normalizer=None,
+) -> None:
+    normalizer = normalizer or (lambda value: str(value or "").strip().upper())
+    left = normalizer(einvoice_value)
+    right = normalizer(books_value)
+    if left and right and left != right:
+        differences.append({"field": field, "einvoice": einvoice_value or "", "books": books_value or "", "difference": "Mismatch"})
+
+
+def _recon_einvoice_compare_invoices(einvoice_item: dict[str, Any], books_item: dict[str, Any]) -> list[dict[str, Any]]:
+    differences: list[dict[str, Any]] = []
+    einvoice_document_type = _recon_einvoice_document_type(einvoice_item.get("document_type") or einvoice_item.get("invoice_type"))
+    books_document_type = _recon_einvoice_books_document_type(books_item)
+    compare_note_amounts_by_magnitude = _recon_is_credit_or_debit_note(einvoice_item) or _recon_is_credit_or_debit_note(books_item)
+
+    def comparable_amount(row: dict[str, Any], field_name: str) -> float:
+        value = _recon_amount(row.get(field_name))
+        return abs(value) if compare_note_amounts_by_magnitude else value
+
+    if einvoice_document_type and books_document_type and einvoice_document_type != books_document_type:
+        differences.append({"field": "Document Type", "einvoice": einvoice_document_type, "books": books_document_type, "difference": "Mismatch"})
+
+    irn_status = _recon_einvoice_irn_status(einvoice_item)
+    if irn_status != "generated":
+        differences.append(
+            {
+                "field": "IRN Status",
+                "einvoice": _recon_einvoice_status_label(irn_status),
+                "books": "Generated E-Invoice required",
+                "difference": "Cancelled E-Invoice cannot be treated as a valid match"
+                if irn_status == "cancelled"
+                else "E-Invoice is not in generated status",
+            }
+        )
+
+    _recon_einvoice_text_difference(differences, "Receiver GSTIN", einvoice_item.get("receiver_gstin"), books_item.get("customer_gstin"), _recon_normalize_gstin)
+    _recon_einvoice_text_difference(differences, "Place of Supply", einvoice_item.get("place_of_supply"), books_item.get("place_of_supply"))
+
+    einvoice_rate = _recon_amount(einvoice_item.get("tax_rate") or einvoice_item.get("rate"))
+    books_rate = _recon_amount(books_item.get("tax_rate") or books_item.get("rate"))
+    if (einvoice_rate or books_rate) and abs(einvoice_rate - books_rate) > 0.01:
+        differences.append({"field": "Tax Rate", "einvoice": einvoice_rate, "books": books_rate, "difference": einvoice_rate - books_rate})
+
+    for field, key in (
+        ("Taxable Value", "taxable_value"),
+        ("IGST", "igst"),
+        ("CGST", "cgst"),
+        ("SGST", "sgst"),
+        ("CESS", "cess"),
+        ("Invoice Value", "invoice_value"),
+    ):
+        einvoice_value = comparable_amount(einvoice_item, key)
+        books_value = comparable_amount(books_item, key)
+        if (key != "invoice_value" or einvoice_value or books_value) and abs(einvoice_value - books_value) > RECON_MONEY_TOLERANCE:
+            differences.append({"field": field, "einvoice": einvoice_value, "books": books_value, "difference": einvoice_value - books_value})
+
+    einvoice_date = _recon_date_only(einvoice_item.get("invoice_date"))
+    books_date_value = books_item.get("book_date") or books_item.get("invoice_date")
+    books_date = _recon_date_only(books_date_value)
+    if einvoice_date is not None and books_date is not None and einvoice_date != books_date:
+        differences.append({"field": "Invoice vs Book Date", "einvoice": einvoice_item.get("invoice_date"), "books": books_date_value, "difference": "Date mismatch"})
+    return differences
+
+
+def _recon_einvoice_response(
+    db: Session,
+    *,
+    client_id: int,
+    financial_year_id: int,
+    period_scope: dict[str, Any],
+    scope: GstinScope,
+) -> dict[str, Any]:
+    einvoice_filters = ["client_id = :client_id", "financial_year_id = :financial_year_id"]
+    einvoice_params: dict[str, Any] = {"client_id": client_id, "financial_year_id": financial_year_id}
+    _append_return_gstin_scope(einvoice_filters, einvoice_params, scope)
+    _recon_append_period_filters(einvoice_filters, einvoice_params, period_scope, date_expr="COALESCE(invoice_date, to_date(return_period, 'MMYYYY'))")
+    einvoice_rows = db.execute(
+        text(
+            f"""
+            SELECT id, invoice_number, invoice_date, return_period, receiver_gstin, receiver_name,
+                   place_of_supply, document_type, invoice_type, export_type, taxable_value,
+                   rate AS tax_rate, igst, cgst, sgst, cess, invoice_value, einvoice_status,
+                   irn, irn_date, gstr1_autopop_status
+              FROM e_invoice_data
+             WHERE {' AND '.join(einvoice_filters)}
+             ORDER BY invoice_number
+            """
+        ),
+        einvoice_params,
+    ).mappings().all()
+
+    books_filters = ["client_id = :client_id", "financial_year_id = :financial_year_id"]
+    books_params: dict[str, Any] = {"client_id": client_id, "financial_year_id": financial_year_id}
+    _append_return_gstin_scope(books_filters, books_params, scope)
+    _recon_append_period_filters(books_filters, books_params, period_scope, date_expr="COALESCE(book_date, invoice_date, to_date(return_period, 'MMYYYY'))")
+    books_rows = db.execute(
+        text(
+            f"""
+            SELECT id, invoice_number, invoice_date, book_date, return_period, customer_gstin,
+                   place_of_supply, taxable_value, COALESCE(tax_rate, rate) AS tax_rate,
+                   igst, cgst, sgst, cess, invoice_value, customer_name, invoice_type,
+                   note_type, hsn_code, description, is_ignored
+              FROM books_sales
+             WHERE {' AND '.join(books_filters)}
+             ORDER BY invoice_number
+            """
+        ),
+        books_params,
+    ).mappings().all()
+
+    raw_einvoice_data = [_sql_row_dict(row) for row in einvoice_rows]
+    raw_books_data = [_sql_row_dict(row) for row in books_rows]
+    raw_einvoice_by_id = {row.get("id"): _recon_einvoice_enrich(row) for row in raw_einvoice_data}
+    raw_books_by_id = {row.get("id"): _recon_books_einvoice_enrich(row) for row in raw_books_data}
+    einvoice_data = [_recon_einvoice_enrich(row) for row in raw_einvoice_data if _recon_einvoice_applicable_document(row)]
+    excluded_books = [
+        {"source": "books", **_recon_books_einvoice_enrich(row), **exclusion}
+        for row in raw_books_data
+        for exclusion in [_recon_einvoice_books_exclusion(row)]
+        if exclusion
+    ]
+    excluded_books_by_id = {row.get("id"): row for row in excluded_books}
+    books_data = [_recon_books_einvoice_enrich(row) for row in raw_books_data if _recon_einvoice_books_candidate(row)]
+    duplicate_warnings = _recon_einvoice_duplicate_warnings(einvoice_data, books_data)
+    einvoice_by_id = {item.get("id"): item for item in einvoice_data}
+    books_by_id = {item.get("id"): item for item in books_data}
+
+    tags_filters = ["t.client_id = :client_id", "t.financial_year_id = :financial_year_id", "COALESCE(t.is_confirmed, false) = true"]
+    tags_params: dict[str, Any] = {"client_id": client_id, "financial_year_id": financial_year_id}
+    _append_return_gstin_scope(tags_filters, tags_params, scope, alias="e")
+    _append_return_gstin_scope(tags_filters, tags_params, scope, alias="b")
+    _recon_append_period_filters(tags_filters, tags_params, period_scope, alias="e", date_expr="COALESCE(e.invoice_date, to_date(e.return_period, 'MMYYYY'))")
+    _recon_append_period_filters(tags_filters, tags_params, period_scope, alias="b", date_expr="COALESCE(b.book_date, b.invoice_date, to_date(b.return_period, 'MMYYYY'))")
+    tag_rows = db.execute(
+        text(
+            f"""
+            SELECT t.id AS tag_id, t.einvoice_id, t.books_sales_id, t.match_type
+              FROM einvoice_books_tags t
+              JOIN e_invoice_data e ON e.id = t.einvoice_id
+              JOIN books_sales b ON b.id = t.books_sales_id
+             WHERE {' AND '.join(tags_filters)}
+            """
+        ),
+        tags_params,
+    ).mappings().all()
+
+    matched: list[dict[str, Any]] = []
+    mismatched: list[dict[str, Any]] = []
+    missing_in_einvoice: list[dict[str, Any]] = []
+    missing_in_books: list[dict[str, Any]] = []
+    tagged_einvoice_ids: set[Any] = set()
+    tagged_books_ids: set[Any] = set()
+    out_of_scope_tagged_count = 0
+    for raw_tag in tag_rows:
+        tag = _sql_row_dict(raw_tag)
+        einvoice_item = einvoice_by_id.get(tag.get("einvoice_id")) or raw_einvoice_by_id.get(tag.get("einvoice_id"))
+        books_item = books_by_id.get(tag.get("books_sales_id")) or excluded_books_by_id.get(tag.get("books_sales_id")) or raw_books_by_id.get(tag.get("books_sales_id"))
+        if not einvoice_item or not books_item:
+            continue
+        tagged_einvoice_ids.add(einvoice_item.get("id"))
+        tagged_books_ids.add(books_item.get("id"))
+        differences = _recon_einvoice_compare_invoices(einvoice_item, books_item)
+        scope_differences: list[dict[str, Any]] = []
+        if tag.get("einvoice_id") not in einvoice_by_id:
+            scope_differences.append(
+                {
+                    "field": "E-Invoice Scope",
+                    "einvoice": _recon_einvoice_document_type(einvoice_item.get("document_type") or einvoice_item.get("invoice_type")) or "Unknown",
+                    "books": "B2B/CDNR only",
+                    "difference": "Tagged E-Invoice row is outside E-Invoice vs Books reconciliation scope",
+                }
+            )
+        if tag.get("books_sales_id") not in books_by_id:
+            exclusion = excluded_books_by_id.get(tag.get("books_sales_id")) or {}
+            scope_differences.append(
+                {
+                    "field": "Books Scope",
+                    "einvoice": "Tagged",
+                    "books": exclusion.get("reason") or exclusion.get("action_label") or "Books row is outside E-Invoice reconciliation scope",
+                    "difference": "Tagged Books row is outside E-Invoice reconciliation scope",
+                }
+            )
+        if scope_differences:
+            out_of_scope_tagged_count += 1
+            mismatched.append(
+                {
+                    "einvoice": einvoice_item,
+                    "books": books_item,
+                    "differences": [*scope_differences, *differences],
+                    "tag_type": tag.get("match_type"),
+                    "tag_id": tag.get("tag_id"),
+                    "reconciliation_status": "tagged_out_of_scope",
+                    "action_bucket": "tagged_out_of_scope",
+                    "action_label": "Tagged row outside current E-Invoice scope",
+                    "reason_codes": ["TAGGED_OUT_OF_SCOPE"],
+                    "requires_action": True,
+                }
+            )
+            continue
+        if differences:
+            mismatched.append({"einvoice": einvoice_item, "books": books_item, "differences": differences, "tag_type": tag.get("match_type"), "tag_id": tag.get("tag_id")})
+        else:
+            matched.append({"einvoice": einvoice_item, "books": books_item, "tag_type": tag.get("match_type"), "tag_id": tag.get("tag_id")})
+
+    used_einvoice_ids = set(tagged_einvoice_ids)
+    used_books_ids = set(tagged_books_ids)
+    einvoice_buckets: dict[str, list[dict[str, Any]]] = {}
+    for item in einvoice_data:
+        if item.get("id") in used_einvoice_ids:
+            continue
+        einvoice_buckets.setdefault(_recon_einvoice_match_key(item), []).append(item)
+    status_rank = {"generated": 0, "pending": 1, "failed": 2, "not_generated": 3, "cancelled": 4}
+    for bucket in einvoice_buckets.values():
+        bucket.sort(key=lambda row: status_rank.get(row.get("irn_status_bucket"), 9))
+
+    for books_item in books_data:
+        if books_item.get("id") in used_books_ids:
+            continue
+        bucket = einvoice_buckets.get(_recon_books_einvoice_match_key(books_item), [])
+        einvoice_item = next((item for item in bucket if item.get("id") not in used_einvoice_ids), None)
+        if not einvoice_item:
+            missing_in_einvoice.append(
+                {
+                    "source": "books",
+                    **books_item,
+                    "issue": "Invoice present in Books but missing in E-Invoice",
+                    **_recon_einvoice_generation_status(books_item),
+                }
+            )
+            continue
+        used_einvoice_ids.add(einvoice_item.get("id"))
+        used_books_ids.add(books_item.get("id"))
+        differences = _recon_einvoice_compare_invoices(einvoice_item, books_item)
+        if differences:
+            mismatched.append({"einvoice": einvoice_item, "books": books_item, "differences": differences})
+        else:
+            matched.append({"einvoice": einvoice_item, "books": books_item})
+
+    for einvoice_item in einvoice_data:
+        if einvoice_item.get("id") in used_einvoice_ids:
+            continue
+        missing_in_books.append(
+            {
+                "source": "einvoice",
+                **einvoice_item,
+                "issue": "Invoice present in E-Invoice but missing in Books",
+                "action_bucket": "add_to_books",
+                "action_label": "Add or verify Books entry",
+            }
+        )
+
+    einvoice_action_queue = [
+        *missing_in_einvoice,
+        *[
+            item
+            for item in excluded_books
+            if item.get("action_bucket") in {"einvoice_gstin_missing", "einvoice_invalid_b2b_data", "einvoice_date_missing"}
+        ],
+    ]
+    action_counts = _recon_count_by(einvoice_action_queue, lambda item: item.get("action_bucket"))
+    excluded_counts = _recon_count_by(excluded_books, lambda item: item.get("exception_code"))
+    duplicate_counts = _recon_count_by(duplicate_warnings, lambda item: f"{item.get('source')}_{item.get('duplicate_type')}")
+    irn_counts = _recon_count_by(einvoice_data, lambda item: item.get("irn_status_bucket"))
+    books_with_einvoice_count = max(0, len(books_data) - len(missing_in_einvoice))
+    generated_percent = round((books_with_einvoice_count / len(books_data)) * 100, 2) if books_data else 0
+    summary = {
+        "totalEinvoice": len(einvoice_data),
+        "totalBooks": len(books_data),
+        "nonApplicableEinvoiceExcluded": len(raw_einvoice_data) - len(einvoice_data),
+        "nonApplicableBooksExcluded": len(excluded_books),
+        "matched": len(matched),
+        "mismatched": len(mismatched),
+        "missingInEinvoice": len(missing_in_einvoice),
+        "missingInBooks": len(missing_in_books),
+        "actionQueue": len(einvoice_action_queue),
+        "canCreateEinvoice": action_counts.get("can_create_einvoice", 0),
+        "expiringSoonEinvoice": action_counts.get("einvoice_expiring_soon", 0),
+        "einvoiceCreationExpired": action_counts.get("einvoice_creation_expired", 0),
+        "einvoiceDateMissing": action_counts.get("einvoice_date_missing", 0),
+        "einvoiceGstinMissing": action_counts.get("einvoice_gstin_missing", 0),
+        "invalidB2bEinvoiceData": action_counts.get("einvoice_invalid_b2b_data", 0),
+        "excludedBooksCounts": excluded_counts,
+        "duplicateWarnings": len(duplicate_warnings),
+        "duplicateWarningCounts": duplicate_counts,
+        "irnStatusCounts": irn_counts,
+        "outOfScopeTagged": out_of_scope_tagged_count,
+        "periodDashboard": {
+            "booksB2bCount": len(books_data),
+            "einvoiceCount": len(einvoice_data),
+            "generatedCount": books_with_einvoice_count,
+            "generatedPercent": generated_percent,
+            "missingCount": len(missing_in_einvoice),
+            "expiredCount": action_counts.get("einvoice_creation_expired", 0),
+            "canCreateCount": action_counts.get("can_create_einvoice", 0),
+            "expiringSoonCount": action_counts.get("einvoice_expiring_soon", 0),
+        },
+        "einvoiceTaxableValue": _recon_sum_signed_amount(einvoice_data, "taxable_value"),
+        "booksTaxableValue": _recon_sum_signed_amount(books_data, "taxable_value"),
+        "einvoiceTotalTax": _recon_sum_signed_tax_total(einvoice_data),
+        "booksTotalTax": _recon_sum_signed_tax_total(books_data),
+    }
+    summary["taxableValueDifference"] = summary["einvoiceTaxableValue"] - summary["booksTaxableValue"]
+    summary["taxDifference"] = summary["einvoiceTotalTax"] - summary["booksTotalTax"]
+    return {
+        "summary": summary,
+        "matched": matched,
+        "mismatched": mismatched,
+        "missingInEinvoice": missing_in_einvoice,
+        "missingInBooks": missing_in_books,
+        "einvoiceActionQueue": einvoice_action_queue,
+        "excludedBooks": excluded_books,
+        "duplicateWarnings": duplicate_warnings,
+    }
+
+
 RECON_GSTR3B_SUM_FIELDS = (
     "outward_taxable_value",
     "outward_taxable_igst",
@@ -19548,6 +20198,35 @@ async def gst_reconciliation_purchases(
     scope = _resolve_return_gstin_scope(db, company, request, fallback_to_primary=False)
     return _http_success(
         _recon_purchase_response(
+            db,
+            client_id=client_id,
+            financial_year_id=financial_year_id,
+            period_scope=_recon_period_scope_from_request(request),
+            scope=scope,
+        )
+    )
+
+
+@router.get("/reconciliation/einvoice/{client_id}")
+async def gst_reconciliation_einvoice(
+    client_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    financial_year_id = _query_financial_year_id(request.query_params, required=True)
+    assert financial_year_id is not None
+    workspace = _resolve_workspace_for_compliance_gst(db, request, user)
+    company = _company_or_404(db, workspace.id, client_id)
+    _portal_financial_year_context(
+        db,
+        workspace_id=int(workspace.id),
+        client_id=client_id,
+        financial_year_id=financial_year_id,
+    )
+    scope = _resolve_return_gstin_scope(db, company, request, fallback_to_primary=False)
+    return _http_success(
+        _recon_einvoice_response(
             db,
             client_id=client_id,
             financial_year_id=financial_year_id,
