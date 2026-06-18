@@ -37,6 +37,7 @@ from app.modules.compliance.services.gst_portal_cloud_files import (
     list_gst_portal_cloud_files,
     normalize_gstin as normalize_cloud_gstin,
     parse_positive_int as parse_cloud_positive_int,
+    parse_portal_db_file_id,
     safe_file_name as safe_cloud_file_name,
     store_gst_portal_cloud_file,
 )
@@ -4981,7 +4982,15 @@ def _portal_iso_datetime(value: Any) -> str:
 
 
 def _portal_infer_cloud_return_period(row: dict[str, Any], financial_year: Any) -> str:
-    direct = _portal_return_period_from_text(row.get("returnPeriod") or row.get("return_period") or row.get("fileName") or row.get("localFilePath") or "")
+    direct = _portal_return_period_from_text(
+        row.get("returnPeriod")
+        or row.get("return_period")
+        or row.get("fileName")
+        or row.get("file_name")
+        or row.get("localFilePath")
+        or row.get("local_file_path")
+        or ""
+    )
     return direct or _portal_return_period_from_month(row.get("month"), financial_year)
 
 
@@ -5242,6 +5251,970 @@ def _portal_company_gstin_values(db: Session, company: Company) -> set[str]:
     ).mappings().all()
     values.update(_clean_text(row.get("gstin"), uppercase=True) for row in rows)
     return {value for value in values if value}
+
+
+def _portal_path_inside_download_roots(target: Path) -> bool:
+    resolved = target.resolve()
+    for root in _portal_download_roots():
+        try:
+            resolved.relative_to(root.resolve())
+            return True
+        except ValueError:
+            continue
+    return False
+
+
+def _portal_infer_selected_file_return_period(db: Session, file_path: Any, financial_year: Any) -> str:
+    cloud_file_id = parse_portal_db_file_id(file_path)
+    if cloud_file_id:
+        row = db.execute(
+            text(
+                """
+                SELECT return_period, month, file_name, local_file_path
+                  FROM gst_portal_download_files
+                 WHERE id = :file_id
+                 LIMIT 1
+                """
+            ),
+            {"file_id": cloud_file_id},
+        ).mappings().first()
+        if row:
+            return _portal_infer_cloud_return_period(_sql_row_dict(row), financial_year)
+    raw_path = str(file_path or "").strip()
+    return _portal_return_period_from_path(Path(raw_path), financial_year) if raw_path else ""
+
+
+def _portal_resolve_file_content(
+    db: Session,
+    *,
+    file_path: Any,
+    workspace_id: int,
+    company: Company,
+    selected_gstin: str,
+) -> dict[str, Any]:
+    if not str(file_path or "").strip():
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Portal file path is required.")
+
+    cloud_file_id = parse_portal_db_file_id(file_path)
+    if cloud_file_id:
+        try:
+            row, content = get_gst_portal_cloud_file(db, cloud_file_id)
+        except GstPortalCloudFileError as exc:
+            _raise_cloud_error(exc)
+        _assert_cloud_file_scope(row=row, workspace_id=workspace_id, company=company, selected_gstin=selected_gstin)
+        file_name = safe_cloud_file_name(row.get("file_name"), f"portal-db-{cloud_file_id}")
+        return {
+            "filePath": f"portal-db:{cloud_file_id}",
+            "fileName": file_name,
+            "suffix": Path(file_name).suffix.lower(),
+            "content": content,
+            "size": len(content),
+            "contentType": row.get("content_type") or "application/octet-stream",
+        }
+
+    resolved = Path(str(file_path)).resolve()
+    if not _portal_path_inside_download_roots(resolved):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Selected file is outside GST Portal downloads storage.")
+    if not resolved.exists() or not resolved.is_file():
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Selected GST Portal file was not found.")
+    content = resolved.read_bytes()
+    return {
+        "filePath": str(resolved),
+        "fileName": resolved.name,
+        "suffix": resolved.suffix.lower(),
+        "content": content,
+        "size": len(content),
+        "contentType": "application/octet-stream",
+    }
+
+
+def _portal_json_from_bytes(content: bytes, filename: str) -> dict[str, Any]:
+    try:
+        parsed = json.loads(content.decode("utf-8-sig"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Invalid JSON file {filename}: {exc}") from exc
+    if not isinstance(parsed, dict):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid JSON file: expected an object payload.")
+    return parsed
+
+
+def _portal_first_zip_json(content: bytes, filename: str) -> tuple[str, dict[str, Any]]:
+    try:
+        with zipfile.ZipFile(io.BytesIO(content)) as archive:
+            for name in archive.namelist():
+                if not name.lower().endswith(".json"):
+                    continue
+                with archive.open(name) as handle:
+                    parsed = json.loads(handle.read().decode("utf-8-sig"))
+                if isinstance(parsed, dict):
+                    return name, parsed
+    except (OSError, zipfile.BadZipFile, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Could not read GST Portal ZIP file {filename}: {exc}") from exc
+    raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="No JSON file was found inside the GST Portal ZIP.")
+
+
+def _portal_parse_file_content(file_info: dict[str, Any], return_type: str) -> dict[str, Any]:
+    suffix = str(file_info.get("suffix") or "").lower()
+    file_name = str(file_info.get("fileName") or "portal-file")
+    content = file_info.get("content") or b""
+    if suffix not in PORTAL_ALLOWED_EXTENSIONS.get(return_type, set()):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Unsupported file format for selected return type.")
+
+    if return_type == "GSTR1":
+        if suffix == ".zip":
+            _json_name, payload = _portal_first_zip_json(content, file_name)
+            source_format = "ZIP_JSON"
+        else:
+            payload = _portal_json_from_bytes(content, file_name)
+            source_format = "JSON"
+        parsed = _parse_gstr1_json(payload)
+        return {
+            "returnType": "GSTR1",
+            "records": list(parsed.get("records") or []),
+            "detectedReturnPeriod": _einvoice_normalize_return_period(parsed.get("returnPeriod")) or "",
+            "detectedGstin": parsed.get("filerGstin") or payload.get("gstin") or "",
+            "filingDate": parsed.get("filingDate"),
+            "sourceFormat": source_format,
+        }
+
+    if return_type == "GSTR2B":
+        if suffix in {".json", ".zip"}:
+            if suffix == ".zip":
+                _json_name, payload = _portal_first_zip_json(content, file_name)
+                source_format = "ZIP_JSON"
+            else:
+                payload = _portal_json_from_bytes(content, file_name)
+                source_format = "JSON"
+            parsed = _gstr2b_parse_json(payload)
+            data = payload.get("data") if isinstance(payload.get("data"), dict) else payload
+            return {
+                "returnType": "GSTR2B",
+                "records": list(parsed.get("records") or []),
+                "detectedReturnPeriod": _einvoice_normalize_return_period(parsed.get("returnPeriod")) or "",
+                "detectedGstin": parsed.get("gstin") or data.get("gstin") or payload.get("gstin") or "",
+                "generatedDate": parsed.get("generatedDate"),
+                "sourceFormat": source_format,
+            }
+        parsed = _parse_gstr2b_workbook(content, file_name)
+        return {
+            "returnType": "GSTR2B",
+            "records": list(parsed.get("records") or []),
+            "detectedReturnPeriod": "",
+            "detectedGstin": "",
+            "generatedDate": parsed.get("generatedDate"),
+            "sourceFormat": "EXCEL",
+        }
+
+    if return_type == "GSTR3B":
+        parsed = _parse_gstr3b_pdf_bytes(content)
+        return {
+            "returnType": "GSTR3B",
+            "records": [parsed] if parsed else [],
+            "pdfData": parsed,
+            "detectedReturnPeriod": _einvoice_normalize_return_period(parsed.get("return_period")) or "",
+            "detectedGstin": parsed.get("gstin") or "",
+            "sourceFormat": "PDF",
+        }
+
+    if return_type == "EINVOICE":
+        parsed = _parse_einvoice_workbook(content, file_name)
+        return {
+            "returnType": "EINVOICE",
+            "records": list(parsed.get("records") or []),
+            "detectedReturnPeriod": _einvoice_normalize_return_period(parsed.get("taxPeriod")) or "",
+            "detectedGstin": parsed.get("gstin") or "",
+            "sourceFormat": "EXCEL",
+        }
+
+    raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Unsupported return type.")
+
+
+def _portal_to_amount(value: Any) -> float:
+    parsed = _einvoice_parse_number(value, 0)
+    return round(float(parsed or 0), 2)
+
+
+def _portal_normalized_date(value: Any) -> str:
+    return _normalize_gst_date(value) or ""
+
+
+def _portal_totals_for_records(records: list[dict[str, Any]]) -> dict[str, float]:
+    totals = {"taxable": 0.0, "igst": 0.0, "cgst": 0.0, "sgst": 0.0, "cess": 0.0, "invoiceValue": 0.0}
+    for row in records:
+        totals["taxable"] += _portal_to_amount(row.get("taxable_value"))
+        totals["igst"] += _portal_to_amount(row.get("igst"))
+        totals["cgst"] += _portal_to_amount(row.get("cgst"))
+        totals["sgst"] += _portal_to_amount(row.get("sgst"))
+        totals["cess"] += _portal_to_amount(row.get("cess"))
+        totals["invoiceValue"] += _portal_to_amount(row.get("invoice_value"))
+    return {key: round(value, 2) for key, value in totals.items()}
+
+
+def _portal_gstr1_identity(record: dict[str, Any]) -> str:
+    return "|".join(
+        [
+            str(record.get("invoice_type") or ""),
+            _normalize_return_gstin(record.get("receiver_gstin") or record.get("party_gstin")),
+            str(record.get("invoice_number") or "").strip().upper(),
+            _portal_normalized_date(record.get("invoice_date")),
+            str(record.get("note_type") or "").strip().upper(),
+        ]
+    )
+
+
+def _portal_gstr2b_identity(record: dict[str, Any]) -> str:
+    return "|".join(
+        [
+            str(record.get("document_type") or ""),
+            _normalize_return_gstin(record.get("supplier_gstin")),
+            str(record.get("invoice_number") or record.get("note_number") or "").strip().upper(),
+            _portal_normalized_date(record.get("invoice_date") or record.get("note_date")),
+            str(record.get("note_number") or "").strip().upper(),
+        ]
+    )
+
+
+def _portal_einvoice_identity(record: dict[str, Any]) -> str:
+    irn = str(record.get("irn") or "").strip().upper()
+    if irn:
+        return f"IRN|{irn}"
+    return "|".join(
+        [
+            str(record.get("document_type") or ""),
+            _normalize_return_gstin(record.get("receiver_gstin")),
+            str(record.get("invoice_number") or record.get("note_number") or "").strip().upper(),
+            _portal_normalized_date(record.get("invoice_date") or record.get("note_date")),
+        ]
+    )
+
+
+def _portal_einvoice_fingerprint(record: dict[str, Any]) -> str:
+    return _create_import_fingerprint(
+        [
+            record.get("document_type"),
+            record.get("receiver_gstin"),
+            record.get("invoice_number"),
+            record.get("invoice_date") or "",
+            record.get("invoice_value") or 0,
+            record.get("taxable_value") or 0,
+            record.get("igst") or 0,
+            record.get("cgst") or 0,
+            record.get("sgst") or 0,
+            record.get("cess") or 0,
+            record.get("irn") or "",
+            record.get("note_number") or "",
+        ]
+    )
+
+
+def _portal_row_comparable(record: dict[str, Any], return_type: str) -> str:
+    if return_type == "GSTR1":
+        values = [
+            record.get("invoice_type"),
+            record.get("receiver_gstin") or record.get("party_gstin"),
+            record.get("invoice_number"),
+            _portal_normalized_date(record.get("invoice_date")),
+            _portal_to_amount(record.get("invoice_value")),
+            _portal_to_amount(record.get("taxable_value")),
+            _portal_to_amount(record.get("igst")),
+            _portal_to_amount(record.get("cgst")),
+            _portal_to_amount(record.get("sgst")),
+            _portal_to_amount(record.get("cess")),
+        ]
+    elif return_type == "GSTR2B":
+        values = [
+            record.get("document_type"),
+            record.get("supplier_gstin"),
+            record.get("invoice_number"),
+            _portal_normalized_date(record.get("invoice_date")),
+            _portal_to_amount(record.get("invoice_value")),
+            _portal_to_amount(record.get("taxable_value")),
+            _portal_to_amount(record.get("igst")),
+            _portal_to_amount(record.get("cgst")),
+            _portal_to_amount(record.get("sgst")),
+            _portal_to_amount(record.get("cess")),
+            "Y" if record.get("is_rejected") else "N",
+        ]
+    else:
+        values = [
+            record.get("document_type"),
+            record.get("receiver_gstin"),
+            record.get("invoice_number"),
+            _portal_normalized_date(record.get("invoice_date")),
+            _portal_to_amount(record.get("invoice_value")),
+            _portal_to_amount(record.get("taxable_value")),
+            _portal_to_amount(record.get("igst")),
+            _portal_to_amount(record.get("cgst")),
+            _portal_to_amount(record.get("sgst")),
+            _portal_to_amount(record.get("cess")),
+            record.get("irn") or "",
+        ]
+    return "|".join(str(value or "").strip().upper() for value in values)
+
+
+def _portal_record_keys(record: dict[str, Any], return_type: str) -> dict[str, str]:
+    if return_type == "GSTR1":
+        return {
+            "identity": _portal_gstr1_identity(record),
+            "exact": _gstr1_build_fingerprint(record),
+            "comparable": _portal_row_comparable(record, return_type),
+        }
+    if return_type == "GSTR2B":
+        return {
+            "identity": _portal_gstr2b_identity(record),
+            "exact": _gstr2b_build_fingerprint(record),
+            "comparable": _portal_row_comparable(record, return_type),
+        }
+    return {
+        "identity": _portal_einvoice_identity(record),
+        "exact": _portal_einvoice_fingerprint(record),
+        "comparable": _portal_row_comparable(record, return_type),
+    }
+
+
+def _portal_load_existing_rows(
+    db: Session,
+    *,
+    client_id: int,
+    financial_year_id: int,
+    return_period: str,
+    return_type: str,
+    gstin_id: int | None,
+) -> list[dict[str, Any]]:
+    table = "gstr1_data" if return_type == "GSTR1" else "gstr2b_data" if return_type == "GSTR2B" else "e_invoice_data"
+    filters = ["client_id = :client_id", "financial_year_id = :financial_year_id", "return_period = :return_period"]
+    params: dict[str, Any] = {
+        "client_id": client_id,
+        "financial_year_id": financial_year_id,
+        "return_period": return_period,
+    }
+    if gstin_id:
+        filters.append("gstin_id = :gstin_id")
+        params["gstin_id"] = gstin_id
+    rows = db.execute(text(f"SELECT * FROM {table} WHERE {' AND '.join(filters)}"), params).mappings().all()
+    return [_sql_row_dict(row) for row in rows]
+
+
+def _portal_classify_records(incoming: list[dict[str, Any]], existing: list[dict[str, Any]], return_type: str) -> dict[str, Any]:
+    existing_exact: set[str] = set()
+    existing_by_identity: dict[str, set[str]] = {}
+    for row in existing:
+        keys = _portal_record_keys(row, return_type)
+        existing_exact.add(keys["exact"])
+        existing_by_identity.setdefault(keys["identity"], set()).add(keys["comparable"])
+
+    duplicates = 0
+    mismatches = 0
+    new_records = 0
+    incoming_identities: set[str] = set()
+    row_statuses: list[dict[str, Any]] = []
+    for index, record in enumerate(incoming):
+        keys = _portal_record_keys(record, return_type)
+        incoming_identities.add(keys["identity"])
+        if keys["exact"] in existing_exact:
+            duplicates += 1
+            row_statuses.append({"index": index, "status": "duplicate", "identity": keys["identity"], "exact": keys["exact"]})
+            continue
+        if keys["identity"] in existing_by_identity and keys["comparable"] not in existing_by_identity[keys["identity"]]:
+            mismatches += 1
+            row_statuses.append({"index": index, "status": "mismatch", "identity": keys["identity"], "exact": keys["exact"]})
+            continue
+        new_records += 1
+        row_statuses.append({"index": index, "status": "new", "identity": keys["identity"], "exact": keys["exact"]})
+
+    existing_only = sum(1 for identity in existing_by_identity if identity not in incoming_identities)
+    return {
+        "duplicates": duplicates,
+        "mismatches": mismatches,
+        "newRecords": new_records,
+        "existingOnly": existing_only,
+        "rowStatuses": row_statuses,
+    }
+
+
+def _portal_gstr3b_comparable(row: dict[str, Any] | None) -> str:
+    values: list[str] = []
+    row = row or {}
+    for field in GSTR3B_IMPORT_FIELDS:
+        value = row.get(field)
+        if "date" in field:
+            values.append(_portal_normalized_date(value))
+        elif field in GSTR3B_NUMERIC_IMPORT_FIELDS:
+            values.append(str(_portal_to_amount(value)))
+        else:
+            values.append(str(value or "").strip().upper())
+    return "|".join(values)
+
+
+def _portal_classify_gstr3b(
+    db: Session,
+    *,
+    client_id: int,
+    financial_year_id: int,
+    return_period: str,
+    pdf_data: dict[str, Any],
+    gstin_id: int | None,
+) -> dict[str, Any]:
+    filters = [
+        "client_id = :client_id",
+        "return_period = :return_period",
+        "(financial_year_id = :financial_year_id OR financial_year_id IS NULL)",
+    ]
+    params: dict[str, Any] = {
+        "client_id": client_id,
+        "return_period": return_period,
+        "financial_year_id": financial_year_id,
+    }
+    if gstin_id:
+        filters.append("gstin_id = :gstin_id")
+        params["gstin_id"] = gstin_id
+    elif _normalize_return_gstin(pdf_data.get("gstin")):
+        filters.append("UPPER(COALESCE(gstin, '')) = :gstin")
+        params["gstin"] = _normalize_return_gstin(pdf_data.get("gstin"))
+    row = db.execute(text(f"SELECT * FROM gstr3b_data WHERE {' AND '.join(filters)} LIMIT 1"), params).mappings().first()
+    if not row:
+        return {"duplicates": 0, "mismatches": 0, "newRecords": 1, "existingOnly": 0, "isFrozen": False}
+    existing = _sql_row_dict(row)
+    duplicate = _portal_gstr3b_comparable(existing) == _portal_gstr3b_comparable(pdf_data)
+    return {
+        "duplicates": 1 if duplicate else 0,
+        "mismatches": 0 if duplicate else 1,
+        "newRecords": 0,
+        "existingOnly": 0,
+        "isFrozen": bool(existing.get("is_frozen")),
+    }
+
+
+def _portal_validate_parsed_scope(
+    *,
+    parsed: dict[str, Any],
+    selected_gstin: str,
+    return_period: str,
+    financial_year: dict[str, Any],
+) -> str:
+    parsed_gstin = _normalize_return_gstin(parsed.get("detectedGstin"))
+    if parsed_gstin and selected_gstin and parsed_gstin != selected_gstin:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Selected file belongs to GSTIN {parsed_gstin}, not selected GSTIN {selected_gstin}.",
+        )
+    detected_period = _einvoice_normalize_return_period(parsed.get("detectedReturnPeriod")) or _einvoice_normalize_return_period(return_period)
+    if not detected_period:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Return period could not be detected from selected portal file.")
+    if return_period and detected_period != _einvoice_normalize_return_period(return_period):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=(
+                f"Selected file is for {_portal_format_return_period(detected_period)}, "
+                f"not selected period {_portal_format_return_period(return_period)}."
+            ),
+        )
+    if not _return_period_in_financial_year(detected_period, financial_year):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Return period {detected_period} is outside financial year {financial_year.get('name')}.",
+        )
+    return detected_period
+
+
+def _portal_build_preview(
+    db: Session,
+    request: Request,
+    user: LocalAuthUser,
+    payload: dict[str, Any],
+) -> dict[str, Any]:
+    client_id = _parse_positive_int(str(payload.get("clientId") or payload.get("client_id") or ""))
+    financial_year_id = _parse_positive_int(str(payload.get("financialYearId") or payload.get("financial_year_id") or ""))
+    if not client_id or not financial_year_id:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Client and financial year are required.")
+
+    return_type = _portal_normalize_return_type(payload.get("returnType") or payload.get("return_type"))
+    if return_type not in PORTAL_RETURN_TYPES:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Unsupported return type.")
+
+    workspace_id = _parse_positive_int(str(payload.get("workspaceId") or payload.get("workspace_id") or request.headers.get("x-workspace-id") or ""))
+    workspace = _resolve_workspace_for_compliance_gst(db, request, user, workspace_id)
+    company = _company_or_404(db, workspace.id, client_id)
+    financial_year = _portal_financial_year_context(
+        db,
+        workspace_id=workspace.id,
+        client_id=client_id,
+        financial_year_id=financial_year_id,
+    )
+
+    requested_gstin_id = _parse_positive_int(
+        str(payload.get("gstinId") or payload.get("gstin_id") or payload.get("selectedGstinId") or payload.get("selected_gstin_id") or "")
+    )
+    requested_gstin = _normalize_return_gstin(
+        payload.get("gstin")
+        or payload.get("gstinNumber")
+        or payload.get("selectedGstin")
+        or payload.get("selected_gstin")
+        or request.headers.get("x-selected-gstin")
+    )
+    allowed_gstins = _portal_company_gstin_values(db, company)
+    if requested_gstin and requested_gstin not in allowed_gstins:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Selected GSTIN {requested_gstin} does not belong to selected client.",
+        )
+    gstin_scope = _resolve_return_gstin_scope(
+        db,
+        company,
+        request,
+        payload,
+        requested_gstin_id=requested_gstin_id,
+        gstin=requested_gstin,
+        fallback_to_primary=True,
+    )
+    if requested_gstin_id and not gstin_scope.gstin:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Selected GSTIN does not belong to selected client.")
+    selected_gstin = gstin_scope.gstin or requested_gstin or _clean_text(company.gstin, uppercase=True)
+
+    raw_return_period = str(payload.get("returnPeriod") or payload.get("return_period") or "").strip()
+    return_period = _einvoice_normalize_return_period(raw_return_period) or raw_return_period
+    file_path = payload.get("filePath") or payload.get("file_path")
+    file_scope_return_period = _portal_infer_selected_file_return_period(db, file_path, financial_year)
+    file_info = _portal_resolve_file_content(
+        db,
+        file_path=file_path,
+        workspace_id=workspace.id,
+        company=company,
+        selected_gstin=selected_gstin,
+    )
+    parsed = _portal_parse_file_content(file_info, return_type)
+    scoped_parsed = dict(parsed)
+    if return_type == "EINVOICE":
+        scoped_parsed["detectedReturnPeriod"] = file_scope_return_period or return_period or parsed.get("detectedReturnPeriod") or ""
+    detected_return_period = _portal_validate_parsed_scope(
+        parsed=scoped_parsed,
+        selected_gstin=selected_gstin,
+        return_period=return_period,
+        financial_year=financial_year,
+    )
+
+    records = list(parsed.get("records") or [])
+    if return_type == "GSTR3B":
+        classification = _portal_classify_gstr3b(
+            db,
+            client_id=client_id,
+            financial_year_id=financial_year_id,
+            return_period=detected_return_period,
+            pdf_data=parsed.get("pdfData") or {},
+            gstin_id=gstin_scope.gstin_id,
+        )
+    else:
+        existing = _portal_load_existing_rows(
+            db,
+            client_id=client_id,
+            financial_year_id=financial_year_id,
+            return_period=detected_return_period,
+            return_type=return_type,
+            gstin_id=gstin_scope.gstin_id,
+        )
+        classification = _portal_classify_records(records, existing, return_type)
+
+    warning = ""
+    if classification.get("isFrozen"):
+        warning = "This GSTR-3B period is frozen. Unfreeze before importing from GST Portal."
+    elif classification.get("mismatches"):
+        warning = "Mismatched records are shown for review. Merge import will skip mismatches to avoid duplicate rows."
+
+    return {
+        "returnType": return_type,
+        "file": {
+            "filePath": file_info["filePath"],
+            "fileName": file_info["fileName"],
+            "format": parsed.get("sourceFormat"),
+            "size": file_info["size"],
+        },
+        "detected": {
+            "gstin": _normalize_return_gstin(parsed.get("detectedGstin")) or selected_gstin or "",
+            "returnPeriod": detected_return_period,
+            "periodLabel": _portal_format_return_period(detected_return_period),
+            "sourceFormat": parsed.get("sourceFormat"),
+        },
+        "summary": {
+            "totalRecords": len(records),
+            "duplicates": classification.get("duplicates") or 0,
+            "mismatches": classification.get("mismatches") or 0,
+            "newRecords": classification.get("newRecords") or 0,
+            "existingOnly": classification.get("existingOnly") or 0,
+            "isFrozen": bool(classification.get("isFrozen")),
+            "totals": None if return_type == "GSTR3B" else _portal_totals_for_records(records),
+        },
+        "canApply": not classification.get("isFrozen") and len(records) > 0,
+        "warning": warning,
+        "_clientId": client_id,
+        "_financialYearId": financial_year_id,
+        "_financialYear": financial_year,
+        "_resolvedGstinId": gstin_scope.gstin_id,
+        "_parsed": parsed,
+        "_classification": classification,
+    }
+
+
+def _insert_gstr2b_record(
+    db: Session,
+    *,
+    client_id: int,
+    financial_year_id: int,
+    return_period: str,
+    generated_date: str | None,
+    record: dict[str, Any],
+    gstin_id: int | None,
+) -> dict[str, Any] | None:
+    fingerprint = _gstr2b_build_fingerprint(record)
+    row = db.execute(
+        text(
+            """
+            INSERT INTO gstr2b_data (
+                client_id, financial_year_id, return_period, generated_date, document_type, is_rejected,
+                supplier_gstin, supplier_name, trade_name, supplier_filing_period, supplier_filing_date,
+                invoice_number, invoice_date, invoice_value, place_of_supply, reverse_charge,
+                taxable_value, igst, cgst, sgst, cess, itc_availability, reason,
+                irn, irn_date, source_type, ims_status, note_type, note_number, note_date,
+                original_invoice_number, original_invoice_date, port_code, boe_number, boe_date,
+                isd_doc_number, isd_doc_date, isd_doc_type, raw_data, gstin_id, fingerprint
+            ) VALUES (
+                :client_id, :financial_year_id, :return_period, :generated_date, :document_type, :is_rejected,
+                :supplier_gstin, :supplier_name, :trade_name, :supplier_filing_period, :supplier_filing_date,
+                :invoice_number, :invoice_date, :invoice_value, :place_of_supply, :reverse_charge,
+                :taxable_value, :igst, :cgst, :sgst, :cess, :itc_availability, :reason,
+                :irn, :irn_date, :source_type, :ims_status, :note_type, :note_number, :note_date,
+                :original_invoice_number, :original_invoice_date, :port_code, :boe_number, :boe_date,
+                :isd_doc_number, :isd_doc_date, :isd_doc_type, CAST(:raw_data AS jsonb), :gstin_id, :fingerprint
+            )
+            ON CONFLICT (client_id, financial_year_id, return_period, fingerprint)
+            WHERE fingerprint IS NOT NULL
+            DO NOTHING
+            RETURNING id
+            """
+        ),
+        {
+            "client_id": client_id,
+            "financial_year_id": financial_year_id,
+            "return_period": return_period,
+            "generated_date": generated_date,
+            "document_type": record.get("document_type") or None,
+            "is_rejected": bool(record.get("is_rejected") or False),
+            "supplier_gstin": record.get("supplier_gstin") or None,
+            "supplier_name": record.get("supplier_name") or None,
+            "trade_name": record.get("trade_name") or None,
+            "supplier_filing_period": record.get("supplier_filing_period") or None,
+            "supplier_filing_date": record.get("supplier_filing_date") or None,
+            "invoice_number": record.get("invoice_number") or None,
+            "invoice_date": record.get("invoice_date") or None,
+            "invoice_value": record.get("invoice_value") or 0,
+            "place_of_supply": record.get("place_of_supply") or None,
+            "reverse_charge": record.get("reverse_charge") or "N",
+            "taxable_value": record.get("taxable_value") or 0,
+            "igst": record.get("igst") or 0,
+            "cgst": record.get("cgst") or 0,
+            "sgst": record.get("sgst") or 0,
+            "cess": record.get("cess") or 0,
+            "itc_availability": record.get("itc_availability") or "Y",
+            "reason": record.get("reason") or None,
+            "irn": record.get("irn") or None,
+            "irn_date": record.get("irn_date") or None,
+            "source_type": record.get("source_type") or None,
+            "ims_status": record.get("ims_status") or None,
+            "note_type": record.get("note_type") or None,
+            "note_number": record.get("note_number") or None,
+            "note_date": record.get("note_date") or None,
+            "original_invoice_number": record.get("original_invoice_number") or None,
+            "original_invoice_date": record.get("original_invoice_date") or None,
+            "port_code": record.get("port_code") or None,
+            "boe_number": record.get("boe_number") or None,
+            "boe_date": record.get("boe_date") or None,
+            "isd_doc_number": record.get("isd_doc_number") or None,
+            "isd_doc_date": record.get("isd_doc_date") or None,
+            "isd_doc_type": record.get("isd_doc_type") or None,
+            "raw_data": json.dumps(_einvoice_json_safe(record.get("raw_data") or record), separators=(",", ":")),
+            "gstin_id": gstin_id,
+            "fingerprint": fingerprint,
+        },
+    ).mappings().first()
+    return _sql_row_dict(row) if row else None
+
+
+def _insert_einvoice_record(
+    db: Session,
+    *,
+    client_id: int,
+    financial_year_id: int,
+    return_period: str,
+    record: dict[str, Any],
+    gstin_id: int | None,
+) -> dict[str, Any] | None:
+    fingerprint = _einvoice_build_fingerprint(record, gstin_id)
+    row = db.execute(
+        text(
+            """
+            INSERT INTO e_invoice_data (
+                client_id, financial_year_id, return_period, document_type,
+                receiver_gstin, receiver_name, invoice_number, invoice_date,
+                invoice_value, place_of_supply, reverse_charge, applicable_tax_rate_pct,
+                invoice_type, ecommerce_gstin, rate, taxable_value,
+                igst, cgst, sgst, cess,
+                note_number, note_date, note_type, note_supply_type, ur_type, export_type,
+                port_code, shipping_bill_number, shipping_bill_date,
+                irn, irn_date, einvoice_status,
+                gstr1_autopop_date, gstr1_autopop_status, gstr1_autopop_error,
+                raw_data, gstin_id, fingerprint
+            ) VALUES (
+                :client_id, :financial_year_id, :return_period, :document_type,
+                :receiver_gstin, :receiver_name, :invoice_number, :invoice_date,
+                :invoice_value, :place_of_supply, :reverse_charge, :applicable_tax_rate_pct,
+                :invoice_type, :ecommerce_gstin, :rate, :taxable_value,
+                :igst, :cgst, :sgst, :cess,
+                :note_number, :note_date, :note_type, :note_supply_type, :ur_type, :export_type,
+                :port_code, :shipping_bill_number, :shipping_bill_date,
+                :irn, :irn_date, :einvoice_status,
+                :gstr1_autopop_date, :gstr1_autopop_status, :gstr1_autopop_error,
+                CAST(:raw_data AS jsonb), :gstin_id, :fingerprint
+            )
+            ON CONFLICT (client_id, financial_year_id, return_period, fingerprint)
+            WHERE fingerprint IS NOT NULL
+            DO NOTHING
+            RETURNING id
+            """
+        ),
+        {
+            "client_id": client_id,
+            "financial_year_id": financial_year_id,
+            "return_period": return_period,
+            "document_type": record.get("document_type"),
+            "receiver_gstin": record.get("receiver_gstin") or None,
+            "receiver_name": record.get("receiver_name") or None,
+            "invoice_number": record.get("invoice_number") or None,
+            "invoice_date": record.get("invoice_date") or None,
+            "invoice_value": record.get("invoice_value") or 0,
+            "place_of_supply": record.get("place_of_supply") or None,
+            "reverse_charge": record.get("reverse_charge") or None,
+            "applicable_tax_rate_pct": record.get("applicable_tax_rate_pct"),
+            "invoice_type": record.get("invoice_type") or None,
+            "ecommerce_gstin": record.get("ecommerce_gstin") or None,
+            "rate": record.get("rate"),
+            "taxable_value": record.get("taxable_value") or 0,
+            "igst": record.get("igst") or 0,
+            "cgst": record.get("cgst") or 0,
+            "sgst": record.get("sgst") or 0,
+            "cess": record.get("cess") or 0,
+            "note_number": record.get("note_number") or None,
+            "note_date": record.get("note_date") or None,
+            "note_type": record.get("note_type") or None,
+            "note_supply_type": record.get("note_supply_type") or None,
+            "ur_type": record.get("ur_type") or None,
+            "export_type": record.get("export_type") or None,
+            "port_code": record.get("port_code") or None,
+            "shipping_bill_number": record.get("shipping_bill_number") or None,
+            "shipping_bill_date": record.get("shipping_bill_date") or None,
+            "irn": record.get("irn") or None,
+            "irn_date": record.get("irn_date") or None,
+            "einvoice_status": record.get("einvoice_status") or None,
+            "gstr1_autopop_date": record.get("gstr1_autopop_date") or None,
+            "gstr1_autopop_status": record.get("gstr1_autopop_status") or None,
+            "gstr1_autopop_error": record.get("gstr1_autopop_error") or None,
+            "raw_data": json.dumps(_einvoice_json_safe(record.get("raw_data") or record), separators=(",", ":")),
+            "gstin_id": gstin_id,
+            "fingerprint": fingerprint,
+        },
+    ).mappings().first()
+    return _sql_row_dict(row) if row else None
+
+
+def _portal_delete_period_rows(
+    db: Session,
+    *,
+    client_id: int,
+    financial_year_id: int,
+    return_period: str,
+    return_type: str,
+    gstin_id: int | None,
+) -> int:
+    table = "gstr1_data" if return_type == "GSTR1" else "gstr2b_data" if return_type == "GSTR2B" else "e_invoice_data"
+    filters = ["client_id = :client_id", "financial_year_id = :financial_year_id", "return_period = :return_period"]
+    params: dict[str, Any] = {
+        "client_id": client_id,
+        "financial_year_id": financial_year_id,
+        "return_period": return_period,
+    }
+    if gstin_id:
+        filters.append("gstin_id = :gstin_id")
+        params["gstin_id"] = gstin_id
+    result = db.execute(text(f"DELETE FROM {table} WHERE {' AND '.join(filters)}"), params)
+    return int(result.rowcount or 0)
+
+
+def _portal_status_by_index(preview: dict[str, Any]) -> dict[int, str]:
+    rows = (preview.get("_classification") or {}).get("rowStatuses") or []
+    return {int(row.get("index")): str(row.get("status") or "") for row in rows if row.get("index") is not None}
+
+
+def _portal_apply_gstr1(
+    db: Session,
+    *,
+    preview: dict[str, Any],
+    client_id: int,
+    financial_year_id: int,
+    gstin_id: int | None,
+    apply_mode: str,
+) -> dict[str, Any]:
+    records = list((preview.get("_parsed") or {}).get("records") or [])
+    status_by_index = _portal_status_by_index(preview)
+    deleted = 0
+    if apply_mode == "replace_period":
+        deleted = _portal_delete_period_rows(
+            db,
+            client_id=client_id,
+            financial_year_id=financial_year_id,
+            return_period=preview["detected"]["returnPeriod"],
+            return_type="GSTR1",
+            gstin_id=gstin_id,
+        )
+    imported = 0
+    errors: list[dict[str, Any]] = []
+    for index, record in enumerate(records):
+        row_status = "new" if apply_mode == "replace_period" else status_by_index.get(index)
+        if row_status != "new":
+            continue
+        try:
+            with db.begin_nested():
+                inserted = _insert_gstr1_record(
+                    db,
+                    client_id=client_id,
+                    financial_year_id=financial_year_id,
+                    return_period=preview["detected"]["returnPeriod"],
+                    record=record,
+                    filing_date=(preview.get("_parsed") or {}).get("filingDate"),
+                    gstin_id=gstin_id,
+                )
+            if inserted:
+                imported += 1
+        except Exception as exc:
+            errors.append({"row": record.get("invoice_number") or record.get("invoice_type") or index + 1, "error": str(exc)})
+    return {"imported": imported, "updated": 0, "deleted": deleted, "errors": errors}
+
+
+def _portal_apply_gstr2b(
+    db: Session,
+    *,
+    preview: dict[str, Any],
+    client_id: int,
+    financial_year_id: int,
+    gstin_id: int | None,
+    apply_mode: str,
+) -> dict[str, Any]:
+    records = list((preview.get("_parsed") or {}).get("records") or [])
+    status_by_index = _portal_status_by_index(preview)
+    deleted = 0
+    if apply_mode == "replace_period":
+        deleted = _portal_delete_period_rows(
+            db,
+            client_id=client_id,
+            financial_year_id=financial_year_id,
+            return_period=preview["detected"]["returnPeriod"],
+            return_type="GSTR2B",
+            gstin_id=gstin_id,
+        )
+    imported = 0
+    errors: list[dict[str, Any]] = []
+    for index, record in enumerate(records):
+        row_status = "new" if apply_mode == "replace_period" else status_by_index.get(index)
+        if row_status != "new":
+            continue
+        try:
+            with db.begin_nested():
+                inserted = _insert_gstr2b_record(
+                    db,
+                    client_id=client_id,
+                    financial_year_id=financial_year_id,
+                    return_period=preview["detected"]["returnPeriod"],
+                    generated_date=(preview.get("_parsed") or {}).get("generatedDate"),
+                    record=record,
+                    gstin_id=gstin_id,
+                )
+            if inserted:
+                imported += 1
+        except Exception as exc:
+            errors.append({"row": record.get("invoice_number") or record.get("note_number") or index + 1, "error": str(exc)})
+    return {"imported": imported, "updated": 0, "deleted": deleted, "errors": errors}
+
+
+def _portal_apply_einvoice(
+    db: Session,
+    *,
+    preview: dict[str, Any],
+    client_id: int,
+    financial_year_id: int,
+    gstin_id: int | None,
+    apply_mode: str,
+) -> dict[str, Any]:
+    records = list((preview.get("_parsed") or {}).get("records") or [])
+    status_by_index = _portal_status_by_index(preview)
+    deleted = 0
+    if apply_mode == "replace_period":
+        deleted = _portal_delete_period_rows(
+            db,
+            client_id=client_id,
+            financial_year_id=financial_year_id,
+            return_period=preview["detected"]["returnPeriod"],
+            return_type="EINVOICE",
+            gstin_id=gstin_id,
+        )
+    imported = 0
+    errors: list[dict[str, Any]] = []
+    for index, record in enumerate(records):
+        row_status = "new" if apply_mode == "replace_period" else status_by_index.get(index)
+        if row_status != "new":
+            continue
+        try:
+            with db.begin_nested():
+                inserted = _insert_einvoice_record(
+                    db,
+                    client_id=client_id,
+                    financial_year_id=financial_year_id,
+                    return_period=record.get("return_period") or preview["detected"]["returnPeriod"],
+                    record=record,
+                    gstin_id=gstin_id,
+                )
+            if inserted:
+                imported += 1
+        except Exception as exc:
+            errors.append({"row": record.get("invoice_number") or record.get("note_number") or index + 1, "error": str(exc)})
+    return {"imported": imported, "updated": 0, "deleted": deleted, "errors": errors}
+
+
+def _portal_apply_gstr3b(
+    db: Session,
+    *,
+    preview: dict[str, Any],
+    client_id: int,
+    financial_year_id: int,
+    gstin_id: int | None,
+) -> dict[str, Any]:
+    pdf_data = (preview.get("_parsed") or {}).get("pdfData") or {}
+    classification = preview.get("_classification") or {}
+    scope = GstinScope(gstin_id=gstin_id, gstin=_normalize_return_gstin(pdf_data.get("gstin")), requested=bool(gstin_id or pdf_data.get("gstin")))
+    _upsert_gstr3b_import_record(
+        db,
+        client_id=client_id,
+        financial_year_id=financial_year_id,
+        return_period=preview["detected"]["returnPeriod"],
+        pdf_data=pdf_data,
+        scope=scope,
+    )
+    return {
+        "imported": 1 if classification.get("newRecords") else 0,
+        "updated": 0 if classification.get("newRecords") else 1,
+        "deleted": 0,
+        "errors": [],
+    }
+
+
+def _portal_public_preview(preview: dict[str, Any]) -> dict[str, Any]:
+    return {key: value for key, value in preview.items() if not key.startswith("_")}
 
 
 def _filter_platform_context_financial_years(
@@ -6522,6 +7495,164 @@ async def gst_list_portal_import_files(
     )
     preferred = next((file for file in files if file.get("isPreferred")), None) or (files[0] if files else None)
     return _http_success({"files": files, "preferred": preferred, "diagnostics": diagnostics})
+
+
+@router.post("/portal-import/preview")
+async def gst_preview_portal_import(
+    payload: Dict[str, Any],
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    preview = _portal_build_preview(db, request, user, payload)
+    return _http_success(_portal_public_preview(preview))
+
+
+@router.post("/portal-import/apply")
+async def gst_apply_portal_import(
+    payload: Dict[str, Any],
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    upload_record: dict[str, Any] | None = None
+    try:
+        preview = _portal_build_preview(db, request, user, payload)
+        if not preview.get("canApply"):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=preview.get("warning") or "Selected portal file cannot be imported.",
+            )
+
+        return_type = str(preview.get("returnType") or "")
+        apply_mode = (
+            "replace_period"
+            if str(payload.get("applyMode") or payload.get("apply_mode") or "merge").strip().lower() == "replace_period"
+            else "merge"
+        )
+        file_info = preview.get("file") or {}
+        file_name = safe_cloud_file_name(file_info.get("fileName"), "gst-portal-file")
+        upload_type = "einvoice" if return_type == "EINVOICE" else return_type.lower()
+        upload_record = _create_gst_upload_record(
+            db,
+            client_id=int(preview["_clientId"]),
+            financial_year_id=int(preview["_financialYearId"]),
+            user_id=int(user.id) if getattr(user, "id", None) else None,
+            upload_type=upload_type,
+            return_period=preview["detected"]["returnPeriod"],
+            original_filename=safe_cloud_file_name(f"GST Portal - {file_name}", file_name),
+            stored_filename=file_name,
+            file_size=int(file_info.get("size") or 0),
+            content_type="application/octet-stream",
+        )
+
+        target_gstin_id = preview.get("_resolvedGstinId")
+        if return_type == "GSTR1":
+            result = _portal_apply_gstr1(
+                db,
+                preview=preview,
+                client_id=int(preview["_clientId"]),
+                financial_year_id=int(preview["_financialYearId"]),
+                gstin_id=target_gstin_id,
+                apply_mode=apply_mode,
+            )
+        elif return_type == "GSTR2B":
+            result = _portal_apply_gstr2b(
+                db,
+                preview=preview,
+                client_id=int(preview["_clientId"]),
+                financial_year_id=int(preview["_financialYearId"]),
+                gstin_id=target_gstin_id,
+                apply_mode=apply_mode,
+            )
+        elif return_type == "GSTR3B":
+            result = _portal_apply_gstr3b(
+                db,
+                preview=preview,
+                client_id=int(preview["_clientId"]),
+                financial_year_id=int(preview["_financialYearId"]),
+                gstin_id=target_gstin_id,
+            )
+        else:
+            result = _portal_apply_einvoice(
+                db,
+                preview=preview,
+                client_id=int(preview["_clientId"]),
+                financial_year_id=int(preview["_financialYearId"]),
+                gstin_id=target_gstin_id,
+                apply_mode=apply_mode,
+            )
+        db.commit()
+
+        errors = list(result.get("errors") or [])
+        skipped_duplicates = int((preview.get("summary") or {}).get("duplicates") or 0)
+        skipped_mismatches = 0 if apply_mode == "replace_period" else int((preview.get("summary") or {}).get("mismatches") or 0)
+        imported = int(result.get("imported") or 0)
+        updated = int(result.get("updated") or 0)
+        processed = imported + updated + skipped_duplicates + skipped_mismatches + len(errors)
+        _record_gst_upload_validation_errors(db, int(upload_record["id"]), errors)
+        _finalize_gst_upload(
+            db,
+            int(upload_record["id"]),
+            processed=processed,
+            success_count=imported + updated,
+            failed_count=len(errors),
+            error_message=errors[0]["error"] if errors else None,
+            return_period=preview["detected"]["returnPeriod"],
+        )
+
+        mismatch_suffix = f", {skipped_mismatches} mismatch skipped" if skipped_mismatches else ""
+        return {
+            "success": True,
+            "message": (
+                f"Imported from GST Portal: {imported} new, {updated} updated, "
+                f"{skipped_duplicates} duplicate skipped{mismatch_suffix}."
+            ),
+            "data": {
+                "returnType": return_type,
+                "returnPeriod": preview["detected"]["returnPeriod"],
+                "imported": imported,
+                "updated": updated,
+                "deleted": int(result.get("deleted") or 0),
+                "skippedDuplicates": skipped_duplicates,
+                "skippedMismatches": skipped_mismatches,
+                "errors": len(errors),
+                "errorDetails": errors[:10],
+                "uploadId": upload_record["id"],
+            },
+        }
+    except HTTPException as exc:
+        db.rollback()
+        if upload_record:
+            try:
+                _finalize_gst_upload(
+                    db,
+                    int(upload_record["id"]),
+                    processed=0,
+                    success_count=0,
+                    failed_count=1,
+                    error_message=str(exc.detail),
+                    final_status="error",
+                )
+            except Exception:
+                db.rollback()
+        raise
+    except Exception as exc:
+        db.rollback()
+        if upload_record:
+            try:
+                _finalize_gst_upload(
+                    db,
+                    int(upload_record["id"]),
+                    processed=0,
+                    success_count=0,
+                    failed_count=1,
+                    error_message=str(exc),
+                    final_status="error",
+                )
+            except Exception:
+                db.rollback()
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"Failed to import portal file: {exc}") from exc
 
 
 @router.post("/books-import/from-connector")

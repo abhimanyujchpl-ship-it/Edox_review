@@ -109,6 +109,8 @@ class ComplianceGstContractTests(unittest.TestCase):
             "/api/compliance/gst/portal-import/cloud-files": {"GET", "POST"},
             "/api/compliance/gst/portal-import/cloud-files/{file_id}/download": {"GET"},
             "/api/compliance/gst/portal-import/files": {"GET"},
+            "/api/compliance/gst/portal-import/preview": {"POST"},
+            "/api/compliance/gst/portal-import/apply": {"POST"},
             "/api/compliance/gst/books-import/from-connector": {"POST"},
             "/api/compliance/gst/gstr1/import": {"POST"},
             "/api/compliance/gst/gstr1/client/{client_id}": {"GET"},
