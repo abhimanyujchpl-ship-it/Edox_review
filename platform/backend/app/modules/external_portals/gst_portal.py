@@ -44,6 +44,12 @@ from app.models.masters import LedgerMaster
 from app.models.system_setting import SystemSetting
 from app.models.tenancy import EntityGstin
 from app.modules.compliance.api.tds_bridge import TdsRecord
+from app.modules.compliance.services.gst_portal_cloud_files import (
+    GstPortalCloudFileError,
+    get_gst_portal_cloud_file,
+    list_gst_portal_cloud_files,
+    store_gst_portal_cloud_file,
+)
 
 router = APIRouter(tags=["GST Portal"])
 LOGGER = logging.getLogger(__name__)
@@ -2754,15 +2760,6 @@ def _store_portal_download_file_in_compliance_db(run_id: str, run: dict, record:
     if not file_path.exists() or not file_path.is_file():
         return {"cloud_file_available": False, "cloud_upload_error": "Downloaded file is not available for database storage."}
 
-    settings = get_settings()
-    base_url = str(getattr(settings, "COMPLIANCE_GST_BASE_URL", "") or "").strip().rstrip("/")
-    if not base_url:
-        return {"cloud_file_available": False, "cloud_upload_error": "Compliance GST base URL is not configured."}
-
-    headers = _compliance_gateway_headers_for_run(run)
-    if not headers:
-        return {"cloud_file_available": False, "cloud_upload_error": "Automation run scope is incomplete for database storage."}
-
     file_name = str(record.get("file_name") or file_path.name).strip() or file_path.name
     return_period = str(record.get("return_period") or "").strip() or _return_period_from_month_label(
         str(record.get("month") or ""),
@@ -2796,20 +2793,28 @@ def _store_portal_download_file_in_compliance_db(run_id: str, run: dict, record:
         ),
     }
 
+    db = SessionLocal()
     try:
-        with file_path.open("rb") as handle:
-            response = httpx.post(
-                f"{base_url}/portal-import/cloud-files",
-                headers=headers,
-                data=data,
-                files={"file": (file_name, handle, content_type)},
-                timeout=120.0,
-            )
-        response.raise_for_status()
-        payload = response.json()
-        cloud = payload.get("data") if isinstance(payload, dict) else None
-        if not isinstance(cloud, dict):
-            raise RuntimeError("Cloud file store did not return file metadata.")
+        cloud = store_gst_portal_cloud_file(
+            db,
+            workspace_id=_parse_positive_int(data["workspaceId"]),
+            client_id=_parse_positive_int(data["clientId"]) or 0,
+            source_run_id=data["runId"],
+            company_name=data["companyName"],
+            gstin=data["gstin"],
+            financial_year=data["financialYear"],
+            return_period=data["returnPeriod"],
+            return_type=data["returnType"],
+            quarter=data["quarter"],
+            month=data["month"],
+            file_format=data["fileFormat"],
+            file_name=data["fileName"],
+            local_file_path=data["localFilePath"],
+            content_type=content_type,
+            content=file_path.read_bytes(),
+            metadata=data["metadata"],
+            downloaded_at=data["downloadedAt"],
+        )
         return {
             "cloud_storage": "database",
             "cloud_file_available": True,
@@ -2822,6 +2827,8 @@ def _store_portal_download_file_in_compliance_db(run_id: str, run: dict, record:
         message = (str(exc) or exc.__class__.__name__).strip()[:500]
         LOGGER.warning("Failed to persist GST Portal download %s to Compliance GST database: %s", file_path, message)
         return {"cloud_file_available": False, "cloud_upload_error": message}
+    finally:
+        db.close()
 
 
 def _append_download_record(
@@ -6294,36 +6301,36 @@ def _download_portal_db_file(file_path: str, headers: dict[str, str] | None) -> 
     if not headers:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="GST Portal file scope is missing.")
 
-    settings = get_settings()
-    base_url = str(getattr(settings, "COMPLIANCE_GST_BASE_URL", "") or "").strip().rstrip("/")
-    if not base_url:
-        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="Compliance GST base URL is not configured.")
-
-    url = f"{base_url}/portal-import/cloud-files/{file_id}/download"
-    timeout = httpx.Timeout(getattr(settings, "COMPLIANCE_GST_TIMEOUT_SECONDS", 60))
+    db = SessionLocal()
     try:
-        response = httpx.get(url, headers=headers, timeout=timeout, follow_redirects=True)
-    except httpx.TimeoutException as exc:
-        raise HTTPException(status_code=status.HTTP_504_GATEWAY_TIMEOUT, detail=f"GST cloud file download timed out: {exc}") from exc
-    except httpx.HTTPError as exc:
-        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=f"GST cloud file download failed: {exc}") from exc
+        row, content = get_gst_portal_cloud_file(db, file_id)
+    except GstPortalCloudFileError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+    finally:
+        db.close()
 
-    if response.status_code >= 400:
-        mapped_status = response.status_code if 400 <= response.status_code < 500 else status.HTTP_502_BAD_GATEWAY
-        raise HTTPException(status_code=mapped_status, detail=_decode_upstream_error(response))
-    if not response.content:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="GST Portal cloud file is empty.")
+    header_client_id = _parse_positive_int(headers.get("x-company-id"))
+    header_workspace_id = _parse_positive_int(headers.get("x-workspace-id"))
+    header_gstin = _normalize_scope_gstin(headers.get("x-selected-gstin") or headers.get("x-company-gstin"))
+    row_client_id = _parse_positive_int(str(row.get("client_id") or ""))
+    row_workspace_id = _parse_positive_int(str(row.get("workspace_id") or ""))
+    row_gstin = _normalize_scope_gstin(row.get("gstin"))
+    if header_client_id and row_client_id and header_client_id != row_client_id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied for GST Portal cloud file.")
+    if header_workspace_id and row_workspace_id and header_workspace_id != row_workspace_id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied for GST Portal cloud file.")
+    if header_gstin and row_gstin and header_gstin != row_gstin:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied for GST Portal cloud file.")
 
-    header_name = _file_name_from_content_disposition(response.headers.get("content-disposition", ""))
-    file_name = header_name or f"portal-db-{file_id}"
+    file_name = str(row.get("file_name") or "").strip() or f"portal-db-{file_id}"
     target = _portal_cloud_file_cache_path(file_id, file_name)
     try:
-        if target.exists() and target.is_file() and target.stat().st_size == len(response.content):
+        if target.exists() and target.is_file() and target.stat().st_size == len(content):
             return target
     except OSError:
         pass
     try:
-        target.write_bytes(response.content)
+        target.write_bytes(content)
     except PermissionError as exc:
         if target.exists() and target.is_file():
             return target
@@ -7300,44 +7307,21 @@ def _cloud_download_history_runs(
     user: LocalAuthUser,
     existing_file_paths: set[str] | None = None,
 ) -> list[dict]:
-    settings = get_settings()
-    base_url = str(getattr(settings, "COMPLIANCE_GST_BASE_URL", "") or "").strip().rstrip("/")
-    if not base_url:
-        return []
-
-    headers = _build_forward_headers(request, user, scope)
     selected_gstin = _normalize_scope_gstin(scope.entity_gstin or scope.company_gstin)
-    params = {
-        "clientId": str(scope.company_id),
-        "workspaceId": str(scope.workspace_id),
-        "limit": "200",
-    }
-    if selected_gstin:
-        params["gstin"] = selected_gstin
-    timeout = httpx.Timeout(getattr(settings, "COMPLIANCE_GST_TIMEOUT_SECONDS", 60))
+    db = SessionLocal()
     try:
-        response = httpx.get(
-            f"{base_url}/portal-import/cloud-files",
-            headers=headers,
-            params=params,
-            timeout=timeout,
-            follow_redirects=True,
+        rows = list_gst_portal_cloud_files(
+            db,
+            client_id=scope.company_id,
+            workspace_id=scope.workspace_id,
+            gstin=selected_gstin,
+            limit=200,
         )
-    except httpx.HTTPError as exc:
+    except Exception as exc:
         LOGGER.warning("Failed to list GST Portal cloud download history: %s", exc)
         return []
-
-    if response.status_code >= 400:
-        LOGGER.warning("GST Portal cloud download history list failed: %s", _decode_upstream_error(response))
-        return []
-
-    try:
-        payload = response.json()
-    except Exception:
-        return []
-    rows = payload.get("data") if isinstance(payload, dict) else None
-    if not isinstance(rows, list):
-        return []
+    finally:
+        db.close()
 
     existing = existing_file_paths or set()
     runs: list[dict] = []

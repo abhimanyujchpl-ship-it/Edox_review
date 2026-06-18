@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from datetime import date
 import gzip
 import json
+from pathlib import Path
 import re
 import threading
 import time
@@ -13,7 +14,8 @@ import zlib
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from fastapi.concurrency import run_in_threadpool
-from sqlalchemy import func as sqlfunc
+from fastapi.responses import FileResponse
+from sqlalchemy import func as sqlfunc, text
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
@@ -25,6 +27,15 @@ from app.models.admin import AdminFinancialYear
 from app.models.company import Company
 from app.models.tenancy import EntityBook, EntityBranch, EntityGstin, WorkspaceLicense
 from app.modules.compliance.services.gst_books_connector import build_tally_connector_books_stage
+from app.modules.compliance.services.gst_portal_cloud_files import (
+    GstPortalCloudFileError,
+    get_gst_portal_cloud_file,
+    list_gst_portal_cloud_files,
+    normalize_gstin as normalize_cloud_gstin,
+    parse_positive_int as parse_cloud_positive_int,
+    safe_file_name as safe_cloud_file_name,
+    store_gst_portal_cloud_file,
+)
 from app.services.kyc_party import assert_kyc_parties_usable, seed_kyc_party
 
 router = APIRouter(prefix="/api/compliance/gst", tags=["Compliance - GST"])
@@ -393,6 +404,191 @@ def _financial_year_or_404(db: Session, workspace_id: int, financial_year_id: in
     if not row:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Financial year not found.")
     return row
+
+
+def _repo_root() -> Path:
+    return Path(__file__).resolve().parents[6]
+
+
+def _compliance_uploads_root() -> Path:
+    return (_repo_root() / "modules" / "compliance_gst" / "Finance Tool" / "server" / "uploads").resolve()
+
+
+def _sql_row_dict(row: Any) -> dict[str, Any]:
+    return dict(row._mapping if hasattr(row, "_mapping") else row)
+
+
+def _parse_page(value: str | None, default: int = 1) -> int:
+    parsed = _parse_positive_int(value)
+    return parsed or default
+
+
+def _parse_page_size(value: str | None, default: int = 50, maximum: int = 200) -> int:
+    parsed = _parse_positive_int(value) or default
+    return max(1, min(parsed, maximum))
+
+
+UPLOAD_ERROR_COUNT_SQL = "(SELECT COUNT(*)::int FROM upload_validations uv WHERE uv.upload_id = u.id)"
+UPLOAD_STATUS_CATEGORY_SQL = f"""
+CASE
+  WHEN LOWER(COALESCE(u.status, '')) IN ('error', 'rejected', 'failed') THEN 'error'
+  WHEN LOWER(COALESCE(u.status, '')) IN ('processing', 'pending', 'not_processed') THEN 'not_processed'
+  WHEN LOWER(COALESCE(u.status, '')) IN ('partial', 'overwritten', 'processed', 'imported', 'completed', 'success') THEN 'processed'
+  WHEN (COALESCE(u.records_failed, 0) + COALESCE({UPLOAD_ERROR_COUNT_SQL}, 0)) > 0 THEN 'processed'
+  ELSE 'not_processed'
+END
+"""
+
+
+def _build_upload_filters(
+    *,
+    client_id: int,
+    query: Any,
+) -> tuple[str, dict[str, Any]]:
+    filters = ["u.client_id = :client_id"]
+    params: dict[str, Any] = {"client_id": client_id}
+
+    financial_year_id = _parse_positive_int(query.get("financialYearId") or query.get("financial_year_id"))
+    if financial_year_id:
+        filters.append("u.financial_year_id = :financial_year_id")
+        params["financial_year_id"] = financial_year_id
+
+    for query_keys, column_name, param_name in (
+        (("uploadType", "upload_type"), "upload_type", "upload_type"),
+        (("status",), "status", "upload_status"),
+        (("returnPeriod", "return_period"), "return_period", "return_period"),
+    ):
+        value = ""
+        for query_key in query_keys:
+            value = str(query.get(query_key) or "").strip()
+            if value:
+                break
+        if value:
+            filters.append(f"u.{column_name} = :{param_name}")
+            params[param_name] = value
+
+    status_category = str(query.get("statusCategory") or query.get("status_category") or "").strip().lower()
+    if status_category:
+        filters.append(f"{UPLOAD_STATUS_CATEGORY_SQL} = :status_category")
+        params["status_category"] = status_category
+
+    file_type = str(query.get("fileType") or query.get("file_type") or "").strip().replace(".", "").lower()
+    if file_type:
+        filters.append(
+            """
+            (
+              LOWER(COALESCE(u.file_type, '')) = :file_type
+              OR LOWER(COALESCE(u.original_filename, '')) LIKE :file_ext
+              OR LOWER(COALESCE(u.file_name, '')) LIKE :file_ext
+            )
+            """
+        )
+        params["file_type"] = file_type
+        params["file_ext"] = f"%.{file_type}"
+
+    search = str(query.get("search") or "").strip().lower()
+    if search:
+        filters.append(
+            """
+            (
+              LOWER(COALESCE(u.original_filename, '')) LIKE :search
+              OR LOWER(COALESCE(u.file_name, '')) LIKE :search
+              OR LOWER(COALESCE(u.upload_type, '')) LIKE :search
+            )
+            """
+        )
+        params["search"] = f"%{search}%"
+
+    from_date = str(query.get("fromDate") or query.get("from_date") or "").strip()
+    if from_date:
+        filters.append("u.created_at >= CAST(:from_date AS timestamp)")
+        params["from_date"] = from_date
+
+    to_date = str(query.get("toDate") or query.get("to_date") or "").strip()
+    if to_date:
+        filters.append("u.created_at <= CAST(:to_date AS timestamp)")
+        params["to_date"] = to_date
+
+    return " AND ".join(filters), params
+
+
+def _upload_to_dict(row: dict[str, Any], company: Company, financial_year_name: str | None = None) -> dict[str, Any]:
+    payload = dict(row)
+    payload["client_name"] = company.display_name
+    payload["client_gstin"] = _clean_text(company.gstin, uppercase=True)
+    if financial_year_name:
+        payload["financial_year_name"] = financial_year_name
+    payload.setdefault("error_count", 0)
+    return payload
+
+
+def _select_upload_row(db: Session, upload_id: int) -> dict[str, Any]:
+    row = db.execute(
+        text(
+            f"""
+            SELECT u.*, COALESCE({UPLOAD_ERROR_COUNT_SQL}, 0) AS error_count
+              FROM uploads u
+             WHERE u.id = :upload_id
+             LIMIT 1
+            """
+        ),
+        {"upload_id": upload_id},
+    ).mappings().first()
+    if not row:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Upload not found.")
+    return _sql_row_dict(row)
+
+
+def _admin_financial_year_name_by_id(db: Session, workspace_id: int, ids: set[int]) -> dict[int, str]:
+    if not ids:
+        return {}
+    rows = (
+        db.query(AdminFinancialYear)
+        .filter(AdminFinancialYear.workspace_id == workspace_id, AdminFinancialYear.id.in_(ids))
+        .all()
+    )
+    return {int(row.id): _admin_financial_year_token(row) or row.name for row in rows}
+
+
+def _upload_file_response(row: dict[str, Any]) -> FileResponse:
+    stored_name = str(row.get("stored_filename") or row.get("file_name") or row.get("original_filename") or "").strip()
+    if not stored_name:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="File not available.")
+
+    uploads_root = _compliance_uploads_root()
+    normalized = stored_name.replace("\\", "/")
+    relative = normalized if normalized.startswith("imports/") else Path(normalized).name
+    target = (uploads_root / relative).resolve()
+    try:
+        target.relative_to(uploads_root)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid stored file path.") from exc
+    if not target.exists() or not target.is_file():
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="File not found on server.")
+    download_name = str(row.get("original_filename") or row.get("file_name") or target.name).strip() or target.name
+    return FileResponse(path=str(target), filename=Path(download_name).name)
+
+
+def _raise_cloud_error(error: GstPortalCloudFileError) -> None:
+    raise HTTPException(status_code=error.status_code, detail=error.message)
+
+
+def _assert_cloud_file_scope(
+    *,
+    row: dict[str, Any],
+    workspace_id: int,
+    company: Company,
+    selected_gstin: str = "",
+) -> None:
+    row_client_id = _parse_positive_int(str(row.get("client_id") or ""))
+    if row_client_id and row_client_id != int(company.id):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied for GST Portal cloud file.")
+    row_workspace_id = _parse_positive_int(str(row.get("workspace_id") or ""))
+    if row_workspace_id and row_workspace_id != int(workspace_id):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied for GST Portal cloud file.")
+    row_gstin = normalize_cloud_gstin(row.get("gstin"))
+    if selected_gstin and row_gstin and selected_gstin != row_gstin:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied for GST Portal cloud file.")
 
 
 def _cache_get_scope(key: str) -> ScopeSnapshot | None:
@@ -1719,6 +1915,308 @@ async def gst_delete_financial_year(
     db.delete(row)
     db.commit()
     return _http_success(message="Financial year deleted.")
+
+
+@router.get("/uploads/client/{client_id}")
+async def gst_uploads_for_client(
+    client_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    workspace = _resolve_workspace_for_compliance_gst(db, request, user)
+    company = _company_or_404(db, workspace.id, client_id)
+    where_sql, params = _build_upload_filters(client_id=client_id, query=request.query_params)
+    page = _parse_page(request.query_params.get("page"))
+    page_size = _parse_page_size(request.query_params.get("pageSize") or request.query_params.get("page_size"))
+    offset = (page - 1) * page_size
+
+    summary = db.execute(
+        text(
+            f"""
+            SELECT
+                COUNT(*)::int AS total,
+                SUM(CASE WHEN {UPLOAD_STATUS_CATEGORY_SQL} = 'processed' THEN 1 ELSE 0 END)::int AS processed,
+                SUM(CASE WHEN {UPLOAD_STATUS_CATEGORY_SQL} = 'error' THEN 1 ELSE 0 END)::int AS error,
+                SUM(CASE WHEN {UPLOAD_STATUS_CATEGORY_SQL} = 'not_processed' THEN 1 ELSE 0 END)::int AS not_processed
+              FROM uploads u
+             WHERE {where_sql}
+            """
+        ),
+        params,
+    ).mappings().first()
+    summary_row = dict(summary or {})
+
+    rows = db.execute(
+        text(
+            f"""
+            SELECT u.*, COALESCE({UPLOAD_ERROR_COUNT_SQL}, 0) AS error_count
+              FROM uploads u
+             WHERE {where_sql}
+             ORDER BY u.created_at DESC, u.id DESC
+             LIMIT :limit OFFSET :offset
+            """
+        ),
+        {**params, "limit": page_size, "offset": offset},
+    ).mappings().all()
+
+    financial_year_ids = {
+        int(row["financial_year_id"])
+        for row in rows
+        if row.get("financial_year_id") is not None and str(row.get("financial_year_id")).isdigit()
+    }
+    financial_year_names = _admin_financial_year_name_by_id(db, workspace.id, financial_year_ids)
+    uploads = [
+        _upload_to_dict(
+            _sql_row_dict(row),
+            company,
+            financial_year_names.get(int(row["financial_year_id"])) if row.get("financial_year_id") else None,
+        )
+        for row in rows
+    ]
+
+    total = int(summary_row.get("total") or 0)
+    return _http_success(
+        {
+            "uploads": uploads,
+            "summary": {
+                "total": total,
+                "processed": int(summary_row.get("processed") or 0),
+                "error": int(summary_row.get("error") or 0),
+                "not_processed": int(summary_row.get("not_processed") or 0),
+            },
+            "pagination": {
+                "page": page,
+                "pageSize": page_size,
+                "total": total,
+                "totalPages": (total + page_size - 1) // page_size if page_size else 0,
+            },
+        }
+    )
+
+
+@router.get("/uploads/{upload_id}/download")
+async def gst_download_upload(
+    upload_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> FileResponse:
+    row = _select_upload_row(db, upload_id)
+    workspace = _resolve_workspace_for_compliance_gst(db, request, user)
+    _company_or_404(db, workspace.id, int(row["client_id"]))
+    return _upload_file_response(row)
+
+
+@router.patch("/uploads/{upload_id}/status")
+async def gst_update_upload_status(
+    upload_id: int,
+    payload: Dict[str, Any],
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    row = _select_upload_row(db, upload_id)
+    workspace = _resolve_workspace_for_compliance_gst(db, request, user)
+    _company_or_404(db, workspace.id, int(row["client_id"]))
+    next_status = _clean_optional_text(payload.get("status"))
+    if not next_status:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Status is required.")
+    db.execute(text("UPDATE uploads SET status = :status WHERE id = :upload_id"), {"status": next_status, "upload_id": upload_id})
+    db.commit()
+    return _http_success(message="Status updated.")
+
+
+@router.get("/uploads/{upload_id}")
+async def gst_get_upload(
+    upload_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    row = _select_upload_row(db, upload_id)
+    workspace = _resolve_workspace_for_compliance_gst(db, request, user)
+    company = _company_or_404(db, workspace.id, int(row["client_id"]))
+    validations = db.execute(
+        text(
+            """
+            SELECT *
+              FROM upload_validations
+             WHERE upload_id = :upload_id
+             ORDER BY row_number, id
+            """
+        ),
+        {"upload_id": upload_id},
+    ).mappings().all()
+    financial_year_id = _parse_positive_int(str(row.get("financial_year_id") or ""))
+    financial_year_name = None
+    if financial_year_id:
+        financial_year_name = _admin_financial_year_name_by_id(db, workspace.id, {financial_year_id}).get(financial_year_id)
+    return _http_success(
+        {
+            "upload": _upload_to_dict(row, company, financial_year_name),
+            "validations": [_sql_row_dict(item) for item in validations],
+        }
+    )
+
+
+@router.delete("/uploads/{upload_id}")
+async def gst_delete_upload(
+    upload_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    row = _select_upload_row(db, upload_id)
+    workspace = _resolve_workspace_for_compliance_gst(db, request, user)
+    _company_or_404(db, workspace.id, int(row["client_id"]))
+    db.execute(text("DELETE FROM upload_validations WHERE upload_id = :upload_id"), {"upload_id": upload_id})
+    db.execute(text("DELETE FROM uploads WHERE id = :upload_id"), {"upload_id": upload_id})
+    db.commit()
+    return _http_success(message="Upload deleted.")
+
+
+@router.post("/portal-import/cloud-files")
+async def gst_store_portal_cloud_file(
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    form = await request.form()
+    upload = form.get("file")
+    if not upload or not hasattr(upload, "read"):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="GST Portal file is required.")
+
+    def form_text(*keys: str) -> str:
+        for key in keys:
+            value = form.get(key)
+            if value is not None:
+                return str(value).strip()
+        return ""
+
+    client_id = (
+        parse_cloud_positive_int(form_text("clientId", "client_id"))
+        or _parse_positive_int(request.headers.get("x-company-id"))
+    )
+    workspace_id = (
+        parse_cloud_positive_int(form_text("workspaceId", "workspace_id"))
+        or _parse_positive_int(request.headers.get("x-workspace-id"))
+    )
+    if not client_id:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Client is required for GST Portal cloud file storage.")
+    workspace = _resolve_workspace_for_compliance_gst(db, request, user, workspace_id)
+    company = _company_or_404(db, workspace.id, client_id)
+    selected_gstin = normalize_cloud_gstin(
+        form_text("gstin", "selectedGstin", "selected_gstin")
+        or request.headers.get("x-selected-gstin")
+        or request.headers.get("x-company-gstin")
+    )
+    if selected_gstin:
+        company_gstins = {_clean_text(row.gstin, uppercase=True) for row in _company_gstins(db, int(company.id))}
+        company_gstin = _clean_text(company.gstin, uppercase=True)
+        if selected_gstin not in company_gstins and selected_gstin != company_gstin:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied for GST Portal cloud file.")
+
+    file_name = form_text("fileName", "file_name") or safe_cloud_file_name(getattr(upload, "filename", "") or "portal-download")
+    try:
+        content = await upload.read()
+        result = store_gst_portal_cloud_file(
+            db,
+            workspace_id=workspace.id,
+            client_id=client_id,
+            source_run_id=form_text("runId", "run_id"),
+            company_name=form_text("companyName", "company_name") or company.display_name,
+            gstin=selected_gstin,
+            financial_year=form_text("financialYear", "financial_year"),
+            return_period=form_text("returnPeriod", "return_period"),
+            return_type=form_text("returnType", "return_type"),
+            quarter=form_text("quarter"),
+            month=form_text("month"),
+            file_format=form_text("fileFormat", "file_format"),
+            file_name=file_name,
+            local_file_path=form_text("localFilePath", "local_file_path"),
+            content_type=getattr(upload, "content_type", "") or form_text("contentType", "content_type"),
+            content=content,
+            metadata=form_text("metadata"),
+            downloaded_at=form_text("downloadedAt", "downloaded_at"),
+        )
+    except GstPortalCloudFileError as exc:
+        _raise_cloud_error(exc)
+    return _http_success(result)
+
+
+@router.get("/portal-import/cloud-files")
+async def gst_list_portal_cloud_files(
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    query = request.query_params
+    client_id = (
+        _parse_positive_int(query.get("clientId") or query.get("client_id"))
+        or _parse_positive_int(request.headers.get("x-company-id"))
+    )
+    workspace_id = (
+        _parse_positive_int(query.get("workspaceId") or query.get("workspace_id"))
+        or _parse_positive_int(request.headers.get("x-workspace-id"))
+    )
+    if not client_id:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Client is required to list GST Portal cloud files.")
+    workspace = _resolve_workspace_for_compliance_gst(db, request, user, workspace_id)
+    company = _company_or_404(db, workspace.id, client_id)
+    selected_gstin = normalize_cloud_gstin(
+        query.get("gstin") or query.get("selectedGstin") or query.get("selected_gstin") or request.headers.get("x-selected-gstin")
+    )
+    if selected_gstin:
+        company_gstins = {_clean_text(row.gstin, uppercase=True) for row in _company_gstins(db, int(company.id))}
+        company_gstin = _clean_text(company.gstin, uppercase=True)
+        if selected_gstin not in company_gstins and selected_gstin != company_gstin:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied for GST Portal cloud file.")
+    try:
+        rows = list_gst_portal_cloud_files(
+            db,
+            client_id=client_id,
+            workspace_id=workspace.id,
+            return_type=query.get("returnType") or query.get("return_type") or "",
+            financial_year=query.get("financialYear") or query.get("financial_year") or "",
+            gstin=selected_gstin,
+            limit=_parse_positive_int(query.get("limit")) or 200,
+        )
+    except GstPortalCloudFileError as exc:
+        _raise_cloud_error(exc)
+    return _http_success(rows)
+
+
+@router.get("/portal-import/cloud-files/{file_id}/download")
+async def gst_download_portal_cloud_file(
+    file_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> Response:
+    try:
+        row, content = get_gst_portal_cloud_file(db, file_id)
+    except GstPortalCloudFileError as exc:
+        _raise_cloud_error(exc)
+    workspace_id = _parse_positive_int(str(row.get("workspace_id") or "")) or _parse_positive_int(request.headers.get("x-workspace-id"))
+    workspace = _resolve_workspace_for_compliance_gst(db, request, user, workspace_id)
+    company = _company_or_404(db, workspace.id, int(row["client_id"]))
+    selected_gstin = normalize_cloud_gstin(
+        request.query_params.get("gstin")
+        or request.query_params.get("selectedGstin")
+        or request.query_params.get("selected_gstin")
+        or request.headers.get("x-selected-gstin")
+    )
+    _assert_cloud_file_scope(row=row, workspace_id=workspace.id, company=company, selected_gstin=selected_gstin)
+    file_name = safe_cloud_file_name(row.get("file_name"), f"portal-db-{file_id}")
+    return Response(
+        content=content,
+        media_type=str(row.get("content_type") or "application/octet-stream"),
+        headers={
+            "content-length": str(len(content)),
+            "content-disposition": f'attachment; filename="{file_name.replace(chr(34), "_")}"',
+        },
+    )
 
 
 @router.post("/books-import/from-connector")

@@ -17,7 +17,7 @@ Use 8 goes if the sidecar route groups can be moved cleanly by domain. Keep 10 g
 | Frontend route | `platform/frontend` under `/module/compliance/gst/*` | Browser entry stays inside the platform frontend. |
 | Shared GST page source | `modules/gst portal/frontend/src/pages/GstPages.tsx` through platform re-exports | Compliance GST and GST Portal currently share page source; API routing decides whether calls go to `/api/compliance/gst` or `/api/gst-portal`. |
 | Public API | `platform/backend/app/modules/compliance/api/gst_proxy.py` | Public Compliance GST API stays under `/api/compliance/gst/*`. |
-| Platform-native additions | `platform/backend/app/modules/compliance/api/gst_proxy.py` | `GET /platform/context`, `GET /platform/entities`, `/clients/*`, `/financial-years/*`, and `POST /books-import/from-connector` now run platform logic before the sidecar catch-all. |
+| Platform-native additions | `platform/backend/app/modules/compliance/api/gst_proxy.py` | `GET /platform/context`, `GET /platform/entities`, `/clients/*`, `/financial-years/*`, `/uploads/*`, database-backed `/portal-import/cloud-files*`, and `POST /books-import/from-connector` now run platform logic before the sidecar catch-all. |
 | WhiteBooks GST API | `platform/backend/app/modules/compliance/api/whitebooks_gst_api.py` | Already platform-native under `/api/compliance/gst/whitebooks/*`. |
 | Legacy sidecar | `modules/compliance_gst/Finance Tool/server` on `5102` | Still owns most Compliance GST business routes and database startup schema behavior. |
 
@@ -39,8 +39,8 @@ The sidecar mounts these route groups under `/api/*`; the platform exposes them 
 | `/ims` | `ims.js` | 18 | Move after return data and portal interaction paths are isolated. |
 | `/books` | `books.js` | 25 | Move with books sales/purchases data and exports. |
 | `/books-import` | `booksImport.js` | 23 | Move after parser/staging schema is mapped. |
-| `/portal-import` | `portalImport.js` | 6 | Keep separate because GST Portal uses cloud-file handoff paths. |
-| `/uploads` | `uploads.js` | 5 | Move with upload files, validations, and cleanup policy. |
+| `/portal-import` | `portalImport.js` | 6 | Database-backed `cloud-files` store/list/download is platform-native in Go 3; parser routes `/files`, `/preview`, and `/apply` move with return imports in Go 4. |
+| `/uploads` | `uploads.js` | 5 | Platform-native in Go 3 for upload history, validations, status update, delete, and file download. |
 | `/reconciliation` | `reconciliation.js` | 4 | Move after return and books data tables are owned. |
 | `/reconciliation-v2` | `reconciliationOptimized.js` | 6 | Move with reconciliation pagination. |
 | `/tagging` | `tagging.js` | 32 | Move with reconciliation/tagging tables. |
@@ -60,6 +60,7 @@ The sidecar mounts these route groups under `/api/*`; the platform exposes them 
 - `GET /api/compliance/gst/platform/entities` is workspace-only and does not require selected `company_id`.
 - `POST /api/compliance/gst/books-import/from-connector` builds Tally connector staging rows in platform before forwarding to `/books-import/stage-json`.
 - `GET /api/compliance/gst/platform/context` now resolves platform workspace, selected company/GSTIN, and Admin financial years natively.
+- `POST/GET /api/compliance/gst/portal-import/cloud-files*` now uses platform database helpers directly; GST Portal automation no longer calls the Compliance GST sidecar for cloud-file storage/list/download.
 - KYC seeding happens around selected forwarded GST data/import/reconciliation paths inside the platform proxy.
 
 ## Persistence Shape
@@ -67,6 +68,7 @@ The sidecar mounts these route groups under `/api/*`; the platform exposes them 
 Compliance GST database ownership is now split:
 
 - Go 2 master/context records are platform-owned: `clients` map to `companies`, `client_gstins` map to `entity_gstins`, and `financial_years` map to workspace-scoped `admin_financial_years`.
+- Go 3 upload/cloud-file records are platform-routed but still use the audited sidecar-era tables: `uploads`, `upload_validations`, and `gst_portal_download_files`. These should move into `V6__compliance_gst_tables.sql`.
 - The remaining import/report/reconciliation data ownership is still sidecar-driven.
 - Startup schema functions in `index.js`: `ensureAuthSchema`, `ensureUploadsSchema`, `ensureBooksSchema`, `ensureTaggingSchema`, `ensureGstinsSchema`, `ensureLedgersSchema`, `createBooksImportSchema`, and `runSchemaMigrations`.
 - Core sidecar tables include `users`, `workspaces`, `workspace_members`, `clients`, `financial_years`, `client_gstins`, `uploads`, `upload_validations`, `gstr1_data`, `gstr2b_data`, `gstr3b_data`, `e_invoice_data`, `books_sales`, `books_purchases`, `compliance_settings`, tagging tables, ledger tables, and books import staging/result tables.
@@ -78,8 +80,8 @@ Compliance GST database ownership is now split:
 | --- | --- | --- |
 | 1 | Inventory and contract guard | Completed. Docs and tests lock current sidecar mounts, endpoint counts, schema startup order, proxy boundary, and gateway-token guard. |
 | 2 | Platform context, clients, financial years | Completed. `/platform`, `/clients`, `/financial-years`, and workspace mapping behavior now run in `platform/backend`; sidecar auth/workspace routes stay reference-only. |
-| 3 | Uploads and portal import/cloud-file handoff | Move upload history/validation plus `portal-import` paths, while keeping GST Portal cloud-file callers working. |
-| 4 | Return data imports | Move `gstr1`, `gstr2b`, `gstr3b`, `einvoice`, and parser/import paths that can be isolated from books import. |
+| 3 | Uploads and portal import/cloud-file handoff | Completed. Upload history/validation/status/delete/download and database-backed portal cloud-file store/list/download run in `platform/backend`; GST Portal cloud-file callers use the native service. |
+| 4 | Return data imports | Move `gstr1`, `gstr2b`, `gstr3b`, `einvoice`, and `portal-import` parser routes `/files`, `/preview`, and `/apply` that can be isolated from books import. |
 | 5 | Books and books import | Move books sales/purchases, connector staging, import batches, rollback, templates, and exports. |
 | 6 | Reconciliation and tagging | Move sales/purchase/e-invoice/GSTR-3B reconciliation, optimized pagination, and tagging workflows. |
 | 7 | Reports | Move base reports, filing reports, advanced reports, core reports, and operational reports. |
@@ -90,17 +92,18 @@ Compliance GST database ownership is now split:
 ## Guard Coverage
 
 - `platform/backend/tests/test_compliance_gst_contract.py` locks the current sidecar route mounts and endpoint counts.
-- The same test locks the native Go 2 route boundary, catch-all ordering, and sidecar schema startup order.
+- The same test locks the native Go 2 and Go 3 route boundary, catch-all ordering, and sidecar schema startup order.
 - Existing Playwright single-surface guards block direct browser calls to `5102`.
 - Existing Compliance GST smoke coverage checks direct sidecar non-health auth rejection and platform `/api/compliance/gst/platform/entities` access.
 
 ## Immediate Next Slice
 
-Start Go 3 by moving the upload and portal-import/cloud-file handoff paths:
+Start Go 4 by moving return data import paths:
 
-1. `/api/compliance/gst/uploads/*`
-2. `/api/compliance/gst/portal-import/*`
-3. Cloud-file handoff paths that GST Portal still calls through the audited compatibility bridge.
-4. Upload validation/history cleanup behavior.
+1. `/api/compliance/gst/gstr1/*`
+2. `/api/compliance/gst/gstr2b/*`
+3. `/api/compliance/gst/gstr3b/*`
+4. `/api/compliance/gst/einvoice/*`
+5. `/api/compliance/gst/portal-import/files`, `/preview`, and `/apply`
 
-Do not start reports/reconciliation first; those depend on the return/books data tables and are harder to verify before uploads/import handoff is platform-native.
+Do not start reports/reconciliation first; those depend on the return/books data tables and are harder to verify before return import tables are platform-native.
