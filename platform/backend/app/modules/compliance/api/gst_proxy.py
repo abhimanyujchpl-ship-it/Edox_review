@@ -8511,6 +8511,71 @@ COMPLIANCE_GST_TAGGING_CONFIGS: dict[str, dict[str, Any]] = {
         "left_gstin_fields": ("receiver_gstin", "party_gstin"),
         "right_gstin_fields": ("customer_gstin",),
         "auto_conflict_update_fingerprints": True,
+        "all_left_date_alias": "gstr1_date",
+        "all_left_select_sql": """
+            g.id::text AS id,
+            g.id AS gstr1_id,
+            b.id AS books_id,
+            t.id AS tag_id,
+            COALESCE(t.match_type, 'untagged') AS match_type,
+            t.match_score,
+            t.is_confirmed,
+            g.invoice_number AS gstr1_invoice,
+            g.invoice_date AS gstr1_date,
+            g.receiver_gstin AS gstr1_gstin,
+            g.receiver_name AS gstr1_party,
+            g.taxable_value AS gstr1_taxable,
+            g.igst AS gstr1_igst,
+            g.cgst AS gstr1_cgst,
+            g.sgst AS gstr1_sgst,
+            g.cess AS gstr1_cess,
+            g.return_period,
+            b.invoice_number AS books_invoice,
+            b.invoice_date AS books_date,
+            b.customer_gstin AS books_gstin,
+            b.customer_name AS books_party,
+            b.taxable_value AS books_taxable,
+            b.igst AS books_igst,
+            b.cgst AS books_cgst,
+            b.sgst AS books_sgst,
+            b.cess AS books_cess,
+            CASE
+              WHEN COALESCE(t.is_confirmed, false) = true THEN 'Tagged'
+              WHEN t.id IS NOT NULL AND NOT COALESCE(t.is_confirmed, false) THEN 'Pending'
+              ELSE 'Untagged'
+            END AS status,
+            'gstr1' AS source
+        """,
+        "all_right_select_sql": """
+            ('B-' || b.id)::text AS id,
+            NULL::integer AS gstr1_id,
+            b.id AS books_id,
+            NULL::integer AS tag_id,
+            'untagged' AS match_type,
+            NULL::numeric AS match_score,
+            NULL::boolean AS is_confirmed,
+            NULL::text AS gstr1_invoice,
+            NULL::date AS gstr1_date,
+            NULL::text AS gstr1_gstin,
+            NULL::text AS gstr1_party,
+            NULL::numeric AS gstr1_taxable,
+            NULL::numeric AS gstr1_igst,
+            NULL::numeric AS gstr1_cgst,
+            NULL::numeric AS gstr1_sgst,
+            NULL::numeric AS gstr1_cess,
+            b.return_period,
+            b.invoice_number AS books_invoice,
+            b.invoice_date AS books_date,
+            b.customer_gstin AS books_gstin,
+            b.customer_name AS books_party,
+            b.taxable_value AS books_taxable,
+            b.igst AS books_igst,
+            b.cgst AS books_cgst,
+            b.sgst AS books_sgst,
+            b.cess AS books_cess,
+            'Untagged' AS status,
+            'books' AS source
+        """,
         "select_sql": """
             g.invoice_number AS gstr1_invoice,
             g.invoice_date AS gstr1_date,
@@ -8622,6 +8687,71 @@ COMPLIANCE_GST_TAGGING_CONFIGS: dict[str, dict[str, Any]] = {
         "right_gstin_fields": ("supplier_gstin",),
         "exact_requires_gstin": True,
         "exact_normalized_invoice": False,
+        "all_left_date_alias": "gstr2b_date",
+        "all_left_select_sql": """
+            g.id::text AS id,
+            g.id AS gstr2b_id,
+            b.id AS books_id,
+            t.id AS tag_id,
+            COALESCE(t.match_type, 'untagged') AS match_type,
+            t.match_score,
+            t.is_confirmed,
+            g.invoice_number AS gstr2b_invoice,
+            g.invoice_date AS gstr2b_date,
+            g.supplier_gstin AS gstr2b_gstin,
+            g.supplier_name AS gstr2b_party,
+            g.taxable_value AS gstr2b_taxable,
+            g.igst AS gstr2b_igst,
+            g.cgst AS gstr2b_cgst,
+            g.sgst AS gstr2b_sgst,
+            g.cess AS gstr2b_cess,
+            g.return_period,
+            b.invoice_number AS books_invoice,
+            b.invoice_date AS books_date,
+            b.supplier_gstin AS books_gstin,
+            b.supplier_name AS books_party,
+            b.taxable_value AS books_taxable,
+            b.igst AS books_igst,
+            b.cgst AS books_cgst,
+            b.sgst AS books_sgst,
+            b.cess AS books_cess,
+            CASE
+              WHEN COALESCE(t.is_confirmed, false) = true THEN 'Tagged'
+              WHEN t.id IS NOT NULL AND NOT COALESCE(t.is_confirmed, false) THEN 'Pending'
+              ELSE 'Untagged'
+            END AS status,
+            'gstr2b' AS source
+        """,
+        "all_right_select_sql": """
+            ('B-' || b.id)::text AS id,
+            NULL::integer AS gstr2b_id,
+            b.id AS books_id,
+            NULL::integer AS tag_id,
+            'untagged' AS match_type,
+            NULL::numeric AS match_score,
+            NULL::boolean AS is_confirmed,
+            NULL::text AS gstr2b_invoice,
+            NULL::date AS gstr2b_date,
+            NULL::text AS gstr2b_gstin,
+            NULL::text AS gstr2b_party,
+            NULL::numeric AS gstr2b_taxable,
+            NULL::numeric AS gstr2b_igst,
+            NULL::numeric AS gstr2b_cgst,
+            NULL::numeric AS gstr2b_sgst,
+            NULL::numeric AS gstr2b_cess,
+            b.return_period,
+            b.invoice_number AS books_invoice,
+            b.invoice_date AS books_date,
+            b.supplier_gstin AS books_gstin,
+            b.supplier_name AS books_party,
+            b.taxable_value AS books_taxable,
+            b.igst AS books_igst,
+            b.cgst AS books_cgst,
+            b.sgst AS books_sgst,
+            b.cess AS books_cess,
+            'Untagged' AS status,
+            'books' AS source
+        """,
         "select_sql": """
             g.invoice_number AS gstr2b_invoice,
             g.invoice_date AS gstr2b_date,
@@ -9449,6 +9579,129 @@ def _tagging_auto_tag_response(
             "unmatched": len(left_rows) - len(exact_matches) - len(partial_matches),
         }
     )
+
+
+def _tagging_restore_tags_response(
+    db: Session,
+    request: Request,
+    user: LocalAuthUser,
+    cfg: dict[str, Any],
+    *,
+    client_id: int,
+    payload: dict[str, Any],
+) -> dict[str, Any]:
+    client_id, financial_year_id, scope = _tagging_context_from_payload(db, request, user, payload, client_id=client_id)
+    left_fingerprint_tag_column = cfg.get("left_fingerprint_tag_column")
+    right_fingerprint_tag_column = cfg.get("right_fingerprint_tag_column")
+    left_fingerprint_column = cfg.get("left_fingerprint_column")
+    right_fingerprint_column = cfg.get("right_fingerprint_column")
+    if not all((left_fingerprint_tag_column, right_fingerprint_tag_column, left_fingerprint_column, right_fingerprint_column)):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Restore is not supported for this tagging group.")
+
+    filters = ["l.financial_year_id = :financial_year_id", "r.financial_year_id = :financial_year_id"]
+    params: dict[str, Any] = {"client_id": client_id, "financial_year_id": financial_year_id}
+    filters.extend(_tagging_format_conditions(cfg.get("left_conditions", ()), "l"))
+    filters.extend(_tagging_format_conditions(cfg.get("right_record_conditions", ()), "r"))
+    _append_return_gstin_scope(filters, params, scope, alias="l")
+    _append_return_gstin_scope(filters, params, scope, alias="r")
+    rows = db.execute(
+        text(
+            f"""
+            WITH orphaned_tags AS (
+                SELECT t.id,
+                       t.{left_fingerprint_tag_column} AS left_fingerprint,
+                       t.{right_fingerprint_tag_column} AS right_fingerprint
+                  FROM {cfg['tag_table']} t
+                  LEFT JOIN {cfg['left_table']} old_l ON old_l.id = t.{cfg['left_id_column']}
+                  LEFT JOIN {cfg['right_table']} old_r ON old_r.id = t.{cfg['right_id_column']}
+                 WHERE t.client_id = :client_id
+                   AND t.financial_year_id = :financial_year_id
+                   AND t.{left_fingerprint_tag_column} IS NOT NULL
+                   AND t.{right_fingerprint_tag_column} IS NOT NULL
+                   AND (old_l.id IS NULL OR old_r.id IS NULL)
+            ),
+            new_matches AS (
+                SELECT o.id AS old_tag_id,
+                       l.id AS new_left_id,
+                       r.id AS new_right_id
+                  FROM orphaned_tags o
+                  JOIN {cfg['left_table']} l
+                    ON l.{left_fingerprint_column} = o.left_fingerprint
+                   AND l.client_id = :client_id
+                  JOIN {cfg['right_table']} r
+                    ON r.{right_fingerprint_column} = o.right_fingerprint
+                   AND r.client_id = :client_id
+                 WHERE {' AND '.join(filters)}
+            )
+            UPDATE {cfg['tag_table']} t
+               SET {cfg['left_id_column']} = nm.new_left_id,
+                   {cfg['right_id_column']} = nm.new_right_id
+              FROM new_matches nm
+             WHERE t.id = nm.old_tag_id
+               AND NOT EXISTS (
+                    SELECT 1
+                      FROM {cfg['tag_table']} existing
+                     WHERE existing.{cfg['left_id_column']} = nm.new_left_id
+                       AND existing.{cfg['right_id_column']} = nm.new_right_id
+                       AND existing.id <> t.id
+               )
+             RETURNING t.id
+            """
+        ),
+        params,
+    ).mappings().all()
+    db.commit()
+    return _http_success({"restoredTags": len(rows)})
+
+
+def _tagging_all_records_response(
+    db: Session,
+    cfg: dict[str, Any],
+    *,
+    client_id: int,
+    financial_year_id: int,
+    period_scope: dict[str, Any],
+    scope: GstinScope,
+) -> dict[str, Any]:
+    left_alias = cfg["left_alias"]
+    right_alias = cfg["right_alias"]
+    left_filters = [f"{left_alias}.client_id = :client_id", f"{left_alias}.financial_year_id = :financial_year_id"]
+    right_filters = [
+        f"{right_alias}.client_id = :client_id",
+        f"{right_alias}.financial_year_id = :financial_year_id",
+        "t.id IS NULL",
+    ]
+    params: dict[str, Any] = {"client_id": client_id, "financial_year_id": financial_year_id}
+    left_filters.extend(_tagging_format_conditions(cfg.get("left_conditions", ()), left_alias))
+    right_filters.extend(_tagging_format_conditions(cfg.get("right_record_conditions", ()), right_alias))
+    _append_return_gstin_scope(left_filters, params, scope, alias=left_alias)
+    _append_return_gstin_scope(right_filters, params, scope, alias=right_alias)
+    _recon_append_period_filters(left_filters, params, period_scope, alias=left_alias, date_expr=cfg["left_date_expr"])
+    _recon_append_period_filters(right_filters, params, period_scope, alias=right_alias, date_expr=cfg["right_date_expr"])
+    rows = db.execute(
+        text(
+            f"""
+            SELECT *
+              FROM (
+                SELECT {cfg['all_left_select_sql']}
+                  FROM {cfg['left_table']} {left_alias}
+                  LEFT JOIN {cfg['tag_table']} t ON {left_alias}.id = t.{cfg['left_id_column']}
+                  LEFT JOIN {cfg['right_table']} {right_alias} ON t.{cfg['right_id_column']} = {right_alias}.id
+                 WHERE {' AND '.join(left_filters)}
+
+                UNION ALL
+
+                SELECT {cfg['all_right_select_sql']}
+                  FROM {cfg['right_table']} {right_alias}
+                  LEFT JOIN {cfg['tag_table']} t ON {right_alias}.id = t.{cfg['right_id_column']}
+                 WHERE {' AND '.join(right_filters)}
+              ) x
+             ORDER BY COALESCE(x.{cfg['all_left_date_alias']}, x.books_date) DESC NULLS LAST
+            """
+        ),
+        params,
+    ).mappings().all()
+    return _http_success({"records": [_sql_row_dict(row) for row in rows]})
 
 
 def _tagging_ignore_books_sales(
@@ -21440,6 +21693,43 @@ async def gst_tagging_gstr1_books_tagged(
     )
 
 
+@router.post("/tagging/gstr1-books/restore-tags/{client_id}")
+async def gst_tagging_gstr1_books_restore_tags(
+    client_id: int,
+    payload: Dict[str, Any],
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return _tagging_restore_tags_response(
+        db,
+        request,
+        user,
+        COMPLIANCE_GST_TAGGING_CONFIGS["gstr1_books"],
+        client_id=client_id,
+        payload=payload,
+    )
+
+
+@router.get("/tagging/gstr1-books/all/{client_id}")
+async def gst_tagging_gstr1_books_all(
+    client_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    cfg = COMPLIANCE_GST_TAGGING_CONFIGS["gstr1_books"]
+    financial_year_id, scope, period_scope = _tagging_context_from_query(db, request, user, client_id=client_id)
+    return _tagging_all_records_response(
+        db,
+        cfg,
+        client_id=client_id,
+        financial_year_id=financial_year_id,
+        period_scope=period_scope,
+        scope=scope,
+    )
+
+
 @router.post("/tagging/einvoice-books/auto-tag/{client_id}")
 async def gst_tagging_einvoice_books_auto_tag(
     client_id: int,
@@ -21715,6 +22005,43 @@ async def gst_tagging_gstr2b_purchases_tagged(
                 match_type=match_type,
             )
         }
+    )
+
+
+@router.post("/tagging/gstr2b-purchases/restore-tags/{client_id}")
+async def gst_tagging_gstr2b_purchases_restore_tags(
+    client_id: int,
+    payload: Dict[str, Any],
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return _tagging_restore_tags_response(
+        db,
+        request,
+        user,
+        COMPLIANCE_GST_TAGGING_CONFIGS["gstr2b_purchases"],
+        client_id=client_id,
+        payload=payload,
+    )
+
+
+@router.get("/tagging/gstr2b-purchases/all/{client_id}")
+async def gst_tagging_gstr2b_purchases_all(
+    client_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    cfg = COMPLIANCE_GST_TAGGING_CONFIGS["gstr2b_purchases"]
+    financial_year_id, scope, period_scope = _tagging_context_from_query(db, request, user, client_id=client_id)
+    return _tagging_all_records_response(
+        db,
+        cfg,
+        client_id=client_id,
+        financial_year_id=financial_year_id,
+        period_scope=period_scope,
+        scope=scope,
     )
 
 

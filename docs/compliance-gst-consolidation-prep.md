@@ -17,9 +17,9 @@ Use 8 goes if the sidecar route groups can be moved cleanly by domain. Keep 10 g
 | Frontend route | `platform/frontend` under `/module/compliance/gst/*` | Browser entry stays inside the platform frontend. |
 | Shared GST page source | `modules/gst portal/frontend/src/pages/GstPages.tsx` through platform re-exports | Compliance GST and GST Portal currently share page source; API routing decides whether calls go to `/api/compliance/gst` or `/api/gst-portal`. |
 | Public API | `platform/backend/app/modules/compliance/api/gst_proxy.py` | Public Compliance GST API stays under `/api/compliance/gst/*`. |
-| Platform-native additions | `platform/backend/app/modules/compliance/api/gst_proxy.py` | `GET /platform/context`, `GET /platform/entities`, `/clients/*`, `/financial-years/*`, `/uploads/*`, database-backed `/portal-import/cloud-files*`, `/portal-import/files`, `/portal-import/preview`, `/portal-import/apply`, books-import upload/analyze/from-connector/stage-json/review/control/export/template/review-workbook/apply/rollback routes, direct `/books/sales*` and `/books/purchases*` list/manual CRUD/delete/export/import routes, generated GSTR-1 download routes, Books Sales GSTR-1 JSON routes, File GSTR-1 option/preview/generate/mark-filed routes, GSTR-1 import/list/filing/delete, GSTR-2B import/list/delete/summary, GSTR-3B PDF import/list/single/save/freeze/delete/monthly/export routes, e-Invoice import/list/delete routes, optimized reconciliation-v2 reads, all standard reconciliation routes, and core tagging auto-tag/summary/pending/manual/confirm/delete/untagged/tagged routes now run platform logic before the sidecar catch-all. |
+| Platform-native additions | `platform/backend/app/modules/compliance/api/gst_proxy.py` | `GET /platform/context`, `GET /platform/entities`, `/clients/*`, `/financial-years/*`, `/uploads/*`, database-backed `/portal-import/cloud-files*`, `/portal-import/files`, `/portal-import/preview`, `/portal-import/apply`, books-import upload/analyze/from-connector/stage-json/review/control/export/template/review-workbook/apply/rollback routes, direct `/books/sales*` and `/books/purchases*` list/manual CRUD/delete/export/import routes, generated GSTR-1 download routes, Books Sales GSTR-1 JSON routes, File GSTR-1 option/preview/generate/mark-filed routes, GSTR-1 import/list/filing/delete, GSTR-2B import/list/delete/summary, GSTR-3B PDF import/list/single/save/freeze/delete/monthly/export routes, e-Invoice import/list/delete routes, optimized reconciliation-v2 reads, all standard reconciliation routes, and core tagging auto-tag/summary/pending/manual/confirm/delete/untagged/tagged/restore/all routes now run platform logic before the sidecar catch-all. |
 | WhiteBooks GST API | `platform/backend/app/modules/compliance/api/whitebooks_gst_api.py` | Already platform-native under `/api/compliance/gst/whitebooks/*`. |
-| Legacy sidecar | `modules/compliance_gst/Finance Tool/server` on `5102` | Still owns IMS, remaining tagging restore/all/B2C aggregate routes, reports, ledgers, month-close, and database startup schema behavior until those groups move. |
+| Legacy sidecar | `modules/compliance_gst/Finance Tool/server` on `5102` | Still owns IMS, remaining tagging B2C aggregate routes, reports, ledgers, month-close, and database startup schema behavior until those groups move. |
 
 ## Current Route Groups
 
@@ -43,7 +43,7 @@ The sidecar mounts these route groups under `/api/*`; the platform exposes them 
 | `/uploads` | `uploads.js` | 5 | Platform-native in Go 3 for upload history, validations, status update, delete, and file download. |
 | `/reconciliation` | `reconciliation.js` | 4 | Go 6 phase 4 completed the group: standard sales, e-Invoice, purchases, and GSTR-3B reconciliation now run natively. Sidecar file stays reference-only for this group. |
 | `/reconciliation-v2` | `reconciliationOptimized.js` | 6 | Go 6 phase 1 moved optimized sales summary/matched/mismatched/missing and purchase summary routes natively; sidecar file stays reference-only for this group. |
-| `/tagging` | `tagging.js` | 32 | Go 6 phase 5 moved core GSTR1/books, eInvoice/books, and GSTR2B/purchases summary, pending, manual, confirm/reject, delete, untagged, and tagged routes natively, plus GSTR1 Books Sales B2C ignore. Go 6 phase 6 moved the three auto-tag routes natively. Remaining sidecar routes are restore-tags, all-transactions, and B2C aggregate/detail/tagged views. |
+| `/tagging` | `tagging.js` | 32 | Go 6 phase 5 moved core GSTR1/books, eInvoice/books, and GSTR2B/purchases summary, pending, manual, confirm/reject, delete, untagged, and tagged routes natively, plus GSTR1 Books Sales B2C ignore. Go 6 phase 6 moved the three auto-tag routes natively. Go 6 phase 7 moved GSTR1/books and GSTR2B/purchases restore-tags and all-transactions views natively. Remaining sidecar routes are B2C aggregate/detail/tagged views. |
 | `/reports` | `reports.js` | 22 | Move with dashboard/compliance reports. |
 | `/reports` | `filingReports.js` | 4 | Shares the `/reports` mount; move with filing reports. |
 | `/advanced-reports` | `advancedReports.js` | 22 | Move after base reports. |
@@ -76,7 +76,7 @@ Compliance GST database ownership is now split:
 - Go 4 return-data reads/mutations are platform-routed but still use sidecar-era `gstr1_data`, `gstr2b_data`, `gstr3b_data`, `e_invoice_data`, and `client_gstins` for imported-row GSTIN scoping. These should move into `V6__compliance_gst_tables.sql` with the parser/import tables.
 - Go 5 direct books data reads/mutations/exports/imports and File GSTR-1 helpers are platform-routed but still use sidecar-era `books_sales`, `books_purchases`, `client_gstins`, `gst_activity_log`, `gst_filing_summary`, and `gstr1_data` for selected GSTIN scoping, generated download tracking, and filing metadata. These should also move into `V6__compliance_gst_tables.sql`.
 - Go 5 phase 2/3/4/5/6/7 books-import upload/analyze/review/control/export/template/review-workbook/stage-json/apply/rollback routes are platform-routed but still use sidecar-era `books_import_*`, `uploads`, and `upload_validations` tables. These should also move into `V6__compliance_gst_tables.sql`.
-- IMS, reports, remaining tagging restore/all/B2C workflows, ledgers, and month-close data ownership is still sidecar-driven. Optimized reconciliation-v2 reads, all standard reconciliation routes, and core tagging workflows are platform-routed but still use sidecar-era return/books/tag tables.
+- IMS, reports, remaining tagging B2C workflows, ledgers, and month-close data ownership is still sidecar-driven. Optimized reconciliation-v2 reads, all standard reconciliation routes, and core tagging workflows are platform-routed but still use sidecar-era return/books/tag tables.
 - Startup schema functions in `index.js`: `ensureAuthSchema`, `ensureUploadsSchema`, `ensureBooksSchema`, `ensureTaggingSchema`, `ensureGstinsSchema`, `ensureLedgersSchema`, `createBooksImportSchema`, and `runSchemaMigrations`.
 - Core sidecar tables include `users`, `workspaces`, `workspace_members`, `clients`, `financial_years`, `client_gstins`, `uploads`, `upload_validations`, `gstr1_data`, `gstr2b_data`, `gstr3b_data`, `e_invoice_data`, `books_sales`, `books_purchases`, `compliance_settings`, tagging tables, ledger tables, and books import staging/result tables.
 - Flyway should not start by dumping every table blindly. First move route behavior into platform modules, then create `V6__compliance_gst_tables.sql` from audited sidecar setup scripts and current database shape.
@@ -90,7 +90,7 @@ Compliance GST database ownership is now split:
 | 3 | Uploads and portal import/cloud-file handoff | Completed. Upload history/validation/status/delete/download and database-backed portal cloud-file store/list/download run in `platform/backend`; GST Portal cloud-file callers use the native service. |
 | 4 | Return data imports | Completed. GSTR-1 import/list/filing/delete, GSTR-2B import/list/delete/summary, GSTR-3B PDF import/data/freeze/monthly/export routes, e-Invoice import/list/delete routes, portal candidate file listing, and portal preview/apply import routes are native. |
 | 5 | Books and books import | Completed. Direct books sales/purchases routes/exports/imports, generated-download routes, Books Sales GSTR-1 JSON, File GSTR-1 helpers, and all books-import routes are native. |
-| 6 | Reconciliation and tagging | In progress. Go 6 phase 1 moved optimized reconciliation-v2 reads natively. Go 6 phase 2 moved standard GSTR-3B reconciliation natively. Go 6 phase 3 moved standard sales and purchase reconciliation natively. Go 6 phase 4 moved standard e-Invoice reconciliation natively. Go 6 phase 5 moved core tagging review/manual/confirm/delete/untagged/tagged workflows natively. Go 6 phase 6 moved auto-tag workflows natively. Remaining work is tagging restore-tags, all-transactions, and B2C aggregate views. |
+| 6 | Reconciliation and tagging | In progress. Go 6 phase 1 moved optimized reconciliation-v2 reads natively. Go 6 phase 2 moved standard GSTR-3B reconciliation natively. Go 6 phase 3 moved standard sales and purchase reconciliation natively. Go 6 phase 4 moved standard e-Invoice reconciliation natively. Go 6 phase 5 moved core tagging review/manual/confirm/delete/untagged/tagged workflows natively. Go 6 phase 6 moved auto-tag workflows natively. Go 6 phase 7 moved restore-tags and all-transactions views natively. Remaining work is tagging B2C aggregate views. |
 | 7 | Reports | Move base reports, filing reports, advanced reports, core reports, and operational reports. |
 | 8 | Ledgers and month close | Move ledger tables/routes and month-close review/approval/export workflows. |
 | 9 if needed | Flyway draft and current database validation | Convert sidecar setup scripts into an audited Flyway draft and validate against a database copy. |
@@ -99,7 +99,7 @@ Compliance GST database ownership is now split:
 ## Guard Coverage
 
 - `platform/backend/tests/test_compliance_gst_contract.py` locks the current sidecar route mounts and endpoint counts.
-- The same test locks the native Go 2, Go 3, Go 4, Go 5 phase 1/2/3/4/5/6/7/8, and Go 6 phase 5/6 route boundary, catch-all ordering, and sidecar schema startup order.
+- The same test locks the native Go 2, Go 3, Go 4, Go 5 phase 1/2/3/4/5/6/7/8, and Go 6 phase 5/6/7 route boundary, catch-all ordering, and sidecar schema startup order.
 - Existing Playwright single-surface guards block direct browser calls to `5102`.
 - Existing Compliance GST smoke coverage checks direct sidecar non-health auth rejection and platform `/api/compliance/gst/platform/entities` access.
 
@@ -107,7 +107,6 @@ Compliance GST database ownership is now split:
 
 Continue Go 6 by moving the remaining tagging routes:
 
-1. Restore-tags and all-transactions views for GSTR1/books and GSTR2B/purchases.
-2. B2C summary, detailed comparison, and tagged B2C views.
+1. B2C summary, detailed comparison, and tagged B2C views.
 
 Keep reports after reconciliation/tagging because the report outputs depend on those computed classifications.
