@@ -1,5 +1,7 @@
+import io
 import json
 import unittest
+import zipfile
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -544,6 +546,112 @@ class Form26ASNativeRoutesTests(unittest.TestCase):
         self.assertEqual(saved.json()["saved_count"], 1)
         self.assertEqual(db.state["auditLogs"][-1]["action"], "BOOKS_DATA_SAVE")
         self.assertEqual(len(db.state["booksDataEntries"]), 3)
+
+    def test_multipart_parser_routes_are_native(self):
+        state = empty_state()
+        state["clientYears"] = [{"id": "Y1", "clientId": "C1", "financialYear": "2025-26", "assessmentYear": "2026-27"}]
+        db = FakeDb(state)
+        client = self.make_client(db)
+
+        books_csv = (
+            "Accounting date,Vch type,vch no,Invoice date,Invoice no,Party name,Party PAN,Party TAN,"
+            "Party A/cs Classification,Party - Head Classification,Books Ledger Name,Expense A/cs Classification,"
+            "Expense - Head Classification,taxable value,gst amount,other,Total invoice amount,TDS Payable amount,TDS Receivable amount,narration\n"
+            "2025-04-01,Journal,JV-001,2025-04-01,INV-001,ABC Deductor,ABCDE1234F,ABCD12345E,"
+            "Trade,Operations,ABC Ledger,Direct Expense,194J,1000,100,0,1100,100,100,Parsed upload\n"
+        )
+        books_preview = client.post(
+            "/api/compliance_26as/data-dock/books/upload-preview",
+            data={
+                "clientId": "C1",
+                "clientYearId": "Y1",
+                "entity_id": "E1",
+                "entity_name": "Acme Ltd",
+                "financial_year": "2025-26",
+                "assessment_year": "2026-27",
+                "preview_session_id": "SESSION1",
+                "data_source": "edox_books",
+            },
+            files={"file": ("books.csv", books_csv.encode("utf-8"), "text/csv")},
+            headers={"x-user-id": "sai"},
+        )
+        self.assertEqual(books_preview.status_code, 201)
+        self.assertEqual(books_preview.json()["preview_session_id"], "SESSION1")
+        self.assertEqual(books_preview.json()["total_rows"], 1)
+        self.assertEqual(books_preview.json()["error_count"], 0)
+        self.assertEqual(db.state["booksUploadDrafts"][0]["rows"][0]["party_tan"], "ABCD12345E")
+
+        zip_buffer = io.BytesIO()
+        with zipfile.ZipFile(zip_buffer, "w") as archive:
+            archive.writestr(
+                "form26as.txt",
+                "TAN|DEDUCTOR|SECTION|TRANSACTION_DATE|BOOKING_DATE|AMOUNT|TDS|DEPOSITED|QUARTER|REMARKS\n"
+                "ABCD12345E|ABC Deductor|194J|2025-04-10|2025-04-11|1000|100|100|Q1|Booked\n",
+            )
+        zip_upload = client.post(
+            "/api/compliance_26as/data-dock/26as/upload-zip",
+            data={
+                "import_batch_id": "ZIPBATCH1",
+                "client_id": "C1",
+                "client_year_id": "Y1",
+                "entity_id": "E1",
+                "entity_name": "Acme Ltd",
+                "pan": "ABCDE1234F",
+                "financial_year": "2025-26",
+                "assessment_year": "2026-27",
+            },
+            files={"file": ("26as.zip", zip_buffer.getvalue(), "application/zip")},
+            headers={"x-user-id": "sai"},
+        )
+        self.assertEqual(zip_upload.status_code, 201)
+        self.assertEqual(zip_upload.json()["import_batch_id"], "ZIPBATCH1")
+        self.assertEqual(zip_upload.json()["summary"][0]["record_count"], 1)
+        self.assertEqual(db.state["form26ASImportBatch"][0]["parse_status"], "Parsed")
+        self.assertEqual(db.state["form26ASDocument"][0]["extracted_file_name"], "form26as.txt")
+
+        zip_preview = client.get("/api/compliance_26as/data-dock/26as/preview/ZIPBATCH1")
+        self.assertEqual(zip_preview.status_code, 200)
+        self.assertEqual(zip_preview.json()["normalized"]["tds"][0]["deductor_name"], "ABC Deductor")
+
+        zip_saved = client.post(
+            "/api/compliance_26as/data-dock/26as/save",
+            json={
+                "import_batch_id": "ZIPBATCH1",
+                "duplicate_action": "append",
+                "entity_id": "E1",
+                "entity_name": "Acme Ltd",
+                "client_id": "C1",
+                "client_year_id": "Y1",
+                "financial_year": "2025-26",
+                "assessment_year": "2026-27",
+            },
+            headers={"x-user-id": "sai"},
+        )
+        self.assertEqual(zip_saved.status_code, 201)
+        self.assertTrue(zip_saved.json()["saved"])
+        self.assertEqual(db.state["form26ASData"][0]["source_type"], "ZIP Upload")
+
+        traces_text = (
+            "FH^1^01042025\n"
+            "BH^ABCD12345E^ABC Deductor^Address\n"
+            "CD^CH1^BSR1^02042025^1000^100\n"
+            "DD^1^Customer One^ABCDE1234F^194J^03042025^1000^100^100\n"
+        )
+        traces = client.post(
+            "/api/compliance_26as/data-dock/traces/parse",
+            files={"file": ("traces.txt", traces_text.encode("utf-8"), "text/plain")},
+        )
+        self.assertEqual(traces.status_code, 201)
+        self.assertEqual(traces.json()["summary"]["deducteeCount"], 1)
+        self.assertEqual(traces.json()["exportRows"][0]["deductee_name"], "Customer One")
+
+        traces_export = client.post(
+            "/api/compliance_26as/data-dock/traces/export/xlsx",
+            files={"file": ("traces.txt", traces_text.encode("utf-8"), "text/plain")},
+        )
+        self.assertEqual(traces_export.status_code, 200)
+        self.assertIn("spreadsheetml", traces_export.headers["content-type"])
+        self.assertIn("Customer One", traces_export.text)
 
     def test_26as_data_dock_preview_save_batches_and_export_are_native(self):
         parsed = {

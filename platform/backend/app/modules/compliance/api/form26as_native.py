@@ -5,6 +5,7 @@ import io
 import json
 import base64
 import re
+import zipfile
 from copy import deepcopy
 from datetime import datetime
 from typing import Any
@@ -73,6 +74,55 @@ BOOKS_MUTABLE_FIELDS = [
     "narration",
     "data_source",
 ]
+BOOKS_HEADER_ALIASES = {
+    "accountingdate": "accounting_date",
+    "accounting_date": "accounting_date",
+    "vchtype": "voucher_type",
+    "vouchertype": "voucher_type",
+    "voucher_type": "voucher_type",
+    "vchno": "voucher_no",
+    "voucherno": "voucher_no",
+    "voucher_no": "voucher_no",
+    "invoicedate": "invoice_date",
+    "invoice_date": "invoice_date",
+    "invoiceno": "invoice_no",
+    "invoice_no": "invoice_no",
+    "partyname": "party_name",
+    "party_name": "party_name",
+    "partypan": "party_pan",
+    "party_pan": "party_pan",
+    "partytan": "party_tan",
+    "party_tan": "party_tan",
+    "partyacsclassification": "party_accounts_classification",
+    "partyaccountsclassification": "party_accounts_classification",
+    "party_accounts_classification": "party_accounts_classification",
+    "partyheadclassification": "party_head_classification",
+    "party_head_classification": "party_head_classification",
+    "booksledgername": "books_ledger_name",
+    "books_ledger_name": "books_ledger_name",
+    "expenseacsclassification": "expense_accounts_classification",
+    "expenseaccountsclassification": "expense_accounts_classification",
+    "expense_accounts_classification": "expense_accounts_classification",
+    "expenseheadclassification": "expense_head_classification",
+    "expense_head_classification": "expense_head_classification",
+    "taxablevalue": "taxable_value",
+    "taxable_value": "taxable_value",
+    "gstamount": "gst_amount",
+    "gst_amount": "gst_amount",
+    "other": "other",
+    "totalinvoiceamount": "total_invoice_amount",
+    "total_invoice_amount": "total_invoice_amount",
+    "tdspayableamount": "tds_payable_amount",
+    "tds_payable_amount": "tds_payable_amount",
+    "tdsreceivableamount": "tds_receivable_amount",
+    "tds_receivable_amount": "tds_receivable_amount",
+    "narration": "narration",
+    "datasource": "data_source",
+    "data_source": "data_source",
+    "bookssource": "data_source",
+    "books_source": "data_source",
+    "source": "data_source",
+}
 BOOKS_NUMERIC_FIELDS = {
     "taxable_value",
     "gst_amount",
@@ -526,6 +576,55 @@ def _parse_profile_upload_rows(file: UploadFile) -> list[dict[str, Any]]:
     return parsed_rows
 
 
+def _decode_bytes(content: bytes) -> str:
+    for encoding in ("utf-8-sig", "utf-8", "cp1252", "latin-1"):
+        try:
+            return content.decode(encoding)
+        except UnicodeDecodeError:
+            continue
+    return content.decode("utf-8", errors="replace")
+
+
+def _read_tabular_rows(content: bytes, filename: str = "", content_type: str = "") -> list[dict[str, Any]]:
+    lower_name = filename.lower()
+    lower_type = content_type.lower()
+    if lower_name.endswith((".xlsx", ".xls")) or "spreadsheet" in lower_type or "excel" in lower_type:
+        from openpyxl import load_workbook
+
+        workbook = load_workbook(io.BytesIO(content), read_only=True, data_only=True)
+        worksheet = workbook[workbook.sheetnames[0]]
+        matrix = list(worksheet.iter_rows(values_only=True))
+        if not matrix:
+            return []
+        headers = ["" if value is None else str(value) for value in matrix[0]]
+        rows: list[dict[str, Any]] = []
+        for values in matrix[1:]:
+            if not any(_books_text(value) for value in values):
+                continue
+            rows.append({header: values[index] if index < len(values) and values[index] is not None else "" for index, header in enumerate(headers)})
+        return rows
+
+    text = _decode_bytes(content)
+    lines = [line for line in text.splitlines() if line.strip()]
+    if not lines:
+        return []
+    sample = "\n".join(lines[:5])
+    try:
+        dialect = csv.Sniffer().sniff(sample, delimiters=",\t|^")
+    except csv.Error:
+        dialect = csv.excel
+    reader = csv.reader(lines, dialect)
+    parsed = list(reader)
+    if not parsed:
+        return []
+    headers = parsed[0]
+    return [
+        {str(header): values[index] if index < len(values) else "" for index, header in enumerate(headers)}
+        for values in parsed[1:]
+        if any(_books_text(value) for value in values)
+    ]
+
+
 def _books_text(value: Any) -> str:
     return str(value if value is not None else "").strip()
 
@@ -565,8 +664,30 @@ def _normalize_books_source_value(value: Any) -> str:
     return text.replace("-", "_")
 
 
+def _books_header_token(value: Any) -> str:
+    return re.sub(r"[^a-z0-9_]+", "", _books_text(value).lower().replace("&", "and"))
+
+
 def _normalize_books_row_input(row: dict[str, Any]) -> dict[str, Any]:
-    return {field: row.get(field, "") for field in BOOKS_MUTABLE_FIELDS}
+    normalized: dict[str, Any] = {field: "" for field in BOOKS_MUTABLE_FIELDS}
+    for key, value in row.items():
+        token = _books_header_token(key)
+        field = BOOKS_HEADER_ALIASES.get(token) or (token if token in BOOKS_MUTABLE_FIELDS else "")
+        if field:
+            normalized[field] = value
+    return normalized
+
+
+def _parse_books_upload_rows(file: UploadFile, fallback_source: str) -> list[dict[str, Any]]:
+    content = file.file.read()
+    raw_rows = _read_tabular_rows(content, file.filename or "", file.content_type or "")
+    normalized_source = _normalize_books_source_value(fallback_source or "edox_books")
+    rows = []
+    for raw in raw_rows:
+        normalized = _normalize_books_row_input(raw)
+        normalized["data_source"] = normalized.get("data_source") or normalized_source
+        rows.append(normalized)
+    return rows
 
 
 def _is_valid_date_like(value: Any) -> bool:
@@ -1064,6 +1185,448 @@ def _saved_26as_preview(
         "summary": summary,
         "normalized": normalized,
     }
+
+
+def _form26as_header_token(value: Any) -> str:
+    return re.sub(r"[^a-z0-9]+", "", _books_text(value).lower())
+
+
+def _form26as_pick(row: dict[str, Any], headers: tuple[str, ...], index: int, cells: list[str]) -> str:
+    header_lookup = {_form26as_header_token(key): value for key, value in row.items()}
+    for header in headers:
+        value = header_lookup.get(_form26as_header_token(header))
+        if value not in (None, ""):
+            return _books_text(value)
+    return _books_text(cells[index]) if index < len(cells) else ""
+
+
+def _strip_html_text(raw_text: str) -> str:
+    text = re.sub(r"(?is)<script.*?</script>|<style.*?</style>", "\n", raw_text or "")
+    text = re.sub(r"(?i)<br\s*/?>|</tr>|</p>|</div>", "\n", text)
+    text = re.sub(r"(?s)<[^>]+>", " ", text)
+    return re.sub(r"[ \t]+", " ", text)
+
+
+def _form26as_parse_rows_from_text(raw_text: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+    text = _strip_html_text(raw_text)
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    if not lines:
+        return [], [], []
+    delimiter = "|"
+    for candidate in ("|", ",", "\t", "^"):
+        if any(candidate in line for line in lines[:10]):
+            delimiter = candidate
+            break
+
+    reader = csv.reader(lines, delimiter=delimiter)
+    matrix = [[_books_text(cell) for cell in row] for row in reader if any(_books_text(cell) for cell in row)]
+    if not matrix:
+        return [], [], []
+    first_tokens = {_form26as_header_token(cell) for cell in matrix[0]}
+    has_header = bool(first_tokens & {"tan", "deductor", "deductorname", "nameofdeductor", "collector", "collectorname", "section", "sectioncode"})
+    headers = matrix[0] if has_header else []
+    rows = matrix[1:] if has_header else matrix
+    header_keys = headers or [f"col{index}" for index in range(max((len(row) for row in rows), default=0))]
+
+    tds_rows: list[dict[str, Any]] = []
+    tcs_rows: list[dict[str, Any]] = []
+    default_rows: list[dict[str, Any]] = []
+    today = datetime.utcnow().date().isoformat()
+    for row_index, cells in enumerate(rows):
+        data = {header_keys[index] if index < len(header_keys) else f"col{index}": cells[index] for index in range(len(cells))}
+        raw_row = delimiter.join(cells)
+        section = _form26as_pick(data, ("section", "section_code", "sectioncode", "section no"), 2, cells).upper() or "194C"
+        tan = _form26as_pick(data, ("tan", "tan_of_deductor", "deductor_tan", "tan of deductor", "tan_of_collector", "collector_tan"), 0, cells).upper()
+        name = _form26as_pick(data, ("deductor", "deductor_name", "deductorname", "name_of_deductor", "collector", "collector_name", "name_of_collector"), 1, cells) or f"Deductor {row_index + 1}"
+        transaction_date = _date_key(_form26as_pick(data, ("transaction_date", "transactiondate", "date", "date of payment"), 3, cells)) or today
+        booking_date = _date_key(_form26as_pick(data, ("booking_date", "bookingdate", "date of booking"), 4, cells)) or transaction_date
+        remarks = _form26as_pick(data, ("remarks", "status", "booking_status"), 9, cells)
+        is_tcs = any(token in first_tokens for token in {"collector", "collectorname", "nameofcollector", "taxcollected", "tcsdeposited", "amountpaidorcrediteddebited"}) or section.startswith("206")
+        is_default = "default" in " ".join(first_tokens) or any("default" in cell.lower() for cell in cells[:3])
+        if is_default:
+            default_rows.append(
+                {
+                    "financial_year": "",
+                    "tan": tan,
+                    "short_payment": _num(_form26as_pick(data, ("short_payment", "short payment"), 2, cells)),
+                    "short_deduction_or_collection": _num(_form26as_pick(data, ("short_deduction_or_collection", "short deduction", "short collection"), 3, cells)),
+                    "interest_payment_default": _num(_form26as_pick(data, ("interest_payment_default", "interest payment default"), 4, cells)),
+                    "interest_deduction_collection_default": _num(_form26as_pick(data, ("interest_deduction_collection_default", "interest deduction collection default"), 5, cells)),
+                    "late_filing_fee_234e": _num(_form26as_pick(data, ("late_filing_fee_234e", "late filing fee"), 6, cells)),
+                    "interest_220_2": _num(_form26as_pick(data, ("interest_220_2", "interest 220"), 7, cells)),
+                    "total_default": _num(_form26as_pick(data, ("total_default", "total default"), 8, cells)),
+                    "raw_row": raw_row,
+                }
+            )
+        elif is_tcs:
+            tcs_rows.append(
+                {
+                    "collector_name": name,
+                    "tan": tan,
+                    "section_code": section,
+                    "transaction_date": transaction_date,
+                    "booking_status": remarks,
+                    "booking_date": booking_date,
+                    "remarks": remarks,
+                    "amount_paid_or_debited": _num(_form26as_pick(data, ("amount_paid_or_debited", "amount_paid_debited", "amount", "amount paid/debited"), 5, cells)),
+                    "tax_collected": _num(_form26as_pick(data, ("tax_collected", "tax collected", "tcs", "tax"), 6, cells)),
+                    "tcs_deposited": _num(_form26as_pick(data, ("tcs_deposited", "deposited", "tax deposited"), 7, cells)),
+                    "raw_row": raw_row,
+                }
+            )
+        else:
+            tds_rows.append(
+                {
+                    "deductor_name": name,
+                    "tan": tan,
+                    "section_code": section,
+                    "transaction_date": transaction_date,
+                    "booking_status": remarks,
+                    "booking_date": booking_date,
+                    "remarks": remarks,
+                    "amount_paid_or_credited": _num(_form26as_pick(data, ("amount_paid_or_credited", "amount_paid_credited", "amount", "amount paid/credited"), 5, cells)),
+                    "tds_deducted": _num(_form26as_pick(data, ("tds_deducted", "tax_deducted", "tds", "tax"), 6, cells)),
+                    "tds_deposited": _num(_form26as_pick(data, ("tds_deposited", "deposited", "tax deposited"), 7, cells)),
+                    "raw_row": raw_row,
+                }
+            )
+    return tds_rows, tcs_rows, default_rows
+
+
+def _form26as_part(part_name: str, title: str, columns: list[str], rows: list[dict[str, Any]], order_no: int) -> dict[str, Any]:
+    return {
+        "part_name": part_name,
+        "part_title": title,
+        "status": "HAS_DATA" if rows else "NO_TRANSACTIONS",
+        "order_no": order_no,
+        "tables": [
+            {
+                "table_name": "Parsed Transactions",
+                "columns": columns,
+                "rows": rows,
+            }
+        ] if rows else [],
+    }
+
+
+def _parse_form26as_text(raw_text: str, payload: dict[str, Any]) -> dict[str, Any]:
+    tds_rows, tcs_rows, default_rows = _form26as_parse_rows_from_text(raw_text)
+    pan = _profile_pan(payload.get("pan")) or (re.search(r"\b[A-Z]{5}[0-9]{4}[A-Z]\b", raw_text.upper()).group(0) if re.search(r"\b[A-Z]{5}[0-9]{4}[A-Z]\b", raw_text.upper()) else "")
+    financial_year = _normalize_financial_year(payload.get("financial_year") or payload.get("financialYear"))
+    if not financial_year:
+        fy_match = re.search(r"(20\d{2})[-/](\d{2,4})", raw_text)
+        financial_year = _normalize_financial_year(fy_match.group(0) if fy_match else "")
+    assessment_year = _normalize_financial_year(payload.get("assessment_year") or payload.get("assessmentYear")) or _assessment_year_from_fy(financial_year)
+    header = {
+        "pan": pan,
+        "financial_year": financial_year,
+        "assessment_year": assessment_year,
+        "name_of_assessee": _books_text(payload.get("entity_name") or payload.get("entityName")),
+        "file_creation_date": "",
+        "address": "",
+    }
+    parts = [
+        _form26as_part(
+            "PART-I",
+            "TDS Details",
+            ["deductor_name", "tan", "section_code", "transaction_date", "booking_status", "booking_date", "remarks", "amount_paid_or_credited", "tds_deducted", "tds_deposited"],
+            tds_rows,
+            1,
+        ),
+        _form26as_part(
+            "PART-VI",
+            "TCS Details",
+            ["collector_name", "tan", "section_code", "transaction_date", "booking_status", "booking_date", "remarks", "amount_paid_or_debited", "tax_collected", "tcs_deposited"],
+            tcs_rows,
+            2,
+        ),
+        _form26as_part(
+            "PART-X",
+            "Defaults",
+            ["financial_year", "tan", "short_payment", "short_deduction_or_collection", "interest_payment_default", "interest_deduction_collection_default", "late_filing_fee_234e", "interest_220_2", "total_default"],
+            default_rows,
+            3,
+        ),
+    ]
+    summary = [
+        {
+            "part_name": part["part_name"],
+            "part_title": part["part_title"],
+            "status": part["status"],
+            "table_count": len(part["tables"]),
+            "record_count": sum(len(table.get("rows") or []) for table in part["tables"]),
+        }
+        for part in parts
+    ]
+    return {"header": header, "parts": parts, "summary": summary, "normalized": {"tds": tds_rows, "tcs": tcs_rows, "defaults": default_rows}}
+
+
+def _pick_zip_candidates(zip_file: zipfile.ZipFile) -> list[str]:
+    candidates = []
+    for info in zip_file.infolist():
+        if info.is_dir():
+            continue
+        name = info.filename
+        if name.lower().endswith((".txt", ".html", ".htm", ".csv")):
+            candidates.append(name)
+    return candidates
+
+
+def _upload_form26as_zip(state: dict[str, list[Any]], file: UploadFile, payload: dict[str, Any], actor_id: str) -> dict[str, Any]:
+    if not file.filename or not file.filename.lower().endswith(".zip"):
+        raise ValueError("Only .zip files are supported")
+    content = file.file.read()
+    import_batch_id = _books_text(payload.get("import_batch_id") or f"BATCH-{re.sub(r'[^0-9]', '', now_iso())[:17]}")
+    try:
+        zip_file = zipfile.ZipFile(io.BytesIO(content))
+    except zipfile.BadZipFile as error:
+        raise ValueError("Invalid or corrupted ZIP file") from error
+    with zip_file:
+        encrypted = any(info.flag_bits & 0x1 for info in zip_file.infolist())
+        password = _books_text(payload.get("password"))
+        if encrypted and not password:
+            batch = create_entity(
+                {
+                    "import_batch_id": import_batch_id,
+                    "upload_status": "Uploaded",
+                    "parse_status": "Password Required",
+                    "save_status": "Pending",
+                    "uploaded_file_name": file.filename,
+                    "created_by": actor_id,
+                }
+            )
+            state["form26ASImportBatch"] = [row for row in state["form26ASImportBatch"] if _books_text(row.get("import_batch_id")) != import_batch_id]
+            state["form26ASImportBatch"].append(batch)
+            push_audit(state, actor_id, "FORM26AS_PASSWORD_REQUESTED", "Form26ASImportBatch", import_batch_id, None, {"uploaded_file_name": file.filename})
+            return {"import_batch_id": import_batch_id, "password_required": True, "message": "ZIP is password-protected. Enter password and retry."}
+
+        candidates = _pick_zip_candidates(zip_file)
+        if not candidates:
+            raise ValueError("No text/html/pdf file found inside ZIP")
+        selected = _books_text(payload.get("selected_file")) or next((name for name in candidates if name.lower().endswith(".txt")), candidates[0])
+        if selected not in candidates:
+            raise ValueError("Selected file not found inside ZIP")
+        if not payload.get("selected_file") and len(candidates) > 1 and not any(name.lower().endswith(".txt") for name in candidates):
+            return {"import_batch_id": import_batch_id, "file_selection_required": True, "candidates": candidates}
+        try:
+            raw_bytes = zip_file.read(selected, pwd=password.encode("utf-8") if password else None)
+        except RuntimeError as error:
+            if encrypted:
+                raise ValueError("Wrong password for encrypted ZIP") from error
+            raise ValueError("Invalid or corrupted ZIP file") from error
+    raw_text = _decode_bytes(raw_bytes)
+    parsed = _parse_form26as_text(raw_text, payload)
+    total_records = sum(row.get("record_count", 0) for row in parsed["summary"])
+    if total_records <= 0:
+        raise ValueError("Empty 26AS or parsing failed")
+    financial_year = _normalize_financial_year(parsed["header"].get("financial_year") or payload.get("financial_year"))
+    assessment_year = _normalize_financial_year(parsed["header"].get("assessment_year") or payload.get("assessment_year")) or _assessment_year_from_fy(financial_year)
+    batch = create_entity(
+        {
+            "import_batch_id": import_batch_id,
+            "entity_id": payload.get("entity_id") or "",
+            "entity_name": payload.get("entity_name") or parsed["header"].get("name_of_assessee") or "",
+            "client_id": payload.get("client_id") or "",
+            "client_year_id": payload.get("client_year_id") or "",
+            "pan": payload.get("pan") or parsed["header"].get("pan") or "",
+            "financial_year": financial_year,
+            "assessment_year": assessment_year,
+            "uploaded_file_name": file.filename,
+            "extracted_file_name": selected,
+            "upload_status": "Uploaded",
+            "parse_status": "Parsed",
+            "save_status": "Pending",
+            "total_records": total_records,
+            "tds_records": len(parsed["normalized"]["tds"]),
+            "tcs_records": len(parsed["normalized"]["tcs"]),
+            "default_records": len(parsed["normalized"]["defaults"]),
+            "error_count": 0,
+            "created_by": actor_id,
+        }
+    )
+    state["form26ASImportBatch"] = [row for row in state["form26ASImportBatch"] if _books_text(row.get("import_batch_id")) != import_batch_id]
+    state["form26ASImportBatch"].append(batch)
+    state["form26ASDocument"] = [row for row in state["form26ASDocument"] if _books_text(row.get("import_batch_id")) != import_batch_id]
+    state["form26ASDocument"].append(
+        create_entity(
+            {
+                "import_batch_id": import_batch_id,
+                "source_file_name": file.filename,
+                "extracted_file_name": selected,
+                "raw_text": raw_text,
+                "parsed_json": parsed,
+            }
+        )
+    )
+    push_audit(state, actor_id, "FORM26AS_FILE_PARSED", "Form26ASImportBatch", import_batch_id, None, {"records": total_records})
+    return {
+        "import_batch_id": import_batch_id,
+        "header": parsed["header"],
+        "candidates": candidates,
+        "selected_file": selected,
+        "parts": parsed["parts"],
+        "summary": parsed["summary"],
+        "preview_rows": [*parsed["normalized"]["tds"], *parsed["normalized"]["tcs"], *parsed["normalized"]["defaults"]],
+    }
+
+
+def _traces_clean(value: Any) -> str:
+    return _books_text(value)
+
+
+def _traces_date(value: Any) -> str:
+    raw = re.sub(r"[^\d]", "", _traces_clean(value))
+    if re.match(r"^\d{8}$", raw):
+        return f"{raw[4:8]}-{raw[2:4]}-{raw[0:2]}"
+    return _traces_clean(value)
+
+
+def _parse_traces_text(raw_text: str) -> dict[str, Any]:
+    lines = [line for line in (raw_text or "").splitlines() if _books_text(line)]
+    parsed: dict[str, Any] = {"fileHeader": None, "batches": [], "unlinkedDeductees": []}
+    current_batch: dict[str, Any] | None = None
+    current_challan: dict[str, Any] | None = None
+    for line_no, line in enumerate(lines, start=1):
+        cells = [_traces_clean(cell) for cell in line.split("^")]
+        record_type = _traces_clean(cells[0] if cells else "").upper()
+        if record_type == "FH":
+            parsed["fileHeader"] = {
+                "lineNo": line_no,
+                "fileVersion": cells[1] if len(cells) > 1 else "",
+                "fileCreationDate": _traces_date(cells[2] if len(cells) > 2 else ""),
+                "raw": cells,
+            }
+            continue
+        if record_type == "BH":
+            current_batch = {
+                "lineNo": line_no,
+                "tan": cells[1] if len(cells) > 1 else "",
+                "name": cells[2] if len(cells) > 2 else "",
+                "address": cells[3] if len(cells) > 3 else "",
+                "challans": [],
+            }
+            parsed["batches"].append(current_batch)
+            current_challan = None
+            continue
+        if record_type == "CD":
+            challan = {
+                "lineNo": line_no,
+                "challanNumber": cells[1] if len(cells) > 1 else "",
+                "bsrCode": cells[2] if len(cells) > 2 else "",
+                "challanDate": _traces_date(cells[3] if len(cells) > 3 else ""),
+                "totalAmount": _num(cells[4] if len(cells) > 4 else 0),
+                "totalTds": _num(cells[5] if len(cells) > 5 else 0),
+                "deductees": [],
+            }
+            if not current_batch:
+                current_batch = {"lineNo": line_no, "tan": "", "name": "", "address": "", "challans": []}
+                parsed["batches"].append(current_batch)
+            current_batch["challans"].append(challan)
+            current_challan = challan
+            continue
+        if record_type == "DD":
+            deductee = {
+                "lineNo": line_no,
+                "serialNo": cells[1] if len(cells) > 1 else "",
+                "name": cells[2] if len(cells) > 2 else "",
+                "pan": cells[3] if len(cells) > 3 else "",
+                "sectionCode": cells[4] if len(cells) > 4 else "",
+                "transactionDate": _traces_date(cells[5] if len(cells) > 5 else ""),
+                "amountPaid": _num(cells[6] if len(cells) > 6 else 0),
+                "tdsDeducted": _num(cells[7] if len(cells) > 7 else 0),
+                "tdsDeposited": _num(cells[8] if len(cells) > 8 else 0),
+            }
+            if current_challan:
+                current_challan["deductees"].append(deductee)
+            else:
+                parsed["unlinkedDeductees"].append(deductee)
+    export_rows: list[dict[str, Any]] = []
+    for batch in parsed["batches"]:
+        for challan in batch.get("challans", []):
+            if not challan.get("deductees"):
+                export_rows.append(
+                    {
+                        "batch_tan": batch.get("tan"),
+                        "batch_name": batch.get("name"),
+                        "challan_number": challan.get("challanNumber"),
+                        "challan_bsr_code": challan.get("bsrCode"),
+                        "challan_date": challan.get("challanDate"),
+                        "challan_total_amount": challan.get("totalAmount"),
+                        "challan_total_tds": challan.get("totalTds"),
+                        "deductee_name": "",
+                        "deductee_pan": "",
+                        "section_code": "",
+                        "transaction_date": "",
+                        "amount_paid": 0,
+                        "tds_deducted": 0,
+                        "tds_deposited": 0,
+                    }
+                )
+                continue
+            for deductee in challan.get("deductees", []):
+                export_rows.append(
+                    {
+                        "batch_tan": batch.get("tan"),
+                        "batch_name": batch.get("name"),
+                        "challan_number": challan.get("challanNumber"),
+                        "challan_bsr_code": challan.get("bsrCode"),
+                        "challan_date": challan.get("challanDate"),
+                        "challan_total_amount": challan.get("totalAmount"),
+                        "challan_total_tds": challan.get("totalTds"),
+                        "deductee_name": deductee.get("name"),
+                        "deductee_pan": deductee.get("pan"),
+                        "section_code": deductee.get("sectionCode"),
+                        "transaction_date": deductee.get("transactionDate"),
+                        "amount_paid": deductee.get("amountPaid"),
+                        "tds_deducted": deductee.get("tdsDeducted"),
+                        "tds_deposited": deductee.get("tdsDeposited"),
+                    }
+                )
+    challan_count = sum(len(batch.get("challans", [])) for batch in parsed["batches"])
+    deductee_count = sum(len(challan.get("deductees", [])) for batch in parsed["batches"] for challan in batch.get("challans", []))
+    total_tax = sum(_num(challan.get("totalTds")) for batch in parsed["batches"] for challan in batch.get("challans", []))
+    return {
+        **parsed,
+        "summary": {
+            "challanCount": challan_count,
+            "deducteeCount": deductee_count,
+            "totalTax": total_tax,
+            "unlinkedDeductees": len(parsed["unlinkedDeductees"]),
+        },
+        "exportRows": export_rows,
+    }
+
+
+def _traces_export_response(parsed: dict[str, Any], filename: str) -> Response:
+    columns = [
+        "batch_tan",
+        "batch_name",
+        "challan_number",
+        "challan_bsr_code",
+        "challan_date",
+        "challan_total_amount",
+        "challan_total_tds",
+        "deductee_name",
+        "deductee_pan",
+        "section_code",
+        "transaction_date",
+        "amount_paid",
+        "tds_deducted",
+        "tds_deposited",
+    ]
+    rows = parsed.get("exportRows") if isinstance(parsed.get("exportRows"), list) else []
+    csv_body = "\n".join(
+        [
+            ",".join(columns),
+            *[",".join(_csv_cell(row.get(column)) for column in columns) for row in rows],
+        ]
+    )
+    base_name = re.sub(r"\.[^.]+$", "", filename or "traces") or "traces"
+    return Response(
+        content=csv_body.encode("utf-8"),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="{base_name}.xlsx"'},
+    )
 
 
 def _form26as_duplicate_key(record: dict[str, Any], batch: dict[str, Any]) -> str:
@@ -4610,6 +5173,62 @@ def download_books_template(request: Request) -> Response:
     return _books_template_response(str(request.query_params.get("format") or "csv"))
 
 
+@router.post("/data-dock/books/upload-preview", status_code=status.HTTP_201_CREATED)
+def upload_books_preview(
+    request: Request,
+    file: UploadFile | None = File(None),
+    clientId: str = Form(""),
+    clientYearId: str = Form(""),
+    entity_id: str = Form(""),
+    entity_name: str = Form(""),
+    financial_year: str = Form(""),
+    assessment_year: str = Form(""),
+    preview_session_id: str = Form(""),
+    data_source: str = Form(""),
+    books_source: str = Form(""),
+    db: Session = Depends(get_db),
+) -> Any:
+    if not file:
+        return _error(status.HTTP_400_BAD_REQUEST, "Books file is required")
+    state = load_state(db)
+    try:
+        rows = _parse_books_upload_rows(file, data_source or books_source or "edox_books")
+    except Exception as error:
+        return _error(status.HTTP_400_BAD_REQUEST, str(error) or "Unable to parse Books upload")
+    validated_rows = _validate_books_rows(rows)
+    session_id = preview_session_id or f"BOOKS-PREVIEW-{re.sub(r'[^0-9]', '', now_iso())[:17]}"
+    draft = create_entity(
+        {
+            "clientId": clientId,
+            "clientYearId": clientYearId,
+            "entity_id": entity_id,
+            "entity_name": entity_name,
+            "financial_year": financial_year,
+            "assessment_year": assessment_year,
+            "preview_session_id": session_id,
+            "fileName": file.filename,
+            "rows": validated_rows,
+        }
+    )
+    state["booksUploadDrafts"].append(draft)
+    errors = [
+        {"row": row.get("_row_no"), "message": message}
+        for row in validated_rows
+        for message in row.get("_errors", [])
+    ]
+    push_audit(state, _actor_id(request), "BOOKS_UPLOAD_PREVIEW", "BooksUploadDraft", draft["id"], None, {"rows": len(validated_rows), "errors": len(errors)}, {"clientId": clientId, "clientYearId": clientYearId})
+    save_state(db, state)
+    db.commit()
+    return {
+        "draft_id": draft["id"],
+        "preview_session_id": session_id,
+        "rows": validated_rows,
+        "total_rows": len(validated_rows),
+        "error_count": len(errors),
+        "errors": errors,
+    }
+
+
 @router.get("/data-dock/books/preview")
 def books_preview(request: Request, db: Session = Depends(get_db)) -> dict[str, Any]:
     state = load_state(db)
@@ -5131,6 +5750,46 @@ def export_saved_books(export_format: str, request: Request, db: Session = Depen
     return _books_export_response(rows, export_format)
 
 
+@router.post("/data-dock/26as/upload-zip", status_code=status.HTTP_201_CREATED)
+def upload_form26as_zip(
+    request: Request,
+    file: UploadFile | None = File(None),
+    import_batch_id: str = Form(""),
+    client_id: str = Form(""),
+    client_year_id: str = Form(""),
+    entity_id: str = Form(""),
+    entity_name: str = Form(""),
+    pan: str = Form(""),
+    financial_year: str = Form(""),
+    assessment_year: str = Form(""),
+    password: str = Form(""),
+    selected_file: str = Form(""),
+    db: Session = Depends(get_db),
+) -> Any:
+    if not file:
+        return _error(status.HTTP_400_BAD_REQUEST, "File is required")
+    payload = {
+        "import_batch_id": import_batch_id,
+        "client_id": client_id,
+        "client_year_id": client_year_id,
+        "entity_id": entity_id,
+        "entity_name": entity_name,
+        "pan": pan,
+        "financial_year": financial_year,
+        "assessment_year": assessment_year,
+        "password": password,
+        "selected_file": selected_file,
+    }
+    state = load_state(db)
+    try:
+        result = _upload_form26as_zip(state, file, payload, _actor_id(request))
+    except ValueError as error:
+        return _error(status.HTTP_400_BAD_REQUEST, str(error))
+    save_state(db, state)
+    db.commit()
+    return result
+
+
 @router.get("/data-dock/26as/preview")
 def form26as_data_dock_preview(request: Request, db: Session = Depends(get_db)) -> dict[str, Any]:
     state = load_state(db)
@@ -5425,6 +6084,29 @@ def download_form26as_excel(import_batch_id: str, db: Session = Depends(get_db))
     save_state(db, state)
     db.commit()
     return response
+
+
+@router.post("/data-dock/traces/parse", status_code=status.HTTP_201_CREATED)
+def parse_traces_tds_file(file: UploadFile | None = File(None)) -> Any:
+    if not file:
+        return _error(status.HTTP_400_BAD_REQUEST, "File is required")
+    raw_text = _decode_bytes(file.file.read())
+    try:
+        return _parse_traces_text(raw_text)
+    except Exception as error:
+        return _error(status.HTTP_400_BAD_REQUEST, str(error))
+
+
+@router.post("/data-dock/traces/export/xlsx")
+def export_traces_tds_file(file: UploadFile | None = File(None)) -> Response:
+    if not file:
+        return _error(status.HTTP_400_BAD_REQUEST, "File is required")
+    raw_text = _decode_bytes(file.file.read())
+    try:
+        parsed = _parse_traces_text(raw_text)
+    except Exception as error:
+        return _error(status.HTTP_400_BAD_REQUEST, str(error))
+    return _traces_export_response(parsed, file.filename or "traces")
 
 
 @router.get("/recon-hub/saved-table")
