@@ -5910,6 +5910,266 @@ def _books_import_stage_json_response(staged: dict[str, Any]) -> dict[str, Any]:
     )
 
 
+def _books_import_varchar_limits(db: Session, table_name: str) -> dict[str, int]:
+    rows = db.execute(
+        text(
+            """
+            SELECT column_name, character_maximum_length
+              FROM information_schema.columns
+             WHERE table_schema = 'public'
+               AND table_name = :table_name
+               AND data_type = 'character varying'
+               AND character_maximum_length IS NOT NULL
+            """
+        ),
+        {"table_name": table_name},
+    ).mappings().all()
+    return {
+        str(row["column_name"]): int(row["character_maximum_length"])
+        for row in rows
+        if row.get("column_name") and row.get("character_maximum_length")
+    }
+
+
+def _books_import_fit(limits: dict[str, int], column_name: str, value: Any) -> Any:
+    if value is None:
+        return None
+    max_length = limits.get(column_name)
+    if not max_length:
+        return value
+    return str(value)[:max_length]
+
+
+def _books_import_book_params(batch: dict[str, Any], row: dict[str, Any], module: str, limits: dict[str, int]) -> dict[str, Any]:
+    base = {
+        "client_id": int(batch["client_id"]),
+        "financial_year_id": batch.get("financial_year_id"),
+        "return_period": _books_import_fit(limits, "return_period", row.get("computed_return_period")),
+        "gstin_id": batch.get("gstin_id"),
+    }
+    if module == "sales":
+        return {
+            **base,
+            "invoice_number": _books_import_fit(limits, "invoice_number", row.get("invoice_number")),
+            "invoice_date": row.get("invoice_date"),
+            "book_date": row.get("book_date"),
+            "customer_name": _books_import_fit(limits, "customer_name", row.get("customer_name")),
+            "customer_gstin": _books_import_fit(limits, "customer_gstin", row.get("customer_gstin")),
+            "place_of_supply": _books_import_fit(limits, "place_of_supply", row.get("place_of_supply")),
+            "reverse_charge": _books_import_fit(limits, "reverse_charge", row.get("reverse_charge")),
+            "applicable_tax_rate_pct": row.get("applicable_tax_rate_pct"),
+            "invoice_type": _books_import_fit(limits, "invoice_type", row.get("invoice_type")),
+            "note_type": _books_import_fit(limits, "note_type", row.get("note_type")),
+            "ecommerce_gstin": _books_import_fit(limits, "ecommerce_gstin", row.get("ecommerce_gstin")),
+            "other_amount": row.get("other_amount"),
+            "sales_ledger_name": _books_import_fit(limits, "sales_ledger_name", row.get("sales_ledger_name")),
+            "vch_type": _books_import_fit(limits, "vch_type", row.get("vch_type")),
+            "voucher_reference": _books_import_fit(limits, "voucher_reference", row.get("voucher_reference")),
+            "invoice_value": row.get("invoice_value"),
+            "taxable_value": row.get("taxable_value"),
+            "igst": row.get("igst"),
+            "cgst": row.get("cgst"),
+            "sgst": row.get("sgst"),
+            "cess": row.get("cess"),
+            "rate": row.get("rate"),
+            "hsn_code": _books_import_fit(limits, "hsn_code", row.get("hsn_code")),
+            "description": row.get("description"),
+        }
+    return {
+        **base,
+        "invoice_number": _books_import_fit(limits, "invoice_number", row.get("invoice_number")),
+        "invoice_date": row.get("invoice_date"),
+        "supplier_name": _books_import_fit(limits, "supplier_name", row.get("supplier_name")),
+        "supplier_gstin": _books_import_fit(limits, "supplier_gstin", row.get("supplier_gstin")),
+        "book_voucher_number": _books_import_fit(limits, "book_voucher_number", row.get("book_voucher_number")),
+        "book_voucher_date": row.get("book_voucher_date"),
+        "voucher_type": _books_import_fit(limits, "voucher_type", row.get("voucher_type")),
+        "ledger_name": _books_import_fit(limits, "ledger_name", row.get("ledger_name")),
+        "expense_category": _books_import_fit(limits, "expense_category", row.get("expense_category")),
+        "place_of_supply": _books_import_fit(limits, "place_of_supply", row.get("place_of_supply")),
+        "reverse_charge": _books_import_fit(limits, "reverse_charge", row.get("reverse_charge")),
+        "applicable_tax_rate_pct": row.get("applicable_tax_rate_pct"),
+        "note_type": _books_import_fit(limits, "note_type", row.get("note_type")),
+        "other_amount": row.get("other_amount"),
+        "boe_date": row.get("boe_date"),
+        "boe_number": _books_import_fit(limits, "boe_number", row.get("boe_number")),
+        "invoice_value": row.get("invoice_value"),
+        "taxable_value": row.get("taxable_value"),
+        "igst": row.get("igst"),
+        "cgst": row.get("cgst"),
+        "sgst": row.get("sgst"),
+        "cess": row.get("cess"),
+        "rate": row.get("rate"),
+        "hsn_code": _books_import_fit(limits, "hsn_code", row.get("hsn_code")),
+        "description": row.get("description"),
+        "itc_eligible": row.get("itc_eligible"),
+    }
+
+
+def _books_import_insert_book_record(db: Session, batch: dict[str, Any], row: dict[str, Any], module: str, limits: dict[str, int]) -> int:
+    params = _books_import_book_params(batch, row, module, limits)
+    if module == "sales":
+        sql = """
+            INSERT INTO books_sales (
+                client_id, financial_year_id, return_period, gstin_id,
+                invoice_number, invoice_date, book_date, customer_name, customer_gstin,
+                place_of_supply, reverse_charge, applicable_tax_rate_pct, invoice_type,
+                note_type, ecommerce_gstin, other_amount, sales_ledger_name, vch_type,
+                voucher_reference, invoice_value, taxable_value, igst, cgst, sgst, cess,
+                rate, hsn_code, description
+            ) VALUES (
+                :client_id, :financial_year_id, :return_period, :gstin_id,
+                :invoice_number, :invoice_date, :book_date, :customer_name, :customer_gstin,
+                :place_of_supply, :reverse_charge, :applicable_tax_rate_pct, :invoice_type,
+                :note_type, :ecommerce_gstin, :other_amount, :sales_ledger_name, :vch_type,
+                :voucher_reference, :invoice_value, :taxable_value, :igst, :cgst, :sgst, :cess,
+                :rate, :hsn_code, :description
+            )
+            RETURNING id
+        """
+    else:
+        sql = """
+            INSERT INTO books_purchases (
+                client_id, financial_year_id, return_period, gstin_id,
+                invoice_number, invoice_date, supplier_name, supplier_gstin,
+                book_voucher_number, book_voucher_date, voucher_type, ledger_name,
+                expense_category, place_of_supply, reverse_charge, applicable_tax_rate_pct,
+                note_type, other_amount, boe_date, boe_number, invoice_value, taxable_value,
+                igst, cgst, sgst, cess, rate, hsn_code, description, itc_eligible
+            ) VALUES (
+                :client_id, :financial_year_id, :return_period, :gstin_id,
+                :invoice_number, :invoice_date, :supplier_name, :supplier_gstin,
+                :book_voucher_number, :book_voucher_date, :voucher_type, :ledger_name,
+                :expense_category, :place_of_supply, :reverse_charge, :applicable_tax_rate_pct,
+                :note_type, :other_amount, :boe_date, :boe_number, :invoice_value, :taxable_value,
+                :igst, :cgst, :sgst, :cess, :rate, :hsn_code, :description, :itc_eligible
+            )
+            RETURNING id
+        """
+    inserted = db.execute(text(sql), params).mappings().first()
+    if not inserted:
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to insert books record.")
+    return int(inserted["id"])
+
+
+def _books_import_snapshot_existing_record(db: Session, batch: dict[str, Any], row: dict[str, Any], module: str, books_table: str) -> None:
+    matched_existing_id = _parse_positive_int(str(row.get("matched_existing_id") or ""))
+    if not matched_existing_id:
+        return
+    snapshot = db.execute(
+        text(f"SELECT to_jsonb(t.*) AS snapshot FROM {books_table} t WHERE t.id = :record_id LIMIT 1"),
+        {"record_id": matched_existing_id},
+    ).mappings().first()
+    if not snapshot or not snapshot.get("snapshot"):
+        return
+    db.execute(
+        text(
+            """
+            INSERT INTO books_import_update_snapshots (
+                batch_id, module, target_table, target_record_id, old_data, created_at
+            ) VALUES (
+                :batch_id, :module, :target_table, :target_record_id, CAST(:old_data AS jsonb), NOW()
+            )
+            ON CONFLICT (batch_id, target_table, target_record_id) DO NOTHING
+            """
+        ),
+        {
+            "batch_id": int(batch["id"]),
+            "module": module,
+            "target_table": books_table,
+            "target_record_id": matched_existing_id,
+            "old_data": _books_import_json_dump(snapshot["snapshot"]),
+        },
+    )
+
+
+def _books_import_update_book_record(
+    db: Session,
+    batch: dict[str, Any],
+    row: dict[str, Any],
+    module: str,
+    limits: dict[str, int],
+) -> int:
+    matched_existing_id = _parse_positive_int(str(row.get("matched_existing_id") or ""))
+    if not matched_existing_id:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Conflict row is missing a matched existing record.")
+    params = _books_import_book_params(batch, row, module, limits)
+    params["record_id"] = matched_existing_id
+    if module == "sales":
+        sql = """
+            UPDATE books_sales SET
+                return_period = :return_period,
+                gstin_id = :gstin_id,
+                invoice_number = :invoice_number,
+                invoice_date = :invoice_date,
+                book_date = :book_date,
+                customer_name = :customer_name,
+                customer_gstin = :customer_gstin,
+                place_of_supply = :place_of_supply,
+                reverse_charge = :reverse_charge,
+                applicable_tax_rate_pct = :applicable_tax_rate_pct,
+                invoice_type = :invoice_type,
+                note_type = :note_type,
+                ecommerce_gstin = :ecommerce_gstin,
+                other_amount = :other_amount,
+                sales_ledger_name = :sales_ledger_name,
+                vch_type = :vch_type,
+                voucher_reference = :voucher_reference,
+                invoice_value = :invoice_value,
+                taxable_value = :taxable_value,
+                igst = :igst,
+                cgst = :cgst,
+                sgst = :sgst,
+                cess = :cess,
+                rate = :rate,
+                hsn_code = :hsn_code,
+                description = :description
+             WHERE id = :record_id
+        """
+    else:
+        sql = """
+            UPDATE books_purchases SET
+                return_period = :return_period,
+                gstin_id = :gstin_id,
+                invoice_number = :invoice_number,
+                invoice_date = :invoice_date,
+                supplier_name = :supplier_name,
+                supplier_gstin = :supplier_gstin,
+                book_voucher_number = :book_voucher_number,
+                book_voucher_date = :book_voucher_date,
+                voucher_type = :voucher_type,
+                ledger_name = :ledger_name,
+                expense_category = :expense_category,
+                place_of_supply = :place_of_supply,
+                reverse_charge = :reverse_charge,
+                applicable_tax_rate_pct = :applicable_tax_rate_pct,
+                note_type = :note_type,
+                other_amount = :other_amount,
+                boe_date = :boe_date,
+                boe_number = :boe_number,
+                invoice_value = :invoice_value,
+                taxable_value = :taxable_value,
+                igst = :igst,
+                cgst = :cgst,
+                sgst = :sgst,
+                cess = :cess,
+                rate = :rate,
+                hsn_code = :hsn_code,
+                description = :description,
+                itc_eligible = :itc_eligible
+             WHERE id = :record_id
+        """
+    result = db.execute(text(sql), params)
+    if int(result.rowcount or 0) == 0:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Matched books record was not found.")
+    return matched_existing_id
+
+
+def _books_import_count_update(db: Session, sql: str, params: dict[str, Any]) -> int:
+    rows = db.execute(text(sql), params).mappings().all()
+    return len(rows)
+
+
 def _books_import_json_object(value: Any) -> dict[str, Any]:
     if isinstance(value, dict):
         return value
@@ -11234,6 +11494,363 @@ async def gst_books_import_dry_run(
             "transferBreakdown": [_sql_row_dict(row) for row in transfer_counts],
         }
     )
+
+
+@router.post("/books-import/batch/{batch_id}/apply")
+async def gst_books_import_apply(
+    batch_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    batch = _books_import_batch_or_404(db, request, user, batch_id)
+    db.execute(text("SELECT id FROM books_import_batches WHERE id = :batch_id FOR UPDATE"), {"batch_id": int(batch["id"])})
+    if str(batch.get("status") or "") == "completed":
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Batch already applied")
+
+    module = str(batch.get("module") or "")
+    if module not in BOOKS_IMPORT_STAGING_TABLES:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Unsupported books import module.")
+    staging_table = BOOKS_IMPORT_STAGING_TABLES[module]
+    books_table = BOOKS_IMPORT_BOOKS_TABLES[module]
+    limits = _books_import_varchar_limits(db, books_table)
+    acting_user_id = int(user.id) if getattr(user, "id", None) else batch.get("user_id")
+
+    try:
+        db.execute(
+            text("UPDATE books_import_batches SET status = 'applying', applied_at = NOW() WHERE id = :batch_id"),
+            {"batch_id": int(batch["id"])},
+        )
+
+        inserted_count = 0
+        updated_count = 0
+        ignored_count = 0
+        flagged_count = 0
+
+        new_rows = [
+            _sql_row_dict(row)
+            for row in db.execute(
+                text(
+                    f"""
+                    SELECT *
+                      FROM {staging_table}
+                     WHERE batch_id = :batch_id
+                       AND match_category = 'new'
+                       AND decision IN ('import', 'pending')
+                       AND is_valid = true
+                     ORDER BY row_number, id
+                    """
+                ),
+                {"batch_id": int(batch["id"])},
+            ).mappings().all()
+        ]
+        for row in new_rows:
+            result_id = _books_import_insert_book_record(db, batch, row, module, limits)
+            db.execute(
+                text(
+                    f"""
+                    UPDATE {staging_table}
+                       SET final_status = 'imported',
+                           final_result_id = :result_id,
+                           decision_by = COALESCE(decision_by, :user_id),
+                           decision_at = COALESCE(decision_at, NOW())
+                     WHERE id = :row_id
+                    """
+                ),
+                {"result_id": result_id, "user_id": acting_user_id, "row_id": int(row["id"])},
+            )
+            inserted_count += 1
+
+        conflict_rows = [
+            _sql_row_dict(row)
+            for row in db.execute(
+                text(
+                    f"""
+                    SELECT *
+                      FROM {staging_table}
+                     WHERE batch_id = :batch_id
+                       AND match_category = 'conflict'
+                       AND decision = 'accept_uploaded'
+                     ORDER BY row_number, id
+                    """
+                ),
+                {"batch_id": int(batch["id"])},
+            ).mappings().all()
+        ]
+        for row in conflict_rows:
+            _books_import_snapshot_existing_record(db, batch, row, module, books_table)
+            result_id = _books_import_update_book_record(db, batch, row, module, limits)
+            db.execute(
+                text(
+                    f"""
+                    UPDATE {staging_table}
+                       SET final_status = 'updated',
+                           final_result_id = :result_id,
+                           decision_by = COALESCE(decision_by, :user_id),
+                           decision_at = COALESCE(decision_at, NOW())
+                     WHERE id = :row_id
+                    """
+                ),
+                {"result_id": result_id, "user_id": acting_user_id, "row_id": int(row["id"])},
+            )
+            updated_count += 1
+
+        ignored_count += _books_import_count_update(
+            db,
+            f"""
+            UPDATE {staging_table}
+               SET final_status = 'ignored',
+                   decision_by = COALESCE(decision_by, :user_id),
+                   decision_at = COALESCE(decision_at, NOW())
+             WHERE batch_id = :batch_id
+               AND decision IN ('skip', 'keep_existing', 'reject', 'mark_duplicate')
+             RETURNING id
+            """,
+            {"batch_id": int(batch["id"]), "user_id": acting_user_id},
+        )
+        ignored_count += _books_import_count_update(
+            db,
+            f"""
+            UPDATE {staging_table}
+               SET final_status = 'ignored',
+                   decision_by = COALESCE(decision_by, :user_id),
+                   decision_at = COALESCE(decision_at, NOW())
+             WHERE batch_id = :batch_id
+               AND match_category = 'matched'
+               AND COALESCE(decision, 'pending') = 'pending'
+             RETURNING id
+            """,
+            {"batch_id": int(batch["id"]), "user_id": acting_user_id},
+        )
+        flagged_count += _books_import_count_update(
+            db,
+            f"""
+            UPDATE {staging_table}
+               SET final_status = 'flagged',
+                   decision_by = COALESCE(decision_by, :user_id),
+                   decision_at = COALESCE(decision_at, NOW())
+             WHERE batch_id = :batch_id
+               AND decision = 'hold'
+             RETURNING id
+            """,
+            {"batch_id": int(batch["id"]), "user_id": acting_user_id},
+        )
+        ignored_count += _books_import_count_update(
+            db,
+            """
+            UPDATE books_import_missing_items
+               SET final_status = 'ignored',
+                   decision_by = COALESCE(decision_by, :user_id),
+                   decision_at = COALESCE(decision_at, NOW())
+             WHERE batch_id = :batch_id
+               AND COALESCE(decision, 'pending') IN ('pending', 'keep')
+             RETURNING id
+            """,
+            {"batch_id": int(batch["id"]), "user_id": acting_user_id},
+        )
+        flagged_count += _books_import_count_update(
+            db,
+            """
+            UPDATE books_import_missing_items
+               SET final_status = 'flagged',
+                   decision_by = COALESCE(decision_by, :user_id),
+                   decision_at = COALESCE(decision_at, NOW())
+             WHERE batch_id = :batch_id
+               AND COALESCE(decision, 'pending') NOT IN ('pending', 'keep')
+             RETURNING id
+            """,
+            {"batch_id": int(batch["id"]), "user_id": acting_user_id},
+        )
+        ignored_count += _books_import_count_update(
+            db,
+            """
+            UPDATE books_import_transfer_items
+               SET final_status = 'ignored',
+                   decision_by = COALESCE(decision_by, :user_id),
+                   decision_at = COALESCE(decision_at, NOW())
+             WHERE batch_id = :batch_id
+               AND decision = 'confirm_transfer'
+             RETURNING id
+            """,
+            {"batch_id": int(batch["id"]), "user_id": acting_user_id},
+        )
+        flagged_count += _books_import_count_update(
+            db,
+            """
+            UPDATE books_import_transfer_items
+               SET final_status = 'flagged',
+                   decision_by = COALESCE(decision_by, :user_id),
+                   decision_at = COALESCE(decision_at, NOW())
+             WHERE batch_id = :batch_id
+               AND COALESCE(decision, 'pending') <> 'confirm_transfer'
+             RETURNING id
+            """,
+            {"batch_id": int(batch["id"]), "user_id": acting_user_id},
+        )
+
+        db.execute(
+            text(
+                """
+                UPDATE books_import_batches
+                   SET status = 'completed',
+                       completed_at = NOW(),
+                       inserted_count = :inserted,
+                       updated_count = :updated,
+                       ignored_count = :ignored,
+                       flagged_count = :flagged
+                 WHERE id = :batch_id
+                """
+            ),
+            {
+                "batch_id": int(batch["id"]),
+                "inserted": inserted_count,
+                "updated": updated_count,
+                "ignored": ignored_count,
+                "flagged": flagged_count,
+            },
+        )
+        db.execute(
+            text(
+                """
+                INSERT INTO books_import_audit_log (batch_id, user_id, client_id, workspace_id, action, metadata)
+                VALUES (:batch_id, :user_id, :client_id, :workspace_id, 'batch_applied', CAST(:metadata AS jsonb))
+                """
+            ),
+            {
+                "batch_id": int(batch["id"]),
+                "user_id": acting_user_id,
+                "client_id": batch.get("client_id"),
+                "workspace_id": batch.get("workspace_id"),
+                "metadata": _books_import_json_dump(
+                    {
+                        "insertedCount": inserted_count,
+                        "updatedCount": updated_count,
+                        "ignoredCount": ignored_count,
+                        "flaggedCount": flagged_count,
+                    }
+                ),
+            },
+        )
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+
+    return _http_success(
+        {"inserted": inserted_count, "updated": updated_count, "ignored": ignored_count, "flagged": flagged_count},
+        message="Import applied successfully",
+    )
+
+
+@router.post("/books-import/batch/{batch_id}/rollback")
+async def gst_books_import_rollback(
+    batch_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    batch = _books_import_batch_or_404(db, request, user, batch_id)
+    db.execute(text("SELECT id FROM books_import_batches WHERE id = :batch_id FOR UPDATE"), {"batch_id": int(batch["id"])})
+    if str(batch.get("status") or "") != "completed":
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Only completed batches can be rolled back")
+
+    module = str(batch.get("module") or "")
+    if module not in BOOKS_IMPORT_STAGING_TABLES:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Unsupported books import module.")
+    staging_table = BOOKS_IMPORT_STAGING_TABLES[module]
+    books_table = BOOKS_IMPORT_BOOKS_TABLES[module]
+    acting_user_id = int(user.id) if getattr(user, "id", None) else batch.get("user_id")
+
+    try:
+        inserted = db.execute(
+            text(
+                f"""
+                SELECT final_result_id
+                  FROM {staging_table}
+                 WHERE batch_id = :batch_id
+                   AND final_status = 'imported'
+                   AND final_result_id IS NOT NULL
+                """
+            ),
+            {"batch_id": int(batch["id"])},
+        ).mappings().all()
+        for row in inserted:
+            db.execute(text(f"DELETE FROM {books_table} WHERE id = :record_id"), {"record_id": int(row["final_result_id"])})
+
+        snapshots = db.execute(
+            text(
+                """
+                SELECT target_record_id, old_data
+                  FROM books_import_update_snapshots
+                 WHERE batch_id = :batch_id
+                   AND target_table = :target_table
+                 ORDER BY id DESC
+                """
+            ),
+            {"batch_id": int(batch["id"]), "target_table": books_table},
+        ).mappings().all()
+        for snapshot in snapshots:
+            target_record_id = _parse_positive_int(str(snapshot.get("target_record_id") or ""))
+            old_data = snapshot.get("old_data")
+            if not target_record_id or not old_data:
+                continue
+            db.execute(text(f"DELETE FROM {books_table} WHERE id = :record_id"), {"record_id": target_record_id})
+            db.execute(
+                text(
+                    f"""
+                    INSERT INTO {books_table}
+                    SELECT (json_populate_record(NULL::{books_table}, CAST(:old_data AS json))).*
+                    """
+                ),
+                {"old_data": _books_import_json_dump(old_data)},
+            )
+
+        db.execute(
+            text(f"UPDATE {staging_table} SET final_status = NULL, final_result_id = NULL WHERE batch_id = :batch_id"),
+            {"batch_id": int(batch["id"])},
+        )
+        db.execute(
+            text("DELETE FROM books_import_update_snapshots WHERE batch_id = :batch_id"),
+            {"batch_id": int(batch["id"])},
+        )
+        db.execute(
+            text(
+                """
+                UPDATE books_import_batches
+                   SET status = 'staged',
+                       completed_at = NULL,
+                       inserted_count = 0,
+                       updated_count = 0,
+                       ignored_count = 0,
+                       flagged_count = 0
+                 WHERE id = :batch_id
+                """
+            ),
+            {"batch_id": int(batch["id"])},
+        )
+        db.execute(
+            text(
+                """
+                INSERT INTO books_import_audit_log (batch_id, user_id, client_id, workspace_id, action, metadata)
+                VALUES (:batch_id, :user_id, :client_id, :workspace_id, 'batch_rollback', CAST(:metadata AS jsonb))
+                """
+            ),
+            {
+                "batch_id": int(batch["id"]),
+                "user_id": acting_user_id,
+                "client_id": batch.get("client_id"),
+                "workspace_id": batch.get("workspace_id"),
+                "metadata": _books_import_json_dump(
+                    {"rolledBackInserts": len(inserted), "restoredUpdates": len(snapshots)}
+                ),
+            },
+        )
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+
+    return _http_success(message=f"Rolled back {len(inserted)} inserted records and restored {len(snapshots)} updated records")
 
 
 @router.delete("/books-import/batch/{batch_id}")

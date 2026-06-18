@@ -124,6 +124,8 @@ class ComplianceGstContractTests(unittest.TestCase):
             "/api/compliance/gst/books-import/batch/{batch_id}/export-review-workbook": {"GET"},
             "/api/compliance/gst/books-import/batch/{batch_id}/import-review-workbook": {"POST"},
             "/api/compliance/gst/books-import/batch/{batch_id}/dry-run": {"GET"},
+            "/api/compliance/gst/books-import/batch/{batch_id}/apply": {"POST"},
+            "/api/compliance/gst/books-import/batch/{batch_id}/rollback": {"POST"},
             "/api/compliance/gst/books-import/batches": {"GET"},
             "/api/compliance/gst/books-import/batch/{batch_id}/results": {"GET"},
             "/api/compliance/gst/books-import/batch/{batch_id}/export-results": {"GET"},
