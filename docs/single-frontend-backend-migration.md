@@ -25,7 +25,7 @@
 | Area | Current state | Target before Java rewrite |
 | --- | --- | --- |
 | Platform backend | Main API and auth on `8116` | Keep as single public API entry point |
-| GST backend | Node service on `5102`, still called through platform backend gateway for remaining Compliance GST books upload/analyze/file-GSTR-1/GSTR-1 JSON helpers, report, and reconciliation paths; context, clients/GSTINs, financial years, uploads, database cloud-file handoff, portal candidate file listing, portal preview/apply, GSTR-1/GSTR-2B/GSTR-3B/E-invoice imports, direct books sales/purchases routes/exports, and books-import review/control/export/template/review-workbook/stage-json/from-connector/apply/rollback routes now run in `platform/backend` | Continue Compliance GST separately from the top-level GST Portal module; finish Go 5 remaining books/books-import routes |
+| GST backend | Node service on `5102`, still called through platform backend gateway for remaining Compliance GST books file-GSTR-1/GSTR-1 JSON helpers, report, and reconciliation paths; context, clients/GSTINs, financial years, uploads, database cloud-file handoff, portal candidate file listing, portal preview/apply, GSTR-1/GSTR-2B/GSTR-3B/E-invoice imports, direct books sales/purchases routes/exports, and all books-import routes now run in `platform/backend` | Continue Compliance GST separately from the top-level GST Portal module; finish Go 5 remaining books routes |
 | Payroll backend | All known Payroll routes run inside `platform/backend`; the `5106` sidecar proxy/auto-start dependency was removed; first Flyway draft exists at `platform/backend/db/migration/V3__payroll_tables.sql` | Validate Payroll Flyway ownership, then keep Node source reference-only until parity acceptance |
 | Tracker backend | Tracker routes run inside `platform/backend`; legacy Node source is not launched by platform scripts; first Flyway draft exists at `platform/backend/db/migration/V2__tracker_tables.sql` | Validate Tracker Flyway ownership and retire legacy source after parity acceptance |
 | 26AS backend | Known 26AS public route groups now run in `platform/backend`, including profile, generic data/import/demo, Data Dock upload/preview/save/export, Recon Hub, Credit Link, reconciliation, gaps, TDS Receivables, and Form 26AS portal sync state routes; the proxy fallback and `3310` launch dependency were removed | Keep legacy Node source reference-only until parity acceptance and plan Flyway-owned table split later |
@@ -49,7 +49,7 @@ These folders are retained for reference or bridge parity while the app is conso
 
 1. Keep tightening guards around legacy standalone folders without deleting them prematurely.
 2. Clean or remap the 10 orphan `payroll_master_records` rows found by the Payroll entity audit before hard Payroll foreign keys are added.
-3. Continue Compliance GST consolidation using `docs/compliance-gst-consolidation-prep.md`; finish Go 5 books-import upload/analyze plus remaining books file import/generated-download/GSTR-1 JSON/file-GSTR-1 helpers.
+3. Continue Compliance GST consolidation using `docs/compliance-gst-consolidation-prep.md`; finish Go 5 remaining books file import/generated-download/GSTR-1 JSON/file-GSTR-1 helpers.
 4. Create Spring Boot/Flyway foundation only after the single public frontend/backend surface and first sidecar merge pattern are stable.
 
 ## Completed Slices
@@ -89,4 +89,5 @@ These folders are retained for reference or bridge parity while the app is conso
 - Compliance GST Go 5 phase 3 moved books sales/purchases CSV/XLSX exports plus books-import result/conflict/error exports and sales/purchases template download into `platform/backend`.
 - Compliance GST Go 5 phase 4 moved books-import review workbook export/import into `platform/backend`.
 - Compliance GST Go 5 phase 5 moved books-import `stage-json` and Tally connector handoff into `platform/backend`.
-- Compliance GST Go 5 phase 6 moved books-import apply/rollback into `platform/backend`; upload/analyze, file import, generated downloads, GSTR-1 JSON, and file-GSTR-1 helpers remain on the sidecar.
+- Compliance GST Go 5 phase 6 moved books-import apply/rollback into `platform/backend`.
+- Compliance GST Go 5 phase 7 moved books-import upload/analyze into `platform/backend`; file import, generated downloads, GSTR-1 JSON, and file-GSTR-1 helpers remain on the sidecar.

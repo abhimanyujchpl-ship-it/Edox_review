@@ -4820,6 +4820,427 @@ BOOKS_IMPORT_NON_GST_FLAG_HEADERS = {
     "supplier_non_gst",
     "supplier_is_non_gst",
 }
+BOOKS_IMPORT_SALES_COLUMN_ALIASES = {
+    "invoice_number": (
+        "invoice number",
+        "invoice no",
+        "inv no",
+        "inv number",
+        "bill no",
+        "bill number",
+        "voucher no",
+        "voucher number",
+        "vch no",
+        "vch number",
+        "reference no",
+        "reference number",
+        "ref no",
+        "ref number",
+        "doc no",
+        "doc number",
+        "sales invoice no",
+        "sales invoice number",
+        "invoice ref",
+        "inv num",
+        "billno",
+        "invno",
+        "document no",
+        "document number",
+        "order no",
+        "serial no",
+        "sr no",
+        "sno",
+        "s no",
+        "sl no",
+        "invoice id",
+        "bill id",
+    ),
+    "invoice_date": (
+        "invoice date",
+        "date",
+        "bill date",
+        "inv date",
+        "doc date",
+        "document date",
+        "sales date",
+        "transaction date",
+        "txn date",
+        "voucher date",
+        "entry date",
+        "invoice dt",
+        "date of invoice",
+        "inv dt",
+        "bill dt",
+        "date of supply",
+    ),
+    "book_date": (
+        "book date",
+        "book voucher date",
+        "posting date",
+        "book entry date",
+        "accounting date",
+        "ledger date",
+        "journal date",
+    ),
+    "customer_name": (
+        "customer name",
+        "party name",
+        "buyer name",
+        "client name",
+        "name",
+        "customer",
+        "party",
+        "buyer",
+        "sold to",
+        "bill to",
+        "account name",
+        "ledger name",
+        "debtor name",
+        "receiver",
+        "consignee",
+        "party account name",
+        "recipient name",
+        "customer party name",
+    ),
+    "customer_gstin": (
+        "customer gstin",
+        "gstin",
+        "gst no",
+        "gst number",
+        "gstin no",
+        "gstin number",
+        "buyer gstin",
+        "party gstin",
+        "gst registration no",
+        "gst reg no",
+        "gstin uin",
+        "gstin or uin",
+        "gstin uin of recipient",
+        "gstin of buyer",
+        "gst in",
+        "gstin of recipient",
+        "gstn",
+    ),
+    "place_of_supply": (
+        "place of supply",
+        "pos",
+        "state",
+        "supply state",
+        "destination state",
+        "supply place",
+        "state of supply",
+        "place",
+        "state code",
+    ),
+    "reverse_charge": (
+        "reverse charge",
+        "reverse charge yes no",
+        "reverse charge applicable",
+        "rc applicable",
+        "rc",
+        "is reverse charge",
+    ),
+    "applicable_tax_rate_pct": (
+        "applicable of tax rate",
+        "applicable tax rate",
+        "applicable rate",
+        "applicable tax",
+        "applicable of tax rate only for leasing business",
+        "applicable tax rate pct",
+    ),
+    "invoice_type": (
+        "invoice type",
+        "type",
+        "bill type",
+        "supply type",
+        "transaction type",
+        "gstr 1 type",
+        "invoice type gstr 1",
+        "invoice type books",
+        "doc type",
+    ),
+    "note_type": ("note type", "credit note type", "debit note type", "cn dn type"),
+    "ecommerce_gstin": (
+        "ecommerce gstin",
+        "e commerce gstin",
+        "ecom gstin",
+        "e commerce operator gstin",
+        "ecommerce operator gstin",
+    ),
+    "other_amount": ("other amount", "other amounts", "other charges", "other"),
+    "sales_ledger_name": (
+        "sales ledger name",
+        "sales ledger",
+        "ledger name",
+        "ledger",
+        "account",
+        "account name",
+        "income ledger",
+        "revenue ledger",
+    ),
+    "vch_type": ("vch type", "voucher type", "voucher_type", "type of voucher", "vch"),
+    "voucher_reference": ("voucher reference", "voucher ref", "vch ref", "ref"),
+    "invoice_value": (
+        "invoice value",
+        "total invoice value",
+        "total",
+        "amount",
+        "bill amount",
+        "gross amount",
+        "grand total",
+        "total amount",
+        "net amount",
+        "invoice total",
+        "total value",
+        "invoice amount",
+        "gross total",
+        "value",
+    ),
+    "taxable_value": (
+        "taxable value",
+        "taxable amount",
+        "base amount",
+        "taxable",
+        "assessable value",
+        "taxable supply",
+        "net taxable value",
+        "taxable turnover",
+        "basic amount",
+    ),
+    "igst": ("igst", "integrated tax", "integrated gst", "igst amount", "i gst", "igst amt", "int tax"),
+    "cgst": ("cgst", "central tax", "central gst", "cgst amount", "c gst", "cgst amt"),
+    "sgst": (
+        "sgst",
+        "state tax",
+        "state gst",
+        "sgst amount",
+        "sgst utgst",
+        "utgst",
+        "s gst",
+        "sgst amt",
+        "sgst and utgst",
+    ),
+    "cess": ("cess", "cess amount", "compensation cess", "cess amt"),
+    "rate": (
+        "rate",
+        "tax rate",
+        "gst rate",
+        "rate percent",
+        "gst percent",
+        "tax percent",
+        "rate of tax",
+        "gst rate percent",
+        "tax rate percent",
+    ),
+    "hsn_code": (
+        "hsn code",
+        "hsn",
+        "sac",
+        "hsn sac",
+        "hsn sac code",
+        "hsn no",
+        "service code",
+        "hsn code sac",
+        "hsn code or sac",
+    ),
+    "description": (
+        "description",
+        "remarks",
+        "particulars",
+        "item",
+        "narration",
+        "details",
+        "item description",
+        "goods description",
+        "notes",
+        "desc",
+    ),
+}
+BOOKS_IMPORT_PURCHASE_COLUMN_ALIASES = {
+    "invoice_number": (
+        "invoice number",
+        "invoice no",
+        "inv no",
+        "bill no",
+        "bill number",
+        "supplier invoice no",
+        "vendor invoice no",
+        "purchase invoice no",
+        "document no",
+        "doc no",
+        "ref no",
+        "reference no",
+        "po no",
+        "purchase no",
+        "sr no",
+        "sno",
+        "s no",
+        "invoice id",
+        "bill id",
+    ),
+    "invoice_date": (
+        "invoice date",
+        "date",
+        "bill date",
+        "inv date",
+        "doc date",
+        "supplier invoice date",
+        "purchase date",
+        "transaction date",
+        "document date",
+        "date of invoice",
+        "inv dt",
+        "bill dt",
+    ),
+    "supplier_name": (
+        "supplier name",
+        "vendor name",
+        "party name",
+        "name",
+        "seller name",
+        "supplier",
+        "vendor",
+        "party",
+        "account name",
+        "creditor name",
+        "purchase party",
+        "sold by",
+        "party account name",
+        "ledger name",
+    ),
+    "supplier_gstin": (
+        "supplier gstin",
+        "vendor gstin",
+        "gstin",
+        "gst no",
+        "gst number",
+        "party gstin",
+        "gstin no",
+        "gstin of supplier",
+        "seller gstin",
+        "gstin uin",
+        "gstin or uin",
+        "gst in",
+        "gstn",
+    ),
+    "book_voucher_number": (
+        "book voucher number",
+        "book voucher no",
+        "voucher number",
+        "voucher no",
+        "vch no",
+        "vch number",
+        "voucher reference",
+        "voucher ref",
+    ),
+    "book_voucher_date": (
+        "book voucher date",
+        "book date",
+        "voucher date",
+        "posting date",
+        "entry date",
+        "book entry date",
+        "accounting date",
+        "journal date",
+    ),
+    "voucher_type": ("voucher type", "voucher_type", "vch type", "type of voucher", "vch"),
+    "ledger_name": (
+        "ledger name",
+        "purchase ledger name",
+        "purchase ledger",
+        "ledger",
+        "account name",
+        "account",
+        "expense account",
+    ),
+    "expense_category": (
+        "expense category",
+        "category",
+        "expense",
+        "itc classification",
+        "itc type",
+        "purchase category",
+        "item category",
+    ),
+    "place_of_supply": ("place of supply", "pos", "state", "supply state", "place", "state code"),
+    "reverse_charge": (
+        "reverse charge",
+        "reverse charge yes no",
+        "reverse charge applicable",
+        "rc",
+        "is reverse charge",
+    ),
+    "applicable_tax_rate_pct": (
+        "applicable of tax rate",
+        "applicable tax rate",
+        "applicable rate",
+        "applicable tax rate pct",
+    ),
+    "note_type": ("note type", "credit note type", "debit note type"),
+    "other_amount": ("other amount", "other amounts", "other charges"),
+    "boe_date": ("boe date", "bill of entry date", "boe"),
+    "boe_number": ("boe number", "boe no", "bill of entry number", "bill of entry no"),
+    "invoice_value": (
+        "invoice value",
+        "total invoice value",
+        "total",
+        "amount",
+        "bill amount",
+        "gross amount",
+        "total amount",
+        "grand total",
+        "net amount",
+        "invoice total",
+        "invoice amount",
+        "gross total",
+        "value",
+    ),
+    "taxable_value": (
+        "taxable value",
+        "taxable amount",
+        "base amount",
+        "taxable",
+        "assessable value",
+        "net taxable value",
+        "taxable turnover",
+        "basic amount",
+    ),
+    "igst": ("igst", "integrated tax", "integrated gst", "igst amount", "igst amt"),
+    "cgst": ("cgst", "central tax", "central gst", "cgst amount", "cgst amt"),
+    "sgst": (
+        "sgst",
+        "state tax",
+        "state gst",
+        "sgst amount",
+        "utgst",
+        "sgst utgst",
+        "sgst amt",
+        "sgst and utgst",
+    ),
+    "cess": ("cess", "compensation cess", "cess amount", "cess amt"),
+    "rate": ("rate", "tax rate", "gst rate", "rate percent", "gst rate percent"),
+    "hsn_code": ("hsn code", "hsn", "sac", "hsn sac", "hsn no", "hsn code or sac"),
+    "description": (
+        "description",
+        "remarks",
+        "particulars",
+        "item",
+        "narration",
+        "details",
+        "item description",
+        "notes",
+        "desc",
+    ),
+    "itc_eligible": (
+        "itc eligible",
+        "itc",
+        "eligible for itc",
+        "input tax credit",
+        "itc eligibility",
+        "input credit",
+    ),
+}
+BOOKS_IMPORT_ALLOWED_FILE_EXTENSIONS = {".csv", ".xlsx", ".xlsm", ".xls"}
 
 
 def _books_import_json_dump(value: Any) -> str:
@@ -4976,6 +5397,274 @@ def _books_import_source_warnings(row: dict[str, Any]) -> list[Any]:
         else:
             normalized.append({"field": "connector_source", "message": str(item)})
     return normalized
+
+
+def _books_import_column_aliases(module: str) -> dict[str, tuple[str, ...]]:
+    if module == "sales":
+        return BOOKS_IMPORT_SALES_COLUMN_ALIASES
+    if module == "purchases":
+        return BOOKS_IMPORT_PURCHASE_COLUMN_ALIASES
+    raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Module must be sales or purchases")
+
+
+def _books_import_normalize_header(value: Any) -> str:
+    normalized = re.sub(r"[\s\-_\/\.\(\)\[\]]+", " ", str(value or "").lower())
+    normalized = re.sub(r"[^a-z0-9 ]+", "", normalized)
+    return normalized.strip()
+
+
+def _books_import_header_alias_map(module: str) -> dict[str, str]:
+    aliases = _books_import_column_aliases(module)
+    header_map: dict[str, str] = {}
+    for field, header_list in aliases.items():
+        candidates = (field, field.replace("_", " "), _books_import_camel_key(field), *header_list)
+        for header in candidates:
+            key = _books_import_normalize_header(header)
+            if key and key not in header_map:
+                header_map[key] = field
+    return header_map
+
+
+def _books_import_detect_column_mapping(sample_row: dict[str, Any], module: str) -> dict[str, str]:
+    header_map = _books_import_header_alias_map(module)
+    mapping: dict[str, str] = {}
+    for raw_key in sample_row.keys():
+        if raw_key == "_source_row_number":
+            continue
+        field = header_map.get(_books_import_normalize_header(raw_key))
+        if field and field not in mapping:
+            mapping[field] = str(raw_key)
+    return mapping
+
+
+def _books_import_cell_has_value(value: Any) -> bool:
+    return value is not None and str(value).strip() != ""
+
+
+def _books_import_trim_row(row: list[Any] | tuple[Any, ...]) -> list[Any]:
+    values = list(row)
+    while values and not _books_import_cell_has_value(values[-1]):
+        values.pop()
+    return values
+
+
+def _books_import_score_header_row(row: list[Any] | tuple[Any, ...]) -> int:
+    score = 0
+    for cell in row:
+        text_value = str(cell or "").strip()
+        if not text_value or text_value == "0":
+            continue
+        if isinstance(cell, str) and not re.fullmatch(r"\d+(\.\d+)?", text_value) and len(text_value) < 80:
+            score += 2
+        elif isinstance(cell, (int, float, Decimal)):
+            score -= 1
+        else:
+            score += 1
+    return score
+
+
+def _books_import_detect_header_index(rows: list[list[Any]]) -> int:
+    best_index = 0
+    best_score = -10**9
+    for index, row in enumerate(rows[:10]):
+        non_empty = sum(1 for cell in row if _books_import_cell_has_value(cell))
+        if non_empty < 3:
+            continue
+        score = _books_import_score_header_row(row)
+        if score > best_score:
+            best_score = score
+            best_index = index
+    return best_index
+
+
+def _books_import_unique_headers(raw_headers: list[Any]) -> list[str]:
+    headers: list[str] = []
+    counts: dict[str, int] = {}
+    for index, raw_header in enumerate(raw_headers, start=1):
+        header = str(raw_header or "").strip() or f"Column {index}"
+        base = header
+        key = _books_import_normalize_header(base) or f"column {index}"
+        count = counts.get(key, 0) + 1
+        counts[key] = count
+        if count > 1:
+            header = f"{base} {count}"
+        headers.append(header)
+    return headers
+
+
+def _books_import_grid_to_rows(rows: list[list[Any]], sheet_name: str) -> dict[str, Any]:
+    trimmed_rows = [_books_import_trim_row(row) for row in rows]
+    if not any(trimmed_rows):
+        return {"data": [], "headerRowIdx": 0, "rawHeaders": [], "sheetName": sheet_name}
+
+    header_row_idx = _books_import_detect_header_index(trimmed_rows)
+    header_source = trimmed_rows[header_row_idx] if header_row_idx < len(trimmed_rows) else []
+    headers = _books_import_unique_headers(header_source)
+    data: list[dict[str, Any]] = []
+    for row_index, raw_row in enumerate(trimmed_rows[header_row_idx + 1 :], start=header_row_idx + 2):
+        if not any(_books_import_cell_has_value(cell) for cell in raw_row):
+            continue
+        width = max(len(headers), len(raw_row))
+        if width > len(headers):
+            headers = _books_import_unique_headers([*headers, *[f"Column {index}" for index in range(len(headers) + 1, width + 1)]])
+        item = {
+            headers[index]: raw_row[index] if index < len(raw_row) else ""
+            for index in range(width)
+        }
+        item["_source_row_number"] = row_index
+        data.append(item)
+    return {"data": data, "headerRowIdx": header_row_idx, "rawHeaders": headers, "sheetName": sheet_name}
+
+
+def _books_import_parse_csv_content(content: bytes, filename: str) -> dict[str, Any]:
+    try:
+        text_value = content.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        text_value = content.decode("cp1252", errors="replace")
+    sample = text_value[:4096]
+    try:
+        dialect = csv.Sniffer().sniff(sample)
+    except csv.Error:
+        dialect = csv.excel
+    rows = [row for row in csv.reader(io.StringIO(text_value), dialect)]
+    sheet_name = Path(filename or "CSV").stem or "CSV"
+    return _books_import_grid_to_rows(rows, sheet_name)
+
+
+def _books_import_parse_xlsx_content(content: bytes) -> dict[str, Any]:
+    from openpyxl import load_workbook
+
+    workbook = load_workbook(io.BytesIO(content), data_only=True, read_only=True)
+    worksheet = None
+    for candidate in workbook.worksheets:
+        if getattr(candidate, "sheet_state", "visible") == "visible" and candidate.title != "_Lists":
+            worksheet = candidate
+            break
+    worksheet = worksheet or workbook.worksheets[0]
+    rows = [list(row) for row in worksheet.iter_rows(values_only=True)]
+    return _books_import_grid_to_rows(rows, worksheet.title)
+
+
+def _books_import_parse_xls_content(content: bytes) -> dict[str, Any]:
+    try:
+        import xlrd
+    except ImportError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Legacy .xls files require xlrd on the backend. Save the workbook as .xlsx or .csv and upload again.",
+        ) from exc
+
+    workbook = xlrd.open_workbook(file_contents=content)
+    sheet = None
+    for candidate in workbook.sheets():
+        if getattr(candidate, "visibility", 0) == 0 and candidate.name != "_Lists":
+            sheet = candidate
+            break
+    sheet = sheet or workbook.sheet_by_index(0)
+    rows: list[list[Any]] = []
+    for row_index in range(sheet.nrows):
+        values: list[Any] = []
+        for col_index in range(sheet.ncols):
+            cell = sheet.cell(row_index, col_index)
+            if cell.ctype == xlrd.XL_CELL_DATE:
+                try:
+                    values.append(xlrd.xldate.xldate_as_datetime(cell.value, workbook.datemode))
+                except Exception:
+                    values.append(cell.value)
+            else:
+                values.append(cell.value)
+        rows.append(values)
+    return _books_import_grid_to_rows(rows, sheet.name)
+
+
+def _books_import_parse_tabular_file(filename: str, content: bytes) -> dict[str, Any]:
+    suffix = Path(filename or "").suffix.lower()
+    if suffix not in BOOKS_IMPORT_ALLOWED_FILE_EXTENSIONS:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Only Excel and CSV files are allowed.")
+    if not content:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="No file uploaded")
+    if suffix == ".csv":
+        return _books_import_parse_csv_content(content, filename)
+    if suffix in {".xlsx", ".xlsm"}:
+        return _books_import_parse_xlsx_content(content)
+    return _books_import_parse_xls_content(content)
+
+
+def _books_import_mapped_upload_row(row: dict[str, Any], mapping: dict[str, str]) -> dict[str, Any]:
+    mapped = dict(row)
+    for field, raw_key in mapping.items():
+        mapped[field] = row.get(raw_key)
+    return mapped
+
+
+def _books_import_is_upload_data_row(row: dict[str, Any]) -> bool:
+    values = [
+        value
+        for key, value in row.items()
+        if key != "_source_row_number" and _books_import_cell_has_value(value)
+    ]
+    if len(values) < 2:
+        return False
+    first_value = str(values[0] or "").strip().lower()
+    return first_value not in {"total", "grand total", "sub total", "subtotal", "sum"}
+
+
+def _books_import_upload_rows_for_staging(data: list[dict[str, Any]], mapping: dict[str, str]) -> list[dict[str, Any]]:
+    return [
+        _books_import_mapped_upload_row(row, mapping)
+        for row in data
+        if isinstance(row, dict) and _books_import_is_upload_data_row(row)
+    ]
+
+
+def _books_import_normalize_mapped_row(row: dict[str, Any], mapping: dict[str, str], module: str) -> dict[str, Any]:
+    mapped = _books_import_mapped_upload_row(row, mapping)
+    normalizer = _books_import_normalize_sales_row if module == "sales" else _books_import_normalize_purchase_row
+    return normalizer(mapped)
+
+
+def _books_import_analyze_parsed_file(parsed: dict[str, Any], module: str) -> dict[str, Any]:
+    aliases = _books_import_column_aliases(module)
+    data = parsed.get("data") if isinstance(parsed.get("data"), list) else []
+    sample_row = next((row for row in data if isinstance(row, dict)), {})
+    column_mapping = _books_import_detect_column_mapping(sample_row, module)
+    raw_headers = [
+        str(header)
+        for header in (parsed.get("rawHeaders") if isinstance(parsed.get("rawHeaders"), list) else list(sample_row.keys()))
+        if str(header) != "_source_row_number"
+    ]
+    header_map = _books_import_header_alias_map(module)
+    unmapped_raw_headers = [
+        header
+        for header in raw_headers
+        if _books_import_normalize_header(header) not in header_map
+    ]
+    expected_fields = list(aliases.keys())
+    return {
+        "headerRowIdx": int(parsed.get("headerRowIdx") or 0),
+        "totalRows": len(data),
+        "rawHeaders": raw_headers,
+        "columnMapping": column_mapping,
+        "mappedCount": len(column_mapping),
+        "totalExpected": len(expected_fields),
+        "unmappedRawHeaders": unmapped_raw_headers,
+        "unmappedExpectedFields": [field for field in expected_fields if field not in column_mapping],
+        "sampleRows": [
+            _books_import_normalize_mapped_row(row, column_mapping, module)
+            for row in data[:3]
+            if isinstance(row, dict)
+        ],
+    }
+
+
+def _books_import_missing_critical_fields(module: str, column_mapping: dict[str, str]) -> list[str]:
+    critical_fields = (
+        ("invoice_date", "book_date", "taxable_value")
+        if module == "sales"
+        else ("invoice_date", "book_voucher_date", "taxable_value")
+    )
+    missing = [field for field in critical_fields if field not in column_mapping]
+    return missing if len(missing) == len(critical_fields) else []
 
 
 def _books_import_decision(value: Any) -> str | None:
@@ -5597,6 +6286,7 @@ def _books_import_stage_rows(
     params_list: list[dict[str, Any]] = []
     for index, raw in enumerate(rows, start=1):
         raw_row = raw if isinstance(raw, dict) else {}
+        row_number = _parse_positive_int(str(raw_row.get("_source_row_number") or "")) or index
         normalized = normalizer(raw_row)
         effective_date = next((normalized.get(field) for field in date_column_candidates if normalized.get(field)), None)
         computed_return_period = _books_import_return_period(effective_date)
@@ -5630,12 +6320,12 @@ def _books_import_stage_rows(
                     is_out_of_period = True
                     warnings.append({"field": "date", "message": f"Invoice date {effective_date} is outside selected range"})
         if errors:
-            validation_issues.append({"row": index, "errors": errors})
+            validation_issues.append({"row": row_number, "errors": errors})
         for key in totals:
             totals[key] += _books_import_number(normalized.get(key), 0.0)
         params = {
             "batch_id": batch_id,
-            "row_number": index,
+            "row_number": row_number,
             "computed_return_period": computed_return_period,
             "validation_errors": _books_import_json_dump(errors),
             "validation_warnings": _books_import_json_dump(warnings),
@@ -5722,6 +6412,10 @@ def _books_import_stage_json_rows(
     end_date = _books_import_date(payload.get("endDate") or payload.get("end_date"))
     source_type = _clean_text(payload.get("sourceType") or payload.get("source_type") or "json") or "json"
     source_label = _clean_text(payload.get("sourceLabel") or payload.get("source_label") or source_type or "JSON source")
+    original_filename = _clean_text(payload.get("originalFilename") or payload.get("original_filename") or source_label) or source_label
+    stored_filename = _clean_text(payload.get("storedFilename") or payload.get("stored_filename"))
+    raw_file_size = _parse_positive_int(str(payload.get("fileSize") or payload.get("file_size") or ""))
+    file_size = raw_file_size or len(_books_import_json_dump({"rows": payload.get("rows") or [], "transferRows": payload.get("transferRows") or []}).encode("utf-8"))
     rows = payload.get("rows") if isinstance(payload.get("rows"), list) else []
     transfer_rows = payload.get("transferRows") if isinstance(payload.get("transferRows"), list) else payload.get("transfer_rows")
     transfer_rows = transfer_rows if isinstance(transfer_rows, list) else []
@@ -5791,9 +6485,9 @@ def _books_import_stage_json_rows(
                 "return_period": return_period,
                 "start_date": start_date,
                 "end_date": end_date,
-                "original_filename": source_label[:180],
-                "stored_filename": f"{source_type[:60]}:{int(time.time() * 1000)}",
-                "file_size": len(_books_import_json_dump({"rows": rows, "transferRows": transfer_rows}).encode("utf-8")),
+                "original_filename": original_filename[:180],
+                "stored_filename": (stored_filename or f"{source_type[:60]}:{int(time.time() * 1000)}")[:255],
+                "file_size": file_size,
             },
         ).mappings().first()
         batch = _sql_row_dict(batch_row)
@@ -5908,6 +6602,49 @@ def _books_import_stage_json_response(staged: dict[str, Any]) -> dict[str, Any]:
         },
         message=f"{staged['sourceLabel'] or 'Source data'} staged successfully",
     )
+
+
+def _multipart_form_text(form: Any, *keys: str, default: str = "") -> str:
+    for key in keys:
+        value = form.get(key)
+        if value is None or hasattr(value, "filename"):
+            continue
+        text_value = str(value).strip()
+        if text_value:
+            return text_value
+    return default
+
+
+def _books_import_store_uploaded_file(original_filename: str, content: bytes) -> str:
+    safe_name = safe_cloud_file_name(original_filename, "books-import-upload")
+    token = hashlib.sha1(f"{time.time_ns()}:{safe_name}".encode("utf-8")).hexdigest()[:8]
+    stored_filename = f"imports/{int(time.time() * 1000)}-{token}-{safe_name}"
+    uploads_root = _compliance_uploads_root()
+    target = (uploads_root / stored_filename).resolve()
+    try:
+        target.relative_to(uploads_root)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid upload file name.") from exc
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(content)
+    return stored_filename
+
+
+def _books_import_upload_validation_entries(validation_issues: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    entries: list[dict[str, Any]] = []
+    for issue in validation_issues:
+        issue_errors = issue.get("errors") if isinstance(issue.get("errors"), list) else []
+        for item in issue_errors:
+            item = item if isinstance(item, dict) else {"message": str(item)}
+            entries.append(
+                {
+                    "row_number": issue.get("row"),
+                    "field_name": item.get("field"),
+                    "error_value": None,
+                    "error": item.get("message") or "Validation error",
+                }
+            )
+    return entries
 
 
 def _books_import_varchar_limits(db: Session, table_name: str) -> dict[str, int]:
@@ -10679,6 +11416,266 @@ async def gst_apply_portal_import(
             except Exception:
                 db.rollback()
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"Failed to import portal file: {exc}") from exc
+
+
+@router.post("/books-import/analyze-columns")
+async def gst_books_import_analyze_columns(
+    request: Request,
+    user: LocalAuthUser = Depends(get_current_user),
+) -> Any:
+    try:
+        form = await request.form()
+        upload = form.get("file")
+        if upload is None or not hasattr(upload, "read"):
+            return JSONResponse(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                content={"success": False, "message": "No file uploaded"},
+            )
+        module = _multipart_form_text(form, "module", default="sales").lower()
+        _books_import_column_aliases(module)
+        filename = getattr(upload, "filename", "") or "books-import-upload"
+        content = await upload.read()
+        parsed = _books_import_parse_tabular_file(filename, content)
+        if not parsed.get("data"):
+            return JSONResponse(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                content={"success": False, "message": "No data found in file"},
+            )
+        return {"success": True, **_books_import_analyze_parsed_file(parsed, module)}
+    except HTTPException as exc:
+        return JSONResponse(
+            status_code=exc.status_code,
+            content={"success": False, "message": str(exc.detail), "error": str(exc.detail)},
+        )
+    except Exception as exc:
+        return JSONResponse(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            content={"success": False, "message": str(exc), "error": str(exc)},
+        )
+
+
+@router.post("/books-import/upload")
+async def gst_books_import_upload(
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> Any:
+    upload_record: dict[str, Any] | None = None
+    try:
+        form = await request.form()
+        upload = form.get("file")
+        if upload is None or not hasattr(upload, "read"):
+            return JSONResponse(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                content={"success": False, "message": "No file uploaded"},
+            )
+
+        client_id = _parse_positive_int(_multipart_form_text(form, "clientId", "client_id"))
+        financial_year_id = _parse_positive_int(_multipart_form_text(form, "financialYearId", "financial_year_id"))
+        module = _multipart_form_text(form, "module").lower()
+        raw_import_mode = _multipart_form_text(form, "importMode", "import_mode", default="strict").lower()
+        import_mode = "flexible" if raw_import_mode == "relaxed" else raw_import_mode
+        period_type = _multipart_form_text(form, "periodType", "period_type", default="month").lower()
+        return_period = _clean_optional_text(_multipart_form_text(form, "returnPeriod", "return_period"))
+        start_date = _books_import_date(_multipart_form_text(form, "startDate", "start_date"))
+        end_date = _books_import_date(_multipart_form_text(form, "endDate", "end_date"))
+        gstin_id = _multipart_form_text(form, "gstinId", "gstin_id")
+
+        if not client_id or not financial_year_id or not module:
+            return JSONResponse(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                content={"success": False, "message": "Client, financial year, and module are required"},
+            )
+        if module not in {"sales", "purchases"}:
+            return JSONResponse(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                content={"success": False, "message": "Module must be sales or purchases"},
+            )
+        if import_mode not in {"strict", "flexible"}:
+            return JSONResponse(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                content={"success": False, "message": "Import mode must be 'strict' or 'flexible'"},
+            )
+        if period_type not in {"month", "range"}:
+            period_type = "month"
+
+        workspace = _resolve_workspace_for_compliance_gst(db, request, user)
+        _company_or_404(db, workspace.id, client_id)
+        _financial_year_or_404(db, workspace.id, financial_year_id)
+
+        raw_filename = getattr(upload, "filename", "") or "books-import-upload"
+        original_filename = safe_cloud_file_name(raw_filename, "books-import-upload")
+        content_type = str(getattr(upload, "content_type", "") or "")
+        content = await upload.read()
+        stored_filename = _books_import_store_uploaded_file(original_filename, content)
+
+        upload_record = _create_gst_upload_record(
+            db,
+            client_id=client_id,
+            financial_year_id=financial_year_id,
+            user_id=int(user.id) if getattr(user, "id", None) else None,
+            upload_type="books_sales_import" if module == "sales" else "books_purchases_import",
+            return_period=return_period if period_type == "month" else None,
+            original_filename=original_filename,
+            stored_filename=stored_filename,
+            file_size=len(content),
+            content_type=content_type,
+        )
+
+        parsed = _books_import_parse_tabular_file(original_filename, content)
+        data = parsed.get("data") if isinstance(parsed.get("data"), list) else []
+        if not data:
+            _finalize_gst_upload(
+                db,
+                int(upload_record["id"]),
+                processed=0,
+                success_count=0,
+                failed_count=1,
+                error_message="No data found in file",
+                return_period=return_period if period_type == "month" else None,
+                final_status="error",
+            )
+            return JSONResponse(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                content={"success": False, "message": "No data found in file"},
+            )
+
+        analysis = _books_import_analyze_parsed_file(parsed, module)
+        column_mapping = analysis["columnMapping"]
+        missing_critical = _books_import_missing_critical_fields(module, column_mapping)
+        if missing_critical:
+            error_message = (
+                "Column headers in the uploaded file do not match any recognised format. "
+                f"Detected columns: {', '.join(analysis['rawHeaders'][:10])}. "
+                "Expected columns like: Invoice Date, Party Name, GSTIN, Taxable Value, IGST, CGST, SGST."
+            )
+            _finalize_gst_upload(
+                db,
+                int(upload_record["id"]),
+                processed=0,
+                success_count=0,
+                failed_count=1,
+                error_message=error_message,
+                return_period=return_period if period_type == "month" else None,
+                final_status="error",
+            )
+            return JSONResponse(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                content={
+                    "success": False,
+                    "message": "The uploaded file columns could not be recognised.",
+                    "details": {
+                        "detectedColumns": analysis["rawHeaders"][:20],
+                        "unmappedColumns": analysis["unmappedRawHeaders"][:20],
+                        "unmappedExpectedFields": analysis["unmappedExpectedFields"][:20],
+                        "hint": "Ensure your file has standard column headers like: Invoice No, Invoice Date, Party Name, GSTIN, Taxable Value, IGST, CGST, SGST.",
+                    },
+                },
+            )
+
+        staging_rows = _books_import_upload_rows_for_staging(data, column_mapping)
+        if not staging_rows:
+            _finalize_gst_upload(
+                db,
+                int(upload_record["id"]),
+                processed=0,
+                success_count=0,
+                failed_count=1,
+                error_message="No data found in file",
+                return_period=return_period if period_type == "month" else None,
+                final_status="error",
+            )
+            return JSONResponse(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                content={"success": False, "message": "No data found in file"},
+            )
+
+        staged = _books_import_stage_json_rows(
+            db=db,
+            request=request,
+            user=user,
+            payload={
+                "clientId": client_id,
+                "financialYearId": financial_year_id,
+                "module": module,
+                "importMode": import_mode,
+                "periodType": period_type,
+                "returnPeriod": return_period,
+                "startDate": start_date,
+                "endDate": end_date,
+                "gstinId": gstin_id,
+                "sourceType": "file_upload",
+                "sourceLabel": original_filename,
+                "originalFilename": original_filename,
+                "storedFilename": stored_filename,
+                "fileSize": len(content),
+                "rows": staging_rows,
+            },
+        )
+
+        response_payload = _books_import_stage_json_response(staged)
+        response_payload["message"] = "File uploaded and staged successfully"
+        response_data = response_payload.setdefault("data", {})
+        response_data["uploadId"] = upload_record["id"]
+        response_data["columnMapping"] = column_mapping
+        response_data["columnDiagnostics"] = {
+            "mappedColumns": column_mapping,
+            "unmappedFileColumns": analysis["unmappedRawHeaders"],
+            "unmappedExpectedFields": analysis["unmappedExpectedFields"],
+            "headerRowDetected": analysis["headerRowIdx"],
+        }
+
+        validation_entries = _books_import_upload_validation_entries(staged["validationIssues"])
+        if validation_entries:
+            _record_gst_upload_validation_errors(db, int(upload_record["id"]), validation_entries)
+        validation_error_count = len(staged["validationIssues"])
+        _finalize_gst_upload(
+            db,
+            int(upload_record["id"]),
+            processed=int(staged["totalRows"]),
+            success_count=max(int(staged["totalRows"]) - validation_error_count, 0),
+            failed_count=validation_error_count,
+            return_period=return_period if period_type == "month" else None,
+        )
+        return response_payload
+    except HTTPException as exc:
+        db.rollback()
+        if upload_record:
+            try:
+                _finalize_gst_upload(
+                    db,
+                    int(upload_record["id"]),
+                    processed=0,
+                    success_count=0,
+                    failed_count=1,
+                    error_message=str(exc.detail),
+                    final_status="error",
+                )
+            except Exception:
+                db.rollback()
+        return JSONResponse(
+            status_code=exc.status_code,
+            content={"success": False, "message": str(exc.detail), "error": str(exc.detail)},
+        )
+    except Exception as exc:
+        db.rollback()
+        if upload_record:
+            try:
+                _finalize_gst_upload(
+                    db,
+                    int(upload_record["id"]),
+                    processed=0,
+                    success_count=0,
+                    failed_count=1,
+                    error_message=str(exc),
+                    final_status="error",
+                )
+            except Exception:
+                db.rollback()
+        return JSONResponse(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            content={"success": False, "message": "Failed to upload file", "error": str(exc)},
+        )
 
 
 @router.post("/books-import/stage-json")

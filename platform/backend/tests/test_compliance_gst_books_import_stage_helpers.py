@@ -50,6 +50,46 @@ class ComplianceGstBooksImportStageHelperTests(unittest.TestCase):
         self.assertEqual(confidence, 100)
         self.assertEqual(differences, [])
 
+    def test_upload_column_mapping_detects_common_sales_headers(self):
+        row = {
+            "Invoice No": "INV-1",
+            "Invoice Date": "2025-04-03",
+            "Party Name": "Acme",
+            "Party GSTIN": "29ABCDE1234F1Z5",
+            "Taxable Value": "1000",
+        }
+
+        mapping = gst_proxy._books_import_detect_column_mapping(row, "sales")
+
+        self.assertEqual(mapping["invoice_number"], "Invoice No")
+        self.assertEqual(mapping["invoice_date"], "Invoice Date")
+        self.assertEqual(mapping["customer_name"], "Party Name")
+        self.assertEqual(mapping["customer_gstin"], "Party GSTIN")
+        self.assertEqual(mapping["taxable_value"], "Taxable Value")
+
+    def test_csv_parser_detects_header_row_and_preserves_source_row(self):
+        content = (
+            "Books Export,,,,\n"
+            "Invoice No,Invoice Date,Party Name,Taxable Value,IGST\n"
+            "INV-1,2025-04-03,Acme,1000,180\n"
+        ).encode("utf-8")
+
+        parsed = gst_proxy._books_import_parse_tabular_file("sales.csv", content)
+
+        self.assertEqual(parsed["headerRowIdx"], 1)
+        self.assertEqual(parsed["rawHeaders"][:5], ["Invoice No", "Invoice Date", "Party Name", "Taxable Value", "IGST"])
+        self.assertEqual(parsed["data"][0]["_source_row_number"], 3)
+
+    def test_upload_row_mapping_keeps_source_row_number(self):
+        row = {"Invoice No": "INV-1", "Invoice Date": "2025-04-03", "_source_row_number": 8}
+        mapping = gst_proxy._books_import_detect_column_mapping(row, "sales")
+
+        mapped = gst_proxy._books_import_mapped_upload_row(row, mapping)
+
+        self.assertEqual(mapped["invoice_number"], "INV-1")
+        self.assertEqual(mapped["invoice_date"], "2025-04-03")
+        self.assertEqual(mapped["_source_row_number"], 8)
+
 
 if __name__ == "__main__":
     unittest.main()
