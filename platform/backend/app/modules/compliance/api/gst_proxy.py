@@ -3,6 +3,7 @@ from __future__ import annotations
 import csv
 from dataclasses import dataclass
 from datetime import date, datetime
+from decimal import Decimal
 import gzip
 import hashlib
 import io
@@ -4462,11 +4463,15 @@ def _books_load_dataset(
     filters: dict[str, Any],
     page: int,
     limit: int,
+    ids: list[int] | None = None,
 ) -> dict[str, Any]:
     config = BOOKS_CONFIG[module_key]
     params: dict[str, Any] = {"client_id": client_id}
     where_clauses = ["client_id = :client_id"]
     _books_append_where(where_clauses=where_clauses, params=params, filters=filters, module_key=module_key)
+    if ids:
+        where_clauses.append("id = ANY(:ids)")
+        params["ids"] = ids
     where_sql = " AND ".join(where_clauses)
 
     data_params = dict(params)
@@ -4516,6 +4521,178 @@ def _books_load_dataset(
             "totalPages": max(1, (total_records + limit - 1) // limit) if limit > 0 else 1,
         },
     }
+
+
+BOOKS_SALES_EXPORT_COLUMN_ORDER = [
+    "id",
+    "client_id",
+    "financial_year_id",
+    "return_period",
+    "gstin_id",
+    "invoice_number",
+    "invoice_date",
+    "book_date",
+    "customer_name",
+    "customer_gstin",
+    "place_of_supply",
+    "reverse_charge",
+    "applicable_tax_rate_pct",
+    "invoice_type",
+    "note_type",
+    "ecommerce_gstin",
+    "other_amount",
+    "sales_ledger_name",
+    "voucher_reference",
+    "vch_type",
+    "invoice_value",
+    "taxable_value",
+    "igst",
+    "cgst",
+    "sgst",
+    "cess",
+    "rate",
+    "hsn_code",
+    "description",
+    "fingerprint",
+    "created_at",
+    "updated_at",
+    "invalid_gstin",
+    "out_of_period",
+    "amount_mismatch",
+    "duplicate_count",
+]
+BOOKS_PURCHASE_EXPORT_COLUMN_ORDER = [
+    "id",
+    "client_id",
+    "financial_year_id",
+    "return_period",
+    "gstin_id",
+    "invoice_number",
+    "invoice_date",
+    "supplier_name",
+    "supplier_gstin",
+    "book_voucher_number",
+    "voucher_type",
+    "book_voucher_date",
+    "ledger_name",
+    "expense_category",
+    "place_of_supply",
+    "reverse_charge",
+    "applicable_tax_rate_pct",
+    "note_type",
+    "other_amount",
+    "boe_date",
+    "boe_number",
+    "invoice_value",
+    "taxable_value",
+    "igst",
+    "cgst",
+    "sgst",
+    "cess",
+    "rate",
+    "hsn_code",
+    "description",
+    "itc_eligible",
+    "itc_eligible_normalized",
+    "fingerprint",
+    "created_at",
+    "updated_at",
+    "invalid_gstin",
+    "out_of_period",
+    "amount_mismatch",
+    "duplicate_count",
+]
+
+
+def _books_parse_ids(value: Any) -> list[int]:
+    if isinstance(value, list):
+        raw_items = value
+    else:
+        text_value = str(value or "").strip()
+        raw_items = text_value.split(",") if text_value else []
+    parsed: list[int] = []
+    seen: set[int] = set()
+    for item in raw_items:
+        item_id = _parse_positive_int(str(item or ""))
+        if item_id and item_id not in seen:
+            parsed.append(item_id)
+            seen.add(item_id)
+    return parsed
+
+
+def _export_scalar(value: Any) -> Any:
+    if isinstance(value, (date, datetime)):
+        return value.isoformat()
+    if isinstance(value, Decimal):
+        return float(value)
+    if isinstance(value, (dict, list)):
+        return json.dumps(value, default=str, separators=(",", ":"))
+    return "" if value is None else value
+
+
+def _ordered_export_rows(rows: list[dict[str, Any]], preferred_columns: list[str]) -> list[dict[str, Any]]:
+    preferred = set(preferred_columns)
+    ordered_rows: list[dict[str, Any]] = []
+    for row in rows:
+        ordered: dict[str, Any] = {}
+        for column in preferred_columns:
+            if column in row:
+                ordered[column] = _export_scalar(row.get(column))
+        for column, value in row.items():
+            if column not in preferred:
+                ordered[column] = _export_scalar(value)
+        ordered_rows.append(ordered)
+    return ordered_rows
+
+
+def _rows_to_csv_response(rows: list[dict[str, Any]], filename: str) -> StreamingResponse:
+    buffer = io.StringIO()
+    if rows:
+        writer = csv.DictWriter(buffer, fieldnames=list(rows[0].keys()), lineterminator="\n")
+        writer.writeheader()
+        writer.writerows(rows)
+    safe_name = re.sub(r"[^A-Za-z0-9_.-]+", "_", filename).strip("_") or "export.csv"
+    if not safe_name.lower().endswith(".csv"):
+        safe_name += ".csv"
+    return StreamingResponse(
+        io.BytesIO(buffer.getvalue().encode("utf-8")),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{safe_name}"'},
+    )
+
+
+def _rows_to_xlsx_workbook(sheets: dict[str, list[dict[str, Any]]]) -> Any:
+    try:
+        from openpyxl import Workbook
+        from openpyxl.styles import Font, PatternFill
+        from openpyxl.utils import get_column_letter
+    except ImportError as exc:
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"openpyxl unavailable: {exc}") from exc
+
+    workbook = Workbook()
+    default_sheet = workbook.active
+    first = True
+    for sheet_name, rows in sheets.items():
+        sheet = default_sheet if first else workbook.create_sheet()
+        first = False
+        sheet.title = re.sub(r"[:\\/?*\[\]]+", "_", sheet_name)[:31] or "Sheet"
+        headers = list(rows[0].keys()) if rows else []
+        if headers:
+            sheet.append(headers)
+            for cell in sheet[1]:
+                cell.font = Font(bold=True, color="FFFFFFFF")
+                cell.fill = PatternFill("solid", fgColor="FF37474F")
+            for row in rows:
+                sheet.append([_export_scalar(row.get(header)) for header in headers])
+            for column_index, header in enumerate(headers, start=1):
+                max_width = min(48, max(len(str(header)) + 2, 12))
+                sheet.column_dimensions[get_column_letter(column_index)].width = max_width
+            sheet.freeze_panes = "A2"
+    return workbook
+
+
+def _rows_to_xlsx_response(rows: list[dict[str, Any]], sheet_name: str, filename: str) -> StreamingResponse:
+    return _xlsx_stream_response(_rows_to_xlsx_workbook({sheet_name: rows}), filename)
 
 
 def _books_selected_gstin_id(
@@ -4854,6 +5031,263 @@ def _books_import_result_rows(
         payload["module"] = batch.get("module")
         records.append(payload)
     return {"records": records, "total": total, "sourceInfo": source_info}
+
+
+def _books_import_export_value(row: dict[str, Any], *keys: str) -> Any:
+    for key in keys:
+        value = row.get(key)
+        if value is not None and value != "":
+            return value
+    return ""
+
+
+def _books_import_result_export_row(row: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "Batch Code": row.get("batch_code") or "",
+        "Module": row.get("module") or "",
+        "How Imported": row.get("how_imported") or "",
+        "Source Details": row.get("source_label") or "",
+        "Record Scope": row.get("record_scope") or "",
+        "Final Status": row.get("final_status") or row.get("result_status") or "",
+        "Row Number": row.get("row_number") or "",
+        "Staging ID": row.get("id") or "",
+        "Books Result ID": row.get("final_result_id") or row.get("existing_record_id") or "",
+        "Invoice Number": row.get("invoice_number") or "",
+        "Invoice Date": row.get("invoice_date") or "",
+        "Book Date": _books_import_export_value(row, "book_date", "book_voucher_date"),
+        "Party Name": _books_import_export_value(row, "customer_name", "supplier_name", "party_name"),
+        "Party GSTIN": _books_import_export_value(row, "customer_gstin", "supplier_gstin", "party_gstin"),
+        "Place of Supply": row.get("place_of_supply") or "",
+        "Invoice Type": row.get("invoice_type") or "",
+        "Note Type": row.get("note_type") or "",
+        "Voucher Type": _books_import_export_value(row, "vch_type", "voucher_type"),
+        "Reference": _books_import_export_value(row, "voucher_reference", "book_voucher_number"),
+        "Return Period": row.get("computed_return_period") or "",
+        "Invoice Value": row.get("invoice_value") or "",
+        "Taxable Value": row.get("taxable_value") or "",
+        "IGST": row.get("igst") or "",
+        "CGST": row.get("cgst") or "",
+        "SGST": row.get("sgst") or "",
+        "Cess": row.get("cess") or "",
+        "Match Category": row.get("match_category") or "",
+        "Match Confidence": row.get("match_confidence") or "",
+        "Decision": row.get("decision") or "",
+        "Reason": row.get("decision_reason") or "",
+        "Updated By": row.get("decision_by_name") or row.get("decision_by") or "",
+        "Updated At": row.get("decision_at") or "",
+        "Valid": "" if row.get("is_valid") is None else row.get("is_valid"),
+        "Out of Period": "" if row.get("is_out_of_period") is None else row.get("is_out_of_period"),
+        "Duplicate in Upload": "" if row.get("is_duplicate_in_upload") is None else row.get("is_duplicate_in_upload"),
+        "Validation Errors": _export_scalar(row.get("validation_errors") or []),
+        "Validation Warnings": _export_scalar(row.get("validation_warnings") or []),
+        "Differences": _export_scalar(row.get("differences") or []),
+        "Existing Record": _export_scalar(row.get("existing_record") or None),
+    }
+
+
+def _books_import_template_workbook(module_key: str) -> Any:
+    try:
+        from openpyxl import Workbook
+        from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+        from openpyxl.utils import get_column_letter
+        from openpyxl.worksheet.datavalidation import DataValidation
+    except ImportError as exc:
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"openpyxl unavailable: {exc}") from exc
+
+    invoice_types_sales = [
+        "Regular B2B",
+        "SEZ with payment",
+        "SEZ without payment",
+        "Deemed Exports",
+        "Exports with payment",
+        "Exports without payment",
+        "B2C (Large)",
+        "B2C (Small)",
+        "Reverse Charge B2B",
+    ]
+    place_of_supply = [
+        "01 - Jammu & Kashmir",
+        "02 - Himachal Pradesh",
+        "03 - Punjab",
+        "04 - Chandigarh",
+        "05 - Uttarakhand",
+        "06 - Haryana",
+        "07 - Delhi",
+        "08 - Rajasthan",
+        "09 - Uttar Pradesh",
+        "10 - Bihar",
+        "11 - Sikkim",
+        "12 - Arunachal Pradesh",
+        "13 - Nagaland",
+        "14 - Manipur",
+        "15 - Mizoram",
+        "16 - Tripura",
+        "17 - Meghalaya",
+        "18 - Assam",
+        "19 - West Bengal",
+        "20 - Jharkhand",
+        "21 - Odisha",
+        "22 - Chhattisgarh",
+        "23 - Madhya Pradesh",
+        "24 - Gujarat",
+        "26 - Dadra & Nagar Haveli and Daman & Diu",
+        "27 - Maharashtra",
+        "28 - Andhra Pradesh",
+        "29 - Karnataka",
+        "30 - Goa",
+        "31 - Lakshadweep",
+        "32 - Kerala",
+        "33 - Tamil Nadu",
+        "34 - Puducherry",
+        "35 - Andaman & Nicobar Islands",
+        "36 - Telangana",
+        "37 - Andhra Pradesh (New)",
+        "38 - Ladakh",
+        "97 - Other Territory",
+        "96 - Other Country",
+    ]
+    reverse_charge = ["Y", "N"]
+    note_types = ["Invoice", "Debit Note", "Credit Note"]
+    itc_eligible = ["Yes", "No"]
+    itc_classification = ["Inputs", "Capital Goods", "Input Services", "Ineligible"]
+    sales_columns = [
+        ("invoice_number", 22, None),
+        ("invoice_date", 15, None),
+        ("customer_gstin", 20, None),
+        ("customer_name", 32, None),
+        ("invoice_type", 24, "invoice_types_sales"),
+        ("place_of_supply", 34, "place_of_supply"),
+        ("reverse_charge", 16, "reverse_charge"),
+        ("applicable_tax_rate_pct", 22, None),
+        ("taxable_value", 16, None),
+        ("igst", 12, None),
+        ("cgst", 12, None),
+        ("sgst", 12, None),
+        ("cess", 12, None),
+        ("invoice_value", 16, None),
+        ("note_type", 16, "note_types"),
+        ("original_invoice_number", 24, None),
+        ("original_invoice_date", 22, None),
+        ("ecommerce_gstin", 20, None),
+        ("sales_ledger_name", 22, None),
+        ("voucher_reference", 20, None),
+        ("voucher_type", 18, None),
+        ("remarks", 30, None),
+    ]
+    purchase_columns = [
+        ("invoice_number", 22, None),
+        ("invoice_date", 15, None),
+        ("supplier_gstin", 20, None),
+        ("supplier_name", 32, None),
+        ("invoice_type", 16, None),
+        ("place_of_supply", 34, "place_of_supply"),
+        ("reverse_charge", 16, "reverse_charge"),
+        ("applicable_tax_rate_pct", 22, None),
+        ("taxable_value", 16, None),
+        ("igst", 12, None),
+        ("cgst", 12, None),
+        ("sgst", 12, None),
+        ("cess", 12, None),
+        ("invoice_value", 16, None),
+        ("note_type", 16, "note_types"),
+        ("original_invoice_number", 24, None),
+        ("original_invoice_date", 22, None),
+        ("itc_eligible", 14, "itc_eligible"),
+        ("itc_classification", 22, "itc_classification"),
+        ("purchase_ledger_name", 22, None),
+        ("voucher_reference", 20, None),
+        ("voucher_type", 18, None),
+        ("remarks", 30, None),
+    ]
+    sample_sales = {
+        "invoice_number": "INV-001",
+        "invoice_date": "2025-04-01",
+        "customer_gstin": "29AABCT1332L1ZV",
+        "customer_name": "Sample Customer Pvt Ltd",
+        "invoice_type": "Regular B2B",
+        "place_of_supply": "29 - Karnataka",
+        "reverse_charge": "N",
+        "taxable_value": 100000,
+        "igst": 0,
+        "cgst": 9000,
+        "sgst": 9000,
+        "cess": 0,
+        "invoice_value": 118000,
+        "note_type": "Invoice",
+        "sales_ledger_name": "Sales",
+        "voucher_type": "Sales",
+    }
+    sample_purchases = {
+        "invoice_number": "BILL-001",
+        "invoice_date": "2025-04-01",
+        "supplier_gstin": "27AABCT1332L1ZV",
+        "supplier_name": "Sample Supplier Pvt Ltd",
+        "invoice_type": "B2B",
+        "place_of_supply": "27 - Maharashtra",
+        "reverse_charge": "N",
+        "taxable_value": 100000,
+        "igst": 0,
+        "cgst": 9000,
+        "sgst": 9000,
+        "cess": 0,
+        "invoice_value": 118000,
+        "note_type": "Invoice",
+        "itc_eligible": "Yes",
+        "itc_classification": "Inputs",
+        "purchase_ledger_name": "Purchases",
+        "voucher_type": "Purchase",
+    }
+    list_values = {
+        "invoice_types_sales": invoice_types_sales,
+        "place_of_supply": place_of_supply,
+        "reverse_charge": reverse_charge,
+        "note_types": note_types,
+        "itc_eligible": itc_eligible,
+        "itc_classification": itc_classification,
+    }
+    columns = sales_columns if module_key == "sales" else purchase_columns
+    sample = sample_sales if module_key == "sales" else sample_purchases
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "Sales" if module_key == "sales" else "Purchases"
+    lists_sheet = workbook.create_sheet("_Lists")
+    lists_sheet.sheet_state = "veryHidden"
+    for list_index, values in enumerate(list_values.values(), start=1):
+        for row_index, value in enumerate(values, start=1):
+            lists_sheet.cell(row=row_index, column=list_index, value=value)
+
+    header_fill = PatternFill("solid", fgColor="FF37474F")
+    dropdown_fill = PatternFill("solid", fgColor="FF6A1B9A")
+    sample_fill = PatternFill("solid", fgColor="FFF3E5F5")
+    bottom_border = Border(bottom=Side(style="thin", color="FFFFFFFF"))
+    for column_index, (key, width, list_key) in enumerate(columns, start=1):
+        cell = sheet.cell(row=1, column=column_index, value=key)
+        cell.font = Font(bold=True, color="FFFFFFFF", size=10)
+        cell.fill = dropdown_fill if list_key else header_fill
+        cell.alignment = Alignment(horizontal="center", vertical="center")
+        cell.border = bottom_border
+        sheet.column_dimensions[get_column_letter(column_index)].width = width
+        sample_cell = sheet.cell(row=2, column=column_index, value=sample.get(key, ""))
+        sample_cell.fill = sample_fill
+        sample_cell.font = Font(color="FF757575", italic=True, size=10)
+        if list_key:
+            list_column = list(list_values).index(list_key) + 1
+            list_letter = get_column_letter(list_column)
+            validation = DataValidation(
+                type="list",
+                formula1=f"='_Lists'!${list_letter}$1:${list_letter}${len(list_values[list_key])}",
+                allow_blank=True,
+                showErrorMessage=True,
+                errorTitle="Select a valid value",
+                error=f'Please select a value from the dropdown list for "{key}".',
+            )
+            sheet.add_data_validation(validation)
+            validation.add(f"{get_column_letter(column_index)}2:{get_column_letter(column_index)}1000")
+    hint_cell = sheet.cell(row=3, column=1, value="Delete this sample row before uploading. Purple columns have dropdowns.")
+    hint_cell.font = Font(italic=True, color="FF757575", size=9)
+    sheet.merge_cells(start_row=3, start_column=1, end_row=3, end_column=len(columns))
+    sheet.freeze_panes = "A2"
+    return workbook
 
 
 def _cache_get_scope(key: str) -> ScopeSnapshot | None:
@@ -9154,6 +9588,284 @@ async def gst_books_import_batch_results(
             "totalPages": max(1, (total + limit - 1) // limit),
         }
     )
+
+
+@router.get("/books-import/batch/{batch_id}/export-results")
+async def gst_books_import_export_results(
+    batch_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> StreamingResponse:
+    batch = _books_import_batch_or_404(db, request, user, batch_id)
+    status_filter = str(request.query_params.get("status") or "all").strip().lower()
+    if status_filter not in BOOKS_IMPORT_RESULT_STATUS_VALUES:
+        status_filter = "all"
+    search = str(request.query_params.get("search") or "").strip()
+    summary = _books_import_result_summary(db, batch)
+    result = _books_import_result_rows(
+        db,
+        batch,
+        status_filter=status_filter,
+        search=search,
+        include_pagination=False,
+    )
+    summary_rows = [
+        {"Metric": "Batch Code", "Value": batch.get("batch_code") or ""},
+        {"Metric": "Module", "Value": batch.get("module") or ""},
+        {"Metric": "How Imported", "Value": result["sourceInfo"].get("how_imported") or ""},
+        {"Metric": "Source Details", "Value": result["sourceInfo"].get("source_label") or ""},
+        {"Metric": "Status Filter", "Value": status_filter},
+        {"Metric": "All Rows", "Value": summary.get("all", 0)},
+        {"Metric": "Imported", "Value": summary.get("imported", 0)},
+        {"Metric": "Updated", "Value": summary.get("updated", 0)},
+        {"Metric": "Ignored", "Value": summary.get("ignored", 0)},
+        {"Metric": "Flagged", "Value": summary.get("flagged", 0)},
+        {"Metric": "Pending", "Value": summary.get("pending", 0)},
+    ]
+    workbook = _rows_to_xlsx_workbook(
+        {
+            "Summary": summary_rows,
+            "Batch Results": [_books_import_result_export_row(row) for row in result["records"]],
+        }
+    )
+    suffix = "all" if status_filter == "all" else status_filter
+    return _xlsx_stream_response(workbook, f"batch_results_{batch.get('batch_code') or batch_id}_{suffix}.xlsx")
+
+
+@router.get("/books-import/batch/{batch_id}/export-conflicts")
+async def gst_books_import_export_conflicts(
+    batch_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> StreamingResponse:
+    batch = _books_import_batch_or_404(db, request, user, batch_id)
+    module = str(batch.get("module") or "")
+    staging_table = BOOKS_IMPORT_STAGING_TABLES.get(module, "books_import_staging_purchases")
+    books_table = BOOKS_IMPORT_BOOKS_TABLES.get(module, "books_purchases")
+    rows = db.execute(
+        text(
+            f"""
+            SELECT s.*,
+                   CASE WHEN s.matched_existing_id IS NOT NULL THEN row_to_json(e.*) ELSE NULL END AS existing_record
+              FROM {staging_table} s
+              LEFT JOIN {books_table} e ON e.id = s.matched_existing_id
+             WHERE s.batch_id = :batch_id AND s.match_category = 'conflict'
+             ORDER BY s.row_number
+            """
+        ),
+        {"batch_id": int(batch["id"])},
+    ).mappings().all()
+    export_rows: list[dict[str, Any]] = []
+    for row_mapping in rows:
+        row = _sql_row_dict(row_mapping)
+        existing = _books_import_json_object(row.get("existing_record")) or {}
+        base = {
+            "Row #": row.get("row_number"),
+            "Match Confidence": f"{row.get('match_confidence') or 0}%",
+            "Decision": row.get("decision") or "Pending",
+            "Invoice Number (Uploaded)": row.get("invoice_number") or "",
+            "Invoice Number (Existing)": existing.get("invoice_number") or "",
+        }
+        if module == "sales":
+            base.update(
+                {
+                    "Customer Name (Uploaded)": row.get("customer_name") or "",
+                    "Customer Name (Existing)": existing.get("customer_name") or "",
+                    "Customer GSTIN (Uploaded)": row.get("customer_gstin") or "",
+                    "Customer GSTIN (Existing)": existing.get("customer_gstin") or "",
+                    "Date (Uploaded)": row.get("book_date") or row.get("invoice_date") or "",
+                    "Date (Existing)": existing.get("book_date") or existing.get("invoice_date") or "",
+                    "Taxable (Uploaded)": row.get("taxable_value") or "",
+                    "Taxable (Existing)": existing.get("taxable_value") or "",
+                    "Taxable Variance": row.get("variance_taxable") or "",
+                    "IGST (Uploaded)": row.get("igst") or "",
+                    "IGST (Existing)": existing.get("igst") or "",
+                    "CGST (Uploaded)": row.get("cgst") or "",
+                    "CGST (Existing)": existing.get("cgst") or "",
+                    "SGST (Uploaded)": row.get("sgst") or "",
+                    "SGST (Existing)": existing.get("sgst") or "",
+                    "Total Variance": row.get("variance_total") or "",
+                    "Differences": _export_scalar(row.get("differences")),
+                }
+            )
+        else:
+            base.update(
+                {
+                    "Supplier Name (Uploaded)": row.get("supplier_name") or "",
+                    "Supplier Name (Existing)": existing.get("supplier_name") or "",
+                    "Supplier GSTIN (Uploaded)": row.get("supplier_gstin") or "",
+                    "Supplier GSTIN (Existing)": existing.get("supplier_gstin") or "",
+                    "Date (Uploaded)": row.get("book_voucher_date") or row.get("invoice_date") or "",
+                    "Date (Existing)": existing.get("book_voucher_date") or existing.get("invoice_date") or "",
+                    "Taxable (Uploaded)": row.get("taxable_value") or "",
+                    "Taxable (Existing)": existing.get("taxable_value") or "",
+                    "Taxable Variance": row.get("variance_taxable") or "",
+                    "IGST (Uploaded)": row.get("igst") or "",
+                    "IGST (Existing)": existing.get("igst") or "",
+                    "CGST (Uploaded)": row.get("cgst") or "",
+                    "CGST (Existing)": existing.get("cgst") or "",
+                    "SGST (Uploaded)": row.get("sgst") or "",
+                    "SGST (Existing)": existing.get("sgst") or "",
+                    "Total Variance": row.get("variance_total") or "",
+                    "ITC Eligible": "Yes" if row.get("itc_eligible") else "No",
+                    "Differences": _export_scalar(row.get("differences")),
+                }
+            )
+        export_rows.append(base)
+    return _rows_to_xlsx_response(export_rows, "Conflicts", f"conflicts_{batch.get('batch_code') or batch_id}.xlsx")
+
+
+@router.get("/books-import/batch/{batch_id}/export-errors")
+async def gst_books_import_export_errors(
+    batch_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> StreamingResponse:
+    batch = _books_import_batch_or_404(db, request, user, batch_id)
+    module = str(batch.get("module") or "")
+    staging_table = BOOKS_IMPORT_STAGING_TABLES.get(module, "books_import_staging_purchases")
+    party_select = (
+        "s.customer_name AS party_name, s.customer_gstin AS party_gstin"
+        if module == "sales"
+        else "s.supplier_name AS party_name, s.supplier_gstin AS party_gstin"
+    )
+    rows = db.execute(
+        text(
+            f"""
+            SELECT
+               s.row_number,
+               s.match_category,
+               s.invoice_number,
+               s.invoice_date,
+               {party_select},
+               s.taxable_value,
+               s.igst,
+               s.cgst,
+               s.sgst,
+               s.cess,
+               s.invoice_value,
+               s.computed_return_period,
+               s.is_valid,
+               s.is_out_of_period,
+               s.is_duplicate_in_upload,
+               s.validation_errors,
+               s.validation_warnings,
+               s.decision,
+               s.decision_reason,
+               s.match_confidence
+              FROM {staging_table} s
+             WHERE s.batch_id = :batch_id
+               AND (
+                 s.is_valid = FALSE
+                 OR s.is_out_of_period = TRUE
+                 OR s.is_duplicate_in_upload = TRUE
+                 OR jsonb_array_length(COALESCE(s.validation_errors, '[]'::jsonb)) > 0
+                 OR jsonb_array_length(COALESCE(s.validation_warnings, '[]'::jsonb)) > 0
+               )
+             ORDER BY s.row_number
+            """
+        ),
+        {"batch_id": int(batch["id"])},
+    ).mappings().all()
+    export_rows = [
+        {
+            "row_number": row.get("row_number"),
+            "match_category": row.get("match_category"),
+            "invoice_number": row.get("invoice_number"),
+            "invoice_date": row.get("invoice_date"),
+            "party_name": row.get("party_name"),
+            "party_gstin": row.get("party_gstin"),
+            "taxable_value": row.get("taxable_value"),
+            "igst": row.get("igst"),
+            "cgst": row.get("cgst"),
+            "sgst": row.get("sgst"),
+            "cess": row.get("cess"),
+            "invoice_value": row.get("invoice_value"),
+            "computed_return_period": row.get("computed_return_period"),
+            "is_valid": row.get("is_valid"),
+            "is_out_of_period": row.get("is_out_of_period"),
+            "is_duplicate_in_upload": row.get("is_duplicate_in_upload"),
+            "validation_errors": _export_scalar(row.get("validation_errors") or []),
+            "validation_warnings": _export_scalar(row.get("validation_warnings") or []),
+            "decision": row.get("decision") or "pending",
+            "decision_reason": row.get("decision_reason") or "",
+            "match_confidence": row.get("match_confidence"),
+        }
+        for row in rows
+    ]
+    return _rows_to_xlsx_response(export_rows, "Import Issues", f"import_issues_{batch.get('batch_code') or batch_id}.xlsx")
+
+
+@router.get("/books-import/template/{module}")
+async def gst_books_import_template(
+    module: str,
+    request: Request,
+    user: LocalAuthUser = Depends(get_current_user),
+) -> StreamingResponse:
+    _ = (request, user)
+    module_name = str(module or "").strip().lower()
+    if module_name not in {"sales", "purchases"}:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Module must be sales or purchases")
+    return _xlsx_stream_response(_books_import_template_workbook(module_name), f"books_{module_name}_template.xlsx")
+
+
+def _books_export_response(
+    *,
+    module_key: str,
+    client_id: int,
+    request: Request,
+    db: Session,
+    user: LocalAuthUser,
+) -> StreamingResponse:
+    workspace = _resolve_workspace_for_compliance_gst(db, request, user)
+    company = _company_or_404(db, workspace.id, client_id)
+    filters = _books_parse_filters(db, company, request, module_key)
+    if not filters.get("financialYearId"):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Financial year is required.")
+    export_format = str(request.query_params.get("format") or "csv").strip().lower()
+    if export_format not in {"csv", "xlsx"}:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Unsupported export format. Use csv or xlsx.")
+    ids = _books_parse_ids(request.query_params.get("ids"))
+    dataset = _books_load_dataset(
+        db,
+        module_key=module_key,
+        client_id=client_id,
+        filters=filters,
+        page=1,
+        limit=0,
+        ids=ids,
+    )
+    preferred_columns = BOOKS_SALES_EXPORT_COLUMN_ORDER if module_key == "sales" else BOOKS_PURCHASE_EXPORT_COLUMN_ORDER
+    rows = _ordered_export_rows(dataset["records"], preferred_columns)
+    safe_period = filters.get("returnPeriod") or "all"
+    safe_scope = "selected" if ids else "filtered"
+    filename = f"books_{module_key}_{filters['financialYearId']}_{safe_period}_{safe_scope}.{export_format}"
+    if export_format == "xlsx":
+        return _rows_to_xlsx_response(rows, f"books_{module_key}", filename)
+    return _rows_to_csv_response(rows, filename)
+
+
+@router.get("/books/sales/client/{client_id}/export")
+async def gst_books_sales_export(
+    client_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> StreamingResponse:
+    return _books_export_response(module_key="sales", client_id=client_id, request=request, db=db, user=user)
+
+
+@router.get("/books/purchases/client/{client_id}/export")
+async def gst_books_purchases_export(
+    client_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> StreamingResponse:
+    return _books_export_response(module_key="purchases", client_id=client_id, request=request, db=db, user=user)
 
 
 @router.get("/books/sales/client/{client_id}")
