@@ -10,6 +10,7 @@ import re
 import threading
 import time
 from typing import Any, Dict
+import zipfile
 import zlib
 
 import httpx
@@ -71,6 +72,33 @@ GENERATED_RECONCILIATION_PARTY_RE = re.compile(
     re.IGNORECASE,
 )
 GSTIN_RE = re.compile(r"^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][A-Z0-9]Z[A-Z0-9]$")
+PORTAL_RETURN_TYPES = {"GSTR1", "GSTR2B", "GSTR3B", "EINVOICE"}
+PORTAL_MONTHS: tuple[tuple[str, str], ...] = (
+    ("JANUARY", "01"),
+    ("FEBRUARY", "02"),
+    ("MARCH", "03"),
+    ("APRIL", "04"),
+    ("MAY", "05"),
+    ("JUNE", "06"),
+    ("JULY", "07"),
+    ("AUGUST", "08"),
+    ("SEPTEMBER", "09"),
+    ("OCTOBER", "10"),
+    ("NOVEMBER", "11"),
+    ("DECEMBER", "12"),
+)
+PORTAL_MONTH_BY_NAME = {
+    alias: mm
+    for name, mm in PORTAL_MONTHS
+    for alias in (name, name[:3], *(("SEPT",) if name == "SEPTEMBER" else ()))
+}
+PORTAL_MONTH_NAME_BY_MM = {mm: name for name, mm in PORTAL_MONTHS}
+PORTAL_ALLOWED_EXTENSIONS = {
+    "GSTR1": {".zip", ".json"},
+    "GSTR2B": {".json", ".xlsx", ".xls", ".zip"},
+    "GSTR3B": {".pdf"},
+    "EINVOICE": {".xlsx", ".xls", ".csv"},
+}
 
 PREDEFINED_FINANCIAL_YEARS: tuple[tuple[date, date, str], ...] = tuple(
     (
@@ -2131,6 +2159,749 @@ def _sidecar_financial_year_id(row: dict[str, Any]) -> int:
     return value if value > 0 else 0
 
 
+def _portal_downloads_root() -> Path:
+    return (_repo_root() / "GSTDownloads").resolve()
+
+
+def _portal_automation_runs_path() -> Path:
+    return _portal_downloads_root() / "_automation_runs.json"
+
+
+def _portal_normalize_return_type(value: Any) -> str:
+    token = re.sub(r"[\s_-]+", "", str(value or "").strip().upper())
+    if token in {"EINVOICE", "EINV"}:
+        return "EINVOICE"
+    if token in {"GSTR1", "R1"}:
+        return "GSTR1"
+    if token in {"GSTR2B", "R2B"}:
+        return "GSTR2B"
+    if token in {"GSTR3B", "R3B"}:
+        return "GSTR3B"
+    return token
+
+
+def _portal_month_name_from_return_period(return_period: Any) -> str:
+    return PORTAL_MONTH_NAME_BY_MM.get(str(return_period or "")[:2], "")
+
+
+def _portal_format_return_period(return_period: Any) -> str:
+    text_value = str(return_period or "").strip()
+    if not re.fullmatch(r"\d{6}", text_value):
+        return text_value or "-"
+    return f"{_portal_month_name_from_return_period(text_value) or text_value[:2]} {text_value[2:]}"
+
+
+def _portal_financial_year_parts(financial_year: Any) -> dict[str, Any] | None:
+    if isinstance(financial_year, dict):
+        raw = str(
+            financial_year.get("name")
+            or financial_year.get("year_name")
+            or financial_year.get("fy_year")
+            or financial_year
+            or ""
+        ).strip()
+    else:
+        raw = str(financial_year or "").strip()
+    match = re.search(r"(20\d{2})\D*(\d{2,4})", raw)
+    if not match:
+        return None
+    start = int(match.group(1))
+    end = int(f"20{match.group(2)}" if len(match.group(2)) == 2 else match.group(2))
+    if not start or not end:
+        return None
+    return {"start": start, "end": end, "short": f"{start}-{str(end)[-2:]}", "long": f"{start}-{end}"}
+
+
+def _portal_financial_year_aliases(financial_year: Any) -> list[str]:
+    parts = _portal_financial_year_parts(financial_year)
+    if not parts:
+        return []
+    return [
+        parts["short"],
+        parts["long"],
+        f"FY{parts['short']}",
+        f"FY{parts['long']}",
+        f"FY {parts['short']}",
+        f"FY {parts['long']}",
+    ]
+
+
+def _portal_normalize_financial_year_label(value: Any) -> str:
+    parts = _portal_financial_year_parts(value)
+    return str(parts["short"]).upper() if parts else str(value or "").strip().upper()
+
+
+def _portal_return_period_from_month(month_name: Any, financial_year: Any) -> str:
+    parts = _portal_financial_year_parts(financial_year)
+    month = PORTAL_MONTH_BY_NAME.get(str(month_name or "").strip().upper())
+    if not parts or not month:
+        return ""
+    year = parts["start"] if int(month) >= 4 else parts["end"]
+    return f"{month}{year}"
+
+
+def _portal_return_period_from_text(value: Any) -> str:
+    text_value = str(value or "").upper()
+    matches = list(re.finditer(r"(?:^|[^0-9])((0[1-9]|1[0-2])20\d{2})(?:[^0-9]|$)", text_value))
+    if matches:
+        return matches[-1].group(1)
+
+    month_token = (
+        r"(JAN(?:UARY)?|FEB(?:RUARY)?|MAR(?:CH)?|APR(?:IL)?|MAY|JUN(?:E)?|JUL(?:Y)?|"
+        r"AUG(?:UST)?|SEP(?:T|TEMBER)?|OCT(?:OBER)?|NOV(?:EMBER)?|DEC(?:EMBER)?)"
+    )
+    month_first = list(re.finditer(rf"\b{month_token}[\s._-]*(20\d{{2}})\b", text_value))
+    if month_first:
+        match = month_first[-1]
+        month = PORTAL_MONTH_BY_NAME.get(match.group(1)) or PORTAL_MONTH_BY_NAME.get(match.group(1)[:3])
+        if month:
+            return f"{month}{match.group(2)}"
+
+    year_first = list(re.finditer(rf"\b(20\d{{2}})[\s._-]*{month_token}\b", text_value))
+    if year_first:
+        match = year_first[-1]
+        month = PORTAL_MONTH_BY_NAME.get(match.group(2)) or PORTAL_MONTH_BY_NAME.get(match.group(2)[:3])
+        if month:
+            return f"{month}{match.group(1)}"
+    return ""
+
+
+def _portal_return_period_from_path(file_path: Path, financial_year: Any) -> str:
+    file_period = _portal_return_period_from_text(file_path.name)
+    if file_period:
+        return file_period
+    for part in file_path.parts:
+        if PORTAL_MONTH_BY_NAME.get(str(part or "").strip().upper()):
+            return _portal_return_period_from_month(part, financial_year)
+    return ""
+
+
+def _portal_extract_gstins_from_text(value: Any) -> list[str]:
+    matches = re.findall(r"[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][0-9A-Z]{3}", str(value or "").upper())
+    return list(dict.fromkeys(matches))
+
+
+def _portal_unique_gstins(values: list[Any] | tuple[Any, ...]) -> list[str]:
+    return list(dict.fromkeys(filter(None, (_normalize_return_gstin(value) for value in values))))
+
+
+def _portal_is_plain_dict(value: Any) -> bool:
+    return isinstance(value, dict)
+
+
+def _portal_read_json_file(file_path: Path) -> Any:
+    return json.loads(file_path.read_text(encoding="utf-8"))
+
+
+def _portal_infer_json_scope(value: Any, fallback_text: str = "") -> dict[str, Any]:
+    if not _portal_is_plain_dict(value):
+        return {"gstins": _portal_extract_gstins_from_text(fallback_text), "returnPeriod": _portal_return_period_from_text(fallback_text)}
+    data = value.get("data") if isinstance(value.get("data"), dict) else {}
+    gstins = _portal_unique_gstins(
+        [
+            value.get("gstin"),
+            value.get("gstn"),
+            value.get("gstinNo"),
+            value.get("gstin_no"),
+            value.get("ctin"),
+            data.get("gstin"),
+            data.get("gstn"),
+            data.get("gstinNo"),
+            *_portal_extract_gstins_from_text(fallback_text),
+        ]
+    )
+    return_period = _portal_return_period_from_text(
+        value.get("fp")
+        or value.get("rtnprd")
+        or value.get("returnPeriod")
+        or value.get("return_period")
+        or value.get("period")
+        or data.get("fp")
+        or data.get("rtnprd")
+        or data.get("returnPeriod")
+        or data.get("return_period")
+        or fallback_text
+    )
+    return {"gstins": gstins, "returnPeriod": return_period}
+
+
+def _portal_infer_file_content_scope(file_path: Path, return_type: str) -> dict[str, Any]:
+    ext = file_path.suffix.lower()
+    if return_type not in {"GSTR1", "GSTR2B"} or ext not in {".json", ".zip"}:
+        return {"gstins": [], "returnPeriod": ""}
+    try:
+        if ext == ".json":
+            return _portal_infer_json_scope(_portal_read_json_file(file_path), file_path.name)
+        with zipfile.ZipFile(file_path) as archive:
+            json_names = [name for name in archive.namelist() if name.lower().endswith(".json")]
+            if not json_names:
+                return {"gstins": [], "returnPeriod": ""}
+            with archive.open(json_names[0]) as handle:
+                payload = json.loads(handle.read().decode("utf-8"))
+            return _portal_infer_json_scope(payload, f"{file_path.name} {Path(json_names[0]).name}")
+    except Exception:
+        return {"gstins": [], "returnPeriod": ""}
+
+
+def _portal_candidate_matches_return_type(file_path: Path, return_type: str) -> bool:
+    if file_path.suffix.lower() not in PORTAL_ALLOWED_EXTENSIONS.get(return_type, set()):
+        return False
+    path_text = str(file_path).lower()
+    file_name = file_path.name.lower()
+    parts = [part.lower() for part in file_path.parts]
+    if return_type == "EINVOICE":
+        return "einvoice" in parts or file_name.startswith("einv_") or "e-invoice" in file_name
+    if return_type == "GSTR1":
+        return "gstr1" in parts and not file_name.startswith("einv_") and "einvoice" not in parts
+    if return_type == "GSTR2B":
+        return "gstr2b" in parts or "_r2b_" in path_text
+    if return_type == "GSTR3B":
+        return "gstr3b" in parts or "gstr3b" in file_name
+    return False
+
+
+def _portal_read_automation_runs() -> list[dict[str, Any]]:
+    path = _portal_automation_runs_path()
+    if not path.exists() or not path.is_file():
+        return []
+    try:
+        parsed = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return []
+    runs = parsed.get("runs") if isinstance(parsed, dict) else parsed
+    if isinstance(runs, dict):
+        return [item for item in runs.values() if isinstance(item, dict)]
+    if isinstance(runs, list):
+        return [item for item in runs if isinstance(item, dict)]
+    return []
+
+
+def _portal_automation_run_gstins(run: dict[str, Any]) -> list[str]:
+    return _portal_unique_gstins(
+        [
+            run.get("selected_gstin"),
+            run.get("entity_gstin"),
+            run.get("company_gstin"),
+            run.get("gstin"),
+            run.get("gstin_number"),
+        ]
+    )
+
+
+def _portal_automation_record_return_period(record: dict[str, Any], financial_year: Any) -> str:
+    direct = _portal_return_period_from_text(
+        record.get("returnPeriod")
+        or record.get("return_period")
+        or record.get("period")
+        or record.get("file_name")
+        or record.get("file_path")
+        or ""
+    )
+    return direct or _portal_return_period_from_month(record.get("month"), financial_year)
+
+
+def _portal_gst_downloads_root_from_path(file_path: Any) -> Path | None:
+    try:
+        resolved = Path(str(file_path or "")).resolve()
+    except Exception:
+        return None
+    parts = resolved.parts
+    for index, part in enumerate(parts):
+        if part.lower() == "gstdownloads":
+            return Path(*parts[: index + 1]).resolve()
+    return None
+
+
+def _portal_current_root_path_for_recorded_path(file_path: Any) -> Path | None:
+    source_root = _portal_gst_downloads_root_from_path(file_path)
+    if not source_root:
+        return None
+    try:
+        relative = Path(str(file_path)).resolve().relative_to(source_root)
+    except Exception:
+        return None
+    return (_portal_downloads_root() / relative).resolve()
+
+
+def _portal_download_roots() -> list[Path]:
+    roots: dict[str, Path] = {}
+    root = _portal_downloads_root()
+    if root.exists() and root.is_dir():
+        roots[str(root).lower()] = root
+    for run in _portal_read_automation_runs():
+        file_paths = list(run.get("downloaded_files") if isinstance(run.get("downloaded_files"), list) else [])
+        records = run.get("download_records") if isinstance(run.get("download_records"), list) else []
+        file_paths.extend(record.get("file_path") or record.get("filePath") for record in records if isinstance(record, dict))
+        for file_path in file_paths:
+            candidate = _portal_gst_downloads_root_from_path(file_path)
+            if candidate and candidate.exists() and candidate.is_dir():
+                roots[str(candidate).lower()] = candidate
+    return list(roots.values())
+
+
+def _portal_walk_files(root: Path, limit: int = 1500) -> list[Path]:
+    files: list[Path] = []
+    stack = [root]
+    while stack and len(files) < limit:
+        current = stack.pop()
+        try:
+            entries = list(current.iterdir())
+        except OSError:
+            continue
+        for entry in entries:
+            if len(files) >= limit:
+                break
+            name = entry.name.lower()
+            try:
+                if entry.is_dir():
+                    if name.startswith("_") or name == "notices":
+                        continue
+                    stack.append(entry)
+                elif entry.is_file():
+                    files.append(entry.resolve())
+            except OSError:
+                continue
+    return files
+
+
+def _portal_find_files_by_name(
+    file_name: Any,
+    *,
+    company_name: Any = "",
+    financial_year: Any = "",
+    return_type: str = "",
+    month: Any = "",
+    limit: int = 20,
+) -> list[Path]:
+    target = str(file_name or "").strip().lower()
+    if not target:
+        return []
+    company = str(company_name or "").strip().upper()
+    month_name = str(month or "").strip().upper()
+    aliases = [alias.upper() for alias in _portal_financial_year_aliases(financial_year)]
+    matches: list[Path] = []
+    for root in _portal_download_roots():
+        for candidate in _portal_walk_files(root):
+            if len(matches) >= limit:
+                return matches
+            if candidate.name.lower() != target:
+                continue
+            upper_path = str(candidate).upper()
+            parts = [part.upper() for part in candidate.parts]
+            if company and company not in upper_path:
+                continue
+            if month_name and month_name not in parts:
+                continue
+            if return_type and return_type not in parts:
+                continue
+            if aliases and not any(alias in upper_path for alias in aliases):
+                continue
+            matches.append(candidate)
+    return matches
+
+
+def _portal_resolve_automation_record_file_path(
+    *,
+    file_path: Any = "",
+    file_name: Any = "",
+    company_name: Any = "",
+    financial_year: Any = "",
+    return_type: str = "",
+    month: Any = "",
+    allow_name_search: bool = True,
+) -> Path | None:
+    candidates: list[Path] = []
+    recorded_path = str(file_path or "").strip()
+    recorded_name = str(file_name or (Path(recorded_path).name if recorded_path else "")).strip()
+    if recorded_path:
+        candidates.append(Path(recorded_path).resolve())
+        remapped = _portal_current_root_path_for_recorded_path(recorded_path)
+        if remapped:
+            candidates.append(remapped)
+    if recorded_name and allow_name_search:
+        company = str(company_name or "").strip()
+        month_name = str(month or "").strip()
+        for alias in _portal_financial_year_aliases(financial_year):
+            if company and month_name and return_type:
+                candidates.append((_portal_downloads_root() / company / f"FY{alias}" / return_type / month_name / recorded_name).resolve())
+        if company and month_name and return_type and _portal_financial_year_aliases(financial_year):
+            candidates.extend(
+                _portal_find_files_by_name(
+                    recorded_name,
+                    company_name=company,
+                    financial_year=financial_year,
+                    return_type=return_type,
+                    month=month_name,
+                )
+            )
+    seen: set[str] = set()
+    for candidate in candidates:
+        key = str(candidate).lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        try:
+            if candidate.exists() and candidate.is_file():
+                return candidate
+        except OSError:
+            continue
+    return None
+
+
+def _portal_record_file_exists(record: dict[str, Any], run: dict[str, Any], financial_year: Any, return_type: str) -> bool:
+    record_period = _portal_automation_record_return_period(record, financial_year)
+    return (
+        _portal_resolve_automation_record_file_path(
+            file_path=record.get("file_path") or record.get("filePath"),
+            file_name=record.get("file_name") or record.get("fileName"),
+            company_name=run.get("company_name"),
+            financial_year=financial_year or run.get("financial_year") or run.get("financialYear"),
+            return_type=return_type,
+            month=record.get("month") or _portal_month_name_from_return_period(record_period),
+            allow_name_search=False,
+        )
+        is not None
+    )
+
+
+def _portal_list_download_diagnostics(
+    *,
+    return_type: str,
+    financial_year: Any,
+    return_period: str,
+    selected_gstin: str,
+) -> list[dict[str, Any]]:
+    selected = _normalize_return_gstin(selected_gstin)
+    target_fy = _portal_normalize_financial_year_label(financial_year)
+    diagnostics: list[dict[str, Any]] = []
+    for run in _portal_read_automation_runs():
+        run_return_type = _portal_normalize_return_type(run.get("active_return_tab") or run.get("return_type") or "")
+        run_return_types = [
+            _portal_normalize_return_type(item)
+            for item in (run.get("return_types") if isinstance(run.get("return_types"), list) else [])
+        ]
+        if run_return_type != return_type and return_type not in run_return_types:
+            continue
+        run_fy = _portal_normalize_financial_year_label(run.get("financial_year") or run.get("financialYear") or "")
+        if target_fy and run_fy and run_fy != target_fy:
+            continue
+        run_gstins = _portal_automation_run_gstins(run)
+        if selected and run_gstins and selected not in run_gstins:
+            continue
+        records = run.get("download_records") if isinstance(run.get("download_records"), list) else []
+        for record in records:
+            if not isinstance(record, dict):
+                continue
+            if _portal_normalize_return_type(record.get("return_type") or record.get("returnType") or run_return_type) != return_type:
+                continue
+            record_period = _portal_automation_record_return_period(record, financial_year)
+            if return_period and record_period and record_period != return_period:
+                continue
+            if return_period and not record_period:
+                continue
+            status_text = str(record.get("status") or "").strip().lower()
+            file_path = str(record.get("file_path") or record.get("filePath") or "").strip()
+            file_exists = _portal_record_file_exists(record, run, financial_year, return_type)
+            if status_text == "downloaded" and file_path and file_exists:
+                continue
+            diagnostic_status = "missing_file" if status_text == "downloaded" and file_path and not file_exists else status_text or "unknown"
+            diagnostics.append(
+                {
+                    "runId": str(run.get("id") or ""),
+                    "runStatus": str(run.get("status") or ""),
+                    "month": str(record.get("month") or ""),
+                    "returnPeriod": record_period,
+                    "returnType": return_type,
+                    "status": diagnostic_status,
+                    "message": (
+                        "GST Portal recorded this as downloaded, but the ZIP file is missing on this machine. "
+                        "Re-fetch this period from GST Portal."
+                    )
+                    if diagnostic_status == "missing_file"
+                    else str(record.get("message") or run.get("error") or ""),
+                    "filePath": file_path,
+                    "fileName": str(record.get("file_name") or record.get("fileName") or (Path(file_path).name if file_path else "")),
+                    "fileExists": file_exists,
+                    "downloadDate": str(record.get("download_date") or record.get("downloadDate") or run.get("updated_at") or ""),
+                }
+            )
+    diagnostics.sort(key=lambda item: str(item.get("downloadDate") or ""), reverse=True)
+    return diagnostics[:10]
+
+
+def _portal_iso_datetime(value: Any) -> str:
+    if isinstance(value, datetime):
+        return value.isoformat()
+    text_value = str(value or "").strip()
+    if text_value:
+        return text_value
+    return datetime.utcnow().isoformat()
+
+
+def _portal_infer_cloud_return_period(row: dict[str, Any], financial_year: Any) -> str:
+    direct = _portal_return_period_from_text(row.get("returnPeriod") or row.get("return_period") or row.get("fileName") or row.get("localFilePath") or "")
+    return direct or _portal_return_period_from_month(row.get("month"), financial_year)
+
+
+def _portal_cloud_candidate_files(
+    db: Session,
+    *,
+    client_id: int,
+    workspace_id: int,
+    return_type: str,
+    financial_year: Any,
+    return_period: str,
+    selected_gstin: str,
+) -> list[dict[str, Any]]:
+    rows = list_gst_portal_cloud_files(
+        db,
+        client_id=client_id,
+        workspace_id=workspace_id,
+        return_type=return_type,
+        gstin=selected_gstin,
+        limit=250,
+    )
+    selected = _normalize_return_gstin(selected_gstin)
+    target_fy = _portal_normalize_financial_year_label(financial_year)
+    files: list[dict[str, Any]] = []
+    for row in rows:
+        row_gstin = _normalize_return_gstin(row.get("gstin"))
+        if selected and row_gstin != selected:
+            continue
+        row_fy = _portal_normalize_financial_year_label(row.get("financialYear") or "")
+        if target_fy and row_fy and row_fy != target_fy:
+            continue
+        inferred_return_period = _portal_infer_cloud_return_period(row, financial_year)
+        if return_period and inferred_return_period != return_period:
+            continue
+        file_name = safe_cloud_file_name(row.get("fileName"), "portal-download")
+        ext = (
+            Path(file_name).suffix.replace(".", "")
+            or str(row.get("fileExt") or "").replace(".", "")
+            or str(row.get("fileFormat") or "")
+            or "-"
+        ).upper()
+        files.append(
+            {
+                "filePath": row.get("filePath"),
+                "fileName": file_name,
+                "format": ext,
+                "returnType": return_type,
+                "inferredReturnPeriod": inferred_return_period,
+                "inferredPeriodLabel": _portal_format_return_period(inferred_return_period),
+                "size": int(row.get("size") or 0),
+                "modifiedAt": _portal_iso_datetime(row.get("downloadedAt") or row.get("updatedAt")),
+                "gstins": [row_gstin] if row_gstin else [],
+                "matchesSelectedPeriod": bool(return_period and inferred_return_period == return_period),
+                "source": "database",
+                "cloudFileId": row.get("id"),
+                "sha256": row.get("sha256") or "",
+            }
+        )
+    return files
+
+
+def _portal_list_candidate_files(
+    db: Session,
+    *,
+    client_id: int,
+    workspace_id: int,
+    return_type: str,
+    financial_year: Any,
+    return_period: str,
+    selected_gstin: str,
+) -> list[dict[str, Any]]:
+    aliases = [alias.upper() for alias in _portal_financial_year_aliases(financial_year)]
+    selected = _normalize_return_gstin(selected_gstin)
+    files_by_path: dict[str, dict[str, Any]] = {}
+    logical_keys: set[str] = set()
+
+    def add_candidate_object(candidate: dict[str, Any]) -> None:
+        if not candidate.get("filePath") or not candidate.get("fileName"):
+            return
+        inferred_return_period = str(candidate.get("inferredReturnPeriod") or "")
+        if return_period and inferred_return_period != return_period:
+            return
+        file_gstins = _portal_unique_gstins(list(candidate.get("gstins") or []))
+        if selected and (not file_gstins or selected not in file_gstins):
+            return
+        logical_key = "|".join(
+            [
+                return_type,
+                inferred_return_period,
+                ",".join(file_gstins),
+                str(candidate.get("fileName") or "").lower(),
+                str(candidate.get("size") or ""),
+            ]
+        )
+        if logical_key in logical_keys:
+            return
+        logical_keys.add(logical_key)
+        candidate["gstins"] = file_gstins
+        files_by_path[str(candidate["filePath"])] = candidate
+
+    def add_local_candidate(file_path: Path) -> None:
+        upper_path = str(file_path).upper()
+        if aliases and not any(alias in upper_path for alias in aliases):
+            return
+        if not _portal_candidate_matches_return_type(file_path, return_type):
+            return
+        path_gstins = _portal_extract_gstins_from_text(str(file_path))
+        if selected and path_gstins and selected not in path_gstins:
+            return
+        resolved = file_path.resolve()
+        if str(resolved) in files_by_path:
+            return
+        try:
+            stat_result = resolved.stat()
+        except OSError:
+            return
+        content_scope = _portal_infer_file_content_scope(resolved, return_type)
+        file_gstins = _portal_unique_gstins([*path_gstins, *list(content_scope.get("gstins") or [])])
+        if selected and (not file_gstins or selected not in file_gstins):
+            return
+        inferred_return_period = str(content_scope.get("returnPeriod") or "") or _portal_return_period_from_path(resolved, financial_year)
+        if return_period and inferred_return_period != return_period:
+            return
+        add_candidate_object(
+            {
+                "filePath": str(resolved),
+                "fileName": resolved.name,
+                "format": resolved.suffix.replace(".", "").upper() or "-",
+                "returnType": return_type,
+                "inferredReturnPeriod": inferred_return_period,
+                "inferredPeriodLabel": _portal_format_return_period(inferred_return_period),
+                "size": stat_result.st_size,
+                "modifiedAt": datetime.fromtimestamp(stat_result.st_mtime).isoformat(),
+                "gstins": file_gstins,
+                "matchesSelectedPeriod": bool(return_period and inferred_return_period == return_period),
+                "source": "local",
+            }
+        )
+
+    for candidate in _portal_cloud_candidate_files(
+        db,
+        client_id=client_id,
+        workspace_id=workspace_id,
+        return_type=return_type,
+        financial_year=financial_year,
+        return_period=return_period,
+        selected_gstin=selected,
+    ):
+        add_candidate_object(candidate)
+
+    for root in _portal_download_roots():
+        for candidate_path in _portal_walk_files(root):
+            add_local_candidate(candidate_path)
+
+    for run in _portal_read_automation_runs():
+        run_return_type = _portal_normalize_return_type(run.get("active_return_tab") or run.get("return_type") or "")
+        run_return_types = [
+            _portal_normalize_return_type(item)
+            for item in (run.get("return_types") if isinstance(run.get("return_types"), list) else [])
+        ]
+        if run_return_type != return_type and return_type not in run_return_types:
+            continue
+        run_fy = _portal_normalize_financial_year_label(run.get("financial_year") or run.get("financialYear") or "")
+        target_fy = _portal_normalize_financial_year_label(financial_year)
+        if target_fy and run_fy and run_fy != target_fy:
+            continue
+        run_gstins = _portal_automation_run_gstins(run)
+        if selected and run_gstins and selected not in run_gstins:
+            continue
+        records = run.get("download_records") if isinstance(run.get("download_records"), list) else []
+        for record in records:
+            if not isinstance(record, dict):
+                continue
+            if _portal_normalize_return_type(record.get("return_type") or record.get("returnType") or run_return_type) != return_type:
+                continue
+            record_period = _portal_automation_record_return_period(record, financial_year)
+            if return_period and record_period and record_period != return_period:
+                continue
+            if return_period and not record_period:
+                continue
+            resolved = _portal_resolve_automation_record_file_path(
+                file_path=record.get("file_path") or record.get("filePath"),
+                file_name=record.get("file_name") or record.get("fileName"),
+                company_name=run.get("company_name"),
+                financial_year=financial_year or run.get("financial_year") or run.get("financialYear"),
+                return_type=return_type,
+                month=record.get("month") or _portal_month_name_from_return_period(record_period),
+            )
+            if resolved:
+                add_local_candidate(resolved)
+
+    files = list(files_by_path.values())
+    files.sort(key=lambda item: str(item.get("modifiedAt") or ""), reverse=True)
+    latest_by_period: dict[str, str] = {}
+    for file_item in files:
+        key = str(file_item.get("inferredReturnPeriod") or "unknown")
+        latest_by_period.setdefault(key, str(file_item.get("filePath") or ""))
+    for index, file_item in enumerate(files):
+        inferred_return_period = str(file_item.get("inferredReturnPeriod") or "")
+        latest_key = inferred_return_period or "unknown"
+        file_item["isLatestForPeriod"] = latest_by_period.get(latest_key) == str(file_item.get("filePath") or "")
+        file_item["isPreferred"] = (
+            inferred_return_period == return_period and latest_by_period.get(return_period) == str(file_item.get("filePath") or "")
+            if return_period
+            else index == 0
+        )
+    return files
+
+
+def _portal_financial_year_context(
+    db: Session,
+    *,
+    workspace_id: int,
+    client_id: int,
+    financial_year_id: int,
+) -> dict[str, Any]:
+    admin_row = (
+        db.query(AdminFinancialYear)
+        .filter(AdminFinancialYear.id == financial_year_id, AdminFinancialYear.workspace_id == workspace_id)
+        .first()
+    )
+    if admin_row:
+        token = _admin_financial_year_token(admin_row) or str(admin_row.name or "")
+        return {
+            "id": int(admin_row.id),
+            "client_id": client_id,
+            "name": token,
+            "fy_year": str(admin_row.fy_year or ""),
+            "year_start": admin_row.start_date.isoformat() if admin_row.start_date else None,
+            "year_end": admin_row.end_date.isoformat() if admin_row.end_date else None,
+            "is_active": bool(admin_row.is_active),
+        }
+
+    sidecar_row = db.execute(
+        text(
+            """
+            SELECT id, client_id, year_start, year_end, name, is_active
+              FROM financial_years
+             WHERE id = :financial_year_id AND client_id = :client_id
+             LIMIT 1
+            """
+        ),
+        {"financial_year_id": financial_year_id, "client_id": client_id},
+    ).mappings().first()
+    if not sidecar_row:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid financial year.")
+    row = _sql_row_dict(sidecar_row)
+    row["name"] = _sidecar_financial_year_token(row) or row.get("name") or ""
+    return row
+
+
+def _portal_company_gstin_values(db: Session, company: Company) -> set[str]:
+    values = {_clean_text(company.gstin, uppercase=True)} if _clean_text(company.gstin, uppercase=True) else set()
+    values.update(_clean_text(row.gstin, uppercase=True) for row in _company_gstins(db, int(company.id)))
+    rows = db.execute(
+        text("SELECT gstin FROM client_gstins WHERE client_id = :client_id"),
+        {"client_id": int(company.id)},
+    ).mappings().all()
+    values.update(_clean_text(row.get("gstin"), uppercase=True) for row in rows)
+    return {value for value in values if value}
+
+
 def _filter_platform_context_financial_years(
     *,
     admin_years: list[AdminFinancialYear] | None,
@@ -3333,6 +4104,82 @@ async def gst_download_portal_cloud_file(
             "content-disposition": f'attachment; filename="{file_name.replace(chr(34), "_")}"',
         },
     )
+
+
+@router.get("/portal-import/files")
+async def gst_list_portal_import_files(
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    query = request.query_params
+    client_id = (
+        _parse_positive_int(query.get("clientId") or query.get("client_id"))
+        or _parse_positive_int(request.headers.get("x-company-id"))
+    )
+    financial_year_id = _query_financial_year_id(query)
+    if not client_id or not financial_year_id:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Client and financial year are required.")
+
+    return_type = _portal_normalize_return_type(query.get("returnType") or query.get("return_type"))
+    if return_type not in PORTAL_RETURN_TYPES:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Unsupported return type.")
+
+    workspace_id = (
+        _parse_positive_int(query.get("workspaceId") or query.get("workspace_id"))
+        or _parse_positive_int(request.headers.get("x-workspace-id"))
+    )
+    workspace = _resolve_workspace_for_compliance_gst(db, request, user, workspace_id)
+    company = _company_or_404(db, workspace.id, client_id)
+    financial_year = _portal_financial_year_context(
+        db,
+        workspace_id=workspace.id,
+        client_id=client_id,
+        financial_year_id=financial_year_id,
+    )
+
+    requested_gstin_id = _request_gstin_id(request)
+    requested_gstin = _selected_gstin_from_request(request)
+    gstin_scope = _resolve_return_gstin_scope(
+        db,
+        company,
+        request,
+        requested_gstin_id=requested_gstin_id,
+        gstin=requested_gstin,
+        fallback_to_primary=True,
+    )
+    allowed_gstins = _portal_company_gstin_values(db, company)
+    if requested_gstin and requested_gstin not in allowed_gstins:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Selected GSTIN {requested_gstin} does not belong to selected client.",
+        )
+    if requested_gstin_id and not gstin_scope.gstin:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Selected GSTIN does not belong to selected client.")
+    selected_gstin = gstin_scope.gstin or requested_gstin or _clean_text(company.gstin, uppercase=True)
+    return_period = str(query.get("returnPeriod") or query.get("return_period") or "").strip()
+
+    try:
+        files = _portal_list_candidate_files(
+            db,
+            client_id=client_id,
+            workspace_id=workspace.id,
+            return_type=return_type,
+            financial_year=financial_year,
+            return_period=return_period,
+            selected_gstin=selected_gstin,
+        )
+    except GstPortalCloudFileError as exc:
+        _raise_cloud_error(exc)
+
+    diagnostics = _portal_list_download_diagnostics(
+        return_type=return_type,
+        financial_year=financial_year,
+        return_period=return_period,
+        selected_gstin=selected_gstin,
+    )
+    preferred = next((file for file in files if file.get("isPreferred")), None) or (files[0] if files else None)
+    return _http_success({"files": files, "preferred": preferred, "diagnostics": diagnostics})
 
 
 @router.post("/books-import/from-connector")
