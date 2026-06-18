@@ -8,7 +8,7 @@ This document tracks the 26AS backend move into the single platform backend.
 | --- | --- | --- |
 | Frontend route | `platform/frontend/src/modules/compliance/pages/TaxLens26ASBridgePage.tsx` bridging `module/compliance_26AS/frontend` | Browser routes stay inside the platform frontend. |
 | Public API | `platform/backend` | Public API stays under `/api/compliance_26as/*`. |
-| Native platform routes | `platform/backend/app/modules/compliance/api/form26as_native.py` | First low-risk state-backed route group now runs without the Node sidecar. |
+| Native platform routes | `platform/backend/app/modules/compliance/api/form26as_native.py` | Low-risk state-backed routes and 26AS profile routes now run without the Node sidecar. |
 | Temporary fallback | `platform/backend/app/modules/compliance/api/form26as_proxy.py` | Unknown and not-yet-migrated 26AS routes still proxy to the localhost sidecar. |
 | Legacy/parity source | `module/compliance_26AS/backend/src` | Keep as source of truth until route groups are migrated and tested. |
 
@@ -32,7 +32,7 @@ Future Flyway work should split this state into reviewed tables only after the r
 | `/users*` | Platform-native | User list/create/update. |
 | `/notifications*` | Platform-native | Notification list/read. |
 | `/tds-receivables/*` | Proxy fallback | Keep sidecar for now; it bridges to TDS Receivables upstream behavior. |
-| `/profile/*` | Proxy fallback | Move after upload/config shape is documented. |
+| `/profile/upload-config*`, `/profile/customers*` | Platform-native | Upload config list/commit plus customer profile list/template/preview/commit routes use the shared state row. |
 | `/data-dock/books/*` | Proxy fallback | Includes file upload, preview, saved rows, export. |
 | `/data-dock/26as/*` | Proxy fallback | Includes ZIP upload, parser preview, save, import batches, export. |
 | `/portal/form26as/*` | Proxy fallback | Includes portal sync/download and automation state. |
@@ -40,17 +40,16 @@ Future Flyway work should split this state into reviewed tables only after the r
 
 ## Next Route Slices
 
-1. Move profile upload configuration and customer profile routes.
-2. Move Data Dock books saved-row routes that do not require file upload.
-3. Move 26AS import-batch read/preview routes before ZIP upload/save.
-4. Move reconciliation dashboard/read-only routes.
-5. Move mutation-heavy reconciliation/gap workflows.
-6. Move upload/parser routes after Python parser parity is covered by tests.
-7. Remove `form26as_proxy` and 26AS sidecar launch only after every route group is native.
+1. Move Data Dock books saved-row routes that do not require file upload.
+2. Move 26AS import-batch read/preview routes before ZIP upload/save.
+3. Move reconciliation dashboard/read-only routes.
+4. Move mutation-heavy reconciliation/gap workflows.
+5. Move upload/parser routes after Python parser parity is covered by tests.
+6. Remove `form26as_proxy` and 26AS sidecar launch only after every route group is native.
 
 ## Current Test Coverage
 
 | Coverage | Test |
 | --- | --- |
-| Platform-native health/dashboard/client/year/client-room/document/user/notification behavior | `platform/backend/tests/test_form26as_native_routes.py` |
+| Platform-native health/dashboard/client/year/client-room/document/user/notification/profile behavior | `platform/backend/tests/test_form26as_native_routes.py` |
 | Existing sidecar parser/reconciliation parity source | `module/compliance_26AS/tests/backend.test.js` |

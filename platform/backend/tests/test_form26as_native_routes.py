@@ -168,6 +168,113 @@ class Form26ASNativeRoutesTests(unittest.TestCase):
         self.assertEqual(response.status_code, 404)
         self.assertEqual(response.json(), {"error": "Client not found"})
 
+    def test_profile_upload_config_commit_and_list_are_native(self):
+        db = FakeDb(empty_state())
+        client = self.make_client(db)
+
+        committed = client.post(
+            "/api/compliance_26as/profile/upload-config/commit",
+            json={
+                "entity_id": "E1",
+                "entity_name": "Acme Ltd",
+                "entity_pan": "abcde1234f",
+                "rows": [
+                    {
+                        "source": "tally",
+                        "upload_mode": "books_template",
+                        "has_multiple_branches": "yes",
+                        "branch_name": "Bengaluru",
+                    }
+                ],
+            },
+            headers={"x-user-id": "sai"},
+        )
+
+        self.assertEqual(committed.status_code, 200)
+        body = committed.json()
+        self.assertEqual(body["created"], 1)
+        self.assertEqual(body["database_rows"], 1)
+        self.assertTrue(body["persisted"])
+        self.assertEqual(body["rows"][0]["entity_pan"], "ABCDE1234F")
+        self.assertEqual(body["rows"][0]["payload"]["branch_name"], "Bengaluru")
+        self.assertEqual(db.state["auditLogs"][-1]["action"], "PROFILE_UPLOAD_CONFIG_CREATE")
+
+        listed = client.get("/api/compliance_26as/profile/upload-config?entity_id=E1")
+
+        self.assertEqual(listed.status_code, 200)
+        self.assertEqual(listed.json()["entity_id"], "E1")
+        self.assertEqual(listed.json()["rows"][0]["record_key"], body["rows"][0]["record_key"])
+
+    def test_profile_customer_template_preview_commit_and_delete_are_native(self):
+        db = FakeDb(empty_state())
+        client = self.make_client(db)
+
+        template = client.get("/api/compliance_26as/profile/customers/template?format=csv")
+        self.assertEqual(template.status_code, 200)
+        self.assertIn("text/csv", template.headers["content-type"])
+        self.assertIn('"Customer Name","PAN","TAN","Ledgers"', template.text)
+
+        preview = client.post(
+            "/api/compliance_26as/profile/customers/upload-preview",
+            data={"entity_id": "E1"},
+            files={
+                "file": (
+                    "customers.csv",
+                    b"Customer Name,PAN,TAN,Ledgers\n"
+                    b"Acme Customer,ABCDE1234F,ABCD12345E,Sales\n"
+                    b"Duplicate PAN,ABCDE1234F,BCDE12345F,Sales\n",
+                    "text/csv",
+                )
+            },
+        )
+
+        self.assertEqual(preview.status_code, 200)
+        preview_body = preview.json()
+        self.assertEqual(preview_body["total_rows"], 2)
+        self.assertEqual(preview_body["valid_rows"], 1)
+        self.assertEqual(preview_body["invalid_rows"], 1)
+        self.assertEqual(preview_body["preview_rows"][0]["status"], "valid")
+        self.assertIn("Duplicate PAN ABCDE1234F", preview_body["errors"][0]["message"])
+
+        committed = client.post(
+            "/api/compliance_26as/profile/customers/commit-summary",
+            json={
+                "entity_id": "E1",
+                "entity_name": "Acme Ltd",
+                "items": [
+                    {
+                        "row": {
+                            "Customer Name": "Acme Customer",
+                            "PAN": "ABCDE1234F",
+                            "TAN": "ABCD12345E",
+                            "Ledgers": "Sales",
+                        }
+                    }
+                ],
+            },
+            headers={"x-user-id": "sai"},
+        )
+
+        self.assertEqual(committed.status_code, 200)
+        committed_body = committed.json()
+        self.assertEqual(committed_body["created"], 1)
+        self.assertEqual(committed_body["database_rows"], 1)
+        customer_id = committed_body["rows"][0]["id"]
+        self.assertEqual(db.state["auditLogs"][-1]["action"], "CUSTOMER_PROFILE_CREATE")
+
+        listed = client.get("/api/compliance_26as/profile/customers?entity_id=E1")
+        self.assertEqual(listed.json()["rows"][0]["customer_name"], "Acme Customer")
+
+        deleted = client.post(
+            "/api/compliance_26as/profile/customers/commit-summary",
+            json={"entity_id": "E1", "items": [{"id": customer_id, "category": "deleted"}]},
+        )
+
+        self.assertEqual(deleted.status_code, 200)
+        self.assertEqual(deleted.json()["deleted"], 1)
+        self.assertEqual(deleted.json()["database_rows"], 0)
+        self.assertEqual(db.state["auditLogs"][-1]["action"], "CUSTOMER_PROFILE_DELETE")
+
 
 if __name__ == "__main__":
     unittest.main()
