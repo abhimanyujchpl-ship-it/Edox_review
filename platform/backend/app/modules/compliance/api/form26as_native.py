@@ -2158,6 +2158,786 @@ def _run_simple_reconciliation(
     return matches, mismatches
 
 
+def _tdsr_pick(row: dict[str, Any], keys: tuple[str, ...]) -> Any:
+    for key in keys:
+        value = row.get(key)
+        if value not in (None, ""):
+            return value
+    lookup = {re.sub(r"[^a-z0-9]+", "", key.lower()): value for key, value in row.items()}
+    for key in keys:
+        value = lookup.get(re.sub(r"[^a-z0-9]+", "", key.lower()))
+        if value not in (None, ""):
+            return value
+    return ""
+
+
+def _tdsr_company_id(source: Any) -> str:
+    get_value = source.get
+    return _books_text(
+        get_value("company_id")
+        or get_value("companyId")
+        or get_value("entity_id")
+        or get_value("entityId")
+        or get_value("client_id")
+        or get_value("clientId")
+    )
+
+
+def _tdsr_record_key(row: dict[str, Any], index: int = 0) -> str:
+    explicit = _books_text(
+        _tdsr_pick(
+            row,
+            (
+                "record_key",
+                "receivable_record_key",
+                "without_expense_record_key",
+                "voucher_key",
+                "edox_id",
+                "edoxId",
+                "EDOX ID",
+                "Edox ID",
+            ),
+        )
+    )
+    if explicit:
+        return explicit if explicit.startswith("RCV|") else f"RCV|{explicit}"
+    parts = [
+        _tdsr_pick(row, ("branch", "Branch")),
+        _tdsr_pick(row, ("accounting_date", "accountingDate", "Accounting Date", "transaction_date", "date")),
+        _tdsr_pick(row, ("voucher_type", "voucherType", "Voucher Type")),
+        _tdsr_pick(row, ("voucher_no", "voucherNo", "Voucher Number")),
+        _tdsr_pick(row, ("ref_type", "refType", "Reference Type")),
+        _tdsr_pick(row, ("ref_no", "refNo", "Reference Number")),
+        _tdsr_pick(row, ("party_name", "partyName", "Party Name")),
+        _tdsr_pick(row, ("party_tan", "partyTan", "Party TAN", "party_pan", "partyPan", "Party PAN")),
+        _tdsr_pick(row, ("tds_ledger_name", "tdsLedgerName", "TDS/TCS Ledger Name")),
+    ]
+    if any(_books_text(part) for part in parts):
+        return "RCV|" + "|".join(_books_text(part) for part in parts)
+    return f"RCV|row-{index + 1}"
+
+
+def _tdsr_financial_year(row: dict[str, Any]) -> str:
+    by_date = _normalize_financial_year(row.get("financial_year") or row.get("financialYear") or row.get("tax_year") or row.get("taxYear"))
+    if by_date:
+        return by_date
+    date_value = _date_key(_tdsr_pick(row, ("accounting_date", "transaction_date", "invoice_date", "date")))
+    if not date_value:
+        return ""
+    try:
+        year, month, _day = date_value.split("-")
+        start = int(year) if int(month) >= 4 else int(year) - 1
+    except (ValueError, TypeError):
+        return ""
+    return f"{start}-{str((start + 1) % 100).zfill(2)}"
+
+
+def _tdsr_books_source(row: dict[str, Any]) -> str:
+    return _normalize_books_source_value(
+        _tdsr_pick(
+            row,
+            (
+                "books_source",
+                "booksSource",
+                "data_source",
+                "dataSource",
+                "source",
+                "Source",
+                "transaction_section_source",
+                "ledger_transaction_source",
+            ),
+        )
+    )
+
+
+def _tdsr_books_source_label(value: Any) -> str:
+    normalized = _normalize_books_source_value(value)
+    labels = {
+        "edox_connector": "Edox Connector",
+        "edox_books": "Edox Books",
+        "tally_ledger": "Tally-Ledger",
+        "tally_transaction": "Tally-Transaction",
+        "zoho_ledger": "Zoho-Ledger",
+        "zoho_transaction": "Zoho-Transaction",
+        "tally": "Tally",
+        "zoho": "Zoho",
+    }
+    return labels.get(normalized, _books_text(value))
+
+
+def _tdsr_amount(row: dict[str, Any], keys: tuple[str, ...]) -> float:
+    return _first_amount(row, keys)
+
+
+def _tdsr_has_taxable_value(row: dict[str, Any]) -> bool:
+    return abs(
+        _tdsr_amount(
+            row,
+            (
+                "taxable_value",
+                "taxableValue",
+                "booksTaxable",
+                "taxableAmount",
+                "transaction_section_taxable_value",
+                "mapped_taxable_value",
+                "amount_paid_or_credited",
+                "total_invoice_amount",
+            ),
+        )
+    ) > 1e-9
+
+
+def _tdsr_materialize_row(row: dict[str, Any], company_id: str, financial_year: str = "", books_source: str = "", index: int = 0) -> dict[str, Any]:
+    source_row = deepcopy(row)
+    row_financial_year = _tdsr_financial_year(source_row) or _normalize_financial_year(financial_year)
+    source_label = _tdsr_pick(source_row, ("books_source", "booksSource", "data_source", "source")) or _tdsr_books_source_label(books_source)
+    record_key = _tdsr_record_key(source_row, index)
+    accounting_date = _date_key(_tdsr_pick(source_row, ("accounting_date", "transaction_date", "invoice_date", "date")))
+    section = _books_text(
+        _tdsr_pick(
+            source_row,
+            (
+                "section_map",
+                "manual_section",
+                "section",
+                "section_code",
+                "section_no",
+                "sectionNo",
+                "section_number",
+                "mapped_section",
+                "applicable_section",
+                "tds_section",
+                "tds_section_code",
+                "tds_tcs_section",
+            ),
+        )
+    ).upper()
+    taxable_value = _tdsr_amount(
+        source_row,
+        (
+            "taxable_value",
+            "taxableValue",
+            "booksTaxable",
+            "taxableAmount",
+            "transaction_section_taxable_value",
+            "mapped_taxable_value",
+            "amount_paid_or_credited",
+            "total_invoice_amount",
+        ),
+    )
+    tds_amount = _tdsr_amount(
+        source_row,
+        (
+            "tds_accounted",
+            "tds_tcs_accounted",
+            "tdsTcsAccounted",
+            "tds_receivable_amount",
+            "tds_deducted",
+            "tdsDeducted",
+            "tds_amount",
+            "tdsAmount",
+            "tax_deducted",
+            "booksTdsAmount",
+        ),
+    )
+    party_name = _books_text(_tdsr_pick(source_row, ("party_name", "partyName", "Party Name", "deductee_name", "vendor_name", "customer_name", "name")))
+    party_tan = _books_text(_tdsr_pick(source_row, ("party_tan", "partyTan", "Party TAN", "tan", "TAN"))).upper()
+    party_pan = _books_text(_tdsr_pick(source_row, ("party_pan", "partyPan", "Party PAN", "pan", "PAN"))).upper()
+    return {
+        **source_row,
+        "id": source_row.get("id") or record_key,
+        "source": source_label,
+        "source_tag": source_row.get("source_tag") or "TDS_RECEIVABLES",
+        "record_key": record_key,
+        "receivable_record_key": record_key,
+        "company_id": company_id,
+        "entity_id": company_id,
+        "client_id": source_row.get("client_id") or source_row.get("clientId") or company_id,
+        "financial_year": row_financial_year,
+        "assessment_year": source_row.get("assessment_year") or _assessment_year_from_fy(row_financial_year),
+        "books_source": source_row.get("books_source") or source_label,
+        "data_source": source_row.get("data_source") or source_label,
+        "accounting_date": accounting_date or _books_text(_tdsr_pick(source_row, ("accounting_date", "transaction_date", "date"))),
+        "transaction_date": accounting_date or _books_text(_tdsr_pick(source_row, ("transaction_date", "accounting_date", "date"))),
+        "invoice_date": source_row.get("invoice_date") or accounting_date,
+        "branch": _books_text(_tdsr_pick(source_row, ("branch", "Branch"))),
+        "edox_id": _books_text(_tdsr_pick(source_row, ("edox_id", "edoxId", "EDOX ID", "Edox ID"))),
+        "voucher_type": _books_text(_tdsr_pick(source_row, ("voucher_type", "voucherType", "Voucher Type"))),
+        "voucher_no": _books_text(_tdsr_pick(source_row, ("voucher_no", "voucherNo", "Voucher Number"))),
+        "ref_type": _books_text(_tdsr_pick(source_row, ("ref_type", "refType", "Reference Type"))),
+        "ref_no": _books_text(_tdsr_pick(source_row, ("ref_no", "refNo", "Reference Number"))),
+        "party_name": party_name,
+        "party_tan": party_tan,
+        "tan": party_tan,
+        "party_pan": party_pan,
+        "pan": party_pan,
+        "tds_ledger_name": _books_text(_tdsr_pick(source_row, ("tds_ledger_name", "tdsLedgerName", "TDS/TCS Ledger Name"))),
+        "nature_of_transaction_ledger_name": _books_text(
+            _tdsr_pick(
+                source_row,
+                (
+                    "nature_of_transaction_ledger_name",
+                    "natureOfTransactionLedgerName",
+                    "mapped_nature_of_expense",
+                    "nature_of_expense",
+                    "expense_ledger_name",
+                    "sales_ledger_name",
+                    "income_ledger_name",
+                    "against_ledger",
+                ),
+            )
+        ),
+        "section_map": section,
+        "section_map_status": "Manual" if _books_text(source_row.get("section_map_status") or source_row.get("status")).lower() == "manual" else source_row.get("section_map_status") or "Auto",
+        "section": section,
+        "section_code": section,
+        "taxable_value": round(taxable_value, 2),
+        "taxableAmount": round(taxable_value, 2),
+        "booksTaxable": round(taxable_value, 2),
+        "amount_paid_or_credited": round(taxable_value, 2),
+        "total_invoice_amount": round(taxable_value, 2),
+        "tds_accounted": round(tds_amount, 2),
+        "tds_tcs_accounted": round(tds_amount, 2),
+        "tds_receivable_amount": round(tds_amount, 2),
+        "tds_payable_amount": 0,
+        "tds_deducted": round(tds_amount, 2),
+        "tdsDeducted": round(tds_amount, 2),
+        "booksTdsAmount": round(tds_amount, 2),
+        "remarks": _books_text(source_row.get("remarks")),
+        "source_module": source_row.get("source_module") or "26as_tds_receivables",
+    }
+
+
+def _tdsr_select_entries(
+    state: dict[str, list[Any]],
+    company_id: str,
+    financial_year: str = "",
+    books_source: str = "",
+) -> list[dict[str, Any]]:
+    requested_financial_year = _normalize_financial_year(financial_year)
+    requested_books_source = _normalize_books_source_value(books_source)
+    rows = []
+    for entry in state["tdsReceivablesFinalRows"]:
+        entry_company_id = _books_text(entry.get("company_id") or entry.get("entity_id"))
+        if company_id and entry_company_id != company_id:
+            continue
+        entry_financial_year = _normalize_financial_year(entry.get("financial_year") or entry.get("financialYear"))
+        if requested_financial_year and entry_financial_year and entry_financial_year != requested_financial_year:
+            continue
+        entry_books_source = _normalize_books_source_value(entry.get("books_source") or entry.get("booksSource"))
+        if requested_books_source and entry_books_source and entry_books_source != requested_books_source:
+            continue
+        for index, row in enumerate(entry.get("rows") if isinstance(entry.get("rows"), list) else []):
+            materialized = _tdsr_materialize_row(
+                row if isinstance(row, dict) else {},
+                company_id or entry_company_id,
+                entry_financial_year or requested_financial_year,
+                entry_books_source or requested_books_source,
+                index,
+            )
+            rows.append(materialized)
+    return _tdsr_dedupe_rows(rows)
+
+
+def _tdsr_dedupe_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    seen: set[str] = set()
+    deduped: list[dict[str, Any]] = []
+    for index, row in enumerate(rows):
+        key = _tdsr_record_key(row, index)
+        if key in seen:
+            continue
+        seen.add(key)
+        deduped.append(row)
+    return deduped
+
+
+def _tdsr_month_value(row: dict[str, Any]) -> str:
+    explicit = _books_text(row.get("month_bucket") or row.get("month"))
+    if explicit and explicit.lower() != "all":
+        return explicit
+    date_value = _date_key(row.get("accounting_date") or row.get("transaction_date") or row.get("invoice_date"))
+    return date_value[:7] if date_value else ""
+
+
+def _tdsr_filter_rows(rows: list[dict[str, Any]], query: Any) -> list[dict[str, Any]]:
+    result = list(rows)
+    financial_year = _normalize_financial_year(query.get("financial_year") or query.get("tax_year"))
+    if financial_year:
+        result = [row for row in result if not _tdsr_financial_year(row) or _tdsr_financial_year(row) == financial_year]
+    month = _books_text(query.get("month"))
+    if month and month.lower() != "all":
+        result = [row for row in result if _tdsr_month_value(row) == month or _tdsr_month_value(row).endswith(f"-{month.zfill(2)}")]
+    if query.get("branch"):
+        result = [row for row in result if _books_text(row.get("branch")) == _books_text(query.get("branch"))]
+    if query.get("tds_ledger_name"):
+        result = [row for row in result if _books_text(row.get("tds_ledger_name")) == _books_text(query.get("tds_ledger_name"))]
+    books_source = _normalize_books_source_value(query.get("books_source") or query.get("booksSource"))
+    if books_source:
+        result = [row for row in result if not _tdsr_books_source(row) or _tdsr_books_source(row) == books_source]
+    return result
+
+
+def _tdsr_is_final(row: dict[str, Any]) -> bool:
+    return _tdsr_has_taxable_value(row) and bool(_books_text(row.get("section_map") or row.get("section") or row.get("section_code")))
+
+
+def _tdsr_without_expense(row: dict[str, Any]) -> bool:
+    return not bool(_books_text(row.get("nature_of_transaction_ledger_name") or row.get("mapped_nature_of_expense") or row.get("expense_tag")))
+
+
+def _tdsr_options(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    years = _unique_sorted([_tdsr_financial_year(row) for row in rows])
+    months = _unique_sorted([_tdsr_month_value(row) for row in rows])
+    return {
+        "financial_years": years,
+        "tax_years": years,
+        "months": [{"value": "all", "label": "All"}] + [{"value": month, "label": month} for month in months if month],
+        "branches": _unique_sorted([row.get("branch") for row in rows]),
+        "tds_ledger_names": _unique_sorted([row.get("tds_ledger_name") for row in rows]),
+        "books_sources": _unique_sorted([row.get("books_source") or row.get("data_source") for row in rows]),
+    }
+
+
+def _tdsr_summary(deducted_rows: list[dict[str, Any]], paid_rows: list[dict[str, Any]], final_rows: list[dict[str, Any]]) -> dict[str, Any]:
+    total_deducted = round(sum(_num(row.get("tds_accounted") or row.get("tds_receivable_amount") or row.get("tds_deducted")) for row in deducted_rows), 2)
+    total_paid = round(sum(_num(row.get("tds_paid") or row.get("paid_amount")) for row in paid_rows), 2)
+    difference = round(total_deducted - total_paid, 2)
+    without_expense = [row for row in deducted_rows if _tdsr_without_expense(row)]
+    with_expense = [row for row in deducted_rows if not _tdsr_without_expense(row)]
+    return {
+        "opening_balance": 0,
+        "opening_balance_calculated": 0,
+        "uploaded_opening_balance": 0,
+        "total_tds_deducted": total_deducted,
+        "closing_balance_calculated": difference,
+        "calculated_closing_balance": difference,
+        "total_tds_paid": total_paid,
+        "uploaded_closing_balance": 0,
+        "difference": difference,
+        "reconciliation_status": "Matched" if abs(difference) <= 1 else "Mismatch",
+        "closing_difference_vs_uploaded": difference,
+        "closing_balance_matches_uploaded": abs(difference) <= 1,
+        "tds_deducted_total": total_deducted,
+        "tds_paid_total": total_paid,
+        "deducted_count": len(deducted_rows),
+        "deducted_with_expense_count": len(with_expense),
+        "deducted_with_expense_without_party_count": len([row for row in with_expense if not _books_text(row.get("party_name"))]),
+        "deducted_without_expense_count": len(without_expense),
+        "deducted_final_count": len(final_rows),
+        "paid_count": len(paid_rows),
+        "active_count": len(deducted_rows),
+    }
+
+
+def _tdsr_response(state: dict[str, list[Any]], request: Request, table_override: str | None = None) -> dict[str, Any]:
+    company_id = _tdsr_company_id(request.query_params)
+    financial_year = _normalize_financial_year(request.query_params.get("financial_year") or request.query_params.get("tax_year"))
+    books_source = _normalize_books_source_value(request.query_params.get("books_source") or request.query_params.get("booksSource"))
+    table = table_override or _books_text(request.query_params.get("table") or "all")
+    table = table if table in {"deducted", "paid", "reconciliation", "all"} else "all"
+    deducted_subview = _books_text(request.query_params.get("deducted_subview") or "all")
+    if deducted_subview not in {"all", "with_expense_party", "with_expense_without_party", "without_expense", "final"}:
+        deducted_subview = "all"
+    rows = _tdsr_filter_rows(_tdsr_select_entries(state, company_id, financial_year, books_source), request.query_params)
+    final_rows = [row for row in rows if _tdsr_is_final(row)]
+    without_expense_rows = [row for row in rows if _tdsr_without_expense(row)]
+    with_expense_rows = [row for row in rows if not _tdsr_without_expense(row)]
+    with_expense_without_party_rows = [row for row in with_expense_rows if not _books_text(row.get("party_name"))]
+    paid_rows: list[dict[str, Any]] = []
+    reconciliation_rows = [
+        {
+            "branch": row.get("branch"),
+            "tds_ledger_name": row.get("tds_ledger_name"),
+            "financial_year": row.get("financial_year"),
+            "total_tds_deducted": row.get("tds_accounted"),
+            "total_tds_paid": 0,
+            "difference": row.get("tds_accounted"),
+            "reconciliation_status": "Mismatch" if _num(row.get("tds_accounted")) else "Matched",
+        }
+        for row in rows
+    ]
+    active_rows: list[dict[str, Any]]
+    if table == "paid":
+        active_rows = paid_rows
+    elif table == "reconciliation":
+        active_rows = reconciliation_rows
+    elif deducted_subview == "final":
+        active_rows = final_rows
+    elif deducted_subview == "without_expense":
+        active_rows = without_expense_rows
+    elif deducted_subview == "with_expense_party":
+        active_rows = [row for row in with_expense_rows if _books_text(row.get("party_name"))]
+    elif deducted_subview == "with_expense_without_party":
+        active_rows = with_expense_without_party_rows
+    else:
+        active_rows = rows
+    selected_year = financial_year or (rows[0].get("financial_year") if rows else "")
+    return {
+        "filters": {
+            "financial_year": selected_year,
+            "tax_year": selected_year,
+            "assessment_year": _assessment_year_from_fy(selected_year),
+            "month": request.query_params.get("month") or "all",
+            "branch": request.query_params.get("branch") or "",
+            "tds_ledger_name": request.query_params.get("tds_ledger_name") or "",
+            "books_source": request.query_params.get("books_source") or "",
+            "table": table,
+        },
+        "options": _tdsr_options(rows),
+        "summary": _tdsr_summary(rows, paid_rows, final_rows),
+        "deducted_rows": active_rows if table in {"deducted", "all"} else [],
+        "deducted_with_expense_rows": with_expense_rows if deducted_subview == "all" else [],
+        "deducted_with_expense_without_party_rows": with_expense_without_party_rows if deducted_subview == "all" else [],
+        "deducted_without_expense_rows": without_expense_rows if deducted_subview == "all" else [],
+        "deducted_final_rows": final_rows if deducted_subview in {"all", "final"} else [],
+        "paid_rows": paid_rows if table in {"paid", "all"} else [],
+        "reconciliation_rows": reconciliation_rows if table in {"reconciliation", "all"} else [],
+        "opening_balance_details": [],
+        "uploaded_closing_balance_details": [],
+        "rows": active_rows,
+        "count": len(active_rows),
+        "opening_closing_reconciliation": {},
+        "meta": {
+            "fast_mode": request.query_params.get("fast") in {"1", "true", "True", "yes"},
+            "deducted_subview": deducted_subview if table in {"deducted", "all"} else "all",
+            "tds_mapping_category": "tds_receivable",
+            "tds_receivable_mapping_required": False,
+            "tds_receivable_mapping_count": len(state["tdsReceivablesSectionMaps"]),
+            "tds_receivable_mapping_missing": False,
+            "tds_receivable_mapping_message": "",
+            "source": "platform_26as_state",
+        },
+    }
+
+
+def _tdsr_save_final_rows(state: dict[str, list[Any]], payload: dict[str, Any], query: Any) -> dict[str, Any]:
+    company_id = _tdsr_company_id(payload) or _tdsr_company_id(query)
+    if not company_id:
+        raise ValueError("Company/entity id is required to save final TDS Receivable rows.")
+    input_rows = payload.get("rows") if isinstance(payload.get("rows"), list) else []
+    financial_year = _normalize_financial_year(
+        payload.get("financial_year")
+        or payload.get("financialYear")
+        or payload.get("tax_year")
+        or query.get("financial_year")
+        or query.get("tax_year")
+    )
+    if not financial_year:
+        for row in input_rows:
+            if isinstance(row, dict):
+                financial_year = _tdsr_financial_year(row)
+                if financial_year:
+                    break
+    books_source = _normalize_books_source_value(payload.get("books_source") or payload.get("booksSource") or query.get("books_source") or query.get("booksSource"))
+    if not input_rows:
+        return {"received": 0, "saved": 0, "company_id": company_id, "financial_year": financial_year, "books_source": books_source, "rows": []}
+    scoped_rows = [
+        _tdsr_materialize_row(row, company_id, financial_year, books_source, index)
+        for index, row in enumerate(input_rows)
+        if isinstance(row, dict) and _tdsr_has_taxable_value(row)
+    ]
+    existing_index = next(
+        (
+            index
+            for index, entry in enumerate(state["tdsReceivablesFinalRows"])
+            if _books_text(entry.get("company_id") or entry.get("entity_id")) == company_id
+            and _normalize_financial_year(entry.get("financial_year")) == financial_year
+            and _normalize_books_source_value(entry.get("books_source")) == books_source
+        ),
+        -1,
+    )
+    entry_payload = {
+        "company_id": company_id,
+        "entity_id": company_id,
+        "financial_year": financial_year,
+        "books_source": books_source,
+        "books_source_label": _tdsr_books_source_label(books_source) if books_source else "All Sources",
+        "source_module": "26as_tds_receivables",
+        "rows": scoped_rows,
+        "row_count": len(scoped_rows),
+        "cachedAt": datetime.utcnow().timestamp() * 1000,
+    }
+    if existing_index >= 0:
+        state["tdsReceivablesFinalRows"][existing_index] = {
+            **state["tdsReceivablesFinalRows"][existing_index],
+            **entry_payload,
+            "updatedAt": now_iso(),
+        }
+    else:
+        state["tdsReceivablesFinalRows"].append(create_entity(entry_payload))
+    persisted = _tdsr_select_entries(state, company_id, financial_year, books_source)
+    return {
+        "received": len(input_rows),
+        "skipped": max(len(input_rows) - len(persisted), 0),
+        "saved": len(persisted),
+        "company_id": company_id,
+        "financial_year": financial_year,
+        "books_source": books_source,
+        "rows": persisted,
+    }
+
+
+def _tdsr_section_map_payload(row: dict[str, Any], company_id: str, record_key: str) -> dict[str, Any]:
+    return {
+        "company_id": company_id,
+        "entity_id": company_id,
+        "record_key": record_key,
+        "edox_id": _books_text(_tdsr_pick(row, ("edox_id", "edoxId", "EDOX ID", "Edox ID"))),
+        "branch": _books_text(_tdsr_pick(row, ("branch", "Branch"))),
+        "accounting_date": _books_text(_tdsr_pick(row, ("accounting_date", "transaction_date", "date"))),
+        "voucher_type": _books_text(_tdsr_pick(row, ("voucher_type", "voucherType", "Voucher Type"))),
+        "voucher_no": _books_text(_tdsr_pick(row, ("voucher_no", "voucherNo", "Voucher Number"))),
+        "ref_type": _books_text(_tdsr_pick(row, ("ref_type", "refType", "Reference Type"))),
+        "ref_no": _books_text(_tdsr_pick(row, ("ref_no", "refNo", "Reference Number"))),
+        "party_name": _books_text(_tdsr_pick(row, ("party_name", "partyName", "Party Name"))),
+        "party_tan": _books_text(_tdsr_pick(row, ("party_tan", "partyTan", "Party TAN", "party_pan", "partyPan", "Party PAN"))).upper(),
+        "tds_ledger_name": _books_text(_tdsr_pick(row, ("tds_ledger_name", "tdsLedgerName", "TDS/TCS Ledger Name"))),
+        "source": _tdsr_pick(row, ("source", "books_source", "data_source")),
+        "books_source": _tdsr_pick(row, ("books_source", "data_source", "source")),
+        "data_source": _tdsr_pick(row, ("data_source", "books_source", "source")),
+        "taxable_value": _tdsr_amount(row, ("taxable_value", "taxableAmount", "mapped_taxable_value", "amount_paid_or_credited")),
+        "tds_accounted": _tdsr_amount(row, ("tds_accounted", "tds_tcs_accounted", "tds_receivable_amount", "tds_deducted", "tds_amount")),
+        "section_map": _books_text(_tdsr_pick(row, ("section_map", "section", "section_code", "manual_section"))).upper(),
+        "section_map_status": "Manual" if _books_text(row.get("section_map_status") or row.get("status")).lower() == "manual" else "Auto",
+        "remarks": _books_text(row.get("remarks")),
+        "financial_year": _tdsr_financial_year(row),
+        "month_bucket": _books_text(row.get("month_bucket") or row.get("month")),
+        "month_label": _books_text(row.get("month_label")),
+        "source_module": "26as_tds_receivables",
+    }
+
+
+def _tdsr_save_section_maps(state: dict[str, list[Any]], payload: dict[str, Any], query: Any, actor_id: str) -> dict[str, Any]:
+    company_id = _tdsr_company_id(payload) or _tdsr_company_id(query)
+    if not company_id:
+        raise ValueError("Company/entity id is required to save TDS Receivables section maps.")
+    input_rows = payload.get("rows") if isinstance(payload.get("rows"), list) else []
+    inserted = 0
+    updated = 0
+    skipped = 0
+    changed_rows: list[dict[str, Any]] = []
+    for index, row in enumerate(input_rows):
+        if not isinstance(row, dict):
+            skipped += 1
+            continue
+        record_key = _tdsr_record_key(row, index)
+        if not record_key:
+            skipped += 1
+            continue
+        next_payload = _tdsr_section_map_payload(row, company_id, record_key)
+        existing_index = next(
+            (
+                idx
+                for idx, entry in enumerate(state["tdsReceivablesSectionMaps"])
+                if _books_text(entry.get("company_id") or entry.get("entity_id")) == company_id
+                and _books_text(entry.get("record_key")) == record_key
+            ),
+            -1,
+        )
+        if existing_index >= 0:
+            before = deepcopy(state["tdsReceivablesSectionMaps"][existing_index])
+            state["tdsReceivablesSectionMaps"][existing_index] = {
+                **state["tdsReceivablesSectionMaps"][existing_index],
+                **next_payload,
+                "updatedAt": now_iso(),
+            }
+            changed_rows.append(state["tdsReceivablesSectionMaps"][existing_index])
+            updated += 1
+            push_audit(
+                state,
+                actor_id,
+                "update",
+                "tdsReceivablesSectionMap",
+                state["tdsReceivablesSectionMaps"][existing_index]["id"],
+                before,
+                state["tdsReceivablesSectionMaps"][existing_index],
+                {"clientId": company_id},
+            )
+            continue
+        created = create_entity(next_payload)
+        state["tdsReceivablesSectionMaps"].append(created)
+        changed_rows.append(created)
+        inserted += 1
+        push_audit(state, actor_id, "create", "tdsReceivablesSectionMap", created["id"], None, created, {"clientId": company_id})
+    rows = [
+        row
+        for row in state["tdsReceivablesSectionMaps"]
+        if _books_text(row.get("company_id") or row.get("entity_id")) == company_id
+    ]
+    rows.sort(key=lambda row: _books_text(row.get("updatedAt") or row.get("createdAt")))
+    return {"received": len(input_rows), "inserted": inserted, "updated": updated, "skipped": skipped, "rows": rows, "changed_rows": changed_rows}
+
+
+def _tdsr_apply_without_expense_tags(state: dict[str, list[Any]], payload: dict[str, Any], query: Any) -> dict[str, Any]:
+    company_id = _tdsr_company_id(payload) or _tdsr_company_id(query)
+    if not company_id:
+        raise ValueError("company_id is required")
+    input_rows = payload.get("rows") if isinstance(payload.get("rows"), list) else []
+    updated = 0
+    inserted = 0
+    skipped = 0
+    for row in input_rows:
+        if not isinstance(row, dict):
+            skipped += 1
+            continue
+        record_key = _tdsr_record_key(row)
+        matched = False
+        for entry in state["tdsReceivablesFinalRows"]:
+            if _books_text(entry.get("company_id") or entry.get("entity_id")) != company_id:
+                continue
+            rows = entry.get("rows") if isinstance(entry.get("rows"), list) else []
+            for saved_row in rows:
+                if isinstance(saved_row, dict) and _tdsr_record_key(saved_row) == record_key:
+                    saved_row.update({key: value for key, value in row.items() if value not in (None, "")})
+                    saved_row["updatedAt"] = now_iso()
+                    matched = True
+                    updated += 1
+                    break
+            if matched:
+                entry["updatedAt"] = now_iso()
+                break
+        if not matched:
+            materialized = _tdsr_materialize_row(row, company_id, _tdsr_financial_year(row), _tdsr_books_source(row))
+            target_entry = next(
+                (
+                    entry
+                    for entry in state["tdsReceivablesFinalRows"]
+                    if _books_text(entry.get("company_id") or entry.get("entity_id")) == company_id
+                    and _normalize_financial_year(entry.get("financial_year")) == _tdsr_financial_year(materialized)
+                    and _normalize_books_source_value(entry.get("books_source")) == _tdsr_books_source(materialized)
+                ),
+                None,
+            )
+            if target_entry is None:
+                target_entry = create_entity(
+                    {
+                        "company_id": company_id,
+                        "entity_id": company_id,
+                        "financial_year": _tdsr_financial_year(materialized),
+                        "books_source": _tdsr_books_source(materialized),
+                        "source_module": "26as_tds_receivables",
+                        "rows": [],
+                        "row_count": 0,
+                    }
+                )
+                state["tdsReceivablesFinalRows"].append(target_entry)
+            target_entry.setdefault("rows", []).append(materialized)
+            target_entry["row_count"] = len(target_entry["rows"])
+            target_entry["updatedAt"] = now_iso()
+            inserted += 1
+    return {"detail": "Saved", "received": len(input_rows), "inserted": inserted, "updated": updated, "skipped": skipped}
+
+
+def _tdsr_chart_of_accounts_response(state: dict[str, list[Any]], request: Request) -> dict[str, Any]:
+    company_id = _tdsr_company_id(request.query_params)
+    view = request.query_params.get("view") or "all"
+    search = _books_text(request.query_params.get("search")).lower()
+    rows = []
+    for row in _tdsr_select_entries(state, company_id):
+        ledger_name = _books_text(row.get("tds_ledger_name") or row.get("nature_of_transaction_ledger_name") or row.get("party_name"))
+        if not ledger_name:
+            continue
+        out = {
+            "record_key": row.get("record_key"),
+            "ledger_name": ledger_name,
+            "Ledger Name": ledger_name,
+            "books_ledger_name": ledger_name,
+            "Books Ledger Name": ledger_name,
+            "branch": row.get("branch"),
+            "party_name": row.get("party_name"),
+            "Party Name": row.get("party_name"),
+            "pan": row.get("party_pan") or row.get("pan"),
+            "PAN": row.get("party_pan") or row.get("pan"),
+            "tan": row.get("party_tan") or row.get("tan"),
+            "TAN": row.get("party_tan") or row.get("tan"),
+            "category": "TDS Receivable",
+            "source_module": "26as_tds_receivables",
+        }
+        haystack = " | ".join(_books_text(value).lower() for value in out.values())
+        if search and search not in haystack:
+            continue
+        rows.append(out)
+    mappings = [
+        {
+            "record_key": row.get("record_key"),
+            "ledger_name": row.get("tds_ledger_name") or row.get("party_name"),
+            "section": row.get("section_map"),
+            "section_code": row.get("section_map"),
+            "mapping_update": row.get("section_map_status") or "Manual",
+            "branch": row.get("branch"),
+        }
+        for row in state["tdsReceivablesSectionMaps"]
+        if not company_id or _books_text(row.get("company_id") or row.get("entity_id")) == company_id
+    ]
+    return {
+        "ingestion_type": "chart_of_accounts",
+        "view": view,
+        "found": bool(rows or mappings),
+        "rows": rows if view in {"all", "preview"} else [],
+        "count": len(rows),
+        "mappings": mappings if view in {"all", "mapping"} else [],
+        "mapping_count": len(mappings),
+    }
+
+
+def _tdsr_export_response(state: dict[str, list[Any]], request: Request) -> Response:
+    response = _tdsr_response(state, request)
+    view = request.query_params.get("view") or response["filters"]["table"] or "deducted"
+    export_format = _books_text(request.query_params.get("format") or "csv").lower()
+    rows = response.get("rows") or []
+    headers = [
+        "Date",
+        "Branch",
+        "Voucher Type",
+        "Voucher No",
+        "Ref Type",
+        "Ref No",
+        "Party Name",
+        "Party PAN",
+        "Party TAN",
+        "Ledger",
+        "Section",
+        "Taxable Value",
+        "TDS Receivable",
+        "Books Source",
+        "Remarks",
+    ]
+    csv_body = "\n".join(
+        [
+            ",".join(headers),
+            *[
+                ",".join(
+                    _csv_cell(value)
+                    for value in [
+                        row.get("accounting_date"),
+                        row.get("branch"),
+                        row.get("voucher_type"),
+                        row.get("voucher_no"),
+                        row.get("ref_type"),
+                        row.get("ref_no"),
+                        row.get("party_name"),
+                        row.get("party_pan"),
+                        row.get("party_tan"),
+                        row.get("tds_ledger_name") or row.get("nature_of_transaction_ledger_name"),
+                        row.get("section_map") or row.get("section"),
+                        row.get("taxable_value"),
+                        row.get("tds_accounted") or row.get("tds_receivable_amount"),
+                        row.get("books_source"),
+                        row.get("remarks"),
+                    ]
+                )
+                for row in rows
+            ],
+        ]
+    )
+    as_xlsx = export_format == "xlsx"
+    return Response(
+        content=csv_body.encode("utf-8"),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" if as_xlsx else "text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="tds_receivables_{view}.{"xlsx" if as_xlsx else "csv"}"'},
+    )
+
+
 def _dashboard_payload(state: dict[str, list[Any]], request: Request) -> dict[str, Any]:
     scope = _scope_values(request)
     clients = [row for row in state["clients"] if _row_matches_scope(row, scope)]
@@ -4536,3 +5316,118 @@ def export_gaps(payload: dict[str, Any] | None = None, db: Session = Depends(get
     ids = set(_taxbridge_id_list(payload.get("ids")))
     rows = [row for row in state["mismatches"] if not ids or _books_text(row.get("id")) in ids]
     return _gap_csv_response(rows)
+
+
+@router.get("/tds-receivables/chart-of-accounts/saved")
+def get_tds_receivables_chart_of_accounts(request: Request, db: Session = Depends(get_db)) -> dict[str, Any]:
+    return _tdsr_chart_of_accounts_response(load_state(db), request)
+
+
+@router.get("/tds-receivables/accounted/transactions")
+def get_tds_receivables_transactions(request: Request, db: Session = Depends(get_db)) -> dict[str, Any]:
+    return _tdsr_response(load_state(db), request)
+
+
+@router.get("/tds-receivables/accounted/deducted")
+def get_tds_receivables_deducted(request: Request, db: Session = Depends(get_db)) -> dict[str, Any]:
+    return _tdsr_response(load_state(db), request, table_override="deducted")
+
+
+@router.get("/tds-receivables/accounted/paid")
+def get_tds_receivables_paid(request: Request, db: Session = Depends(get_db)) -> dict[str, Any]:
+    return _tdsr_response(load_state(db), request, table_override="paid")
+
+
+@router.get("/tds-receivables/accounted/reconciliation")
+def get_tds_receivables_reconciliation(request: Request, db: Session = Depends(get_db)) -> dict[str, Any]:
+    return _tdsr_response(load_state(db), request, table_override="reconciliation")
+
+
+@router.post("/tds-receivables/accounted/without-expense-tags/save")
+def save_tds_receivables_without_expense_tags(
+    request: Request,
+    payload: dict[str, Any] | None = None,
+    db: Session = Depends(get_db),
+) -> Any:
+    payload = payload or {}
+    state = load_state(db)
+    try:
+        result = _tdsr_apply_without_expense_tags(state, payload, request.query_params)
+    except ValueError as error:
+        return _error(status.HTTP_400_BAD_REQUEST, str(error))
+    push_audit(
+        state,
+        _actor_id(request),
+        "TDS_RECEIVABLES_WITHOUT_EXPENSE_TAGS_SAVE",
+        "TdsReceivablesFinalRows",
+        _tdsr_company_id(payload) or _tdsr_company_id(request.query_params),
+        None,
+        result,
+        {"clientId": _tdsr_company_id(payload) or _tdsr_company_id(request.query_params)},
+    )
+    save_state(db, state)
+    db.commit()
+    return result
+
+
+@router.get("/tds-receivables/accounted/section-maps/saved")
+def get_tds_receivables_section_maps(request: Request, db: Session = Depends(get_db)) -> dict[str, Any]:
+    company_id = _tdsr_company_id(request.query_params)
+    if not company_id:
+        return {"rows": []}
+    rows = [
+        row
+        for row in load_state(db)["tdsReceivablesSectionMaps"]
+        if _books_text(row.get("company_id") or row.get("entity_id")) == company_id
+    ]
+    rows.sort(key=lambda row: _books_text(row.get("updatedAt") or row.get("createdAt")))
+    return {"rows": rows}
+
+
+@router.post("/tds-receivables/accounted/section-maps/save")
+def save_tds_receivables_section_maps(
+    request: Request,
+    payload: dict[str, Any] | None = None,
+    db: Session = Depends(get_db),
+) -> Any:
+    payload = payload or {}
+    state = load_state(db)
+    try:
+        result = _tdsr_save_section_maps(state, payload, request.query_params, _actor_id(request))
+    except ValueError as error:
+        return _error(status.HTTP_400_BAD_REQUEST, str(error))
+    save_state(db, state)
+    db.commit()
+    return result
+
+
+@router.post("/tds-receivables/accounted/final-rows/save")
+def save_tds_receivables_final_rows(
+    request: Request,
+    payload: dict[str, Any] | None = None,
+    db: Session = Depends(get_db),
+) -> Any:
+    payload = payload or {}
+    state = load_state(db)
+    try:
+        result = _tdsr_save_final_rows(state, payload, request.query_params)
+    except ValueError as error:
+        return _error(status.HTTP_400_BAD_REQUEST, str(error))
+    push_audit(
+        state,
+        _actor_id(request),
+        "TDS_RECEIVABLES_FINAL_ROWS_SAVE",
+        "TdsReceivablesFinalRows",
+        result.get("company_id"),
+        None,
+        result,
+        {"clientId": result.get("company_id")},
+    )
+    save_state(db, state)
+    db.commit()
+    return result
+
+
+@router.get("/tds-receivables/accounted/export")
+def export_tds_receivables(request: Request, db: Session = Depends(get_db)) -> Response:
+    return _tdsr_export_response(load_state(db), request)

@@ -1013,6 +1013,118 @@ class Form26ASNativeRoutesTests(unittest.TestCase):
         self.assertIn("Gap ID,Type,Risk", exported.text)
         self.assertIn("Missing Books", exported.text)
 
+    def test_tds_receivables_final_rows_section_maps_and_export_are_native(self):
+        state = empty_state()
+        db = FakeDb(state)
+        client = self.make_client(db)
+
+        final_save = client.post(
+            "/api/compliance_26as/tds-receivables/accounted/final-rows/save",
+            json={
+                "company_id": "1001",
+                "financial_year": "2025-26",
+                "books_source": "edox_connector",
+                "rows": [
+                    {
+                        "record_key": "RCV|1",
+                        "accounting_date": "2025-04-01",
+                        "branch": "BLR",
+                        "party_name": "ABC Customer",
+                        "party_pan": "ABCDE1234F",
+                        "party_tan": "ABCD12345E",
+                        "tds_ledger_name": "TDS Receivable",
+                        "nature_of_transaction_ledger_name": "Professional Income",
+                        "section_map": "194J",
+                        "taxable_value": 1000,
+                        "tds_accounted": 100,
+                    },
+                    {
+                        "record_key": "RCV|skip",
+                        "party_name": "No Taxable",
+                        "tds_accounted": 50,
+                    },
+                ],
+            },
+            headers={"x-user-id": "sai"},
+        )
+        self.assertEqual(final_save.status_code, 200)
+        self.assertEqual(final_save.json()["received"], 2)
+        self.assertEqual(final_save.json()["saved"], 1)
+        self.assertEqual(db.state["auditLogs"][-1]["action"], "TDS_RECEIVABLES_FINAL_ROWS_SAVE")
+
+        transactions = client.get(
+            "/api/compliance_26as/tds-receivables/accounted/transactions"
+            "?company_id=1001&financial_year=2025-26&books_source=edox_connector&table=deducted&deducted_subview=final"
+        )
+        self.assertEqual(transactions.status_code, 200)
+        body = transactions.json()
+        self.assertEqual(body["summary"]["deducted_count"], 1)
+        self.assertEqual(body["summary"]["total_tds_deducted"], 100)
+        self.assertEqual(body["rows"][0]["party_name"], "ABC Customer")
+        self.assertEqual(body["meta"]["source"], "platform_26as_state")
+
+        section_save = client.post(
+            "/api/compliance_26as/tds-receivables/accounted/section-maps/save?company_id=1001",
+            json={
+                "rows": [
+                    {
+                        "record_key": "RCV|1",
+                        "party_name": "ABC Customer",
+                        "party_tan": "ABCD12345E",
+                        "tds_ledger_name": "TDS Receivable",
+                        "section_map": "194J",
+                        "section_map_status": "Manual",
+                        "remarks": "Checked",
+                    }
+                ]
+            },
+            headers={"x-user-id": "sai"},
+        )
+        self.assertEqual(section_save.status_code, 200)
+        self.assertEqual(section_save.json()["inserted"], 1)
+        self.assertEqual(section_save.json()["rows"][0]["section_map"], "194J")
+
+        section_rows = client.get("/api/compliance_26as/tds-receivables/accounted/section-maps/saved?company_id=1001")
+        self.assertEqual(len(section_rows.json()["rows"]), 1)
+
+        tag_save = client.post(
+            "/api/compliance_26as/tds-receivables/accounted/without-expense-tags/save?company_id=1001",
+            json={
+                "rows": [
+                    {
+                        "record_key": "RCV|1",
+                        "expense_tag": "Professional Fees",
+                        "without_expense_action": "mapped",
+                    }
+                ]
+            },
+            headers={"x-user-id": "sai"},
+        )
+        self.assertEqual(tag_save.status_code, 200)
+        self.assertEqual(tag_save.json()["updated"], 1)
+
+        coa = client.get("/api/compliance_26as/tds-receivables/chart-of-accounts/saved?company_id=1001&view=all")
+        self.assertTrue(coa.json()["found"])
+        self.assertEqual(coa.json()["rows"][0]["PAN"], "ABCDE1234F")
+        self.assertEqual(coa.json()["mappings"][0]["section"], "194J")
+
+        exported = client.get(
+            "/api/compliance_26as/tds-receivables/accounted/export"
+            "?company_id=1001&financial_year=2025-26&view=deducted&format=csv"
+        )
+        self.assertEqual(exported.status_code, 200)
+        self.assertIn("TDS Receivable", exported.text)
+        self.assertIn("ABC Customer", exported.text)
+
+    def test_tds_receivables_empty_company_response_is_native(self):
+        client = self.make_client(FakeDb(empty_state()))
+
+        response = client.get("/api/compliance_26as/tds-receivables/accounted/transactions?company_id=404&table=deducted")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["rows"], [])
+        self.assertEqual(response.json()["summary"]["deducted_count"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()
