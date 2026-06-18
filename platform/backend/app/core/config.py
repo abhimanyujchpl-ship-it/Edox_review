@@ -42,6 +42,7 @@ class Settings(BaseSettings):
     COMPLIANCE_26AS_BASE_URL: str = "http://127.0.0.1:3310/api/compliance_26as"
     COMPLIANCE_26AS_TIMEOUT_SECONDS: float = 180.0
     COMPLIANCE_26AS_GATEWAY_TOKEN: str = "change-me-26as-gateway-token"
+    COMPLIANCE_26AS_STATE_TABLE: str = "compliance_26as_state"
     STARTUP_SCHEMA_MIGRATIONS_ENABLED: bool = True
     STARTUP_SCHEMA_MIGRATIONS_MAX_SECONDS: int = 25
     STARTUP_SCHEMA_MIGRATIONS_LOCK_TIMEOUT_MS: int = 2000

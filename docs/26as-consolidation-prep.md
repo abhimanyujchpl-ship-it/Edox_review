@@ -1,0 +1,56 @@
+# 26AS Consolidation Prep
+
+This document tracks the 26AS backend move into the single platform backend.
+
+## Current Runtime Shape
+
+| Layer | Current location | Contract |
+| --- | --- | --- |
+| Frontend route | `platform/frontend/src/modules/compliance/pages/TaxLens26ASBridgePage.tsx` bridging `module/compliance_26AS/frontend` | Browser routes stay inside the platform frontend. |
+| Public API | `platform/backend` | Public API stays under `/api/compliance_26as/*`. |
+| Native platform routes | `platform/backend/app/modules/compliance/api/form26as_native.py` | First low-risk state-backed route group now runs without the Node sidecar. |
+| Temporary fallback | `platform/backend/app/modules/compliance/api/form26as_proxy.py` | Unknown and not-yet-migrated 26AS routes still proxy to the localhost sidecar. |
+| Legacy/parity source | `module/compliance_26AS/backend/src` | Keep as source of truth until route groups are migrated and tested. |
+
+## Persistence Shape
+
+The current 26AS backend persists one JSONB row in `compliance_26as_state`.
+
+The platform-native slice intentionally reads and writes that same state shape through `platform/backend/app/modules/compliance/services/form26as_state.py`. This keeps migration incremental and avoids a large table redesign before the 26AS route contracts are stabilized.
+
+Future Flyway work should split this state into reviewed tables only after the route-level migration is complete.
+
+## Route Migration Status
+
+| Route group | Status | Notes |
+| --- | --- | --- |
+| `/health` | Platform-native | Returns the 26AS module health payload from FastAPI. |
+| `/dashboard` | Platform-native | Reads the shared 26AS state row and returns dashboard totals. |
+| `/clients`, `/clients/:id`, `/years` | Platform-native | Client/year list and mutations use the shared state row and audit entries. |
+| `/client-room/*` | Platform-native for client-room reads, query create/reply, and query list | Uses shared state, documents, years, queries, and notifications arrays. |
+| `/documents*` | Platform-native | Document list, archive, link-mismatch, tags create/list. |
+| `/users*` | Platform-native | User list/create/update. |
+| `/notifications*` | Platform-native | Notification list/read. |
+| `/tds-receivables/*` | Proxy fallback | Keep sidecar for now; it bridges to TDS Receivables upstream behavior. |
+| `/profile/*` | Proxy fallback | Move after upload/config shape is documented. |
+| `/data-dock/books/*` | Proxy fallback | Includes file upload, preview, saved rows, export. |
+| `/data-dock/26as/*` | Proxy fallback | Includes ZIP upload, parser preview, save, import batches, export. |
+| `/portal/form26as/*` | Proxy fallback | Includes portal sync/download and automation state. |
+| `/reconciliation/*`, `/gaps/*`, `/recon-hub/*`, `/credilink/*` | Proxy fallback | Larger matching/reporting workflows; move after data/parser groups. |
+
+## Next Route Slices
+
+1. Move profile upload configuration and customer profile routes.
+2. Move Data Dock books saved-row routes that do not require file upload.
+3. Move 26AS import-batch read/preview routes before ZIP upload/save.
+4. Move reconciliation dashboard/read-only routes.
+5. Move mutation-heavy reconciliation/gap workflows.
+6. Move upload/parser routes after Python parser parity is covered by tests.
+7. Remove `form26as_proxy` and 26AS sidecar launch only after every route group is native.
+
+## Current Test Coverage
+
+| Coverage | Test |
+| --- | --- |
+| Platform-native health/dashboard/client/year/client-room/document/user/notification behavior | `platform/backend/tests/test_form26as_native_routes.py` |
+| Existing sidecar parser/reconciliation parity source | `module/compliance_26AS/tests/backend.test.js` |
