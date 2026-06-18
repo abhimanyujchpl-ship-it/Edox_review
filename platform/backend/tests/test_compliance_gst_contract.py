@@ -113,6 +113,7 @@ class ComplianceGstContractTests(unittest.TestCase):
             "/api/compliance/gst/gstr1/client/{client_id}": {"GET"},
             "/api/compliance/gst/gstr1/filing/{client_id}/{return_period}": {"PUT"},
             "/api/compliance/gst/gstr1/client/{client_id}/period/{return_period}": {"DELETE"},
+            "/api/compliance/gst/gstr2b/import": {"POST"},
             "/api/compliance/gst/gstr2b/client/{client_id}": {"GET"},
             "/api/compliance/gst/gstr2b/client/{client_id}/period/{return_period}": {"DELETE"},
             "/api/compliance/gst/gstr2b/client/{client_id}/range": {"DELETE"},
