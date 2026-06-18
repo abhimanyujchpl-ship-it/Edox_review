@@ -98,12 +98,13 @@ The Tracker API behavior-locking slice is now in place. Tracker platform-native 
 
 Tracker and Payroll Flyway validation is complete. Details are in `docs/flyway-validation-tracker-payroll.md`.
 
+Flyway baseline decision is complete. Use Flyway `baselineOnMigrate` with baseline version `1` for the existing database instead of creating a large `V1__baseline_existing_schema.sql` snapshot right now. Details are in `docs/flyway-baseline-decision.md`.
+
 The next implementation slice should close Flyway baseline planning and then start the next sidecar merge:
 
-1. Decide the Flyway baseline strategy for the current database: `V1__baseline_existing_schema.sql` versus Flyway `baselineOnMigrate`.
-2. Confirm whether Java/Spring Boot should own Flyway from day one or whether FastAPI should run the first baseline validation before Java starts.
-3. Start the 26AS backend merge.
-4. Continue GST planning separately for top-level GST Portal and Compliance GST.
+1. Clean or remap the 10 orphan `payroll_master_records` rows that reference missing company IDs before adding hard Payroll foreign keys.
+2. Start the 26AS backend merge.
+3. Continue GST planning separately for top-level GST Portal and Compliance GST.
 
 ## Current Guard Coverage
 
@@ -111,7 +112,7 @@ The next implementation slice should close Flyway baseline planning and then sta
 | --- | --- |
 | Master Admin | Platform route and static import guard in place. |
 | Tracker | Frontend calls platform route; Tracker routes for health, ping, entity list/write, dashboard, validation TB mock, rent, generic modules, upload batches, and fixed-assets now run natively in `platform/backend`; platform launch scripts no longer start/watch `5201`; unknown Tracker paths return platform 404; first Flyway draft exists at `platform/backend/db/migration/V2__tracker_tables.sql`. |
-| Payroll | All known Payroll routes now run natively in `platform/backend`; the platform catch-all sidecar proxy and auto-start settings were removed; unknown Payroll paths return platform 404; first Flyway draft exists at `platform/backend/db/migration/V3__payroll_tables.sql`; Tracker/Payroll Flyway validation passed on 2026-06-18; single-surface tests still block browser calls to `5106`. |
+| Payroll | All known Payroll routes now run natively in `platform/backend`; the platform catch-all sidecar proxy and auto-start settings were removed; unknown Payroll paths return platform 404; first Flyway draft exists at `platform/backend/db/migration/V3__payroll_tables.sql`; Tracker/Payroll Flyway validation passed on 2026-06-18; Payroll `entity_id` is confirmed as platform `companies.id` by design, with 10 orphan `payroll_master_records` rows to clean before hard FK enforcement; single-surface tests still block browser calls to `5106`. |
 | 26AS | Frontend uses platform route; sidecar gateway token is required; single-surface tests include `3310`. |
 | Compliance GST | Platform route smoke coverage exists separately from GST Portal. |
 | GST Portal | Platform route smoke coverage exists for the top-level GST Portal module. |

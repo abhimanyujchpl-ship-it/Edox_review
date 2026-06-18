@@ -103,7 +103,7 @@ Payroll schema is currently created by `ensurePayrollSchema()` in `modules/PayRo
 
 ## Open Checks Before Java/Flyway Ownership
 
-- Confirm whether Payroll `entity_id` should always use platform `Company.id`.
+- Payroll `entity_id` is confirmed as platform `companies.id` by design. Current database audit found 10 active orphan `payroll_master_records` rows for missing company IDs `16`, `17`, and `18`; clean or remap them before hard FK enforcement. Details are in `docs/flyway-baseline-decision.md`.
 - Payroll Flyway validation against an empty PostgreSQL database and the current database shape was completed on 2026-06-18. Details are in `docs/flyway-validation-tracker-payroll.md`.
-- Inventory heavyweight attendance auto-completion/reconciliation behavior before the Java rewrite.
-- Decide Payroll Flyway baseline strategy after Tracker and Payroll DB validation is complete.
+- Heavyweight attendance reconciliation behavior is inventoried in `docs/flyway-baseline-decision.md` and must be preserved in Java.
+- Flyway baseline strategy is decided in `docs/flyway-baseline-decision.md`: use `baselineOnMigrate` for the existing database, then let Java/Spring Boot own future Flyway migrations.
