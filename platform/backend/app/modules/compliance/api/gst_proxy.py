@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import csv
 from dataclasses import dataclass
 from datetime import date, datetime
 import gzip
+import hashlib
 import io
 import json
 from pathlib import Path
@@ -573,6 +575,139 @@ def _select_upload_row(db: Session, upload_id: int) -> dict[str, Any]:
     if not row:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Upload not found.")
     return _sql_row_dict(row)
+
+
+def _derive_upload_file_type(file_name: Any, content_type: Any = "") -> str | None:
+    ext = Path(str(file_name or "")).suffix.replace(".", "").upper()
+    if ext:
+        return ext
+    fallback = str(content_type or "").strip().upper()
+    return fallback or None
+
+
+def _create_gst_upload_record(
+    db: Session,
+    *,
+    client_id: int,
+    financial_year_id: int,
+    user_id: int | None,
+    upload_type: str,
+    return_period: str | None,
+    original_filename: str,
+    stored_filename: str,
+    file_size: int,
+    content_type: str = "",
+) -> dict[str, Any]:
+    row = db.execute(
+        text(
+            """
+            INSERT INTO uploads (
+                client_id, financial_year_id, user_id,
+                file_name, file_type, upload_type, status,
+                records_processed, records_success, records_failed, error_message,
+                original_filename, stored_filename, file_size, return_period
+            ) VALUES (
+                :client_id, :financial_year_id, :user_id,
+                :file_name, :file_type, :upload_type, 'processing',
+                0, 0, 0, NULL,
+                :original_filename, :stored_filename, :file_size, :return_period
+            )
+            RETURNING *
+            """
+        ),
+        {
+            "client_id": client_id,
+            "financial_year_id": financial_year_id,
+            "user_id": user_id,
+            "file_name": stored_filename or original_filename or "upload",
+            "file_type": _derive_upload_file_type(original_filename or stored_filename, content_type),
+            "upload_type": upload_type,
+            "original_filename": original_filename or stored_filename or "upload",
+            "stored_filename": stored_filename or original_filename or "upload",
+            "file_size": file_size,
+            "return_period": return_period or None,
+        },
+    ).mappings().first()
+    db.commit()
+    if not row:
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to create upload record.")
+    return _sql_row_dict(row)
+
+
+def _derive_upload_status(success_count: int, failed_count: int) -> str:
+    if failed_count > 0 and success_count > 0:
+        return "partial"
+    if failed_count > 0 and success_count == 0:
+        return "error"
+    return "processed"
+
+
+def _finalize_gst_upload(
+    db: Session,
+    upload_id: int,
+    *,
+    processed: int = 0,
+    success_count: int = 0,
+    failed_count: int = 0,
+    error_message: str | None = None,
+    return_period: str | None = None,
+    final_status: str | None = None,
+) -> None:
+    db.execute(
+        text(
+            """
+            UPDATE uploads
+               SET status = :status,
+                   records_processed = :records_processed,
+                   records_success = :records_success,
+                   records_failed = :records_failed,
+                   error_message = :error_message,
+                   return_period = COALESCE(:return_period, return_period)
+             WHERE id = :upload_id
+            """
+        ),
+        {
+            "status": final_status or _derive_upload_status(success_count, failed_count),
+            "records_processed": processed,
+            "records_success": success_count,
+            "records_failed": failed_count,
+            "error_message": error_message,
+            "return_period": return_period,
+            "upload_id": upload_id,
+        },
+    )
+    db.commit()
+
+
+def _nullable_upload_row_number(value: Any) -> int | None:
+    return _parse_positive_int(str(value or ""))
+
+
+def _record_gst_upload_validation_errors(db: Session, upload_id: int, errors: list[dict[str, Any]]) -> None:
+    if not errors:
+        return
+    for error in errors[:100]:
+        raw_row_ref = error.get("row_number") if error.get("row_number") is not None else error.get("row") or error.get("invoice")
+        row_number = _nullable_upload_row_number(raw_row_ref)
+        row_ref_text = str(raw_row_ref).strip() if row_number is None and raw_row_ref is not None else None
+        field_name = error.get("field_name") or ("row_ref" if row_ref_text else None)
+        field_value = error.get("error_value") or error.get("field_value") or row_ref_text
+        db.execute(
+            text(
+                """
+                INSERT INTO upload_validations (upload_id, row_number, field_name, field_value, error_message)
+                VALUES (:upload_id, :row_number, :field_name, :field_value, :error_message)
+                """
+            ),
+            {
+                "upload_id": upload_id,
+                "row_number": row_number,
+                "field_name": field_name,
+                "field_value": field_value,
+                "error_message": error.get("error") or error.get("error_message") or str(error),
+            },
+        )
+    db.commit()
 
 
 def _admin_financial_year_name_by_id(db: Session, workspace_id: int, ids: set[int]) -> dict[int, str]:
@@ -1733,6 +1868,522 @@ def _append_einvoice_filters(
         elif section in {"cdnr", "cdnur", "exp"}:
             filters.append("COALESCE(UPPER(document_type), UPPER(invoice_type)) = :section")
             params["section"] = section.upper()
+
+
+def _fingerprint_string(value: Any) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, datetime):
+        return value.date().isoformat().upper()
+    if isinstance(value, date):
+        return value.isoformat().upper()
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value)).upper()
+    return str(value).strip().upper()
+
+
+def _create_import_fingerprint(parts: list[Any]) -> str:
+    payload = "|".join(_fingerprint_string(part) for part in parts)
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def _einvoice_build_fingerprint(record: dict[str, Any], gstin_id: int | None) -> str:
+    return _create_import_fingerprint(
+        [
+            gstin_id or "",
+            record.get("document_type") or "",
+            record.get("receiver_gstin") or "",
+            record.get("invoice_number") or record.get("note_number") or "",
+            record.get("invoice_date") or record.get("note_date") or "",
+            record.get("taxable_value") or 0,
+            record.get("igst") or 0,
+            record.get("cgst") or 0,
+            record.get("sgst") or 0,
+            record.get("cess") or 0,
+            record.get("irn") or "",
+        ]
+    )
+
+
+def _einvoice_parse_number(value: Any, fallback: float | None = 0.0) -> float | None:
+    if value is None or value == "":
+        return fallback
+    if isinstance(value, (int, float)):
+        return float(value) if value == value else fallback
+    text_value = str(value).strip()
+    if not text_value:
+        return fallback
+    negative = False
+    if re.match(r"^\(.*\)$", text_value):
+        negative = True
+        text_value = text_value[1:-1]
+    if re.search(r"-\s*$", text_value):
+        negative = True
+        text_value = re.sub(r"-\s*$", "", text_value)
+    if re.search(r"\b(CR|CREDIT)\b", text_value, flags=re.IGNORECASE):
+        negative = True
+    text_value = re.sub(r"\b(CR|CREDIT|DR|DEBIT)\b", "", text_value, flags=re.IGNORECASE)
+    text_value = re.sub(r"[^0-9.\-+]", "", text_value)
+    try:
+        parsed = float(text_value)
+    except ValueError:
+        return fallback
+    return -abs(parsed) if negative else parsed
+
+
+def _einvoice_parse_date_value(value: Any) -> str | None:
+    if value is None or value == "":
+        return None
+    if isinstance(value, datetime):
+        return value.date().isoformat()
+    if isinstance(value, date):
+        return value.isoformat()
+    if isinstance(value, (int, float)):
+        try:
+            from openpyxl.utils.datetime import from_excel
+
+            parsed = from_excel(value)
+            return parsed.date().isoformat() if isinstance(parsed, datetime) else parsed.isoformat()
+        except Exception:
+            return None
+    text_value = str(value).strip()
+    if not text_value:
+        return None
+    if " " in text_value:
+        text_value = text_value.split(" ")[0]
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", text_value):
+        return text_value
+    ymd = re.match(r"^(\d{4})[/-](\d{1,2})[/-](\d{1,2})$", text_value)
+    if ymd:
+        return f"{ymd.group(1)}-{ymd.group(2).zfill(2)}-{ymd.group(3).zfill(2)}"
+    dmy = re.match(r"^(\d{1,2})[/-](\d{1,2})[/-](\d{2,4})$", text_value)
+    if dmy:
+        year = dmy.group(3)
+        if len(year) == 2:
+            year = f"19{year}" if int(year) >= 50 else f"20{year}"
+        return f"{year}-{dmy.group(2).zfill(2)}-{dmy.group(1).zfill(2)}"
+    dmmmy = re.match(r"^(\d{1,2})-([A-Za-z]{3})-(\d{4})$", text_value)
+    if dmmmy:
+        month = {
+            "jan": "01",
+            "feb": "02",
+            "mar": "03",
+            "apr": "04",
+            "may": "05",
+            "jun": "06",
+            "jul": "07",
+            "aug": "08",
+            "sep": "09",
+            "oct": "10",
+            "nov": "11",
+            "dec": "12",
+        }.get(dmmmy.group(2).lower())
+        if month:
+            return f"{dmmmy.group(3)}-{month}-{dmmmy.group(1).zfill(2)}"
+    return None
+
+
+def _einvoice_normalize_return_period(value: Any) -> str | None:
+    text_value = str(value or "").strip()
+    if not text_value:
+        return None
+    if re.fullmatch(r"\d{6}", text_value):
+        return text_value
+    mmyyyy = re.match(r"^(\d{2})[/-](\d{4})$", text_value)
+    if mmyyyy:
+        return f"{mmyyyy.group(1)}{mmyyyy.group(2)}"
+    mmmyyyy = re.match(r"^([A-Za-z]{3})[/-](\d{4})$", text_value)
+    if mmmyyyy:
+        month = {
+            "jan": "01",
+            "feb": "02",
+            "mar": "03",
+            "apr": "04",
+            "may": "05",
+            "jun": "06",
+            "jul": "07",
+            "aug": "08",
+            "sep": "09",
+            "oct": "10",
+            "nov": "11",
+            "dec": "12",
+        }.get(mmmyyyy.group(1).lower())
+        if month:
+            return f"{month}{mmmyyyy.group(2)}"
+    return None
+
+
+def _einvoice_return_period_from_date(value: Any) -> str | None:
+    parsed = _einvoice_parse_date_value(value)
+    if not parsed:
+        return None
+    parts = parsed.split("-")
+    if len(parts) < 2:
+        return None
+    return f"{parts[1].zfill(2)}{parts[0]}"
+
+
+def _einvoice_normalize_header_key(value: Any) -> str:
+    return re.sub(r"[^a-z0-9]", "", str(value or "").lower())
+
+
+def _einvoice_has_cell_value(value: Any) -> bool:
+    return value is not None and str(value).strip() != ""
+
+
+def _einvoice_find_header_row_index(rows: list[list[Any]], aliases: list[str], fallback: int = 3) -> int:
+    wanted = {_einvoice_normalize_header_key(alias) for alias in aliases if _einvoice_normalize_header_key(alias)}
+    best_index = fallback
+    best_hits = 0
+    for index, row in enumerate(rows[:20]):
+        hits = sum(1 for cell in row if _einvoice_normalize_header_key(cell) in wanted)
+        if hits > best_hits:
+            best_index = index
+            best_hits = hits
+    return best_index if best_hits >= 2 else fallback
+
+
+def _einvoice_sheet_dict_rows(rows: list[list[Any]], header_aliases: list[str]) -> list[dict[str, Any]]:
+    if not rows:
+        return []
+    header_index = _einvoice_find_header_row_index(rows, header_aliases)
+    if header_index >= len(rows):
+        return []
+    headers = [str(cell or "").strip() for cell in rows[header_index]]
+    dict_rows: list[dict[str, Any]] = []
+    for values in rows[header_index + 1 :]:
+        row: dict[str, Any] = {}
+        for index, header in enumerate(headers):
+            if not header:
+                continue
+            if header not in row:
+                row[header] = values[index] if index < len(values) else ""
+        if any(_einvoice_has_cell_value(value) for value in row.values()):
+            dict_rows.append(row)
+    return dict_rows
+
+
+def _einvoice_get_row_value(row: dict[str, Any], aliases: list[str], fallback: Any = "") -> Any:
+    lookup: dict[str, Any] = {}
+    for key, value in row.items():
+        normalized = _einvoice_normalize_header_key(key)
+        if normalized and normalized not in lookup:
+            lookup[normalized] = value
+    for alias in aliases:
+        if alias in row and _einvoice_has_cell_value(row[alias]):
+            return row[alias]
+        normalized = _einvoice_normalize_header_key(alias)
+        if normalized and _einvoice_has_cell_value(lookup.get(normalized)):
+            return lookup[normalized]
+    return fallback
+
+
+def _einvoice_find_sheet(sheets: dict[str, list[list[Any]]], names: list[str]) -> str | None:
+    target = {name.lower() for name in names}
+    return next((sheet for sheet in sheets if sheet.lower() in target), None)
+
+
+def _einvoice_find_sheet_by_predicate(sheets: dict[str, list[list[Any]]], predicate) -> str | None:
+    for sheet in sheets:
+        normalized = _einvoice_normalize_header_key(sheet)
+        if normalized == "readme":
+            continue
+        if predicate(normalized, sheet):
+            return sheet
+    return None
+
+
+def _einvoice_infer_invoice_document_type(supply_type: Any) -> str:
+    normalized = re.sub(r"\s+", "", str(supply_type or "").upper())
+    return "EXP" if normalized.startswith("EXP") else "B2B"
+
+
+def _einvoice_infer_credit_document_type(receiver_gstin: Any) -> str:
+    return "CDNR" if receiver_gstin else "CDNUR"
+
+
+def _einvoice_json_safe(value: Any) -> Any:
+    if isinstance(value, (datetime, date)):
+        return value.isoformat()
+    if isinstance(value, dict):
+        return {str(key): _einvoice_json_safe(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_einvoice_json_safe(item) for item in value]
+    return value
+
+
+def _einvoice_load_sheets(content: bytes, filename: str) -> dict[str, list[list[Any]]]:
+    suffix = Path(filename or "").suffix.lower()
+    if suffix in {".xlsx", ".xlsm"}:
+        from openpyxl import load_workbook
+
+        workbook = load_workbook(io.BytesIO(content), data_only=True, read_only=True)
+        return {
+            sheet_name: [list(row) for row in workbook[sheet_name].iter_rows(values_only=True)]
+            for sheet_name in workbook.sheetnames
+        }
+    if suffix == ".xls":
+        import xlrd
+
+        workbook = xlrd.open_workbook(file_contents=content)
+        sheets: dict[str, list[list[Any]]] = {}
+        for sheet in workbook.sheets():
+            rows: list[list[Any]] = []
+            for row_index in range(sheet.nrows):
+                values: list[Any] = []
+                for col_index in range(sheet.ncols):
+                    cell = sheet.cell(row_index, col_index)
+                    if cell.ctype == xlrd.XL_CELL_DATE:
+                        try:
+                            values.append(xlrd.xldate.xldate_as_datetime(cell.value, workbook.datemode))
+                        except Exception:
+                            values.append(cell.value)
+                    else:
+                        values.append(cell.value)
+                rows.append(values)
+            sheets[sheet.name] = rows
+        return sheets
+    if suffix == ".csv":
+        try:
+            text_value = content.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            text_value = content.decode("cp1252", errors="replace")
+        rows = [row for row in csv.reader(io.StringIO(text_value))]
+        return {Path(filename or "csv").stem or "CSV": rows}
+    raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Only Excel and CSV files are allowed.")
+
+
+def _einvoice_extract_readme_info(sheets: dict[str, list[list[Any]]]) -> dict[str, str | None]:
+    readme_name = _einvoice_find_sheet(sheets, ["Read me", "Readme", "README"])
+    if not readme_name:
+        return {"gstin": None, "taxPeriod": None}
+    gstin = None
+    tax_period = None
+    for row in sheets.get(readme_name, []):
+        label = str(row[0] if row else "").lower().strip()
+        if label == "gstin":
+            gstin = next((row[index] for index in (2, 1, 3) if index < len(row) and _einvoice_has_cell_value(row[index])), None)
+        if label in {"tax period", "period"}:
+            tax_period = next((row[index] for index in (2, 1, 3) if index < len(row) and _einvoice_has_cell_value(row[index])), None)
+    return {
+        "gstin": str(gstin).strip() if gstin else None,
+        "taxPeriod": _einvoice_normalize_return_period(tax_period),
+    }
+
+
+def _parse_einvoice_workbook(content: bytes, filename: str) -> dict[str, Any]:
+    sheets = _einvoice_load_sheets(content, filename)
+    readme = _einvoice_extract_readme_info(sheets)
+    records: list[dict[str, Any]] = []
+
+    b2b_sheet_name = _einvoice_find_sheet(sheets, ["b2b, sez, de", "B2B, SEZ, DE", "B2B"])
+    generated_invoice_sheet_name = _einvoice_find_sheet_by_predicate(
+        sheets,
+        lambda sheet, _raw: sheet.startswith("invoices") and ("b2b" in sheet or "exp" in sheet),
+    )
+    cdnr_sheet_name = _einvoice_find_sheet(sheets, ["cdnr", "CDNR"])
+    generated_cdn_sheet_name = _einvoice_find_sheet_by_predicate(
+        sheets,
+        lambda sheet, _raw: sheet not in {"cdnr", "cdnur"} and (sheet.startswith("cdn") or "creditdebitnote" in sheet),
+    )
+    cdnur_sheet_name = _einvoice_find_sheet(sheets, ["cdnur", "CDNUR"])
+    exp_sheet_name = _einvoice_find_sheet(sheets, ["exp", "EXP"])
+    if len(sheets) == 1 and not any([b2b_sheet_name, generated_invoice_sheet_name, cdnr_sheet_name, cdnur_sheet_name, exp_sheet_name]):
+        only_sheet = next(iter(sheets))
+        if _einvoice_normalize_header_key(only_sheet) != "readme":
+            b2b_sheet_name = only_sheet
+
+    common_header_aliases = [
+        "GSTIN/UIN of Recipient",
+        "Recipient GSTIN",
+        "Invoice number",
+        "Invoice Number",
+        "Document Number",
+        "Invoice date",
+        "Invoice Date",
+        "Document Date",
+        "Note Number",
+        "Note Date",
+        "IRN",
+    ]
+
+    def push_record(record: dict[str, Any]) -> None:
+        if not record.get("invoice_number") and not record.get("note_number"):
+            return
+        record["raw_data"] = _einvoice_json_safe(record.get("raw_data") or record)
+        records.append(record)
+
+    tax_period = readme.get("taxPeriod")
+    invoice_sheet_name = b2b_sheet_name or generated_invoice_sheet_name
+    if invoice_sheet_name:
+        for row in _einvoice_sheet_dict_rows(sheets[invoice_sheet_name], common_header_aliases):
+            invoice_date = _einvoice_parse_date_value(_einvoice_get_row_value(row, ["Invoice date", "Invoice Date", "Document Date"]))
+            supply_type = _einvoice_get_row_value(row, ["Supply Type Code", "Supply Type"])
+            push_record(
+                {
+                    "document_type": _einvoice_infer_invoice_document_type(supply_type),
+                    "receiver_gstin": _einvoice_get_row_value(row, ["GSTIN/UIN of Recipient", "Recipient GSTIN"]),
+                    "receiver_name": _einvoice_get_row_value(row, ["Receiver Name", "Recipient Name"]),
+                    "invoice_number": _einvoice_get_row_value(row, ["Invoice number", "Invoice Number", "Document Number"]),
+                    "invoice_date": invoice_date,
+                    "invoice_value": _einvoice_parse_number(_einvoice_get_row_value(row, ["Invoice value", "Invoice Value", "Total Invoice Amount"])),
+                    "place_of_supply": _einvoice_get_row_value(row, ["Place of Supply"]),
+                    "reverse_charge": _einvoice_get_row_value(row, ["Reverse Charge"], None),
+                    "applicable_tax_rate_pct": _einvoice_parse_number(_einvoice_get_row_value(row, ["Applicable % of Tax Rate"]), None),
+                    "invoice_type": _einvoice_get_row_value(row, ["Invoice Type", "Supply Type Code", "Supply Type"], None),
+                    "ecommerce_gstin": _einvoice_get_row_value(row, ["E-Commerce GSTIN"], None),
+                    "rate": _einvoice_parse_number(_einvoice_get_row_value(row, ["Rate"]), None),
+                    "taxable_value": _einvoice_parse_number(_einvoice_get_row_value(row, ["Taxable Value"])),
+                    "igst": _einvoice_parse_number(_einvoice_get_row_value(row, ["Integrated Tax", "IGST"])),
+                    "cgst": _einvoice_parse_number(_einvoice_get_row_value(row, ["Central Tax", "CGST"])),
+                    "sgst": _einvoice_parse_number(_einvoice_get_row_value(row, ["State/UT Tax", "State Tax", "SGST"])),
+                    "cess": _einvoice_parse_number(_einvoice_get_row_value(row, ["Cess Amount", "Cess"])),
+                    "irn": _einvoice_get_row_value(row, ["IRN"], None),
+                    "irn_date": _einvoice_parse_date_value(_einvoice_get_row_value(row, ["IRN date", "IRN Date"])),
+                    "einvoice_status": _einvoice_get_row_value(row, ["E-invoice status", "IRN Status"], None),
+                    "gstr1_autopop_date": _einvoice_parse_date_value(
+                        _einvoice_get_row_value(row, ["GSTR-1 auto-population/ deletion upon cancellation date"])
+                    ),
+                    "gstr1_autopop_status": _einvoice_get_row_value(row, ["GSTR-1 auto-population/ deletion status"], None),
+                    "gstr1_autopop_error": _einvoice_get_row_value(row, ["Error in auto-population/ deletion"], None),
+                    "raw_data": row,
+                    "return_period": _einvoice_return_period_from_date(invoice_date) or tax_period,
+                }
+            )
+
+    registered_cdn_sheet_name = cdnr_sheet_name or generated_cdn_sheet_name
+    if registered_cdn_sheet_name:
+        for row in _einvoice_sheet_dict_rows(sheets[registered_cdn_sheet_name], common_header_aliases):
+            receiver_gstin = _einvoice_get_row_value(row, ["GSTIN/UIN of Recipient", "Recipient GSTIN"])
+            note_date = _einvoice_parse_date_value(_einvoice_get_row_value(row, ["Note Date", "Document Date"]))
+            note_number = _einvoice_get_row_value(row, ["Note Number", "Document Number"])
+            push_record(
+                {
+                    "document_type": _einvoice_infer_credit_document_type(receiver_gstin),
+                    "receiver_gstin": receiver_gstin,
+                    "receiver_name": _einvoice_get_row_value(row, ["Receiver Name", "Recipient Name"]),
+                    "invoice_number": note_number,
+                    "invoice_date": note_date,
+                    "invoice_value": _einvoice_parse_number(_einvoice_get_row_value(row, ["Note value", "Note Value", "Total Invoice Amount"])),
+                    "place_of_supply": _einvoice_get_row_value(row, ["Place of Supply"]),
+                    "reverse_charge": _einvoice_get_row_value(row, ["Reverse Charge"], None),
+                    "applicable_tax_rate_pct": _einvoice_parse_number(_einvoice_get_row_value(row, ["Applicable % of Tax Rate"]), None),
+                    "note_number": note_number,
+                    "note_date": note_date,
+                    "note_type": _einvoice_get_row_value(row, ["Note Type", "Document Type"], None),
+                    "note_supply_type": _einvoice_get_row_value(row, ["Note Supply Type", "Supply Type Code", "Supply Type"], None),
+                    "rate": _einvoice_parse_number(_einvoice_get_row_value(row, ["Rate"]), None),
+                    "taxable_value": _einvoice_parse_number(_einvoice_get_row_value(row, ["Taxable Value"])),
+                    "igst": _einvoice_parse_number(_einvoice_get_row_value(row, ["Integrated Tax", "IGST"])),
+                    "cgst": _einvoice_parse_number(_einvoice_get_row_value(row, ["Central Tax", "CGST"])),
+                    "sgst": _einvoice_parse_number(_einvoice_get_row_value(row, ["State/UT Tax", "State Tax", "SGST"])),
+                    "cess": _einvoice_parse_number(_einvoice_get_row_value(row, ["Cess Amount", "Cess"])),
+                    "irn": _einvoice_get_row_value(row, ["IRN"], None),
+                    "irn_date": _einvoice_parse_date_value(_einvoice_get_row_value(row, ["IRN date", "IRN Date"])),
+                    "einvoice_status": _einvoice_get_row_value(row, ["E-invoice status", "IRN Status"], None),
+                    "gstr1_autopop_date": _einvoice_parse_date_value(
+                        _einvoice_get_row_value(row, ["GSTR-1 auto-population/ deletion upon cancellation date"])
+                    ),
+                    "gstr1_autopop_status": _einvoice_get_row_value(row, ["GSTR-1 auto-population/ deletion status"], None),
+                    "gstr1_autopop_error": _einvoice_get_row_value(row, ["Error in auto-population/ deletion"], None),
+                    "raw_data": row,
+                    "return_period": _einvoice_return_period_from_date(note_date) or tax_period,
+                }
+            )
+
+    if cdnur_sheet_name:
+        for row in _einvoice_sheet_dict_rows(sheets[cdnur_sheet_name], common_header_aliases):
+            note_date = _einvoice_parse_date_value(_einvoice_get_row_value(row, ["Note Date", "Document Date"]))
+            note_number = _einvoice_get_row_value(row, ["Note Number", "Document Number"])
+            push_record(
+                {
+                    "document_type": "CDNUR",
+                    "receiver_gstin": None,
+                    "receiver_name": None,
+                    "invoice_number": note_number,
+                    "invoice_date": note_date,
+                    "invoice_value": _einvoice_parse_number(_einvoice_get_row_value(row, ["Note value", "Note Value", "Total Invoice Amount"])),
+                    "place_of_supply": _einvoice_get_row_value(row, ["Place of Supply"]),
+                    "applicable_tax_rate_pct": _einvoice_parse_number(_einvoice_get_row_value(row, ["Applicable % of Tax Rate"]), None),
+                    "note_number": note_number,
+                    "note_date": note_date,
+                    "note_type": _einvoice_get_row_value(row, ["Note Type", "Document Type"], None),
+                    "ur_type": _einvoice_get_row_value(row, ["UR Type"], None),
+                    "rate": _einvoice_parse_number(_einvoice_get_row_value(row, ["Rate"]), None),
+                    "taxable_value": _einvoice_parse_number(_einvoice_get_row_value(row, ["Taxable Value"])),
+                    "igst": _einvoice_parse_number(_einvoice_get_row_value(row, ["Integrated Tax", "IGST"])),
+                    "cgst": 0,
+                    "sgst": 0,
+                    "cess": _einvoice_parse_number(_einvoice_get_row_value(row, ["Cess Amount", "Cess"])),
+                    "irn": _einvoice_get_row_value(row, ["IRN"], None),
+                    "irn_date": _einvoice_parse_date_value(_einvoice_get_row_value(row, ["IRN date", "IRN Date"])),
+                    "einvoice_status": _einvoice_get_row_value(row, ["E-invoice status", "IRN Status"], None),
+                    "gstr1_autopop_date": _einvoice_parse_date_value(
+                        _einvoice_get_row_value(row, ["GSTR-1 auto-population/ deletion upon cancellation date"])
+                    ),
+                    "gstr1_autopop_status": _einvoice_get_row_value(row, ["GSTR-1 auto-population/ deletion status"], None),
+                    "gstr1_autopop_error": _einvoice_get_row_value(row, ["Error in auto-population/ deletion"], None),
+                    "raw_data": row,
+                    "return_period": _einvoice_return_period_from_date(note_date) or tax_period,
+                }
+            )
+
+    if exp_sheet_name:
+        for row in _einvoice_sheet_dict_rows(sheets[exp_sheet_name], common_header_aliases):
+            invoice_date = _einvoice_parse_date_value(_einvoice_get_row_value(row, ["Invoice Date", "Invoice date", "Document Date"]))
+            push_record(
+                {
+                    "document_type": "EXP",
+                    "receiver_gstin": None,
+                    "receiver_name": None,
+                    "invoice_number": _einvoice_get_row_value(row, ["Invoice Number", "Invoice number", "Document Number"]),
+                    "invoice_date": invoice_date,
+                    "invoice_value": _einvoice_parse_number(_einvoice_get_row_value(row, ["Invoice value", "Invoice Value", "Total Invoice Amount"])),
+                    "export_type": _einvoice_get_row_value(row, ["Export Type", "Supply Type Code", "Supply Type"], None),
+                    "port_code": _einvoice_get_row_value(row, ["Port Code"], None),
+                    "shipping_bill_number": _einvoice_get_row_value(row, ["Shipping Bill Number"], None),
+                    "shipping_bill_date": _einvoice_parse_date_value(_einvoice_get_row_value(row, ["Shipping Bill Date"])),
+                    "rate": _einvoice_parse_number(_einvoice_get_row_value(row, ["Rate"]), None),
+                    "taxable_value": _einvoice_parse_number(_einvoice_get_row_value(row, ["Taxable Value"])),
+                    "igst": _einvoice_parse_number(_einvoice_get_row_value(row, ["Integrated Tax", "IGST"])),
+                    "cgst": 0,
+                    "sgst": 0,
+                    "cess": _einvoice_parse_number(_einvoice_get_row_value(row, ["Cess Amount", "Cess"])),
+                    "irn": _einvoice_get_row_value(row, ["IRN"], None),
+                    "irn_date": _einvoice_parse_date_value(_einvoice_get_row_value(row, ["IRN date", "IRN Date"])),
+                    "einvoice_status": _einvoice_get_row_value(row, ["E-invoice status", "IRN Status"], None),
+                    "gstr1_autopop_date": _einvoice_parse_date_value(
+                        _einvoice_get_row_value(row, ["GSTR-1 auto-population/ deletion upon cancellation date"])
+                    ),
+                    "gstr1_autopop_status": _einvoice_get_row_value(row, ["GSTR-1 auto-population/ deletion status"], None),
+                    "gstr1_autopop_error": _einvoice_get_row_value(row, ["Error in auto-population/ deletion"], None),
+                    "raw_data": row,
+                    "return_period": _einvoice_return_period_from_date(invoice_date) or tax_period,
+                }
+            )
+
+    return {"records": records, "gstin": readme.get("gstin"), "taxPeriod": tax_period}
+
+
+def _return_period_in_financial_year(return_period: Any, financial_year: dict[str, Any]) -> bool:
+    normalized = _einvoice_normalize_return_period(return_period)
+    if not normalized:
+        return False
+    start = _normalize_gst_date(financial_year.get("year_start") or financial_year.get("start_date"))
+    end = _normalize_gst_date(financial_year.get("year_end") or financial_year.get("end_date"))
+    if not start or not end:
+        return False
+    try:
+        start_date = date.fromisoformat(start)
+        end_date = date.fromisoformat(end)
+    except ValueError:
+        return False
+    month = int(normalized[:2])
+    year = int(normalized[2:])
+    period_date = date(year, month, 1)
+    start_month = date(start_date.year, start_date.month, 1)
+    end_month = date(end_date.year, end_date.month, 1)
+    return start_month <= period_date <= end_month
 
 
 def _cache_get_scope(key: str) -> ScopeSnapshot | None:
@@ -5021,6 +5672,270 @@ async def gst_export_monthly_gstr3b(
     workbook = _build_gstr3b_monthly_workbook(records, months, client_name, financial_year_name)
     safe_fy = re.sub(r"[/\\]+", "-", financial_year_name or str(financial_year_id))
     return _xlsx_stream_response(workbook, f"GSTR3B_Monthly_{safe_fy}.xlsx")
+
+
+@router.post("/einvoice/import")
+async def gst_import_einvoice(
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    form = await request.form()
+    upload = form.get("file")
+    if not upload or not hasattr(upload, "read"):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="No file uploaded.")
+
+    def form_text(*keys: str) -> str:
+        for key in keys:
+            value = form.get(key)
+            if value is not None:
+                return str(value).strip()
+        return ""
+
+    client_id = _parse_positive_int(form_text("clientId", "client_id"))
+    financial_year_id = _parse_positive_int(form_text("financialYearId", "financial_year_id"))
+    requested_gstin_id = _parse_positive_int(form_text("gstinId", "gstin_id", "selectedGstinId", "selected_gstin_id"))
+    return_period = form_text("returnPeriod", "return_period")
+    if not client_id:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Client ID is required.")
+    if not financial_year_id:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Financial year is required.")
+
+    workspace = _resolve_workspace_for_compliance_gst(db, request, user)
+    company = _company_or_404(db, workspace.id, client_id)
+    financial_year = _portal_financial_year_context(
+        db,
+        workspace_id=workspace.id,
+        client_id=client_id,
+        financial_year_id=financial_year_id,
+    )
+
+    original_filename = safe_cloud_file_name(getattr(upload, "filename", "") or "einvoice-upload")
+    suffix = Path(original_filename).suffix.lower()
+    if suffix not in {".xlsx", ".xls", ".csv"}:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Only Excel and CSV files are allowed.")
+    content = await upload.read()
+    if not content:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="No file uploaded.")
+
+    stored_filename = f"{int(time.time() * 1000)}-{original_filename}"
+    upload_record = _create_gst_upload_record(
+        db,
+        client_id=client_id,
+        financial_year_id=financial_year_id,
+        user_id=int(user.id) if getattr(user, "id", None) else None,
+        upload_type="einvoice",
+        return_period=return_period or None,
+        original_filename=original_filename,
+        stored_filename=stored_filename,
+        file_size=len(content),
+        content_type=getattr(upload, "content_type", "") or "",
+    )
+
+    try:
+        parsed = _parse_einvoice_workbook(content, original_filename)
+        detected_return_period = _einvoice_normalize_return_period(return_period) or parsed.get("taxPeriod")
+        payload = {
+            "gstinId": requested_gstin_id,
+            "gstin": form_text("gstin", "gstinNumber", "selectedGstin", "selected_gstin"),
+        }
+        gstin_scope = _resolve_return_gstin_scope(
+            db,
+            company,
+            request,
+            payload,
+            requested_gstin_id=requested_gstin_id,
+            gstin=parsed.get("gstin"),
+            fallback_to_primary=True,
+        )
+
+        if not detected_return_period:
+            _finalize_gst_upload(
+                db,
+                int(upload_record["id"]),
+                processed=0,
+                success_count=0,
+                failed_count=1,
+                error_message="Return period is required or should be detectable from file.",
+                final_status="error",
+            )
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Return period is required or should be detectable from file.",
+            )
+
+        if not _return_period_in_financial_year(detected_return_period, financial_year):
+            message = f"Return period {detected_return_period} is outside financial year {financial_year.get('name') or financial_year_id}."
+            _finalize_gst_upload(
+                db,
+                int(upload_record["id"]),
+                processed=0,
+                success_count=0,
+                failed_count=1,
+                error_message=message,
+                return_period=detected_return_period,
+                final_status="error",
+            )
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=message)
+
+        if _has_requested_gstin_scope(request, payload, requested_gstin_id=requested_gstin_id) and not gstin_scope.gstin_id:
+            _finalize_gst_upload(
+                db,
+                int(upload_record["id"]),
+                processed=0,
+                success_count=0,
+                failed_count=1,
+                error_message="Selected GSTIN does not belong to selected client.",
+                return_period=detected_return_period,
+                final_status="error",
+            )
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Selected GSTIN does not belong to selected client.")
+
+        imported_count = 0
+        duplicate_count = 0
+        errors: list[dict[str, Any]] = []
+        for index, record in enumerate(list(parsed.get("records") or [])):
+            record_return_period = record.get("return_period") or detected_return_period
+            if not _return_period_in_financial_year(record_return_period, financial_year):
+                errors.append(
+                    {
+                        "row_number": index + 5,
+                        "field_name": "Return Period",
+                        "field_value": record_return_period or "",
+                        "error": f"Return period {record_return_period or '-'} is outside financial year {financial_year.get('name') or financial_year_id}",
+                    }
+                )
+                continue
+            try:
+                fingerprint = _einvoice_build_fingerprint(record, gstin_scope.gstin_id)
+                with db.begin_nested():
+                    inserted = db.execute(
+                        text(
+                            """
+                            INSERT INTO e_invoice_data (
+                                client_id, financial_year_id, return_period, document_type,
+                                receiver_gstin, receiver_name, invoice_number, invoice_date,
+                                invoice_value, place_of_supply, reverse_charge, applicable_tax_rate_pct,
+                                invoice_type, ecommerce_gstin, rate, taxable_value,
+                                igst, cgst, sgst, cess,
+                                note_number, note_date, note_type, note_supply_type, ur_type, export_type,
+                                port_code, shipping_bill_number, shipping_bill_date,
+                                irn, irn_date, einvoice_status,
+                                gstr1_autopop_date, gstr1_autopop_status, gstr1_autopop_error,
+                                raw_data, gstin_id, fingerprint
+                            ) VALUES (
+                                :client_id, :financial_year_id, :return_period, :document_type,
+                                :receiver_gstin, :receiver_name, :invoice_number, :invoice_date,
+                                :invoice_value, :place_of_supply, :reverse_charge, :applicable_tax_rate_pct,
+                                :invoice_type, :ecommerce_gstin, :rate, :taxable_value,
+                                :igst, :cgst, :sgst, :cess,
+                                :note_number, :note_date, :note_type, :note_supply_type, :ur_type, :export_type,
+                                :port_code, :shipping_bill_number, :shipping_bill_date,
+                                :irn, :irn_date, :einvoice_status,
+                                :gstr1_autopop_date, :gstr1_autopop_status, :gstr1_autopop_error,
+                                CAST(:raw_data AS jsonb), :gstin_id, :fingerprint
+                            )
+                            ON CONFLICT (client_id, financial_year_id, return_period, fingerprint)
+                            WHERE fingerprint IS NOT NULL
+                            DO NOTHING
+                            RETURNING id
+                            """
+                        ),
+                        {
+                            "client_id": client_id,
+                            "financial_year_id": financial_year_id,
+                            "return_period": record_return_period,
+                            "document_type": record.get("document_type"),
+                            "receiver_gstin": record.get("receiver_gstin") or None,
+                            "receiver_name": record.get("receiver_name") or None,
+                            "invoice_number": record.get("invoice_number") or None,
+                            "invoice_date": record.get("invoice_date") or None,
+                            "invoice_value": record.get("invoice_value") or 0,
+                            "place_of_supply": record.get("place_of_supply") or None,
+                            "reverse_charge": record.get("reverse_charge") or None,
+                            "applicable_tax_rate_pct": record.get("applicable_tax_rate_pct"),
+                            "invoice_type": record.get("invoice_type") or None,
+                            "ecommerce_gstin": record.get("ecommerce_gstin") or None,
+                            "rate": record.get("rate"),
+                            "taxable_value": record.get("taxable_value") or 0,
+                            "igst": record.get("igst") or 0,
+                            "cgst": record.get("cgst") or 0,
+                            "sgst": record.get("sgst") or 0,
+                            "cess": record.get("cess") or 0,
+                            "note_number": record.get("note_number") or None,
+                            "note_date": record.get("note_date") or None,
+                            "note_type": record.get("note_type") or None,
+                            "note_supply_type": record.get("note_supply_type") or None,
+                            "ur_type": record.get("ur_type") or None,
+                            "export_type": record.get("export_type") or None,
+                            "port_code": record.get("port_code") or None,
+                            "shipping_bill_number": record.get("shipping_bill_number") or None,
+                            "shipping_bill_date": record.get("shipping_bill_date") or None,
+                            "irn": record.get("irn") or None,
+                            "irn_date": record.get("irn_date") or None,
+                            "einvoice_status": record.get("einvoice_status") or None,
+                            "gstr1_autopop_date": record.get("gstr1_autopop_date") or None,
+                            "gstr1_autopop_status": record.get("gstr1_autopop_status") or None,
+                            "gstr1_autopop_error": record.get("gstr1_autopop_error") or None,
+                            "raw_data": json.dumps(_einvoice_json_safe(record.get("raw_data") or record), separators=(",", ":")),
+                            "gstin_id": gstin_scope.gstin_id,
+                            "fingerprint": fingerprint,
+                        },
+                    ).mappings().first()
+                if inserted:
+                    imported_count += 1
+                else:
+                    duplicate_count += 1
+            except Exception as exc:
+                errors.append(
+                    {
+                        "row_number": index + 5,
+                        "field_name": "Invoice/Note Number",
+                        "field_value": record.get("invoice_number") or record.get("note_number") or "",
+                        "error": str(exc),
+                    }
+                )
+        db.commit()
+
+        _record_gst_upload_validation_errors(db, int(upload_record["id"]), errors)
+        _finalize_gst_upload(
+            db,
+            int(upload_record["id"]),
+            processed=imported_count + duplicate_count + len(errors),
+            success_count=imported_count,
+            failed_count=len(errors),
+            error_message=errors[0]["error"] if errors else None,
+            return_period=detected_return_period,
+        )
+        duplicate_suffix = f", skipped {duplicate_count} duplicate(s)" if duplicate_count else ""
+        return {
+            "success": True,
+            "message": f"Imported {imported_count} e-invoice records{duplicate_suffix}.",
+            "data": {
+                "imported": imported_count,
+                "duplicates": duplicate_count,
+                "errors": len(errors),
+                "errorDetails": errors[:10],
+                "returnPeriod": detected_return_period,
+            },
+        }
+    except HTTPException:
+        raise
+    except Exception as exc:
+        db.rollback()
+        try:
+            _finalize_gst_upload(
+                db,
+                int(upload_record["id"]),
+                processed=0,
+                success_count=0,
+                failed_count=1,
+                error_message=str(exc),
+                final_status="error",
+            )
+        except Exception:
+            db.rollback()
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Server error during import.") from exc
 
 
 @router.get("/einvoice/client/{client_id}")
