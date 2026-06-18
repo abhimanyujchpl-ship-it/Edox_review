@@ -679,6 +679,11 @@ def _resolve_return_gstin_scope(
         ).mappings().first()
         if row:
             return GstinScope(gstin_id=int(row["id"]), gstin=_clean_text(row.get("gstin"), uppercase=True), requested=requested)
+        company_gstin = _clean_text(company.gstin, uppercase=True)
+        if company_gstin == selected_gstin or any(
+            _clean_text(item.gstin, uppercase=True) == selected_gstin for item in _company_gstins(db, client_id)
+        ):
+            return GstinScope(gstin_id=None, gstin=selected_gstin, requested=requested)
 
     if direct_id:
         row = db.execute(
@@ -746,6 +751,30 @@ def _append_return_gstin_scope(filters: list[str], params: dict[str, Any], scope
     if scope.gstin_id:
         filters.append(f"{column} = :gstin_id")
         params["gstin_id"] = scope.gstin_id
+    elif scope.requested:
+        filters.append("1 = 0")
+
+
+def _append_return_gstin_text_scope(
+    filters: list[str],
+    params: dict[str, Any],
+    scope: GstinScope,
+    *,
+    alias: str = "",
+    text_column: str = "gstin",
+) -> None:
+    id_column = f"{alias}.gstin_id" if alias else "gstin_id"
+    gstin_column = f"{alias}.{text_column}" if alias else text_column
+    if scope.gstin_id and scope.gstin:
+        filters.append(f"({id_column} = :gstin_id OR UPPER(COALESCE({gstin_column}, '')) = :gstin_text)")
+        params["gstin_id"] = scope.gstin_id
+        params["gstin_text"] = scope.gstin
+    elif scope.gstin_id:
+        filters.append(f"{id_column} = :gstin_id")
+        params["gstin_id"] = scope.gstin_id
+    elif scope.gstin:
+        filters.append(f"UPPER(COALESCE({gstin_column}, '')) = :gstin_text")
+        params["gstin_text"] = scope.gstin
     elif scope.requested:
         filters.append("1 = 0")
 
@@ -1190,6 +1219,254 @@ def _append_gstr2b_filters(
             params["is_rejected"] = raw == "true"
 
     _append_return_gstin_scope(filters, params, scope)
+
+
+GSTR3B_PERIOD_DATE_EXPR = "to_date(return_period, 'MMYYYY')"
+GSTR3B_MONTHS = ("04", "05", "06", "07", "08", "09", "10", "11", "12", "01", "02", "03")
+GSTR3B_MONTH_LABELS = {
+    "01": "Jan",
+    "02": "Feb",
+    "03": "Mar",
+    "04": "Apr",
+    "05": "May",
+    "06": "Jun",
+    "07": "Jul",
+    "08": "Aug",
+    "09": "Sep",
+    "10": "Oct",
+    "11": "Nov",
+    "12": "Dec",
+}
+GSTR3B_NUMBER_COLUMNS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("outward_taxable_value", ("outward_taxable_value", "table3_1_a_taxable_value")),
+    ("outward_taxable_igst", ("outward_taxable_igst", "table3_1_a_igst")),
+    ("outward_taxable_cgst", ("outward_taxable_cgst", "table3_1_a_cgst")),
+    ("outward_taxable_sgst", ("outward_taxable_sgst", "table3_1_a_sgst")),
+    ("outward_taxable_cess", ("outward_taxable_cess", "table3_1_a_cess")),
+    ("outward_zero_rated", ("outward_zero_rated", "table3_1_b_taxable_value")),
+    ("outward_nil_rated", ("outward_nil_rated", "table3_1_c_taxable_value")),
+    ("outward_exempt", ("outward_exempt",)),
+    ("inward_reverse_charge", ("inward_reverse_charge",)),
+    ("inward_reverse_charge_value", ("inward_reverse_charge_value", "table3_1_d_taxable_value")),
+    ("inward_reverse_charge_igst", ("inward_reverse_charge_igst", "table3_1_d_igst")),
+    ("inward_reverse_charge_cgst", ("inward_reverse_charge_cgst", "table3_1_d_cgst")),
+    ("inward_reverse_charge_sgst", ("inward_reverse_charge_sgst", "table3_1_d_sgst")),
+    ("inward_reverse_charge_cess", ("inward_reverse_charge_cess", "table3_1_d_cess")),
+    ("non_gst_outward", ("non_gst_outward", "table3_1_e_taxable_value")),
+    ("interstate_unreg_taxable", ("interstate_unreg_taxable", "table3_2_unreg_taxable_value")),
+    ("interstate_unreg_igst", ("interstate_unreg_igst", "table3_2_unreg_igst")),
+    ("interstate_comp_taxable", ("interstate_comp_taxable", "table3_2_comp_taxable_value")),
+    ("interstate_comp_igst", ("interstate_comp_igst", "table3_2_comp_igst")),
+    ("itc_igst", ("itc_igst", "table4_a_igst")),
+    ("itc_cgst", ("itc_cgst", "table4_a_cgst")),
+    ("itc_sgst", ("itc_sgst", "table4_a_sgst")),
+    ("itc_cess", ("itc_cess", "table4_a_cess")),
+    ("itc_reversed_igst", ("itc_reversed_igst", "table4_b1_igst")),
+    ("itc_reversed_cgst", ("itc_reversed_cgst", "table4_b1_cgst")),
+    ("itc_reversed_sgst", ("itc_reversed_sgst", "table4_b1_sgst")),
+    ("itc_reversed_cess", ("itc_reversed_cess", "table4_b1_cess")),
+    ("itc_net_igst", ("itc_net_igst", "table4_c_igst")),
+    ("itc_net_cgst", ("itc_net_cgst", "table4_c_cgst")),
+    ("itc_net_sgst", ("itc_net_sgst", "table4_c_sgst")),
+    ("itc_net_cess", ("itc_net_cess", "table4_c_cess")),
+    ("itc_ineligible_igst", ("itc_ineligible_igst", "table4_d1_igst")),
+    ("itc_ineligible_cgst", ("itc_ineligible_cgst", "table4_d1_cgst")),
+    ("itc_ineligible_sgst", ("itc_ineligible_sgst", "table4_d1_sgst")),
+    ("itc_ineligible_cess", ("itc_ineligible_cess", "table4_d1_cess")),
+    ("exempt_inter", ("exempt_inter", "table5_a_interstate")),
+    ("exempt_intra", ("exempt_intra", "table5_a_intrastate")),
+    ("nil_inter", ("nil_inter", "table5_b_interstate")),
+    ("nil_intra", ("nil_intra", "table5_b_intrastate")),
+    ("non_gst_inter", ("non_gst_inter", "table5_c_interstate")),
+    ("non_gst_intra", ("non_gst_intra", "table5_c_intrastate")),
+    ("tax_payable_igst", ("tax_payable_igst", "table6_1_igst_payable")),
+    ("tax_payable_cgst", ("tax_payable_cgst", "table6_1_cgst_payable")),
+    ("tax_payable_sgst", ("tax_payable_sgst", "table6_1_sgst_payable")),
+    ("tax_payable_cess", ("tax_payable_cess", "table6_1_cess_payable")),
+    ("tax_paid_cash_igst", ("tax_paid_cash_igst",)),
+    ("tax_paid_cash_cgst", ("tax_paid_cash_cgst",)),
+    ("tax_paid_cash_sgst", ("tax_paid_cash_sgst",)),
+    ("tax_paid_cash_cess", ("tax_paid_cash_cess",)),
+    ("tax_paid_itc_igst", ("tax_paid_itc_igst",)),
+    ("tax_paid_itc_cgst", ("tax_paid_itc_cgst",)),
+    ("tax_paid_itc_sgst", ("tax_paid_itc_sgst",)),
+    ("tax_paid_itc_cess", ("tax_paid_itc_cess",)),
+    ("tax_payable_rcm_igst", ("tax_payable_rcm_igst",)),
+    ("tax_payable_rcm_cgst", ("tax_payable_rcm_cgst",)),
+    ("tax_payable_rcm_sgst", ("tax_payable_rcm_sgst",)),
+    ("tax_payable_rcm_cess", ("tax_payable_rcm_cess",)),
+    ("tax_paid_cash_rcm_igst", ("tax_paid_cash_rcm_igst",)),
+    ("tax_paid_cash_rcm_cgst", ("tax_paid_cash_rcm_cgst",)),
+    ("tax_paid_cash_rcm_sgst", ("tax_paid_cash_rcm_sgst",)),
+    ("tax_paid_cash_rcm_cess", ("tax_paid_cash_rcm_cess",)),
+    ("interest", ("interest",)),
+    ("late_fee", ("late_fee",)),
+)
+
+
+def _payload_first(payload: dict[str, Any], *keys: str) -> Any:
+    for key in keys:
+        if key in payload and payload.get(key) not in (None, ""):
+            return payload.get(key)
+    return None
+
+
+def _payload_number(payload: dict[str, Any], *keys: str) -> float:
+    return _number_value(_payload_first(payload, *keys))
+
+
+def _map_gstr3b_to_frontend(record: dict[str, Any] | None) -> dict[str, Any] | None:
+    if not record:
+        return None
+    payload = dict(record)
+    payload.update(
+        {
+            "table3_1_a_taxable_value": record.get("outward_taxable_value") or 0,
+            "table3_1_a_igst": record.get("outward_taxable_igst") or 0,
+            "table3_1_a_cgst": record.get("outward_taxable_cgst") or 0,
+            "table3_1_a_sgst": record.get("outward_taxable_sgst") or 0,
+            "table3_1_a_cess": record.get("outward_taxable_cess") or 0,
+            "table3_1_b_taxable_value": record.get("outward_zero_rated") or 0,
+            "table3_1_b_igst": 0,
+            "table3_1_c_taxable_value": record.get("outward_nil_rated") or 0,
+            "table3_1_c_igst": 0,
+            "table3_1_c_cgst": 0,
+            "table3_1_c_sgst": 0,
+            "table3_1_c_cess": 0,
+            "table3_1_d_taxable_value": record.get("inward_reverse_charge_value") or 0,
+            "table3_1_d_igst": record.get("inward_reverse_charge_igst") or 0,
+            "table3_1_d_cgst": record.get("inward_reverse_charge_cgst") or 0,
+            "table3_1_d_sgst": record.get("inward_reverse_charge_sgst") or 0,
+            "table3_1_d_cess": record.get("inward_reverse_charge_cess") or 0,
+            "table3_1_e_taxable_value": record.get("non_gst_outward") or 0,
+            "table3_2_unreg_taxable_value": record.get("interstate_unreg_taxable") or 0,
+            "table3_2_unreg_igst": record.get("interstate_unreg_igst") or 0,
+            "table3_2_comp_taxable_value": record.get("interstate_comp_taxable") or 0,
+            "table3_2_comp_igst": record.get("interstate_comp_igst") or 0,
+            "table3_2_uin_taxable_value": 0,
+            "table3_2_uin_igst": 0,
+            "table4_a_igst": record.get("itc_igst") or 0,
+            "table4_a_cgst": record.get("itc_cgst") or 0,
+            "table4_a_sgst": record.get("itc_sgst") or 0,
+            "table4_a_cess": record.get("itc_cess") or 0,
+            "table4_b1_igst": record.get("itc_reversed_igst") or 0,
+            "table4_b1_cgst": record.get("itc_reversed_cgst") or 0,
+            "table4_b1_sgst": record.get("itc_reversed_sgst") or 0,
+            "table4_b1_cess": record.get("itc_reversed_cess") or 0,
+            "table4_b2_igst": 0,
+            "table4_b2_cgst": 0,
+            "table4_b2_sgst": 0,
+            "table4_b2_cess": 0,
+            "table4_c_igst": record.get("itc_net_igst") or 0,
+            "table4_c_cgst": record.get("itc_net_cgst") or 0,
+            "table4_c_sgst": record.get("itc_net_sgst") or 0,
+            "table4_c_cess": record.get("itc_net_cess") or 0,
+            "table4_d1_igst": record.get("itc_ineligible_igst") or 0,
+            "table4_d1_cgst": record.get("itc_ineligible_cgst") or 0,
+            "table4_d1_sgst": record.get("itc_ineligible_sgst") or 0,
+            "table4_d1_cess": record.get("itc_ineligible_cess") or 0,
+            "table4_d2_igst": 0,
+            "table4_d2_cgst": 0,
+            "table4_d2_sgst": 0,
+            "table4_d2_cess": 0,
+            "table5_a_interstate": record.get("exempt_inter") or 0,
+            "table5_a_intrastate": record.get("exempt_intra") or 0,
+            "table5_b_interstate": record.get("nil_inter") or 0,
+            "table5_b_intrastate": record.get("nil_intra") or 0,
+            "table5_c_interstate": record.get("non_gst_inter") or 0,
+            "table5_c_intrastate": record.get("non_gst_intra") or 0,
+            "table6_1_igst_payable": record.get("tax_payable_igst") or 0,
+            "table6_1_igst_paid": record.get("tax_paid_cash_igst") or record.get("tax_paid_itc_igst") or 0,
+            "table6_1_cgst_payable": record.get("tax_payable_cgst") or 0,
+            "table6_1_cgst_paid": record.get("tax_paid_cash_cgst") or record.get("tax_paid_itc_cgst") or 0,
+            "table6_1_sgst_payable": record.get("tax_payable_sgst") or 0,
+            "table6_1_sgst_paid": record.get("tax_paid_cash_sgst") or record.get("tax_paid_itc_sgst") or 0,
+            "table6_1_cess_payable": record.get("tax_payable_cess") or 0,
+            "table6_1_cess_paid": record.get("tax_paid_cash_cess") or record.get("tax_paid_itc_cess") or 0,
+        }
+    )
+    return payload
+
+
+def _append_gstr3b_filters(filters: list[str], params: dict[str, Any], query: Any, scope: GstinScope) -> None:
+    return_period = str(query.get("returnPeriod") or query.get("return_period") or "").strip()
+    if return_period:
+        filters.append("return_period = :return_period")
+        params["return_period"] = return_period
+    start_date = str(query.get("start_date") or query.get("startDate") or "").strip()
+    if start_date:
+        filters.append(f"{GSTR3B_PERIOD_DATE_EXPR} >= CAST(:start_date AS date)")
+        params["start_date"] = start_date
+    end_date = str(query.get("end_date") or query.get("endDate") or "").strip()
+    if end_date:
+        filters.append(f"{GSTR3B_PERIOD_DATE_EXPR} <= CAST(:end_date AS date)")
+        params["end_date"] = end_date
+    financial_year_id = _query_financial_year_id(query)
+    if financial_year_id:
+        filters.append("financial_year_id = :financial_year_id")
+        params["financial_year_id"] = financial_year_id
+    _append_return_gstin_text_scope(filters, params, scope)
+
+
+def _gstr3b_month_label(month: str) -> str:
+    return GSTR3B_MONTH_LABELS.get(month, month)
+
+
+def _gstr3b_year_start(financial_year_name: str) -> int:
+    match = re.search(r"(\d{4})", financial_year_name or "")
+    return int(match.group(1)) if match else 2024
+
+
+EINVOICE_PERIOD_DATE_EXPR = "COALESCE(invoice_date, to_date(return_period, 'MMYYYY'))"
+
+
+def _einvoice_signed_amount_sql(column: str) -> str:
+    signal = "LOWER(CONCAT_WS(' ', note_type, document_type, invoice_type, note_number, invoice_number))"
+    credit = (
+        f"(UPPER(COALESCE(note_type, '')) = 'C' OR {signal} ~ '\\m(credit|cr[ ._-]?note|cn|crn)\\M' "
+        "OR COALESCE(taxable_value, 0) < 0 OR COALESCE(invoice_value, 0) < 0)"
+    )
+    debit = f"(UPPER(COALESCE(note_type, '')) = 'D' OR {signal} ~ '\\m(debit|dr[ ._-]?note|dn|dbn)\\M')"
+    value = f"COALESCE({column}, 0)"
+    return f"CASE WHEN {debit} THEN ABS({value}) WHEN {credit} THEN -ABS({value}) ELSE {value} END"
+
+
+def _append_einvoice_filters(
+    filters: list[str],
+    params: dict[str, Any],
+    query: Any,
+    scope: GstinScope,
+    *,
+    include_document_filters: bool = False,
+) -> None:
+    return_period = str(query.get("returnPeriod") or query.get("return_period") or "").strip()
+    if return_period:
+        filters.append("return_period = :return_period")
+        params["return_period"] = return_period
+    start_date = str(query.get("start_date") or query.get("startDate") or "").strip()
+    if start_date:
+        filters.append(f"{EINVOICE_PERIOD_DATE_EXPR} >= CAST(:start_date AS date)")
+        params["start_date"] = start_date
+    end_date = str(query.get("end_date") or query.get("endDate") or "").strip()
+    if end_date:
+        filters.append(f"{EINVOICE_PERIOD_DATE_EXPR} <= CAST(:end_date AS date)")
+        params["end_date"] = end_date
+    financial_year_id = _query_financial_year_id(query)
+    if financial_year_id:
+        filters.append("(financial_year_id = :financial_year_id OR financial_year_id IS NULL)")
+        params["financial_year_id"] = financial_year_id
+    _append_return_gstin_scope(filters, params, scope)
+    if include_document_filters:
+        document_type = str(query.get("document_type") or query.get("documentType") or "").strip()
+        if document_type:
+            filters.append("document_type = :document_type")
+            params["document_type"] = document_type
+        section = str(query.get("section") or "all").strip().lower()
+        if section == "b2b":
+            filters.append("COALESCE(UPPER(document_type), UPPER(invoice_type), '') NOT IN ('CDNR', 'CDNUR', 'EXP')")
+        elif section in {"cdnr", "cdnur", "exp"}:
+            filters.append("COALESCE(UPPER(document_type), UPPER(invoice_type)) = :section")
+            params["section"] = section.upper()
 
 
 def _cache_get_scope(key: str) -> ScopeSnapshot | None:
@@ -3322,6 +3599,363 @@ async def gst_delete_gstr2b_record(
         _company_or_404(db, workspace.id, int(row["client_id"]))
         db.execute(text("DELETE FROM gstr2b_data WHERE id = :record_id"), {"record_id": record_id})
         db.commit()
+    return {"success": True, "message": "Record deleted."}
+
+
+@router.get("/gstr3b/client/{client_id}")
+async def gst_gstr3b_for_client(
+    client_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    workspace = _resolve_workspace_for_compliance_gst(db, request, user)
+    company = _company_or_404(db, workspace.id, client_id)
+    scope = _resolve_return_gstin_scope(db, company, request, fallback_to_primary=False)
+    filters = ["client_id = :client_id"]
+    params: dict[str, Any] = {"client_id": client_id}
+    _append_gstr3b_filters(filters, params, request.query_params, scope)
+    rows = db.execute(
+        text(f"SELECT * FROM gstr3b_data WHERE {' AND '.join(filters)} ORDER BY return_period DESC"),
+        params,
+    ).mappings().all()
+    return {
+        "success": True,
+        "data": {"records": [_map_gstr3b_to_frontend(_sql_row_dict(row)) for row in rows]},
+    }
+
+
+@router.get("/gstr3b/client/{client_id}/{return_period}")
+async def gst_gstr3b_record(
+    client_id: int,
+    return_period: str,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    workspace = _resolve_workspace_for_compliance_gst(db, request, user)
+    company = _company_or_404(db, workspace.id, client_id)
+    scope = _resolve_return_gstin_scope(db, company, request, fallback_to_primary=False)
+    filters = ["client_id = :client_id", "return_period = :return_period"]
+    params: dict[str, Any] = {"client_id": client_id, "return_period": return_period}
+    _append_return_gstin_text_scope(filters, params, scope)
+    row = db.execute(
+        text(f"SELECT * FROM gstr3b_data WHERE {' AND '.join(filters)} LIMIT 1"),
+        params,
+    ).mappings().first()
+    return {"success": True, "data": {"record": _map_gstr3b_to_frontend(_sql_row_dict(row)) if row else None}}
+
+
+@router.post("/gstr3b/toggle-freeze/{client_id}/{return_period}")
+async def gst_toggle_gstr3b_freeze(
+    client_id: int,
+    return_period: str,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    workspace = _resolve_workspace_for_compliance_gst(db, request, user)
+    company = _company_or_404(db, workspace.id, client_id)
+    scope = _resolve_return_gstin_scope(db, company, request, fallback_to_primary=False)
+    filters = ["client_id = :client_id", "return_period = :return_period"]
+    params: dict[str, Any] = {"client_id": client_id, "return_period": return_period}
+    _append_return_gstin_text_scope(filters, params, scope)
+    row = db.execute(
+        text(
+            f"""
+            UPDATE gstr3b_data
+               SET is_frozen = NOT is_frozen,
+                   updated_at = NOW()
+             WHERE {' AND '.join(filters)}
+             RETURNING *
+            """
+        ),
+        params,
+    ).mappings().first()
+    if not row:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Record not found.")
+    db.commit()
+    record = _sql_row_dict(row)
+    is_frozen = bool(record.get("is_frozen"))
+    return {
+        "success": True,
+        "message": "GSTR-3B is now frozen." if is_frozen else "GSTR-3B is now editable.",
+        "data": {"record": record},
+    }
+
+
+@router.post("/gstr3b")
+async def gst_save_gstr3b(
+    payload: Dict[str, Any],
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    client_id = _parse_positive_int(str(payload.get("clientId") or payload.get("client_id") or ""))
+    return_period = _clean_optional_text(payload.get("returnPeriod") or payload.get("return_period"))
+    if not client_id or not return_period:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Client ID and return period are required.")
+
+    workspace = _resolve_workspace_for_compliance_gst(db, request, user)
+    company = _company_or_404(db, workspace.id, client_id)
+    requested_gstin_id = _parse_positive_int(str(payload.get("gstinId") or payload.get("gstin_id") or ""))
+    scope = _resolve_return_gstin_scope(
+        db,
+        company,
+        request,
+        payload,
+        requested_gstin_id=requested_gstin_id,
+        gstin=payload.get("gstin"),
+        fallback_to_primary=False,
+    )
+    if _has_requested_gstin_scope(request, payload, requested_gstin_id=requested_gstin_id, gstin=payload.get("gstin")) and not (
+        scope.gstin_id or scope.gstin
+    ):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Selected GSTIN does not belong to selected client.")
+
+    existing_filters = ["client_id = :client_id", "return_period = :return_period"]
+    existing_params: dict[str, Any] = {"client_id": client_id, "return_period": return_period}
+    _append_return_gstin_text_scope(existing_filters, existing_params, scope)
+    existing = db.execute(
+        text(f"SELECT id, is_frozen FROM gstr3b_data WHERE {' AND '.join(existing_filters)} LIMIT 1"),
+        existing_params,
+    ).mappings().first()
+    if existing and existing.get("is_frozen"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="This GSTR-3B record is frozen and cannot be edited. Please unfreeze it first.",
+        )
+
+    financial_year_id = _parse_positive_int(str(payload.get("financialYearId") or payload.get("financial_year_id") or ""))
+    values: dict[str, Any] = {"financial_year_id": financial_year_id}
+    for column_name, keys in GSTR3B_NUMBER_COLUMNS:
+        values[column_name] = _payload_number(payload, *keys)
+    values["filing_status"] = _clean_optional_text(payload.get("filing_status")) or "Not Filed"
+    values["filing_date"] = _clean_optional_text(payload.get("filing_date"))
+    values["arn"] = _clean_optional_text(payload.get("arn"))
+    if scope.gstin_id or scope.gstin:
+        values["gstin_id"] = scope.gstin_id
+        values["gstin"] = scope.gstin or _clean_optional_text(payload.get("gstin"), uppercase=True)
+
+    if existing:
+        params = {**values, "record_id": int(existing["id"])}
+        assignments = ", ".join([f"{column_name} = :{column_name}" for column_name in values])
+        row = db.execute(
+            text(f"UPDATE gstr3b_data SET {assignments}, updated_at = NOW() WHERE id = :record_id RETURNING *"),
+            params,
+        ).mappings().first()
+    else:
+        params = {"client_id": client_id, "return_period": return_period, **values}
+        columns = ["client_id", "return_period", *values.keys()]
+        row = db.execute(
+            text(
+                f"""
+                INSERT INTO gstr3b_data ({', '.join(columns)})
+                VALUES ({', '.join(f':{column}' for column in columns)})
+                RETURNING *
+                """
+            ),
+            params,
+        ).mappings().first()
+    db.commit()
+    return {"success": True, "message": "GSTR-3B saved successfully.", "data": {"record": _sql_row_dict(row)}}
+
+
+@router.delete("/gstr3b/{client_id}/{return_period}")
+async def gst_delete_gstr3b(
+    client_id: int,
+    return_period: str,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    workspace = _resolve_workspace_for_compliance_gst(db, request, user)
+    company = _company_or_404(db, workspace.id, client_id)
+    scope = _resolve_return_gstin_scope(db, company, request, fallback_to_primary=False)
+    filters = ["client_id = :client_id", "return_period = :return_period"]
+    params: dict[str, Any] = {"client_id": client_id, "return_period": return_period}
+    _append_return_gstin_text_scope(filters, params, scope)
+    db.execute(text(f"DELETE FROM gstr3b_data WHERE {' AND '.join(filters)}"), params)
+    db.commit()
+    return {"success": True, "message": "GSTR-3B deleted."}
+
+
+@router.get("/gstr3b/monthly-consolidated/{client_id}")
+async def gst_gstr3b_monthly_consolidated(
+    client_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    financial_year_id = _query_financial_year_id(request.query_params, required=True)
+    workspace = _resolve_workspace_for_compliance_gst(db, request, user)
+    company = _company_or_404(db, workspace.id, client_id)
+    scope = _resolve_return_gstin_scope(db, company, request, fallback_to_primary=False)
+    filters = ["client_id = :client_id", "financial_year_id = :financial_year_id"]
+    params: dict[str, Any] = {"client_id": client_id, "financial_year_id": financial_year_id}
+    _append_return_gstin_text_scope(filters, params, scope)
+    rows = db.execute(
+        text(f"SELECT * FROM gstr3b_data WHERE {' AND '.join(filters)} ORDER BY return_period ASC"),
+        params,
+    ).mappings().all()
+
+    sidecar_year = db.execute(
+        text("SELECT name FROM financial_years WHERE id = :financial_year_id LIMIT 1"),
+        {"financial_year_id": financial_year_id},
+    ).mappings().first()
+    financial_year_name = str((sidecar_year or {}).get("name") or "")
+    if not financial_year_name:
+        admin_year = db.query(AdminFinancialYear).filter(AdminFinancialYear.id == financial_year_id, AdminFinancialYear.workspace_id == workspace.id).first()
+        financial_year_name = _admin_financial_year_token(admin_year) if admin_year else ""
+    fy_start_year = _gstr3b_year_start(financial_year_name)
+
+    from_month = _parse_positive_int(request.query_params.get("fromMonth"))
+    from_year = _parse_positive_int(request.query_params.get("fromYear"))
+    to_month = _parse_positive_int(request.query_params.get("toMonth"))
+    to_year = _parse_positive_int(request.query_params.get("toYear"))
+    months = []
+    for index, month in enumerate(GSTR3B_MONTHS):
+        year = fy_start_year if index < 9 else fy_start_year + 1
+        if from_month and from_year and to_month and to_year:
+            month_date = year * 100 + int(month)
+            if month_date < from_year * 100 + from_month or month_date > to_year * 100 + to_month:
+                continue
+        months.append({"period": f"{month}{year}", "label": f"{_gstr3b_month_label(month)}'{str(year)[-2:]}"})
+
+    records_by_period = {
+        str(row["return_period"]): _map_gstr3b_to_frontend(_sql_row_dict(row))
+        for row in rows
+        if row.get("return_period")
+    }
+    return {
+        "success": True,
+        "data": {
+            "months": months,
+            "records": records_by_period,
+            "financialYear": financial_year_name,
+        },
+    }
+
+
+@router.get("/einvoice/client/{client_id}")
+async def gst_einvoice_for_client(
+    client_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    workspace = _resolve_workspace_for_compliance_gst(db, request, user)
+    company = _company_or_404(db, workspace.id, client_id)
+    scope = _resolve_return_gstin_scope(db, company, request, fallback_to_primary=False)
+    page = _parse_page(request.query_params.get("page"))
+    requested_limit = _parse_positive_int(request.query_params.get("limit")) or 0
+    limit = min(1000, requested_limit) if requested_limit > 0 else 0
+    offset = (page - 1) * limit if limit > 0 else 0
+
+    data_filters = ["client_id = :client_id"]
+    data_params: dict[str, Any] = {"client_id": client_id}
+    _append_einvoice_filters(data_filters, data_params, request.query_params, scope, include_document_filters=True)
+    data_sql = f"""
+        SELECT *
+          FROM e_invoice_data
+         WHERE {' AND '.join(data_filters)}
+         ORDER BY {EINVOICE_PERIOD_DATE_EXPR} DESC NULLS LAST
+    """
+    if limit > 0:
+        data_sql += " LIMIT :limit OFFSET :offset"
+        data_params.update({"limit": limit, "offset": offset})
+
+    summary_filters = ["client_id = :client_id"]
+    summary_params: dict[str, Any] = {"client_id": client_id}
+    _append_einvoice_filters(summary_filters, summary_params, request.query_params, scope)
+    count_filters = ["client_id = :client_id"]
+    count_params: dict[str, Any] = {"client_id": client_id}
+    _append_einvoice_filters(count_filters, count_params, request.query_params, scope, include_document_filters=True)
+
+    records = [_sql_row_dict(row) for row in db.execute(text(data_sql), data_params).mappings().all()]
+    summary_rows = db.execute(
+        text(
+            f"""
+            SELECT
+                document_type,
+                COUNT(*) AS count,
+                SUM({_einvoice_signed_amount_sql('taxable_value')}) AS total_taxable,
+                SUM({_einvoice_signed_amount_sql('igst')}) AS total_igst,
+                SUM({_einvoice_signed_amount_sql('cgst')}) AS total_cgst,
+                SUM({_einvoice_signed_amount_sql('sgst')}) AS total_sgst,
+                SUM({_einvoice_signed_amount_sql('cess')}) AS total_cess
+              FROM e_invoice_data
+             WHERE {' AND '.join(summary_filters)}
+             GROUP BY document_type
+             ORDER BY document_type
+            """
+        ),
+        summary_params,
+    ).mappings().all()
+    total_row = db.execute(
+        text(f"SELECT COUNT(*)::int AS total FROM e_invoice_data WHERE {' AND '.join(count_filters)}"),
+        count_params,
+    ).mappings().first()
+    total_records = len(records) if limit == 0 else int((total_row or {}).get("total") or 0)
+    return {
+        "success": True,
+        "data": {
+            "records": records,
+            "summary": [_sql_row_dict(row) for row in summary_rows],
+            "total": total_records,
+            "pagination": {
+                "page": page,
+                "limit": limit or total_records or len(records),
+                "totalRecords": total_records,
+                "totalPages": max(1, (total_records + limit - 1) // limit) if limit > 0 else 1,
+            },
+        },
+    }
+
+
+@router.delete("/einvoice/client/{client_id}/period/{return_period}")
+async def gst_delete_einvoice_period(
+    client_id: int,
+    return_period: str,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    workspace = _resolve_workspace_for_compliance_gst(db, request, user)
+    company = _company_or_404(db, workspace.id, client_id)
+    scope = _resolve_return_gstin_scope(db, company, request, fallback_to_primary=False)
+    filters = ["client_id = :client_id", "return_period = :return_period"]
+    params: dict[str, Any] = {"client_id": client_id, "return_period": return_period}
+    financial_year_id = _query_financial_year_id(request.query_params)
+    if financial_year_id:
+        filters.append("financial_year_id = :financial_year_id")
+        params["financial_year_id"] = financial_year_id
+    _append_return_gstin_scope(filters, params, scope)
+    result = db.execute(text(f"DELETE FROM e_invoice_data WHERE {' AND '.join(filters)}"), params)
+    db.commit()
+    return {"success": True, "message": f"Deleted {int(result.rowcount or 0)} e-invoice records."}
+
+
+@router.delete("/einvoice/{record_id}")
+async def gst_delete_einvoice_record(
+    record_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    row = db.execute(
+        text("SELECT client_id FROM e_invoice_data WHERE id = :record_id LIMIT 1"),
+        {"record_id": record_id},
+    ).mappings().first()
+    if not row:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Record not found.")
+    workspace = _resolve_workspace_for_compliance_gst(db, request, user)
+    _company_or_404(db, workspace.id, int(row["client_id"]))
+    db.execute(
+        text("DELETE FROM e_invoice_data WHERE id = :record_id AND client_id = :client_id"),
+        {"record_id": record_id, "client_id": int(row["client_id"])},
+    )
+    db.commit()
     return {"success": True, "message": "Record deleted."}
 
 
