@@ -6394,6 +6394,1356 @@ def _recon_v2_sales_missing_records(
     )
 
 
+RECON_MONEY_TOLERANCE = 1.0
+RECON_GST_STATE_NAME_TO_CODE = {
+    re.sub(r"[^A-Z0-9]", "", name.upper()): code
+    for code, name in GSTR1_STATE_CODE_TO_NAME.items()
+}
+
+
+def _recon_normalize_text(value: Any) -> str:
+    return str(value or "").strip().upper()
+
+
+def _recon_normalize_invoice_number(value: Any) -> str:
+    return re.sub(r"[^A-Z0-9]", "", _recon_normalize_text(value))
+
+
+def _recon_normalize_gstin(value: Any) -> str:
+    return _recon_normalize_text(value)
+
+
+def _recon_normalize_date_key(value: Any) -> str:
+    normalized = _normalize_gst_date(value)
+    return normalized[:10] if normalized else ""
+
+
+def _recon_normalize_pos(value: Any) -> str:
+    raw = _recon_normalize_text(value)
+    if not raw:
+        return ""
+    code = re.search(r"\b\d{2}\b", raw)
+    if code and code.group(0) in GSTR1_STATE_CODE_TO_NAME:
+        return code.group(0)
+    without_prefix = re.sub(r"^\d{1,2}\s*[-–]\s*", "", raw)
+    normalized_name = re.sub(r"[^A-Z0-9]", "", without_prefix)
+    return RECON_GST_STATE_NAME_TO_CODE.get(normalized_name) or normalized_name
+
+
+def _recon_valid_gstin(value: Any) -> bool:
+    return bool(GSTIN_RE.match(_recon_normalize_gstin(value)))
+
+
+def _recon_amount(value: Any) -> float:
+    return _recon_float(value)
+
+
+def _recon_note_signal(row: dict[str, Any]) -> str:
+    return " ".join(
+        str(row.get(key) or "").lower()
+        for key in ("note_type", "document_type", "invoice_type", "vch_type", "voucher_reference", "invoice_number")
+    )
+
+
+def _recon_has_debit_note_signal(row: dict[str, Any]) -> bool:
+    return bool(re.search(r"\b(debit|dr[ ._-]?note|dn|dbn|cdnr-d|cdnur-d|cdnra-d|cdnura-d)\b", _recon_note_signal(row)))
+
+
+def _recon_has_credit_note_signal(row: dict[str, Any]) -> bool:
+    if _recon_has_debit_note_signal(row):
+        return False
+    return bool(
+        re.search(r"\b(credit|cr[ ._-]?note|cn|crn|cdnr-c|cdnur-c|cdnra-c|cdnura-c)\b", _recon_note_signal(row))
+        or _recon_amount(row.get("taxable_value")) < 0
+        or _recon_amount(row.get("invoice_value")) < 0
+    )
+
+
+def _recon_is_credit_or_debit_note(row: dict[str, Any]) -> bool:
+    return (
+        _recon_has_credit_note_signal(row)
+        or _recon_has_debit_note_signal(row)
+        or _recon_normalize_text(row.get("document_type") or row.get("invoice_type")) in {"CDNR", "CDNUR"}
+    )
+
+
+def _recon_signed_amount(row: dict[str, Any], field_name: str) -> float:
+    value = _recon_amount(row.get(field_name))
+    if _recon_has_debit_note_signal(row):
+        return abs(value)
+    if _recon_has_credit_note_signal(row):
+        return -abs(value)
+    return value
+
+
+def _recon_signed_tax_total(row: dict[str, Any]) -> float:
+    return sum(_recon_signed_amount(row, field_name) for field_name in ("igst", "cgst", "sgst", "cess"))
+
+
+def _recon_sum_signed_amount(rows: list[dict[str, Any]], field_name: str) -> float:
+    return sum(_recon_signed_amount(row, field_name) for row in rows)
+
+
+def _recon_sum_signed_tax_total(rows: list[dict[str, Any]]) -> float:
+    return sum(_recon_signed_tax_total(row) for row in rows)
+
+
+def _recon_money_diff(left: Any, right: Any, *, absolute: bool = False, left_key: str, right_key: str) -> dict[str, Any]:
+    raw_left = _recon_amount(left)
+    raw_right = _recon_amount(right)
+    left_number = abs(raw_left) if absolute else raw_left
+    right_number = abs(raw_right) if absolute else raw_right
+    return {
+        left_key: left_number,
+        right_key: right_number,
+        "difference": left_number - right_number,
+        "mismatched": abs(left_number - right_number) > RECON_MONEY_TOLERANCE,
+    }
+
+
+def _recon_sales_infer_gstr1_section(row: dict[str, Any]) -> str:
+    row_type = _recon_normalize_text(row.get("invoice_type"))
+    if "B2B" in row_type:
+        return "B2B"
+    if "B2CL" in row_type:
+        return "B2CL"
+    if "B2CS" in row_type or row_type == "B2C":
+        return "B2C"
+    if any(token in row_type for token in ("CDNR", "CDNUR", "CREDIT", "DEBIT")):
+        return "CREDIT_DEBIT_NOTE"
+    if "EXP" in row_type or "EXPORT" in row_type:
+        return "EXPORT"
+    if "NIL" in row_type or "EXEMPT" in row_type:
+        return "NIL_EXEMPT"
+    if "HSN" in row_type:
+        return "HSN"
+    return row_type or ("B2B" if _recon_valid_gstin(row.get("receiver_gstin") or row.get("party_gstin")) else "B2C")
+
+
+def _recon_sales_infer_books_section(row: dict[str, Any]) -> str:
+    row_type = _recon_normalize_text(row.get("invoice_type"))
+    if "B2B" in row_type:
+        return "B2B"
+    if "B2CL" in row_type:
+        return "B2CL"
+    if "B2CS" in row_type or "B2C" in row_type:
+        return "B2C"
+    if any(token in row_type for token in ("CDNR", "CDNUR", "CREDIT", "DEBIT")):
+        return "CREDIT_DEBIT_NOTE"
+    if "EXP" in row_type or "EXPORT" in row_type:
+        return "EXPORT"
+    return "B2B" if _recon_valid_gstin(row.get("customer_gstin")) else "B2C"
+
+
+def _recon_format_section(section: str) -> str:
+    if section == "CREDIT_DEBIT_NOTE":
+        return "Credit/Debit Note"
+    if section == "NIL_EXEMPT":
+        return "Nil/Exempt"
+    if section == "IMPORT_SEZ":
+        return "Import SEZ"
+    if section == "B2B_AMENDMENT":
+        return "B2B Amendment"
+    return section or "-"
+
+
+def _recon_sales_difference(field: str, code: str, gstr1: Any, books: Any, diff_value: Any = None) -> dict[str, Any]:
+    return {"field": field, "code": code, "gstr1": gstr1, "books": books, "difference": diff_value}
+
+
+def _recon_sales_compare_invoices(gstr1_item: dict[str, Any], books_item: dict[str, Any]) -> list[dict[str, Any]]:
+    differences: list[dict[str, Any]] = []
+    gstr1_invoice = _recon_normalize_invoice_number(gstr1_item.get("invoice_number"))
+    books_invoice = _recon_normalize_invoice_number(books_item.get("invoice_number"))
+    if gstr1_invoice and books_invoice and gstr1_invoice != books_invoice:
+        differences.append(_recon_sales_difference("Invoice Number", "INVOICE_NUMBER_MISMATCH", gstr1_item.get("invoice_number") or "", books_item.get("invoice_number") or "", "Invoice number mismatch"))
+
+    gstr1_section = _recon_sales_infer_gstr1_section(gstr1_item)
+    books_section = _recon_sales_infer_books_section(books_item)
+    if gstr1_section and books_section and gstr1_section != books_section:
+        differences.append(_recon_sales_difference("Classification", "SECTION_MISMATCH", _recon_format_section(gstr1_section), _recon_format_section(books_section), f"{_recon_format_section(gstr1_section)} vs {_recon_format_section(books_section)}"))
+
+    gstr1_gstin = _recon_normalize_gstin(gstr1_item.get("party_gstin") or gstr1_item.get("receiver_gstin"))
+    books_gstin = _recon_normalize_gstin(books_item.get("customer_gstin"))
+    if (gstr1_section == "B2B" or books_section == "B2B") and gstr1_gstin != books_gstin:
+        differences.append(_recon_sales_difference("Customer GSTIN", "GSTIN_MISMATCH", gstr1_gstin or "-", books_gstin or "-", "GSTIN mismatch"))
+
+    gstr1_pos = _recon_normalize_pos(gstr1_item.get("place_of_supply"))
+    books_pos = _recon_normalize_pos(books_item.get("place_of_supply"))
+    if gstr1_pos and books_pos and gstr1_pos != books_pos:
+        differences.append(_recon_sales_difference("Place of Supply", "POS_MISMATCH", gstr1_item.get("place_of_supply") or gstr1_pos, books_item.get("place_of_supply") or books_pos, "POS mismatch"))
+
+    rate = _recon_money_diff(gstr1_item.get("tax_rate"), books_item.get("tax_rate"), left_key="gstr1", right_key="books")
+    if rate["mismatched"] and (gstr1_item.get("tax_rate") is not None or books_item.get("tax_rate") is not None):
+        differences.append(_recon_sales_difference("Tax Rate", "TAX_RATE_MISMATCH", rate["gstr1"], rate["books"], rate["difference"]))
+
+    compare_abs = _recon_is_credit_or_debit_note(gstr1_item) or _recon_is_credit_or_debit_note(books_item)
+    for field, code, key in (
+        ("Taxable Value", "TAXABLE_VALUE_MISMATCH", "taxable_value"),
+        ("IGST", "IGST_MISMATCH", "igst"),
+        ("CGST", "CGST_MISMATCH", "cgst"),
+        ("SGST", "SGST_MISMATCH", "sgst"),
+        ("CESS", "CESS_MISMATCH", "cess"),
+        ("Invoice Value", "INVOICE_VALUE_MISMATCH", "invoice_value"),
+    ):
+        amount = _recon_money_diff(gstr1_item.get(key), books_item.get(key), absolute=compare_abs, left_key="gstr1", right_key="books")
+        if amount["mismatched"]:
+            differences.append(_recon_sales_difference(field, code, amount["gstr1"], amount["books"], amount["difference"]))
+
+    def tax_value(row: dict[str, Any], key: str) -> float:
+        value = _recon_amount(row.get(key))
+        return abs(value) if compare_abs else value
+
+    gstr1_tax = sum(tax_value(gstr1_item, field) for field in ("igst", "cgst", "sgst", "cess"))
+    books_tax = sum(tax_value(books_item, field) for field in ("igst", "cgst", "sgst", "cess"))
+    if any(item["code"] in {"IGST_MISMATCH", "CGST_MISMATCH", "SGST_MISMATCH", "CESS_MISMATCH"} for item in differences) and abs(gstr1_tax - books_tax) <= RECON_MONEY_TOLERANCE:
+        differences.append(_recon_sales_difference("Tax Head Split", "TAX_HEAD_MISMATCH", gstr1_tax, books_tax, "Tax total matches, head split differs"))
+
+    gstr1_date = _recon_normalize_date_key(gstr1_item.get("invoice_date"))
+    books_date = _recon_normalize_date_key(books_item.get("book_date") or books_item.get("invoice_date"))
+    if gstr1_date and books_date and gstr1_date != books_date:
+        differences.append(_recon_sales_difference("Invoice vs Book Date", "DATE_MISMATCH", gstr1_item.get("invoice_date"), books_item.get("book_date") or books_item.get("invoice_date"), "Date mismatch"))
+
+    gstr1_period = _recon_normalize_text(gstr1_item.get("return_period"))
+    books_period = _recon_normalize_text(books_item.get("return_period"))
+    if gstr1_period and books_period and gstr1_period != books_period:
+        differences.append(_recon_sales_difference("Return Period", "RETURN_PERIOD_MISMATCH", gstr1_item.get("return_period"), books_item.get("return_period"), "Return period mismatch"))
+
+    return differences
+
+
+def _recon_sales_classify_section_action(gstr1: dict[str, Any], books: dict[str, Any]) -> str:
+    gstr1_section = _recon_sales_infer_gstr1_section(gstr1)
+    books_section = _recon_sales_infer_books_section(books)
+    if gstr1_section == "B2C" and books_section == "B2B":
+        return "B2C to B2B Amendment"
+    if gstr1_section == "B2B" and books_section == "B2C":
+        return "B2B to B2C Amendment"
+    if gstr1_section == "B2CL" and books_section == "B2B":
+        return "B2CL to B2B Amendment"
+    if gstr1_section == "B2B" and books_section == "B2CL":
+        return "B2B to B2CL Amendment"
+    return "Amendment Required - Classification Issue"
+
+
+def _recon_sales_choose_action_label(differences: list[dict[str, Any]], gstr1: dict[str, Any], books: dict[str, Any]) -> str:
+    codes = {item.get("code") for item in differences}
+    if "SECTION_MISMATCH" in codes:
+        return _recon_sales_classify_section_action(gstr1, books)
+    if "TAX_HEAD_MISMATCH" in codes:
+        return "Tax Head Reclassification"
+    if "GSTIN_MISMATCH" in codes:
+        return "Customer GSTIN Amendment Required"
+    if "INVOICE_NUMBER_MISMATCH" in codes:
+        return "Invoice Number Amendment Required"
+    if "POS_MISMATCH" in codes:
+        return "POS Amendment Required"
+    if "TAX_RATE_MISMATCH" in codes:
+        return "Rate Amendment Required"
+    if "DATE_MISMATCH" in codes:
+        return "Date Amendment Required"
+    if "RETURN_PERIOD_MISMATCH" in codes:
+        return "Period Review"
+    if any(str(code or "").endswith("_MISMATCH") for code in codes):
+        return "Value/Tax Amendment Required"
+    return "Need Amendment / Correction"
+
+
+def _recon_sales_classify_pair(
+    *,
+    gstr1: dict[str, Any],
+    books: dict[str, Any],
+    differences: list[dict[str, Any]],
+    tag_type: str | None = None,
+    multiple_books: bool = False,
+) -> dict[str, Any]:
+    reason_codes = [item["code"] for item in differences if item.get("code")]
+    is_amended = bool(gstr1.get("is_amended") or _recon_int(gstr1.get("amendment_count")) > 0)
+    if not differences:
+        return {
+            "tag_status": "tagged" if tag_type else "auto_matched",
+            "reconciliation_status": "matched_amended" if is_amended else "matched",
+            "action_bucket": "matched",
+            "action_label": "Matched - Amended" if is_amended else "Matched",
+            "reason_codes": [],
+            "action_severity": "success",
+            "requires_action": False,
+            "is_amended_effective": is_amended,
+        }
+    if "SECTION_MISMATCH" in reason_codes:
+        return {
+            "tag_status": "tagged" if tag_type else "auto_matched",
+            "reconciliation_status": "classification_issue",
+            "action_bucket": "classification_issue",
+            "action_label": _recon_sales_choose_action_label(differences, gstr1, books),
+            "reason_codes": reason_codes,
+            "action_severity": "warning",
+            "requires_action": True,
+            "is_amended_effective": is_amended,
+            "multiple_books": multiple_books,
+        }
+    return {
+        "tag_status": "tagged" if tag_type else "auto_matched",
+        "reconciliation_status": "need_further_amendment" if is_amended else "need_amendment",
+        "action_bucket": "need_amendment",
+        "action_label": "Need Further Amendment" if is_amended else _recon_sales_choose_action_label(differences, gstr1, books),
+        "reason_codes": reason_codes,
+        "action_severity": "warning",
+        "requires_action": True,
+        "is_amended_effective": is_amended,
+        "multiple_books": multiple_books,
+    }
+
+
+def _recon_sales_classify_missing_books(row: dict[str, Any]) -> dict[str, Any]:
+    payload = {
+        "tag_status": "untagged",
+        "reconciliation_status": "invoice_to_add",
+        "action_bucket": "invoice_to_add",
+        "action_label": "Invoice to be Added",
+        "reason_codes": ["MISSING_IN_GSTR1"],
+        "action_severity": "error",
+        "requires_action": True,
+        "issue": "Invoice available in Books but not in GSTR-1",
+        "suggested_action": "Add or amend this invoice into GSTR-1.",
+    }
+    payload.update(row)
+    return payload
+
+
+def _recon_sales_classify_missing_gstr1(row: dict[str, Any]) -> dict[str, Any]:
+    payload = {
+        "tag_status": "untagged",
+        "reconciliation_status": "delete_from_gstr1",
+        "action_bucket": "delete_from_gstr1",
+        "action_label": "Delete / Amend from GSTR-1",
+        "reason_codes": ["MISSING_IN_BOOKS"],
+        "action_severity": "info",
+        "requires_action": True,
+        "issue": "Invoice available in GSTR-1 but not in Books",
+        "suggested_action": "Amend or delete this invoice from GSTR-1, unless Books import is incomplete.",
+    }
+    payload.update(row)
+    return payload
+
+
+def _recon_duplicate_groups(rows: list[dict[str, Any]], key_fn) -> list[dict[str, Any]]:
+    groups: dict[str, list[dict[str, Any]]] = {}
+    for row in rows:
+        key = key_fn(row)
+        if not key or key == "_":
+            continue
+        groups.setdefault(key, []).append(row)
+    return [{"key": key, "records": items} for key, items in groups.items() if len(items) > 1]
+
+
+def _recon_sales_duplicate_review(source: str, group: dict[str, Any]) -> dict[str, Any]:
+    is_gstr1 = source == "gstr1"
+    first = group["records"][0] if group.get("records") else {}
+    return {
+        "id": f"{source}-duplicate-{group.get('key')}",
+        "source": source,
+        "invoice_number": first.get("invoice_number") or group.get("key"),
+        "record_count": len(group.get("records") or []),
+        "records": group.get("records") or [],
+        "tag_status": "review",
+        "reconciliation_status": "review_required",
+        "action_bucket": "review_required",
+        "action_label": "Duplicate in GSTR-1" if is_gstr1 else "Duplicate in Books",
+        "reason_codes": ["DUPLICATE_GSTR1" if is_gstr1 else "DUPLICATE_BOOKS"],
+        "action_severity": "warning",
+        "requires_action": True,
+        "issue": "Multiple GSTR-1 records share the same invoice number" if is_gstr1 else "Multiple Books records share the same invoice number",
+    }
+
+
+def _recon_is_b2c_sales_section(section: str) -> bool:
+    return section in {"B2C", "B2CL"}
+
+
+def _recon_is_regular_gstr1_sales_row(row: dict[str, Any]) -> bool:
+    return not _recon_is_b2c_sales_section(_recon_sales_infer_gstr1_section(row))
+
+
+def _recon_is_regular_books_sales_row(row: dict[str, Any]) -> bool:
+    return not _recon_is_b2c_sales_section(_recon_sales_infer_books_section(row))
+
+
+def _recon_gst_state_text(value: Any) -> str:
+    text = str(value or "").strip()
+    code = _recon_normalize_pos(text)
+    if code.startswith("state:"):
+        code = code.split(":", 1)[1]
+    if code in GSTR1_STATE_CODE_TO_NAME:
+        return f"{code} - {GSTR1_STATE_CODE_TO_NAME[code]}"
+    return text or "-"
+
+
+def _recon_gst_place_key(value: Any) -> str:
+    code = _recon_normalize_pos(value)
+    if code in GSTR1_STATE_CODE_TO_NAME:
+        return f"state:{code}"
+    text = re.sub(r"[^a-z0-9]+", "", str(value or "").lower().replace("&", "and"))
+    return f"text:{text}" if text else "blank"
+
+
+def _recon_b2c_side_total(bucket: dict[str, Any]) -> float:
+    return sum(_recon_amount(bucket.get(field)) for field in ("igst", "cgst", "sgst", "cess"))
+
+
+def _recon_b2c_bucket_matched(bucket: dict[str, Any]) -> bool:
+    return all(
+        abs(_recon_amount(bucket["gstr1"].get(field)) - _recon_amount(bucket["books"].get(field))) < RECON_MONEY_TOLERANCE
+        for field in ("taxable_value", "igst", "cgst", "sgst", "cess")
+    )
+
+
+def _recon_add_b2c_aggregate_side(side: dict[str, Any], row: dict[str, Any], prefix: str) -> None:
+    for field in ("taxable_value", "igst", "cgst", "sgst", "cess"):
+        side[field] += _recon_amount(row.get(f"{prefix}_{field}"))
+
+
+def _recon_sales_b2c_tagged_matches(
+    db: Session,
+    *,
+    client_id: int,
+    financial_year_id: int,
+    period_scope: dict[str, Any],
+    scope: GstinScope,
+) -> list[dict[str, Any]]:
+    filters = [
+        "t.client_id = :client_id",
+        "t.financial_year_id = :financial_year_id",
+        "COALESCE(t.is_confirmed, false) = true",
+        """(
+            g.invoice_type IN ('B2CS', 'B2CL')
+            OR UPPER(COALESCE(b.invoice_type, '')) LIKE 'B2C%'
+            OR NULLIF(TRIM(COALESCE(b.customer_gstin, '')), '') IS NULL
+            OR UPPER(TRIM(COALESCE(b.customer_gstin, ''))) IN ('NA', 'B2C', 'URP', 'UNREGISTERED')
+        )""",
+    ]
+    params: dict[str, Any] = {"client_id": client_id, "financial_year_id": financial_year_id}
+    _append_return_gstin_scope(filters, params, scope, alias="g")
+    _append_return_gstin_scope(filters, params, scope, alias="b")
+    _recon_append_period_filters(filters, params, period_scope, alias="g", date_expr="COALESCE(g.invoice_date, to_date(g.return_period, 'MMYYYY'))")
+    rows = db.execute(
+        text(
+            f"""
+            SELECT t.id AS tag_id,
+                   t.match_type,
+                   g.id AS gstr1_id,
+                   g.invoice_type AS gstr1_invoice_type,
+                   g.return_period AS gstr1_return_period,
+                   g.invoice_number AS gstr1_invoice_number,
+                   g.invoice_date AS gstr1_invoice_date,
+                   g.receiver_name AS gstr1_receiver_name,
+                   g.receiver_gstin AS gstr1_receiver_gstin,
+                   g.place_of_supply AS gstr1_place_of_supply,
+                   g.taxable_value AS gstr1_taxable_value,
+                   g.igst AS gstr1_igst,
+                   g.cgst AS gstr1_cgst,
+                   g.sgst AS gstr1_sgst,
+                   g.cess AS gstr1_cess,
+                   g.invoice_value AS gstr1_invoice_value,
+                   g.rate AS gstr1_rate,
+                   b.id AS books_sales_id,
+                   b.invoice_type AS books_invoice_type,
+                   b.return_period AS books_return_period,
+                   b.invoice_number AS books_invoice_number,
+                   b.invoice_date AS books_invoice_date,
+                   b.book_date AS books_book_date,
+                   b.customer_name AS books_customer_name,
+                   b.customer_gstin AS books_customer_gstin,
+                   b.place_of_supply AS books_place_of_supply,
+                   b.taxable_value AS books_taxable_value,
+                   b.igst AS books_igst,
+                   b.cgst AS books_cgst,
+                   b.sgst AS books_sgst,
+                   b.cess AS books_cess,
+                   b.invoice_value AS books_invoice_value,
+                   b.rate AS books_rate
+              FROM gstr1_books_tags t
+              JOIN gstr1_data g ON t.gstr1_id = g.id
+              JOIN books_sales b ON t.books_sales_id = b.id
+             WHERE {' AND '.join(filters)}
+            """
+        ),
+        params,
+    ).mappings().all()
+    buckets: dict[str, dict[str, Any]] = {}
+    for raw_row in rows:
+        row = _sql_row_dict(raw_row)
+        raw_pos = row.get("gstr1_place_of_supply") or row.get("books_place_of_supply") or ""
+        key = _recon_gst_place_key(raw_pos)
+        if key not in buckets:
+            buckets[key] = {
+                "pos": raw_pos or "",
+                "posLabel": _recon_gst_state_text(raw_pos),
+                "tagIds": [],
+                "matchTypes": set(),
+                "gstr1Ids": set(),
+                "booksIds": set(),
+                "gstr1": {"taxable_value": 0.0, "igst": 0.0, "cgst": 0.0, "sgst": 0.0, "cess": 0.0, "transactions": []},
+                "books": {"taxable_value": 0.0, "igst": 0.0, "cgst": 0.0, "sgst": 0.0, "cess": 0.0, "transactions": []},
+            }
+        bucket = buckets[key]
+        bucket["tagIds"].append(row.get("tag_id"))
+        bucket["matchTypes"].add(row.get("match_type") or "manual")
+        if row.get("gstr1_id") not in bucket["gstr1Ids"]:
+            bucket["gstr1Ids"].add(row.get("gstr1_id"))
+            _recon_add_b2c_aggregate_side(bucket["gstr1"], row, "gstr1")
+            bucket["gstr1"]["transactions"].append(
+                {
+                    "id": row.get("gstr1_id"),
+                    "invoice_type": row.get("gstr1_invoice_type"),
+                    "return_period": row.get("gstr1_return_period"),
+                    "invoice_number": row.get("gstr1_invoice_number"),
+                    "invoice_date": row.get("gstr1_invoice_date"),
+                    "receiver_name": row.get("gstr1_receiver_name"),
+                    "receiver_gstin": row.get("gstr1_receiver_gstin"),
+                    "place_of_supply": row.get("gstr1_place_of_supply"),
+                    "taxable_value": row.get("gstr1_taxable_value"),
+                    "igst": row.get("gstr1_igst"),
+                    "cgst": row.get("gstr1_cgst"),
+                    "sgst": row.get("gstr1_sgst"),
+                    "cess": row.get("gstr1_cess"),
+                    "invoice_value": row.get("gstr1_invoice_value"),
+                    "rate": row.get("gstr1_rate"),
+                }
+            )
+        if row.get("books_sales_id") not in bucket["booksIds"]:
+            bucket["booksIds"].add(row.get("books_sales_id"))
+            _recon_add_b2c_aggregate_side(bucket["books"], row, "books")
+            bucket["books"]["transactions"].append(
+                {
+                    "id": row.get("books_sales_id"),
+                    "invoice_type": row.get("books_invoice_type"),
+                    "return_period": row.get("books_return_period"),
+                    "invoice_number": row.get("books_invoice_number"),
+                    "invoice_date": row.get("books_invoice_date"),
+                    "book_date": row.get("books_book_date"),
+                    "customer_name": row.get("books_customer_name"),
+                    "customer_gstin": row.get("books_customer_gstin"),
+                    "place_of_supply": row.get("books_place_of_supply"),
+                    "taxable_value": row.get("books_taxable_value"),
+                    "igst": row.get("books_igst"),
+                    "cgst": row.get("books_cgst"),
+                    "sgst": row.get("books_sgst"),
+                    "cess": row.get("books_cess"),
+                    "invoice_value": row.get("books_invoice_value"),
+                    "rate": row.get("books_rate"),
+                }
+            )
+
+    matches: list[dict[str, Any]] = []
+    for bucket in buckets.values():
+        if not _recon_b2c_bucket_matched(bucket):
+            continue
+        gstr1_tax = _recon_b2c_side_total(bucket["gstr1"])
+        books_tax = _recon_b2c_side_total(bucket["books"])
+        gstr1_count = len(bucket["gstr1Ids"])
+        books_count = len(bucket["booksIds"])
+        matches.append(
+            {
+                "gstr1": {
+                    "id": ",".join(str(value) for value in bucket["gstr1Ids"]),
+                    "invoice_number": f"B2C {bucket['posLabel']}",
+                    "invoice_type": "B2C Tagged",
+                    "place_of_supply": bucket["posLabel"],
+                    "receiver_name": f"{gstr1_count} GSTR-1 row(s)",
+                    "taxable_value": bucket["gstr1"]["taxable_value"],
+                    "igst": bucket["gstr1"]["igst"],
+                    "cgst": bucket["gstr1"]["cgst"],
+                    "sgst": bucket["gstr1"]["sgst"],
+                    "cess": bucket["gstr1"]["cess"],
+                    "invoice_value": bucket["gstr1"]["taxable_value"] + gstr1_tax,
+                    "_transactions": bucket["gstr1"]["transactions"],
+                },
+                "books": {
+                    "id": ",".join(str(value) for value in bucket["booksIds"]),
+                    "invoice_number": f"B2C {bucket['posLabel']}",
+                    "invoice_type": "B2C Tagged",
+                    "place_of_supply": bucket["posLabel"],
+                    "customer_name": f"{books_count} Books row(s)",
+                    "taxable_value": bucket["books"]["taxable_value"],
+                    "igst": bucket["books"]["igst"],
+                    "cgst": bucket["books"]["cgst"],
+                    "sgst": bucket["books"]["sgst"],
+                    "cess": bucket["books"]["cess"],
+                    "invoice_value": bucket["books"]["taxable_value"] + books_tax,
+                    "_books_details": bucket["books"]["transactions"],
+                },
+                "source_scope": "b2c",
+                "match_by": bucket["posLabel"],
+                "tag_type": ", ".join(sorted(bucket["matchTypes"])),
+                "tagged_count": len(bucket["tagIds"]),
+                "gstr1_count": gstr1_count,
+                "books_count": books_count,
+                "differences": [],
+                "tag_status": "tagged",
+                "reconciliation_status": "matched",
+                "action_bucket": "matched",
+                "action_label": "B2C Tagged Matched",
+                "reason_codes": [],
+                "action_severity": "success",
+                "requires_action": False,
+            }
+        )
+    return matches
+
+
+def _recon_aggregate_books_rows(rows: list[dict[str, Any]], *, id_field: str = "id") -> dict[str, Any]:
+    if len(rows) == 1:
+        return rows[0]
+    aggregate = dict(rows[0])
+    aggregate.update(
+        {
+            "id": ",".join(str(row.get(id_field)) for row in rows),
+            "invoice_number": ", ".join(str(row.get("invoice_number") or "") for row in rows),
+            "invoice_date": rows[0].get("invoice_date"),
+            "taxable_value": sum(_recon_amount(row.get("taxable_value")) for row in rows),
+            "igst": sum(_recon_amount(row.get("igst")) for row in rows),
+            "cgst": sum(_recon_amount(row.get("cgst")) for row in rows),
+            "sgst": sum(_recon_amount(row.get("sgst")) for row in rows),
+            "cess": sum(_recon_amount(row.get("cess")) for row in rows),
+            "invoice_value": sum(_recon_amount(row.get("invoice_value")) for row in rows),
+            "_multiple": True,
+            "_books_count": len(rows),
+            "_books_details": rows,
+        }
+    )
+    if any(bool(row.get("itc_claimed")) for row in rows):
+        aggregate["itc_claimed"] = True
+    return aggregate
+
+
+def _recon_sales_response(
+    db: Session,
+    *,
+    client_id: int,
+    financial_year_id: int,
+    period_scope: dict[str, Any],
+    scope: GstinScope,
+) -> dict[str, Any]:
+    gstr1_filters = ["client_id = :client_id", "financial_year_id = :financial_year_id"]
+    gstr1_params: dict[str, Any] = {"client_id": client_id, "financial_year_id": financial_year_id}
+    _append_return_gstin_scope(gstr1_filters, gstr1_params, scope)
+    gstr1_rows = db.execute(
+        text(
+            f"""
+            SELECT id, invoice_number, invoice_date, return_period, receiver_gstin, receiver_name,
+                   party_gstin, place_of_supply, invoice_type, note_type, taxable_value,
+                   COALESCE(tax_rate, rate) AS tax_rate, igst, cgst, sgst, cess, invoice_value,
+                   filing_date, created_at, supplier_gstin, raw_data
+              FROM gstr1_data
+             WHERE {' AND '.join(gstr1_filters)}
+             ORDER BY invoice_number
+            """
+        ),
+        gstr1_params,
+    ).mappings().all()
+
+    books_filters = ["client_id = :client_id", "financial_year_id = :financial_year_id", "COALESCE(is_ignored, false) = false"]
+    books_params: dict[str, Any] = {"client_id": client_id, "financial_year_id": financial_year_id}
+    _append_return_gstin_scope(books_filters, books_params, scope)
+    _recon_append_period_filters(books_filters, books_params, period_scope, date_expr="COALESCE(book_date, invoice_date, to_date(return_period, 'MMYYYY'))")
+    books_rows = db.execute(
+        text(
+            f"""
+            SELECT id, invoice_number, invoice_date, book_date, return_period, customer_gstin,
+                   place_of_supply, taxable_value, COALESCE(tax_rate, rate) AS tax_rate,
+                   igst, cgst, sgst, cess, invoice_value, customer_name, invoice_type, note_type
+              FROM books_sales
+             WHERE {' AND '.join(books_filters)}
+             ORDER BY invoice_number
+            """
+        ),
+        books_params,
+    ).mappings().all()
+
+    tags_filters = [
+        "t.client_id = :client_id",
+        "t.financial_year_id = :financial_year_id",
+        "COALESCE(t.is_confirmed, false) = true",
+    ]
+    tags_params: dict[str, Any] = {"client_id": client_id, "financial_year_id": financial_year_id}
+    _append_return_gstin_scope(tags_filters, tags_params, scope, alias="g")
+    _append_return_gstin_scope(tags_filters, tags_params, scope, alias="b")
+    _recon_append_period_filters(tags_filters, tags_params, period_scope, alias="b", date_expr="COALESCE(b.book_date, b.invoice_date, to_date(b.return_period, 'MMYYYY'))")
+    tag_rows = db.execute(
+        text(
+            f"""
+            SELECT t.gstr1_id, t.books_sales_id, t.match_type
+              FROM gstr1_books_tags t
+              JOIN gstr1_data g ON g.id = t.gstr1_id
+              JOIN books_sales b ON b.id = t.books_sales_id
+             WHERE {' AND '.join(tags_filters)}
+            """
+        ),
+        tags_params,
+    ).mappings().all()
+
+    raw_gstr1 = [_sql_row_dict(row) for row in gstr1_rows]
+    gstr1_data = _filter_effective_gstr1_rows(
+        _build_effective_gstr1_rows(raw_gstr1),
+        return_period=period_scope.get("returnPeriod"),
+        start_date=period_scope.get("startDate"),
+        end_date=period_scope.get("endDate"),
+    )
+    books_data = [_sql_row_dict(row) for row in books_rows]
+    regular_gstr1 = [row for row in gstr1_data if _recon_is_regular_gstr1_sales_row(row)]
+    regular_books = [row for row in books_data if _recon_is_regular_books_sales_row(row)]
+    gstr1_by_id: dict[Any, dict[str, Any]] = {}
+    for item in regular_gstr1:
+        gstr1_by_id[item.get("id")] = item
+        for superseded_id in item.get("superseded_gstr1_ids") or []:
+            gstr1_by_id[superseded_id] = item
+    books_by_id = {item.get("id"): item for item in regular_books}
+
+    matched: list[dict[str, Any]] = []
+    mismatched: list[dict[str, Any]] = []
+    missing_in_gstr1: list[dict[str, Any]] = []
+    missing_in_books: list[dict[str, Any]] = []
+    need_amendment: list[dict[str, Any]] = []
+    invoice_to_add: list[dict[str, Any]] = []
+    delete_from_gstr1: list[dict[str, Any]] = []
+    classification_issues: list[dict[str, Any]] = []
+    review_required: list[dict[str, Any]] = []
+    tagged_gstr1_ids: set[Any] = set()
+    tagged_books_ids: set[Any] = set()
+    tag_groups: dict[Any, dict[str, Any]] = {}
+    for raw_tag in tag_rows:
+        tag = _sql_row_dict(raw_tag)
+        gstr1_item = gstr1_by_id.get(tag.get("gstr1_id"))
+        books_item = books_by_id.get(tag.get("books_sales_id"))
+        if not gstr1_item or not books_item:
+            continue
+        tagged_gstr1_ids.add(gstr1_item.get("id"))
+        tagged_books_ids.add(books_item.get("id"))
+        group = tag_groups.setdefault(gstr1_item.get("id"), {"gstr1": gstr1_item, "booksItems": [], "matchTypes": []})
+        group["booksItems"].append(books_item)
+        group["matchTypes"].append(tag.get("match_type"))
+
+    for group in tag_groups.values():
+        gstr1_item = group["gstr1"]
+        books_items = group["booksItems"]
+        tag_type = ", ".join(str(value or "") for value in group["matchTypes"])
+        aggregated_books = _recon_aggregate_books_rows(books_items)
+        differences = _recon_sales_compare_invoices(gstr1_item, aggregated_books)
+        action = _recon_sales_classify_pair(gstr1=gstr1_item, books=aggregated_books, differences=differences, tag_type=tag_type, multiple_books=len(books_items) > 1)
+        result = {
+            "gstr1": gstr1_item,
+            "books": aggregated_books,
+            "tag_type": tag_type,
+            "multiple_books": len(books_items) > 1,
+            "books_count": len(books_items),
+            "differences": differences,
+            **action,
+        }
+        if action["action_bucket"] == "matched":
+            matched.append(result)
+        elif action["action_bucket"] == "classification_issue":
+            classification_issues.append(result)
+            mismatched.append(result)
+        elif action["action_bucket"] == "need_amendment":
+            need_amendment.append(result)
+            mismatched.append(result)
+        else:
+            review_required.append(result)
+            mismatched.append(result)
+
+    gstr1_map = {
+        _recon_normalize_invoice_number(item.get("invoice_number")): item
+        for item in regular_gstr1
+        if item.get("id") not in tagged_gstr1_ids
+    }
+    books_map = {
+        _recon_normalize_invoice_number(item.get("invoice_number")): item
+        for item in regular_books
+        if item.get("id") not in tagged_books_ids
+    }
+
+    for books_item in regular_books:
+        if books_item.get("id") in tagged_books_ids:
+            continue
+        gstr1_item = gstr1_map.get(_recon_normalize_invoice_number(books_item.get("invoice_number")))
+        if not gstr1_item:
+            item = _recon_sales_classify_missing_books({"source": "books", **books_item})
+            missing_in_gstr1.append(item)
+            invoice_to_add.append(item)
+            continue
+        differences = _recon_sales_compare_invoices(gstr1_item, books_item)
+        action = _recon_sales_classify_pair(gstr1=gstr1_item, books=books_item, differences=differences)
+        result = {"gstr1": gstr1_item, "books": books_item, "differences": differences, **action}
+        if action["action_bucket"] == "matched":
+            matched.append(result)
+        elif action["action_bucket"] == "classification_issue":
+            classification_issues.append(result)
+            mismatched.append(result)
+        elif action["action_bucket"] == "need_amendment":
+            need_amendment.append(result)
+            mismatched.append(result)
+        else:
+            review_required.append(result)
+            mismatched.append(result)
+
+    for gstr1_item in regular_gstr1:
+        if gstr1_item.get("id") in tagged_gstr1_ids:
+            continue
+        if _recon_normalize_invoice_number(gstr1_item.get("invoice_number")) not in books_map:
+            item = _recon_sales_classify_missing_gstr1({"source": "gstr1", **gstr1_item})
+            missing_in_books.append(item)
+            delete_from_gstr1.append(item)
+
+    for group in _recon_duplicate_groups(regular_gstr1, lambda row: _recon_normalize_invoice_number(row.get("invoice_number"))):
+        review_required.append(_recon_sales_duplicate_review("gstr1", group))
+    for group in _recon_duplicate_groups(regular_books, lambda row: _recon_normalize_invoice_number(row.get("invoice_number"))):
+        review_required.append(_recon_sales_duplicate_review("books", group))
+
+    regular_matched_count = len(matched)
+    b2c_tagged_matched = _recon_sales_b2c_tagged_matches(
+        db,
+        client_id=client_id,
+        financial_year_id=financial_year_id,
+        period_scope=period_scope,
+        scope=scope,
+    )
+    matched.extend(b2c_tagged_matched)
+    summary = {
+        "totalGstr1": len(regular_gstr1),
+        "totalBooks": len(regular_books),
+        "b2cGstr1Excluded": len(gstr1_data) - len(regular_gstr1),
+        "b2cBooksExcluded": len(books_data) - len(regular_books),
+        "regularMatched": regular_matched_count,
+        "b2cTaggedMatched": len(b2c_tagged_matched),
+        "matched": len(matched),
+        "mismatched": len(mismatched),
+        "missingInGstr1": len(missing_in_gstr1),
+        "missingInBooks": len(missing_in_books),
+        "needAmendment": len(need_amendment),
+        "invoiceToAdd": len(invoice_to_add),
+        "deleteFromGstr1": len(delete_from_gstr1),
+        "classificationIssues": len(classification_issues),
+        "reviewRequired": len(review_required),
+        "gstr1TaxableValue": _recon_sum_signed_amount(regular_gstr1, "taxable_value"),
+        "booksTaxableValue": _recon_sum_signed_amount(regular_books, "taxable_value"),
+        "gstr1TotalTax": _recon_sum_signed_tax_total(regular_gstr1),
+        "booksTotalTax": _recon_sum_signed_tax_total(regular_books),
+    }
+    summary["taxableValueDifference"] = summary["gstr1TaxableValue"] - summary["booksTaxableValue"]
+    summary["taxDifference"] = summary["gstr1TotalTax"] - summary["booksTotalTax"]
+    return {
+        "summary": summary,
+        "matched": matched,
+        "mismatched": mismatched,
+        "missingInGstr1": missing_in_gstr1,
+        "missingInBooks": missing_in_books,
+        "needAmendment": need_amendment,
+        "invoiceToAdd": invoice_to_add,
+        "deleteFromGstr1": delete_from_gstr1,
+        "classificationIssues": classification_issues,
+        "reviewRequired": review_required,
+    }
+
+
+def _recon_truthy_flag(value: Any) -> bool:
+    return _recon_normalize_text(value) in {"Y", "YES", "TRUE", "AVAILABLE", "AVAIL", "ELIGIBLE", "1"}
+
+
+def _recon_falsey_flag(value: Any) -> bool:
+    return _recon_normalize_text(value) in {"N", "NO", "FALSE", "UNAVAILABLE", "NOT AVAILABLE", "INELIGIBLE", "0"}
+
+
+def _recon_gstr2b_itc_available_flag(value: Any) -> bool:
+    if value is None or value == "":
+        return True
+    if _recon_falsey_flag(value):
+        return False
+    if _recon_truthy_flag(value):
+        return True
+    return True
+
+
+def _recon_books_itc_claimed(value: Any) -> bool:
+    if value is False:
+        return False
+    if value is True:
+        return True
+    if value is None or value == "":
+        return True
+    if _recon_falsey_flag(value):
+        return False
+    if _recon_truthy_flag(value):
+        return True
+    return True
+
+
+def _recon_purchase_infer_gstr2b_section(row: dict[str, Any]) -> str:
+    if row.get("is_rejected") is True or _recon_normalize_text(row.get("is_rejected")) == "TRUE":
+        return "REJECTED"
+    raw = _recon_normalize_text(row.get("document_type") or row.get("invoice_type") or row.get("note_type") or row.get("source_type"))
+    note = _recon_normalize_text(row.get("note_type"))
+    source = _recon_normalize_text(row.get("source_type"))
+    reverse_charge = _recon_normalize_text(row.get("reverse_charge"))
+    if "ISD" in raw or "ISD" in source:
+        return "ISD"
+    if "IMPGSEZ" in raw:
+        return "IMPORT_SEZ"
+    if "IMPG" in raw or "IMPORT" in raw:
+        return "IMPORT"
+    if any(token in raw for token in ("CDN", "DNR")) or "CREDIT" in note or "DEBIT" in note:
+        return "CREDIT_DEBIT_NOTE"
+    if "B2BA" in raw or "AMEND" in raw:
+        return "B2B_AMENDMENT"
+    if reverse_charge in {"Y", "YES"} or "RCM" in raw:
+        return "RCM"
+    if "B2B" in raw:
+        return "B2B"
+    return raw or "B2B"
+
+
+def _recon_purchase_infer_books_section(row: dict[str, Any]) -> str:
+    raw = _recon_normalize_text(row.get("invoice_type") or row.get("note_type") or row.get("voucher_type"))
+    note = _recon_normalize_text(row.get("note_type"))
+    reverse_charge = _recon_normalize_text(row.get("reverse_charge"))
+    if "ISD" in raw:
+        return "ISD"
+    if "IMPGSEZ" in raw:
+        return "IMPORT_SEZ"
+    if "IMPG" in raw or "IMPORT" in raw or row.get("boe_number") or row.get("boe_date"):
+        return "IMPORT"
+    if any(token in raw for token in ("CDN", "DNR")) or "CREDIT" in note or "DEBIT" in note:
+        return "CREDIT_DEBIT_NOTE"
+    if reverse_charge in {"Y", "YES"} or "RCM" in raw:
+        return "RCM"
+    if "B2B" in raw:
+        return "B2B"
+    return raw or "B2B"
+
+
+def _recon_purchase_difference(field: str, code: str, gstr2b: Any, books: Any, diff_value: Any = None) -> dict[str, Any]:
+    return {"field": field, "code": code, "gstr2b": gstr2b, "books": books, "difference": diff_value}
+
+
+def _recon_purchase_compare_invoices(gstr2b_item: dict[str, Any], books_item: dict[str, Any]) -> list[dict[str, Any]]:
+    differences: list[dict[str, Any]] = []
+    gstr2b_invoice = _recon_normalize_invoice_number(gstr2b_item.get("invoice_number"))
+    books_invoice = _recon_normalize_invoice_number(books_item.get("invoice_number"))
+    if gstr2b_invoice and books_invoice and gstr2b_invoice != books_invoice:
+        differences.append(_recon_purchase_difference("Invoice Number", "INVOICE_NUMBER_MISMATCH", gstr2b_item.get("invoice_number") or "", books_item.get("invoice_number") or "", "Invoice number mismatch"))
+
+    gstr2b_section = _recon_purchase_infer_gstr2b_section(gstr2b_item)
+    books_section = _recon_purchase_infer_books_section(books_item)
+    if gstr2b_section and books_section and gstr2b_section != books_section:
+        differences.append(_recon_purchase_difference("Classification", "SECTION_MISMATCH", _recon_format_section(gstr2b_section), _recon_format_section(books_section), f"{_recon_format_section(gstr2b_section)} vs {_recon_format_section(books_section)}"))
+
+    gstr2b_gstin = _recon_normalize_gstin(gstr2b_item.get("supplier_gstin"))
+    books_gstin = _recon_normalize_gstin(books_item.get("supplier_gstin"))
+    if gstr2b_gstin and books_gstin and gstr2b_gstin != books_gstin:
+        differences.append(_recon_purchase_difference("Supplier GSTIN", "GSTIN_MISMATCH", gstr2b_gstin, books_gstin, "Supplier GSTIN mismatch"))
+
+    gstr2b_pos = _recon_normalize_pos(gstr2b_item.get("place_of_supply"))
+    books_pos = _recon_normalize_pos(books_item.get("place_of_supply"))
+    if gstr2b_pos and books_pos and gstr2b_pos != books_pos:
+        differences.append(_recon_purchase_difference("Place of Supply", "POS_MISMATCH", gstr2b_item.get("place_of_supply") or gstr2b_pos, books_item.get("place_of_supply") or books_pos, "POS mismatch"))
+
+    for field, code, key in (
+        ("Taxable Value", "TAXABLE_VALUE_MISMATCH", "taxable_value"),
+        ("IGST", "IGST_MISMATCH", "igst"),
+        ("CGST", "CGST_MISMATCH", "cgst"),
+        ("SGST", "SGST_MISMATCH", "sgst"),
+        ("CESS", "CESS_MISMATCH", "cess"),
+        ("Invoice Value", "INVOICE_VALUE_MISMATCH", "invoice_value"),
+    ):
+        amount = _recon_money_diff(gstr2b_item.get(key), books_item.get(key), left_key="gstr2b", right_key="books")
+        if amount["mismatched"]:
+            differences.append(_recon_purchase_difference(field, code, amount["gstr2b"], amount["books"], amount["difference"]))
+
+    gstr2b_tax = sum(_recon_amount(gstr2b_item.get(field)) for field in ("igst", "cgst", "sgst", "cess"))
+    books_tax = sum(_recon_amount(books_item.get(field)) for field in ("igst", "cgst", "sgst", "cess"))
+    if any(item["code"] in {"IGST_MISMATCH", "CGST_MISMATCH", "SGST_MISMATCH", "CESS_MISMATCH"} for item in differences) and abs(gstr2b_tax - books_tax) <= RECON_MONEY_TOLERANCE:
+        differences.append(_recon_purchase_difference("Tax Head Split", "TAX_HEAD_MISMATCH", gstr2b_tax, books_tax, "Tax total matches, head split differs"))
+
+    gstr2b_date = _recon_normalize_date_key(gstr2b_item.get("invoice_date"))
+    books_date = _recon_normalize_date_key(books_item.get("book_voucher_date") or books_item.get("invoice_date"))
+    if gstr2b_date and books_date and gstr2b_date != books_date:
+        differences.append(_recon_purchase_difference("Invoice vs Book Date", "DATE_MISMATCH", gstr2b_item.get("invoice_date"), books_item.get("book_voucher_date") or books_item.get("invoice_date"), "Date mismatch"))
+
+    gstr2b_period = _recon_normalize_text(gstr2b_item.get("return_period"))
+    books_period = _recon_normalize_text(books_item.get("return_period"))
+    if gstr2b_period and books_period and gstr2b_period != books_period:
+        differences.append(_recon_purchase_difference("Return Period", "RETURN_PERIOD_MISMATCH", gstr2b_item.get("return_period"), books_item.get("return_period"), "Return period mismatch"))
+    return differences
+
+
+def _recon_purchase_itc_issue(gstr2b_item: dict[str, Any], books_item: dict[str, Any]) -> dict[str, Any] | None:
+    gstr2b_available = _recon_gstr2b_itc_available_flag(gstr2b_item.get("itc_availability"))
+    books_claimed = _recon_books_itc_claimed(books_item.get("itc_eligible"))
+    if gstr2b_available and not books_claimed:
+        return {
+            "issue": "ITC available in GSTR-2B but not claimed in Books",
+            "code": "ITC_AVAILABLE_NOT_CLAIMED",
+            "action_label": "ITC Claim Opportunity",
+            "action_bucket": "itc_opportunity",
+            "action_severity": "info",
+        }
+    if not gstr2b_available and books_claimed:
+        return {
+            "issue": f"ITC claimed in Books but not available in GSTR-2B. Reason: {gstr2b_item.get('reason') or 'Unknown'}",
+            "code": "ITC_CLAIMED_NOT_AVAILABLE",
+            "action_label": "Reverse / Defer ITC",
+            "action_bucket": "itc_at_risk",
+            "action_severity": "error",
+        }
+    return None
+
+
+def _recon_purchase_choose_label(differences: list[dict[str, Any]]) -> str:
+    codes = {item.get("code") for item in differences}
+    if "SECTION_MISMATCH" in codes:
+        return "Classification Review Required"
+    if "TAX_HEAD_MISMATCH" in codes:
+        return "Tax Head Reclassification"
+    if "GSTIN_MISMATCH" in codes:
+        return "Supplier GSTIN Review"
+    if "INVOICE_NUMBER_MISMATCH" in codes:
+        return "Invoice Number Review"
+    if "POS_MISMATCH" in codes:
+        return "Place of Supply Review"
+    if "DATE_MISMATCH" in codes:
+        return "Period / Date Review"
+    if "RETURN_PERIOD_MISMATCH" in codes:
+        return "Return Period Review"
+    if any(str(code or "").endswith("_MISMATCH") for code in codes):
+        return "Value / ITC Correction Required"
+    return "Need Correction / Supplier Amendment"
+
+
+def _recon_purchase_classify_pair(
+    *,
+    gstr2b: dict[str, Any],
+    books: dict[str, Any],
+    differences: list[dict[str, Any]],
+    tag_type: str | None = None,
+    multiple_books: bool = False,
+) -> dict[str, Any]:
+    itc_issue = _recon_purchase_itc_issue(gstr2b, books)
+    reason_codes = [item["code"] for item in differences if item.get("code")]
+    if itc_issue:
+        reason_codes.append(itc_issue["code"])
+    if not differences and not itc_issue:
+        return {
+            "tag_status": "tagged" if tag_type else "auto_matched",
+            "reconciliation_status": "matched",
+            "action_bucket": "matched",
+            "action_label": "Matched",
+            "reason_codes": [],
+            "action_severity": "success",
+            "requires_action": False,
+            "multiple_books": multiple_books,
+        }
+    if itc_issue and not differences:
+        return {
+            "tag_status": "tagged" if tag_type else "auto_matched",
+            "reconciliation_status": itc_issue["action_bucket"],
+            "action_bucket": itc_issue["action_bucket"],
+            "action_label": itc_issue["action_label"],
+            "reason_codes": reason_codes,
+            "action_severity": itc_issue["action_severity"],
+            "requires_action": True,
+            "issue": itc_issue["issue"],
+            "multiple_books": multiple_books,
+        }
+    if "SECTION_MISMATCH" in reason_codes:
+        return {
+            "tag_status": "tagged" if tag_type else "auto_matched",
+            "reconciliation_status": "classification_issue",
+            "action_bucket": "classification_issue",
+            "action_label": "Classification Review Required",
+            "reason_codes": reason_codes,
+            "action_severity": "warning",
+            "requires_action": True,
+            "issue": itc_issue["issue"] if itc_issue else "GSTR-2B and Books classify the inward supply differently.",
+            "multiple_books": multiple_books,
+        }
+    return {
+        "tag_status": "tagged" if tag_type else "auto_matched",
+        "reconciliation_status": itc_issue["action_bucket"] if itc_issue else "need_correction",
+        "action_bucket": itc_issue["action_bucket"] if itc_issue else "need_correction",
+        "action_label": itc_issue["action_label"] if itc_issue else _recon_purchase_choose_label(differences),
+        "reason_codes": reason_codes,
+        "action_severity": itc_issue["action_severity"] if itc_issue else "warning",
+        "requires_action": True,
+        "issue": itc_issue["issue"] if itc_issue else "Tagged GSTR-2B and Books purchase values do not match.",
+        "multiple_books": multiple_books,
+    }
+
+
+def _recon_purchase_classify_missing_books(row: dict[str, Any]) -> dict[str, Any]:
+    payload = {
+        "tag_status": "untagged",
+        "reconciliation_status": "itc_at_risk",
+        "action_bucket": "itc_at_risk",
+        "action_label": "ITC at Risk - Missing in GSTR-2B",
+        "reason_codes": ["MISSING_IN_GSTR2B"],
+        "action_severity": "error",
+        "requires_action": True,
+        "issue": "Invoice available in Books but not in GSTR-2B; ITC should be held or supplier follow-up is required.",
+        "suggested_action": "Do not consider this invoice for ITC claim until it appears in GSTR-2B or a conscious override is recorded.",
+    }
+    payload.update(row)
+    return payload
+
+
+def _recon_purchase_classify_missing_gstr2b(row: dict[str, Any]) -> dict[str, Any]:
+    payload = {
+        "tag_status": "untagged",
+        "reconciliation_status": "potential_itc_claim",
+        "action_bucket": "potential_itc_claim",
+        "action_label": "Potential ITC Claim - Missing in Books",
+        "reason_codes": ["MISSING_IN_BOOKS"],
+        "action_severity": "info",
+        "requires_action": True,
+        "issue": "Invoice available in GSTR-2B but not in Books; Books purchase entry or claim review may be required.",
+        "suggested_action": "Verify whether the purchase is unbooked, booked under another voucher, or intentionally ignored.",
+    }
+    payload.update(row)
+    return payload
+
+
+def _recon_purchase_duplicate_review(source: str, group: dict[str, Any]) -> dict[str, Any]:
+    is_gstr2b = source == "gstr2b"
+    first = group["records"][0] if group.get("records") else {}
+    return {
+        "id": f"{source}-duplicate-{group.get('key')}",
+        "source": source,
+        "invoice_number": first.get("invoice_number") or group.get("key"),
+        "supplier_gstin": first.get("supplier_gstin") or "",
+        "record_count": len(group.get("records") or []),
+        "records": group.get("records") or [],
+        "tag_status": "review",
+        "reconciliation_status": "review_required",
+        "action_bucket": "review_required",
+        "action_label": "Duplicate in GSTR-2B" if is_gstr2b else "Duplicate in Books Purchases",
+        "reason_codes": ["DUPLICATE_GSTR2B" if is_gstr2b else "DUPLICATE_BOOKS_PURCHASES"],
+        "action_severity": "warning",
+        "requires_action": True,
+        "issue": "Multiple GSTR-2B records share the same supplier GSTIN and invoice number" if is_gstr2b else "Multiple Books purchases share the same supplier GSTIN and invoice number",
+    }
+
+
+def _recon_purchase_match_key(row: dict[str, Any]) -> str:
+    return f"{_recon_normalize_gstin(row.get('supplier_gstin'))}_{_recon_normalize_invoice_number(row.get('invoice_number'))}"
+
+
+def _recon_purchase_response(
+    db: Session,
+    *,
+    client_id: int,
+    financial_year_id: int,
+    period_scope: dict[str, Any],
+    scope: GstinScope,
+) -> dict[str, Any]:
+    gstr2b_filters = ["client_id = :client_id", "financial_year_id = :financial_year_id"]
+    gstr2b_params: dict[str, Any] = {"client_id": client_id, "financial_year_id": financial_year_id}
+    _append_return_gstin_scope(gstr2b_filters, gstr2b_params, scope)
+    _recon_append_period_filters(gstr2b_filters, gstr2b_params, period_scope, date_expr="COALESCE(invoice_date, to_date(return_period, 'MMYYYY'))")
+    gstr2b_rows = db.execute(
+        text(
+            f"""
+            SELECT id, supplier_gstin, supplier_name, invoice_number, invoice_date, return_period,
+                   place_of_supply, reverse_charge, taxable_value, igst, cgst, sgst, cess,
+                   itc_availability, reason, invoice_value, document_type, source_type, note_type, is_rejected
+              FROM gstr2b_data
+             WHERE {' AND '.join(gstr2b_filters)}
+             ORDER BY supplier_gstin, invoice_number
+            """
+        ),
+        gstr2b_params,
+    ).mappings().all()
+
+    books_filters = ["client_id = :client_id", "financial_year_id = :financial_year_id"]
+    books_params: dict[str, Any] = {"client_id": client_id, "financial_year_id": financial_year_id}
+    _append_return_gstin_scope(books_filters, books_params, scope)
+    _recon_append_period_filters(books_filters, books_params, period_scope, date_expr="COALESCE(book_voucher_date, invoice_date, to_date(return_period, 'MMYYYY'))")
+    books_rows = db.execute(
+        text(
+            f"""
+            SELECT id, supplier_gstin, supplier_name, invoice_number, invoice_date, book_voucher_date,
+                   return_period, place_of_supply, reverse_charge, note_type, boe_number, boe_date,
+                   taxable_value, COALESCE(tax_rate, rate) AS tax_rate, igst, cgst, sgst, cess,
+                   itc_eligible, invoice_value
+              FROM books_purchases
+             WHERE {' AND '.join(books_filters)}
+             ORDER BY supplier_gstin, invoice_number
+            """
+        ),
+        books_params,
+    ).mappings().all()
+
+    tags_filters = ["t.client_id = :client_id", "t.financial_year_id = :financial_year_id", "COALESCE(t.is_confirmed, false) = true"]
+    tags_params: dict[str, Any] = {"client_id": client_id, "financial_year_id": financial_year_id}
+    _append_return_gstin_scope(tags_filters, tags_params, scope, alias="g")
+    _append_return_gstin_scope(tags_filters, tags_params, scope, alias="b")
+    _recon_append_period_filters(tags_filters, tags_params, period_scope, alias="g", date_expr="COALESCE(g.invoice_date, to_date(g.return_period, 'MMYYYY'))")
+    _recon_append_period_filters(tags_filters, tags_params, period_scope, alias="b", date_expr="COALESCE(b.book_voucher_date, b.invoice_date, to_date(b.return_period, 'MMYYYY'))")
+    tag_rows = db.execute(
+        text(
+            f"""
+            SELECT t.gstr2b_id, t.books_purchases_id, t.match_type
+              FROM gstr2b_purchases_tags t
+              JOIN gstr2b_data g ON g.id = t.gstr2b_id
+              JOIN books_purchases b ON b.id = t.books_purchases_id
+             WHERE {' AND '.join(tags_filters)}
+            """
+        ),
+        tags_params,
+    ).mappings().all()
+
+    gstr2b_data = [_sql_row_dict(row) for row in gstr2b_rows]
+    books_data = [_sql_row_dict(row) for row in books_rows]
+    gstr2b_by_id = {item.get("id"): item for item in gstr2b_data}
+    books_by_id = {item.get("id"): item for item in books_data}
+    matched: list[dict[str, Any]] = []
+    mismatched: list[dict[str, Any]] = []
+    missing_in_2b: list[dict[str, Any]] = []
+    missing_in_books: list[dict[str, Any]] = []
+    itc_mismatches: list[dict[str, Any]] = []
+    need_correction: list[dict[str, Any]] = []
+    itc_at_risk: list[dict[str, Any]] = []
+    itc_opportunity: list[dict[str, Any]] = []
+    classification_issues: list[dict[str, Any]] = []
+    review_required: list[dict[str, Any]] = []
+    tagged_gstr2b_ids: set[Any] = set()
+    tagged_books_ids: set[Any] = set()
+    tag_groups: dict[Any, dict[str, Any]] = {}
+    for raw_tag in tag_rows:
+        tag = _sql_row_dict(raw_tag)
+        gstr2b_item = gstr2b_by_id.get(tag.get("gstr2b_id"))
+        books_item = books_by_id.get(tag.get("books_purchases_id"))
+        if not gstr2b_item or not books_item:
+            continue
+        tagged_gstr2b_ids.add(gstr2b_item.get("id"))
+        tagged_books_ids.add(books_item.get("id"))
+        group = tag_groups.setdefault(tag.get("gstr2b_id"), {"gstr2b": gstr2b_item, "booksItems": [], "matchTypes": []})
+        group["booksItems"].append(books_item)
+        group["matchTypes"].append(tag.get("match_type"))
+
+    def append_purchase_result(result: dict[str, Any], action: dict[str, Any]) -> None:
+        if any(str(code).startswith("ITC_") for code in action.get("reason_codes") or []):
+            itc_mismatches.append(result)
+        if action["action_bucket"] == "matched":
+            matched.append(result)
+            return
+        mismatched.append(result)
+        if action["action_bucket"] == "classification_issue":
+            classification_issues.append(result)
+        elif action["action_bucket"] == "itc_at_risk":
+            itc_at_risk.append(result)
+        elif action["action_bucket"] == "itc_opportunity":
+            itc_opportunity.append(result)
+        else:
+            need_correction.append(result)
+
+    for group in tag_groups.values():
+        gstr2b_item = group["gstr2b"]
+        books_items = group["booksItems"]
+        tag_type = ", ".join(str(value or "") for value in group["matchTypes"])
+        aggregated_books = _recon_aggregate_books_rows(books_items)
+        differences = _recon_purchase_compare_invoices(gstr2b_item, aggregated_books)
+        action = _recon_purchase_classify_pair(gstr2b=gstr2b_item, books=aggregated_books, differences=differences, tag_type=tag_type, multiple_books=len(books_items) > 1)
+        result = {
+            "gstr2b": gstr2b_item,
+            "books": aggregated_books,
+            "tag_type": tag_type,
+            "multiple_books": len(books_items) > 1,
+            "books_count": len(books_items),
+            "differences": differences,
+            **action,
+        }
+        append_purchase_result(result, action)
+
+    gstr2b_map = {
+        _recon_purchase_match_key(item): item
+        for item in gstr2b_data
+        if item.get("id") not in tagged_gstr2b_ids
+    }
+    books_map = {
+        _recon_purchase_match_key(item): item
+        for item in books_data
+        if item.get("id") not in tagged_books_ids
+    }
+    for books_item in books_data:
+        if books_item.get("id") in tagged_books_ids:
+            continue
+        gstr2b_item = gstr2b_map.get(_recon_purchase_match_key(books_item))
+        if not gstr2b_item:
+            item = _recon_purchase_classify_missing_books({"source": "books", **books_item})
+            missing_in_2b.append(item)
+            itc_at_risk.append(item)
+            continue
+        differences = _recon_purchase_compare_invoices(gstr2b_item, books_item)
+        action = _recon_purchase_classify_pair(gstr2b=gstr2b_item, books=books_item, differences=differences)
+        result = {"gstr2b": gstr2b_item, "books": books_item, "differences": differences, **action}
+        append_purchase_result(result, action)
+
+    for gstr2b_item in gstr2b_data:
+        if gstr2b_item.get("id") in tagged_gstr2b_ids:
+            continue
+        if _recon_purchase_match_key(gstr2b_item) not in books_map:
+            item = _recon_purchase_classify_missing_gstr2b({"source": "gstr2b", **gstr2b_item})
+            missing_in_books.append(item)
+            itc_opportunity.append(item)
+
+    for group in _recon_duplicate_groups(gstr2b_data, _recon_purchase_match_key):
+        review_required.append(_recon_purchase_duplicate_review("gstr2b", group))
+    for group in _recon_duplicate_groups(books_data, _recon_purchase_match_key):
+        review_required.append(_recon_purchase_duplicate_review("books", group))
+
+    gstr2b_itc_available = sum(
+        sum(_recon_amount(item.get(field)) for field in ("igst", "cgst", "sgst", "cess"))
+        for item in gstr2b_data
+        if _recon_gstr2b_itc_available_flag(item.get("itc_availability"))
+    )
+    books_itc_claimed = sum(
+        sum(_recon_amount(item.get(field)) for field in ("igst", "cgst", "sgst", "cess"))
+        for item in books_data
+        if _recon_books_itc_claimed(item.get("itc_eligible"))
+    )
+    summary = {
+        "totalGstr2b": len(gstr2b_data),
+        "totalBooks": len(books_data),
+        "matched": len(matched),
+        "mismatched": len(mismatched),
+        "missingIn2B": len(missing_in_2b),
+        "missingInBooks": len(missing_in_books),
+        "itcMismatches": len(itc_mismatches),
+        "needCorrection": len(need_correction),
+        "itcAtRisk": len(itc_at_risk),
+        "itcOpportunity": len(itc_opportunity),
+        "classificationIssues": len(classification_issues),
+        "reviewRequired": len(review_required),
+        "gstr2bTaxableValue": sum(_recon_amount(item.get("taxable_value")) for item in gstr2b_data),
+        "booksTaxableValue": sum(_recon_amount(item.get("taxable_value")) for item in books_data),
+        "gstr2bItcAvailable": gstr2b_itc_available,
+        "booksItcClaimed": books_itc_claimed,
+        "itcDifference": gstr2b_itc_available - books_itc_claimed,
+    }
+    return {
+        "summary": summary,
+        "matched": matched,
+        "mismatched": mismatched,
+        "missingIn2B": missing_in_2b,
+        "missingInBooks": missing_in_books,
+        "itcMismatches": itc_mismatches,
+        "needCorrection": need_correction,
+        "itcAtRisk": itc_at_risk,
+        "itcOpportunity": itc_opportunity,
+        "classificationIssues": classification_issues,
+        "reviewRequired": review_required,
+    }
+
+
 RECON_GSTR3B_SUM_FIELDS = (
     "outward_taxable_value",
     "outward_taxable_igst",
@@ -18147,6 +19497,64 @@ async def gst_reconciliation_v2_purchase_summary(
         scope=scope,
     )
     return _http_success({"summary": summary})
+
+
+@router.get("/reconciliation/sales/{client_id}")
+async def gst_reconciliation_sales(
+    client_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    financial_year_id = _query_financial_year_id(request.query_params, required=True)
+    assert financial_year_id is not None
+    workspace = _resolve_workspace_for_compliance_gst(db, request, user)
+    company = _company_or_404(db, workspace.id, client_id)
+    _portal_financial_year_context(
+        db,
+        workspace_id=int(workspace.id),
+        client_id=client_id,
+        financial_year_id=financial_year_id,
+    )
+    scope = _resolve_return_gstin_scope(db, company, request, fallback_to_primary=False)
+    return _http_success(
+        _recon_sales_response(
+            db,
+            client_id=client_id,
+            financial_year_id=financial_year_id,
+            period_scope=_recon_period_scope_from_request(request),
+            scope=scope,
+        )
+    )
+
+
+@router.get("/reconciliation/purchases/{client_id}")
+async def gst_reconciliation_purchases(
+    client_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    financial_year_id = _query_financial_year_id(request.query_params, required=True)
+    assert financial_year_id is not None
+    workspace = _resolve_workspace_for_compliance_gst(db, request, user)
+    company = _company_or_404(db, workspace.id, client_id)
+    _portal_financial_year_context(
+        db,
+        workspace_id=int(workspace.id),
+        client_id=client_id,
+        financial_year_id=financial_year_id,
+    )
+    scope = _resolve_return_gstin_scope(db, company, request, fallback_to_primary=False)
+    return _http_success(
+        _recon_purchase_response(
+            db,
+            client_id=client_id,
+            financial_year_id=financial_year_id,
+            period_scope=_recon_period_scope_from_request(request),
+            scope=scope,
+        )
+    )
 
 
 @router.get("/reconciliation/gstr3b/{client_id}")

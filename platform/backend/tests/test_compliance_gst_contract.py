@@ -161,6 +161,8 @@ class ComplianceGstContractTests(unittest.TestCase):
             "/api/compliance/gst/reconciliation-v2/sales/missing-in-gstr1/{client_id}": {"GET"},
             "/api/compliance/gst/reconciliation-v2/sales/missing-in-books/{client_id}": {"GET"},
             "/api/compliance/gst/reconciliation-v2/purchase/summary/{client_id}": {"GET"},
+            "/api/compliance/gst/reconciliation/sales/{client_id}": {"GET"},
+            "/api/compliance/gst/reconciliation/purchases/{client_id}": {"GET"},
             "/api/compliance/gst/reconciliation/gstr3b/{client_id}": {"GET"},
             "/api/compliance/gst/gstr1/import": {"POST"},
             "/api/compliance/gst/gstr1/client/{client_id}": {"GET"},

@@ -157,6 +157,71 @@ class ComplianceGstReconciliationV2HelperTests(unittest.TestCase):
         for section in ("outwardSupplies", "itcClaimed", "taxLiability"):
             self.assertTrue(all(row["status"] == "match" for row in payload[section]["comparisons"]))
 
+    def test_standard_sales_classifies_section_mismatch(self):
+        gstr1 = {
+            "invoice_type": "B2B",
+            "invoice_number": "INV-1",
+            "receiver_gstin": "29ABCDE1234F1Z5",
+            "taxable_value": 1000,
+            "igst": 180,
+            "invoice_value": 1180,
+        }
+        books = {
+            "invoice_type": "B2C",
+            "invoice_number": "INV1",
+            "customer_gstin": "",
+            "taxable_value": 1000,
+            "igst": 180,
+            "invoice_value": 1180,
+        }
+
+        differences = gst_proxy._recon_sales_compare_invoices(gstr1, books)
+        action = gst_proxy._recon_sales_classify_pair(gstr1=gstr1, books=books, differences=differences)
+
+        self.assertIn("SECTION_MISMATCH", action["reason_codes"])
+        self.assertEqual(action["action_bucket"], "classification_issue")
+        self.assertTrue(action["requires_action"])
+
+    def test_standard_sales_filters_b2c_rows(self):
+        self.assertFalse(gst_proxy._recon_is_regular_gstr1_sales_row({"invoice_type": "B2CS"}))
+        self.assertFalse(gst_proxy._recon_is_regular_books_sales_row({"invoice_type": "B2C"}))
+        self.assertTrue(gst_proxy._recon_is_regular_books_sales_row({"invoice_type": "B2B", "customer_gstin": "29ABCDE1234F1Z5"}))
+
+    def test_standard_purchase_classifies_itc_at_risk(self):
+        gstr2b = {
+            "document_type": "B2B",
+            "supplier_gstin": "29ABCDE1234F1Z5",
+            "invoice_number": "PINV-1",
+            "itc_availability": "Not Available",
+            "reason": "Supplier issue",
+            "taxable_value": 1000,
+            "igst": 180,
+            "invoice_value": 1180,
+        }
+        books = {
+            "invoice_type": "B2B",
+            "supplier_gstin": "29ABCDE1234F1Z5",
+            "invoice_number": "PINV1",
+            "itc_eligible": True,
+            "taxable_value": 1000,
+            "igst": 180,
+            "invoice_value": 1180,
+        }
+
+        differences = gst_proxy._recon_purchase_compare_invoices(gstr2b, books)
+        action = gst_proxy._recon_purchase_classify_pair(gstr2b=gstr2b, books=books, differences=differences)
+
+        self.assertEqual(differences, [])
+        self.assertEqual(action["action_bucket"], "itc_at_risk")
+        self.assertIn("ITC_CLAIMED_NOT_AVAILABLE", action["reason_codes"])
+
+    def test_standard_purchase_duplicate_key_uses_supplier_and_invoice(self):
+        key = gst_proxy._recon_purchase_match_key(
+            {"supplier_gstin": "29abcde1234f1z5", "invoice_number": "Pinv / 001"}
+        )
+
+        self.assertEqual(key, "29ABCDE1234F1Z5_PINV001")
+
 
 if __name__ == "__main__":
     unittest.main()
