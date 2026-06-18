@@ -56,7 +56,6 @@ function Wait-ForPortFree {
 }
 
 $root = $PSScriptRoot
-$backendDir = Join-Path $root 'module\compliance_26AS\backend'
 $frontendDir = Join-Path $root 'platform\frontend'
 
 if ($StopExisting) {
@@ -66,11 +65,9 @@ if ($StopExisting) {
   Wait-ForPortFree -Port 5513
 }
 
-# Start platform/TDS/GST backends (26AS is started explicitly below).
-powershell -ExecutionPolicy Bypass -File (Join-Path $root 'start-backends.ps1') -StartCompliance26As $false
-
-# Start 26AS backend in background
-Start-Process -FilePath 'npm.cmd' -ArgumentList @('run', 'dev') -WorkingDirectory $backendDir -WindowStyle Hidden
+# 26AS is now served by platform/backend. This wrapper is kept for the old
+# workflow name, but it no longer starts module/compliance_26AS/backend.
+powershell -ExecutionPolicy Bypass -File (Join-Path $root 'start-backends.ps1')
 
 # Start platform frontend in current terminal (keeps terminal attached)
 Wait-ForPortFree -Port 5513

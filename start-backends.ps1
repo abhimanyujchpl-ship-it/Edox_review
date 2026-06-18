@@ -10,6 +10,7 @@ param(
     [switch]$ReuseRunningPlatform,
     # Retained for command-line compatibility; Tracker now runs inside platform/backend.
     [bool]$AllowTrackerFailure = $true,
+    # Retained for command-line compatibility; 26AS now runs inside platform/backend.
     [bool]$StartCompliance26As = $true,
     [bool]$AutoRestartOnFailure = $true,
     [int]$RestartRetryDelaySeconds = 20,
@@ -17,6 +18,7 @@ param(
     [switch]$Watch,
     [ValidateSet("start", "dev")]
     [string]$GstMode = "start",
+    # Retained for command-line compatibility; 26AS now runs inside platform/backend.
     [ValidateSet("start", "dev")]
     [string]$Compliance26AsMode = "start"
 )
@@ -281,15 +283,15 @@ $compliance26AsPidFile = Join-Path $runtimeDir "compliance_26as_backend.pid"
 
 $platformDir = Join-Path $repoRoot "platform\backend"
 $gstDir = Join-Path $repoRoot "modules\compliance_gst\Finance Tool\server"
-$compliance26AsDir = Join-Path $repoRoot "module\compliance_26AS\backend"
 $gstPackageJson = Join-Path $gstDir "package.json"
 $platformEnvFile = Join-Path $platformDir ".env"
 $platformEnvExampleFile = Join-Path $platformDir ".env.example"
 $platformPython = Join-Path $platformDir ".venv\Scripts\python.exe"
-$compliance26AsPackageJson = Join-Path $compliance26AsDir "package.json"
 $platformEnvPath = Join-Path $platformDir ".env"
 $platformEnv = Read-DotEnvFile -Path $platformEnvPath
 $null = $AllowTrackerFailure
+$null = $StartCompliance26As
+$null = $Compliance26AsMode
 
 if (-not (Test-Path $platformDir)) {
     throw "Platform backend path missing: $platformDir"
@@ -299,20 +301,12 @@ if (-not (Test-Path $platformEnvFile) -and (Test-Path $platformEnvExampleFile)) 
     Copy-Item -LiteralPath $platformEnvExampleFile -Destination $platformEnvFile
 }
 $hasGstBackend = (Test-Path $gstDir) -and (Test-Path $gstPackageJson)
-$hasCompliance26AsBackend = (Test-Path $compliance26AsDir) -and (Test-Path $compliance26AsPackageJson)
 $platformDbUrl = Get-EnvValueFromFile -FilePath $platformEnvFile -Key "DATABASE_URL"
 if ([string]::IsNullOrWhiteSpace($platformDbUrl)) {
     $platformDbUrl = Get-EnvValueFromFile -FilePath $platformEnvExampleFile -Key "DATABASE_URL"
     if (-not [string]::IsNullOrWhiteSpace($platformDbUrl)) {
         Write-Warning "DATABASE_URL is missing in $platformEnvFile. Falling back to $platformEnvExampleFile."
     }
-}
-$compliance26AsGatewayToken = Get-EnvValueFromFile -FilePath $platformEnvFile -Key "COMPLIANCE_26AS_GATEWAY_TOKEN"
-if ([string]::IsNullOrWhiteSpace($compliance26AsGatewayToken)) {
-    $compliance26AsGatewayToken = $env:COMPLIANCE_26AS_GATEWAY_TOKEN
-}
-if ([string]::IsNullOrWhiteSpace($compliance26AsGatewayToken)) {
-    $compliance26AsGatewayToken = "change-me-26as-gateway-token"
 }
 
 New-Item -ItemType Directory -Path $runtimeDir -Force | Out-Null
@@ -324,9 +318,8 @@ if ($StopExisting) {
     }
     Stop-PortProcessIfRunning -Port $TrackerPort -Reason "legacy Tracker sidecar cleanup"
     Remove-Item -LiteralPath $trackerPidFile -Force -ErrorAction SilentlyContinue
-    if ($StartCompliance26As -and $hasCompliance26AsBackend) {
-        Stop-PortProcessIfRunning -Port $Compliance26AsPort -Reason "26AS backend restart"
-    }
+    Stop-PortProcessIfRunning -Port $Compliance26AsPort -Reason "legacy 26AS sidecar cleanup"
+    Remove-Item -LiteralPath $compliance26AsPidFile -Force -ErrorAction SilentlyContinue
     if ($ReuseRunningPlatform) {
         Write-Host "ReuseRunningPlatform is enabled; existing platform backend will not be stopped."
     } else {
@@ -336,9 +329,7 @@ if ($StopExisting) {
     if ($hasGstBackend) {
         Wait-ForPortFree -Port $GstPort -TimeoutSeconds 10 -Name "GST backend"
     }
-    if ($StartCompliance26As -and $hasCompliance26AsBackend) {
-        Wait-ForPortFree -Port $Compliance26AsPort -TimeoutSeconds 10 -Name "26AS backend"
-    }
+    Wait-ForPortFree -Port $Compliance26AsPort -TimeoutSeconds 10 -Name "legacy 26AS sidecar"
     Wait-ForPortFree -Port $TrackerPort -TimeoutSeconds 10 -Name "legacy Tracker sidecar"
     if (-not $ReuseRunningPlatform) {
         Wait-ForPortFree -Port $PlatformPort -TimeoutSeconds 10 -Name "Platform backend"
@@ -347,9 +338,6 @@ if ($StopExisting) {
 
 if ($hasGstBackend) {
     Assert-PortFree -Port $GstPort -Label "GST backend"
-}
-if ($StartCompliance26As -and $hasCompliance26AsBackend) {
-    Assert-PortFree -Port $Compliance26AsPort -Label "26AS backend"
 }
 if ($ReuseRunningPlatform) {
     if (@(Get-PidsByPort -Port $PlatformPort).Count -gt 0) {
@@ -363,8 +351,6 @@ $gstOutLog = Join-Path $logsDir "gst_backend.out.log"
 $gstErrLog = Join-Path $logsDir "gst_backend.err.log"
 $platformOutLog = Join-Path $logsDir "platform_backend.out.log"
 $platformErrLog = Join-Path $logsDir "platform_backend.err.log"
-$compliance26AsOutLog = Join-Path $logsDir "compliance_26as_backend.out.log"
-$compliance26AsErrLog = Join-Path $logsDir "compliance_26as_backend.err.log"
 
 if ($hasGstBackend) {
     $gstNodeModulesPath = Join-Path $gstDir "node_modules"
@@ -425,49 +411,7 @@ if ($hasGstBackend) {
 }
 
 Write-Host "Tracker routes are served by the platform backend; skipping legacy Tracker sidecar startup."
-
-if ($StartCompliance26As) {
-    if ($hasCompliance26AsBackend) {
-        $complianceNodeModules = Join-Path $compliance26AsDir "node_modules"
-        if (-not (Test-Path $complianceNodeModules)) {
-            Write-Warning "26AS backend node_modules missing in $compliance26AsDir. Running npm install..."
-            Push-Location $compliance26AsDir
-            try {
-                & npm.cmd install
-                if ($LASTEXITCODE -ne 0) {
-                    throw "26AS backend dependency installation failed with exit code $LASTEXITCODE."
-                }
-            } finally {
-                Pop-Location
-            }
-        }
-
-        Write-Host "Starting 26AS backend from $compliance26AsDir ..."
-        $escapedCompliance26AsToken = $compliance26AsGatewayToken.Replace("'", "''")
-        $compliance26AsStartCommand = if ($Compliance26AsMode -eq "dev") {
-            "`$env:COMPLIANCE_26AS_GATEWAY_TOKEN='$escapedCompliance26AsToken'; `$env:PORT='$Compliance26AsPort'; npm.cmd run dev"
-        } else {
-            "`$env:COMPLIANCE_26AS_GATEWAY_TOKEN='$escapedCompliance26AsToken'; `$env:PORT='$Compliance26AsPort'; npm.cmd run start"
-        }
-        $compliance26AsProc = Start-Process `
-            -FilePath "powershell" `
-            -ArgumentList @(
-                "-NoProfile",
-                "-Command",
-                $compliance26AsStartCommand
-            ) `
-            -WorkingDirectory $compliance26AsDir `
-            -WindowStyle Hidden `
-            -RedirectStandardOutput $compliance26AsOutLog `
-            -RedirectStandardError $compliance26AsErrLog `
-            -PassThru
-
-        Wait-ForPort -Port $Compliance26AsPort -TimeoutSeconds $StartupTimeoutSeconds -Name "26AS backend" -ErrorLogPath $compliance26AsErrLog
-        (@(Get-PidsByPort -Port $Compliance26AsPort) -join ",") | Set-Content -Path $compliance26AsPidFile
-    } else {
-        Write-Warning "26AS backend path not found, skipping 26AS startup: $compliance26AsDir"
-    }
-}
+Write-Host "26AS routes are served by the platform backend; skipping legacy 26AS sidecar startup."
 
 $pythonCommand = if (Test-Path $platformPython) { $platformPython } else { "python" }
 $reuseRunningPlatformNow = $ReuseRunningPlatform -and (@(Get-PidsByPort -Port $PlatformPort).Count -gt 0)
@@ -494,18 +438,13 @@ Write-Host "Backends are running:"
 if ($hasGstBackend) {
     Write-Host "- GST backend:      http://$BindHost`:$GstPort"
 }
-if ($StartCompliance26As -and $hasCompliance26AsBackend -and @(Get-PidsByPort -Port $Compliance26AsPort).Count -gt 0) {
-    Write-Host "- 26AS backend:     http://$BindHost`:$Compliance26AsPort"
-}
 Write-Host "- Tracker API:      served by platform backend"
+Write-Host "- 26AS API:         served by platform backend"
 Write-Host "- Platform backend: http://$BindHost`:$PlatformPort"
 Write-Host ""
 Write-Host "PID files:"
 if ($hasGstBackend) {
     Write-Host "- $gstPidFile"
-}
-if ($StartCompliance26As -and $hasCompliance26AsBackend -and (Test-Path $compliance26AsPidFile)) {
-    Write-Host "- $compliance26AsPidFile"
 }
 Write-Host "- $platformPidFile"
 Write-Host ""
@@ -513,10 +452,6 @@ Write-Host "Logs:"
 if ($hasGstBackend) {
     Write-Host "- $gstOutLog"
     Write-Host "- $gstErrLog"
-}
-if ($StartCompliance26As -and $hasCompliance26AsBackend) {
-    Write-Host "- $compliance26AsOutLog"
-    Write-Host "- $compliance26AsErrLog"
 }
 Write-Host "- $platformOutLog"
 Write-Host "- $platformErrLog"
@@ -560,36 +495,6 @@ if ($Watch) {
             -RedirectStandardError $gstErrLog `
             -PassThru | Out-Null
     }
-    $restartCompliance26AsAction = {
-        if ([string]::IsNullOrWhiteSpace($compliance26AsGatewayToken)) {
-            $compliance26AsGatewayToken = Get-EnvValueFromFile -FilePath $platformEnvFile -Key "COMPLIANCE_26AS_GATEWAY_TOKEN"
-            if ([string]::IsNullOrWhiteSpace($compliance26AsGatewayToken)) {
-                $compliance26AsGatewayToken = $env:COMPLIANCE_26AS_GATEWAY_TOKEN
-            }
-            if ([string]::IsNullOrWhiteSpace($compliance26AsGatewayToken)) {
-                $compliance26AsGatewayToken = "change-me-26as-gateway-token"
-            }
-        }
-
-        $escapedCompliance26AsToken = $compliance26AsGatewayToken.Replace("'", "''")
-        $restartCompliance26AsCommand = if ($Compliance26AsMode -eq "dev") {
-            "`$env:COMPLIANCE_26AS_GATEWAY_TOKEN='$escapedCompliance26AsToken'; `$env:PORT='$Compliance26AsPort'; npm.cmd run dev"
-        } else {
-            "`$env:COMPLIANCE_26AS_GATEWAY_TOKEN='$escapedCompliance26AsToken'; `$env:PORT='$Compliance26AsPort'; npm.cmd run start"
-        }
-        Start-Process `
-            -FilePath "powershell" `
-            -ArgumentList @(
-                "-NoProfile",
-                "-Command",
-                $restartCompliance26AsCommand
-            ) `
-            -WorkingDirectory $compliance26AsDir `
-            -WindowStyle Hidden `
-            -RedirectStandardOutput $compliance26AsOutLog `
-            -RedirectStandardError $compliance26AsErrLog `
-            -PassThru | Out-Null
-    }
     $restartPlatformAction = {
         $pythonCommand = if (Test-Path $platformPython) { $platformPython } else { "python" }
         Start-Process `
@@ -614,10 +519,6 @@ if ($Watch) {
         if ($hasGstBackend) {
             $gstUp = (@(Get-PidsByPort -Port $GstPort).Count -gt 0)
         }
-        $compliance26AsUp = $true
-        if ($StartCompliance26As -and $hasCompliance26AsBackend) {
-            $compliance26AsUp = (@(Get-PidsByPort -Port $Compliance26AsPort).Count -gt 0)
-        }
         $platformUp = (@(Get-PidsByPort -Port $PlatformPort).Count -gt 0)
 
         if ($AutoRestartOnFailure) {
@@ -631,17 +532,6 @@ if ($Watch) {
                     -RetryDelaySeconds $RestartRetryDelaySeconds `
                     -TimeoutSeconds $RestartTimeoutSeconds `
                     -StartAction $restartGstAction | Out-Null
-            }
-            if ($StartCompliance26As -and $hasCompliance26AsBackend -and -not $compliance26AsUp) {
-                Restart-BackendIfDown `
-                    -Name "26AS backend" `
-                    -Port $Compliance26AsPort `
-                    -ErrorLogPath $compliance26AsErrLog `
-                    -PidFilePath $compliance26AsPidFile `
-                    -RetryAfterByBackend $retryAfterByBackend `
-                    -RetryDelaySeconds $RestartRetryDelaySeconds `
-                    -TimeoutSeconds $RestartTimeoutSeconds `
-                    -StartAction $restartCompliance26AsAction | Out-Null
             }
             if (-not $platformUp) {
                 Restart-BackendIfDown `
@@ -658,9 +548,6 @@ if ($Watch) {
             if ($hasGstBackend) {
                 $gstUp = (@(Get-PidsByPort -Port $GstPort).Count -gt 0)
             }
-            if ($StartCompliance26As -and $hasCompliance26AsBackend) {
-                $compliance26AsUp = (@(Get-PidsByPort -Port $Compliance26AsPort).Count -gt 0)
-            }
             $platformUp = (@(Get-PidsByPort -Port $PlatformPort).Count -gt 0)
         }
 
@@ -668,7 +555,7 @@ if ($Watch) {
             (Get-Date -Format "HH:mm:ss"), `
             $(if ($hasGstBackend) { if ($gstUp) { "UP" } else { "DOWN" } } else { "N/A" }), `
             "PLATFORM", `
-            $(if ($StartCompliance26As -and $hasCompliance26AsBackend) { if ($compliance26AsUp) { "UP" } else { "DOWN" } } else { "N/A" }), `
+            "PLATFORM", `
             $(if ($platformUp) { "UP" } else { "DOWN" })
         Write-Host $statusLine
 

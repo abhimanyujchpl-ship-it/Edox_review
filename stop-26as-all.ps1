@@ -16,8 +16,8 @@ $root = $PSScriptRoot
 # Stop platform/TDS/GST via existing script
 powershell -ExecutionPolicy Bypass -File (Join-Path $root 'stop-backends.ps1')
 
-# Stop 26AS backend + platform frontend listeners
+# Stop stale legacy 26AS sidecar + platform frontend listeners.
 Stop-PortIfListening -Port 3310
 Stop-PortIfListening -Port 5513
 
-Write-Host 'All 26AS-related services stopped.'
+Write-Host '26AS platform workflow services stopped.'

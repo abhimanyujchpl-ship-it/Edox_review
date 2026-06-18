@@ -8,11 +8,17 @@ test("26AS is reachable only through the platform backend API", async ({ request
     throw new Error("Set PLAYWRIGHT_USERNAME and PLAYWRIGHT_PASSWORD before running this smoke test.");
   }
 
-  const directSidecarResponse = await request.get("http://127.0.0.1:3310/api/compliance_26as/dashboard");
-  expect(directSidecarResponse.status()).toBe(401);
-  await expect(await directSidecarResponse.json()).toMatchObject({
-    detail: "Unauthorized gateway token",
-  });
+  let directSidecarReachable = false;
+  try {
+    await request.get("http://127.0.0.1:3310/api/compliance_26as/dashboard", {
+      failOnStatusCode: false,
+      timeout: 1000,
+    });
+    directSidecarReachable = true;
+  } catch {
+    directSidecarReachable = false;
+  }
+  expect(directSidecarReachable).toBeFalsy();
 
   const loginResponse = await request.post("/api/auth/login", {
     data: {

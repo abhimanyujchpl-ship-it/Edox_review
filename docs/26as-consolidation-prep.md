@@ -9,8 +9,7 @@ This document tracks the 26AS backend move into the single platform backend.
 | Frontend route | `platform/frontend/src/modules/compliance/pages/TaxLens26ASBridgePage.tsx` bridging `module/compliance_26AS/frontend` | Browser routes stay inside the platform frontend. |
 | Public API | `platform/backend` | Public API stays under `/api/compliance_26as/*`. |
 | Native platform routes | `platform/backend/app/modules/compliance/api/form26as_native.py` | Known 26AS public route groups now run without the Node sidecar, including profile, generic data/import/demo, Data Dock upload/preview/save/export, Recon Hub, Credit Link, reconciliation, gaps, TDS Receivables, and Form 26AS portal sync state routes. |
-| Temporary fallback | `platform/backend/app/modules/compliance/api/form26as_proxy.py` | Still present only as an unknown-path fallback until the final route audit removes it. |
-| Legacy/parity source | `module/compliance_26AS/backend/src` | Keep as source of truth until route groups are migrated and tested. |
+| Legacy/parity source | `module/compliance_26AS/backend/src` | Keep as reference-only source until final retirement. It is not launched by platform scripts. |
 
 ## Persistence Shape
 
@@ -44,14 +43,16 @@ Future Flyway work should split this state into reviewed tables only after the r
 | `/reconciliation/*` | Platform-native | Run/read/dashboard/results/match/manual action routes use the shared state row. The native run path uses deterministic saved Books/26AS matching. |
 | `/gaps/*` | Platform-native | Gap filters, review/ignore/resolve/assign/comment, bulk update, and CSV export use shared mismatch state and audit entries. |
 
-## Next Route Slices
+## Route Migration Result
 
-1. Run final route audit and remove `form26as_proxy`.
-2. Remove 26AS sidecar launch/watch dependencies and keep the legacy Node source reference-only.
+26AS route migration is complete for the known public route contracts. The platform backend no longer mounts `form26as_proxy`, and platform launch scripts no longer start or watch the legacy Node sidecar on `3310`.
+
+The remaining 26AS work is database design: decide when to split the current JSONB state row into reviewed Flyway-owned relational tables during the Java/Spring Boot migration.
 
 ## Current Test Coverage
 
 | Coverage | Test |
 | --- | --- |
 | Platform-native health/dashboard/client/year/client-room/document/generic data/user/notification/profile/books/26AS Data Dock parser and save flows/Recon Hub/Credit Link/reconciliation/gaps/TDS Receivables/portal Form 26AS sync behavior | `platform/backend/tests/test_form26as_native_routes.py` |
-| Existing sidecar parser/reconciliation parity source | `module/compliance_26AS/tests/backend.test.js` |
+| Single-surface guard that `3310` is not reachable and platform `/api/compliance_26as/dashboard` remains reachable | `platform/frontend/tests/edox-jw-26as-proxy.smoke.spec.ts` |
+| Legacy parser/reconciliation parity source | `module/compliance_26AS/tests/backend.test.js` |

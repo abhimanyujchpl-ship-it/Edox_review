@@ -6,7 +6,6 @@
 - Canonical backend surface today: `platform/backend` on `http://127.0.0.1:8116`.
 - Internal module services still running during migration:
   - GST Finance backend: `5102`
-  - 26AS backend: `3310`
 - Local env files remain ignored and must not be committed.
 
 ## Frontend Consolidation Status
@@ -29,7 +28,7 @@
 | GST backend | Node service on `5102`, called through platform backend gateway | Keep internal, then migrate into platform backend or Java |
 | Payroll backend | All known Payroll routes run inside `platform/backend`; the `5106` sidecar proxy/auto-start dependency was removed; first Flyway draft exists at `platform/backend/db/migration/V3__payroll_tables.sql` | Validate Payroll Flyway ownership, then keep Node source reference-only until parity acceptance |
 | Tracker backend | Tracker routes run inside `platform/backend`; legacy Node source is not launched by platform scripts; first Flyway draft exists at `platform/backend/db/migration/V2__tracker_tables.sql` | Validate Tracker Flyway ownership and retire legacy source after parity acceptance |
-| 26AS backend | Known 26AS public route groups now run in `platform/backend`, including profile, generic data/import/demo, Data Dock upload/preview/save/export, Recon Hub, Credit Link, reconciliation, gaps, TDS Receivables, and Form 26AS portal sync state routes | Remove sidecar fallback after final route audit |
+| 26AS backend | Known 26AS public route groups now run in `platform/backend`, including profile, generic data/import/demo, Data Dock upload/preview/save/export, Recon Hub, Credit Link, reconciliation, gaps, TDS Receivables, and Form 26AS portal sync state routes; the proxy fallback and `3310` launch dependency were removed | Keep legacy Node source reference-only until parity acceptance and plan Flyway-owned table split later |
 | Master Admin backend | Legacy standalone backend exists | Prefer platform backend Master Admin routes |
 
 Detailed backend classification, merge order, and Flyway preparation are tracked in `docs/backend-consolidation-map.md`.
@@ -50,9 +49,8 @@ These folders are retained for reference or bridge parity while the app is conso
 
 1. Keep tightening guards around legacy standalone folders without deleting them prematurely.
 2. Clean or remap the 10 orphan `payroll_master_records` rows found by the Payroll entity audit before hard Payroll foreign keys are added.
-3. Finish 26AS by removing the proxy fallback and sidecar launch dependency after final route audit.
-4. Keep GST Portal and Compliance GST planning separate because they are different GST surfaces.
-5. Create Spring Boot/Flyway foundation only after the single public frontend/backend surface and first sidecar merge pattern are stable.
+3. Keep GST Portal and Compliance GST planning separate because they are different GST surfaces.
+4. Create Spring Boot/Flyway foundation only after the single public frontend/backend surface and first sidecar merge pattern are stable.
 
 ## Completed Slices
 
@@ -64,7 +62,7 @@ These folders are retained for reference or bridge parity while the app is conso
 - Platform Master Admin API helper now normalizes local standalone `8117` configuration back to the platform backend `/api`.
 - Added a static Playwright guard for canonical frontend source trees to prevent hardcoded sidecar ports and legacy `/tracker-api` usage from coming back.
 - Tracker sidecar now requires the platform gateway token for all non-health API routes.
-- 26AS sidecar now requires the platform gateway token for all non-health API routes.
+- 26AS no longer starts through platform scripts; `3310` remains only as a forbidden legacy sidecar port in single-surface tests.
 - Compliance GST has separate platform-surface smoke coverage from top-level GST Portal.
 - Payroll `5106` is included in static and browser single-surface guards; the platform Payroll smoke now expects platform-native health and platform 404 for unknown Payroll routes.
 - Platform frontend static tests now prevent imports from the standalone Master Admin app.
@@ -77,4 +75,4 @@ These folders are retained for reference or bridge parity while the app is conso
 - Payroll shell/access, dashboard/onboarding, settings, masters, salary setup, salary assignments, employee/leave/attendance operations, approvals, payouts, salary-advice generation/draft/monthly processing/import, reports, notifications, and tickets now run natively in `platform/backend`; the Payroll catch-all sidecar proxy and `5106` auto-start dependency were removed; first Payroll Flyway draft exists at `platform/backend/db/migration/V3__payroll_tables.sql`.
 - Tracker and Payroll Flyway drafts were applied cleanly to a disposable empty PostgreSQL database, re-applied idempotently, and compared against the current app database shape on 2026-06-18. Details are in `docs/flyway-validation-tracker-payroll.md`.
 - Flyway baseline decision is recorded in `docs/flyway-baseline-decision.md`: use `baselineOnMigrate` with baseline version `1` for the existing database, and let Java/Spring Boot own Flyway from day one.
-- 26AS phase 1 moved health, dashboard, clients/years, client-room, documents, users, and notifications into `platform/backend`; phase 2 moved profile upload-config and customer profile routes into `platform/backend`; phase 3 moved non-upload Books Data Dock routes into `platform/backend`; phase 4 moved non-upload 26AS Data Dock routes into `platform/backend`; phase 5 moved Recon Hub, Credit Link, reconciliation, and gaps routes into `platform/backend`; phase 6 moved TDS Receivables saved-state routes into `platform/backend`; phase 7 moved Form 26AS portal sync state routes into `platform/backend`; phase 8 moved generic data/import/demo routes into `platform/backend`; phase 9 moved multipart Books/26AS/TRACES parser routes into `platform/backend`; final cleanup is removing the sidecar fallback. Details are in `docs/26as-consolidation-prep.md`.
+- 26AS phase 1 moved health, dashboard, clients/years, client-room, documents, users, and notifications into `platform/backend`; phase 2 moved profile upload-config and customer profile routes into `platform/backend`; phase 3 moved non-upload Books Data Dock routes into `platform/backend`; phase 4 moved non-upload 26AS Data Dock routes into `platform/backend`; phase 5 moved Recon Hub, Credit Link, reconciliation, and gaps routes into `platform/backend`; phase 6 moved TDS Receivables saved-state routes into `platform/backend`; phase 7 moved Form 26AS portal sync state routes into `platform/backend`; phase 8 moved generic data/import/demo routes into `platform/backend`; phase 9 moved multipart Books/26AS/TRACES parser routes into `platform/backend`; phase 10 removed the sidecar proxy fallback, sidecar env defaults, and platform launch/watch dependency. Details are in `docs/26as-consolidation-prep.md`.
