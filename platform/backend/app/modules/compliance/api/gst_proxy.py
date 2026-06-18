@@ -6394,6 +6394,350 @@ def _recon_v2_sales_missing_records(
     )
 
 
+RECON_GSTR3B_SUM_FIELDS = (
+    "outward_taxable_value",
+    "outward_taxable_igst",
+    "outward_taxable_cgst",
+    "outward_taxable_sgst",
+    "outward_taxable_cess",
+    "itc_igst",
+    "itc_cgst",
+    "itc_sgst",
+    "itc_cess",
+    "itc_net_igst",
+    "itc_net_cgst",
+    "itc_net_sgst",
+    "itc_net_cess",
+    "itc_reversed_igst",
+    "itc_reversed_cgst",
+    "itc_reversed_sgst",
+    "itc_reversed_cess",
+    "itc_reversed_other_igst",
+    "itc_reversed_other_cgst",
+    "itc_reversed_other_sgst",
+    "itc_reversed_other_cess",
+    "itc_ineligible_igst",
+    "itc_ineligible_cgst",
+    "itc_ineligible_sgst",
+    "itc_ineligible_cess",
+    "itc_ineligible_other_igst",
+    "itc_ineligible_other_cgst",
+    "itc_ineligible_other_sgst",
+    "itc_ineligible_other_cess",
+    "tax_paid_cash_igst",
+    "tax_paid_cash_cgst",
+    "tax_paid_cash_sgst",
+    "tax_paid_cash_cess",
+    "tax_paid_itc_igst",
+    "tax_paid_itc_cgst",
+    "tax_paid_itc_sgst",
+    "tax_paid_itc_cess",
+    "tax_payable_igst",
+    "tax_payable_cgst",
+    "tax_payable_sgst",
+    "tax_payable_cess",
+)
+
+
+def _recon_period_scope_from_request(request: Request) -> dict[str, Any]:
+    start_date = _books_parse_filter_date(_books_query_text(request.query_params, "start_date", "startDate"))
+    end_date = _books_parse_filter_date(_books_query_text(request.query_params, "end_date", "endDate"))
+    _books_validate_date_range(start_date, end_date)
+    return {
+        "returnPeriod": _einvoice_normalize_return_period(request.query_params.get("returnPeriod") or request.query_params.get("return_period")),
+        "startDate": start_date,
+        "endDate": end_date,
+    }
+
+
+def _recon_append_period_filters(
+    filters: list[str],
+    params: dict[str, Any],
+    period_scope: dict[str, Any],
+    *,
+    alias: str = "",
+    date_expr: str | None = None,
+) -> None:
+    prefix = f"{alias}." if alias else ""
+    return_period = period_scope.get("returnPeriod")
+    if return_period:
+        filters.append(f"{prefix}return_period = :return_period")
+        params["return_period"] = return_period
+    period_date_expr = date_expr or f"to_date({prefix}return_period, 'MMYYYY')"
+    if period_scope.get("startDate"):
+        filters.append(f"{period_date_expr} >= CAST(:start_date AS date)")
+        params["start_date"] = period_scope["startDate"]
+    if period_scope.get("endDate"):
+        filters.append(f"{period_date_expr} <= CAST(:end_date AS date)")
+        params["end_date"] = period_scope["endDate"]
+
+
+def _recon_gstr3b_aggregate_rows(rows: list[dict[str, Any]]) -> dict[str, Any] | None:
+    if not rows:
+        return None
+    if len(rows) == 1:
+        return dict(rows[0])
+    aggregate = dict(rows[0])
+    for field in RECON_GSTR3B_SUM_FIELDS:
+        aggregate[field] = sum(_recon_float(row.get(field)) for row in rows)
+    aggregate["return_period"] = None
+    return aggregate
+
+
+def _recon_gstr1_credit_note_type(invoice_type: Any) -> bool:
+    normalized = str(invoice_type or "").strip().upper()
+    return (
+        normalized in {"CDNR", "CDNUR", "CREDIT NOTE"}
+        or "CDNR-C" in normalized
+        or "CDNUR-C" in normalized
+    ) and "CDNR-D" not in normalized and "CDNUR-D" not in normalized
+
+
+def _recon_gstr1_totals(summary_rows: list[dict[str, Any]]) -> dict[str, float]:
+    totals = {"taxableValue": 0.0, "igst": 0.0, "cgst": 0.0, "sgst": 0.0, "cess": 0.0}
+    for row in summary_rows:
+        multiplier = -1 if _recon_gstr1_credit_note_type(row.get("invoice_type")) else 1
+        totals["taxableValue"] += multiplier * _recon_float(row.get("taxable_value"))
+        totals["igst"] += multiplier * _recon_float(row.get("igst"))
+        totals["cgst"] += multiplier * _recon_float(row.get("cgst"))
+        totals["sgst"] += multiplier * _recon_float(row.get("sgst"))
+        totals["cess"] += multiplier * _recon_float(row.get("cess"))
+    return totals
+
+
+def _recon_itc_available(value: Any) -> bool:
+    normalized = " ".join(str(value or "").strip().lower().replace("_", " ").replace("-", " ").split())
+    if not normalized:
+        return False
+    if normalized in {"n", "no", "not available", "not avail", "unavailable", "false", "ineligible"}:
+        return False
+    if normalized.startswith("not ") or normalized.startswith("non ") or normalized.startswith("unavail"):
+        return False
+    return normalized in {"y", "yes", "available", "avail", "true", "eligible"} or "avail" in normalized
+
+
+def _recon_credit_note(value: Any) -> bool:
+    normalized = str(value or "").strip().upper()
+    return normalized in {"C", "CN"} or "CREDIT" in normalized
+
+
+def _recon_gstr2b_totals(summary_rows: list[dict[str, Any]]) -> dict[str, dict[str, float]]:
+    totals = {
+        "itcAvailable": {"igst": 0.0, "cgst": 0.0, "sgst": 0.0, "cess": 0.0},
+        "itcNotAvailable": {"igst": 0.0, "cgst": 0.0, "sgst": 0.0, "cess": 0.0},
+    }
+    for row in summary_rows:
+        bucket = "itcAvailable" if _recon_itc_available(row.get("itc_availability")) else "itcNotAvailable"
+        multiplier = -1 if _recon_credit_note(row.get("note_type")) else 1
+        for field in ("igst", "cgst", "sgst", "cess"):
+            totals[bucket][field] += multiplier * _recon_float(row.get(field))
+    return totals
+
+
+def _recon_resolved_itc(base: Any, net: Any, reversed_value: Any, ineligible: Any, paid_itc: Any) -> float:
+    base_number = _recon_float(base)
+    net_number = _recon_float(net)
+    reversed_number = _recon_float(reversed_value)
+    ineligible_number = _recon_float(ineligible)
+    paid_itc_number = _recon_float(paid_itc)
+    if net_number > 0:
+        return net_number
+    if base_number > 0:
+        return base_number - reversed_number - ineligible_number
+    return paid_itc_number if paid_itc_number > 0 else 0.0
+
+
+def _recon_comparison(field: str, left_label: str, left_value: float, right_label: str, right_value: float) -> dict[str, Any]:
+    difference = left_value - right_value
+    return {
+        "field": field,
+        left_label: left_value,
+        right_label: right_value,
+        "difference": difference,
+        "status": "match" if abs(difference) < 1 else "mismatch",
+    }
+
+
+def _recon_gstr3b_comparison_payload(
+    *,
+    gstr3b: dict[str, Any] | None,
+    gstr1_totals: dict[str, float],
+    gstr2b_totals: dict[str, dict[str, float]],
+) -> dict[str, Any]:
+    reconciliation: dict[str, Any] = {
+        "gstr3bExists": bool(gstr3b),
+        "outwardSupplies": {"title": "Table 3.1 - Outward Supplies", "comparisons": []},
+        "itcClaimed": {"title": "Table 4 - ITC Claimed", "comparisons": []},
+        "taxLiability": {"title": "Table 6.1 - Tax Liability", "comparisons": []},
+    }
+    if not gstr3b:
+        return reconciliation
+
+    gstr3b_outward = {
+        "igst": _recon_float(gstr3b.get("outward_taxable_igst")),
+        "cgst": _recon_float(gstr3b.get("outward_taxable_cgst")),
+        "sgst": _recon_float(gstr3b.get("outward_taxable_sgst")),
+        "cess": _recon_float(gstr3b.get("outward_taxable_cess")),
+    }
+    reconciliation["outwardSupplies"]["comparisons"] = [
+        _recon_comparison("IGST", "gstr1", gstr1_totals["igst"], "gstr3b", gstr3b_outward["igst"]),
+        _recon_comparison("CGST", "gstr1", gstr1_totals["cgst"], "gstr3b", gstr3b_outward["cgst"]),
+        _recon_comparison("SGST/UTGST", "gstr1", gstr1_totals["sgst"], "gstr3b", gstr3b_outward["sgst"]),
+    ]
+
+    gstr3b_itc = {
+        "igst": _recon_resolved_itc(
+            gstr3b.get("itc_igst"),
+            gstr3b.get("itc_net_igst"),
+            _recon_float(gstr3b.get("itc_reversed_igst")) + _recon_float(gstr3b.get("itc_reversed_other_igst")),
+            _recon_float(gstr3b.get("itc_ineligible_igst")) + _recon_float(gstr3b.get("itc_ineligible_other_igst")),
+            gstr3b.get("tax_paid_itc_igst"),
+        ),
+        "cgst": _recon_resolved_itc(
+            gstr3b.get("itc_cgst"),
+            gstr3b.get("itc_net_cgst"),
+            _recon_float(gstr3b.get("itc_reversed_cgst")) + _recon_float(gstr3b.get("itc_reversed_other_cgst")),
+            _recon_float(gstr3b.get("itc_ineligible_cgst")) + _recon_float(gstr3b.get("itc_ineligible_other_cgst")),
+            gstr3b.get("tax_paid_itc_cgst"),
+        ),
+        "sgst": _recon_resolved_itc(
+            gstr3b.get("itc_sgst"),
+            gstr3b.get("itc_net_sgst"),
+            _recon_float(gstr3b.get("itc_reversed_sgst")) + _recon_float(gstr3b.get("itc_reversed_other_sgst")),
+            _recon_float(gstr3b.get("itc_ineligible_sgst")) + _recon_float(gstr3b.get("itc_ineligible_other_sgst")),
+            gstr3b.get("tax_paid_itc_sgst"),
+        ),
+        "cess": _recon_resolved_itc(
+            gstr3b.get("itc_cess"),
+            gstr3b.get("itc_net_cess"),
+            _recon_float(gstr3b.get("itc_reversed_cess")) + _recon_float(gstr3b.get("itc_reversed_other_cess")),
+            _recon_float(gstr3b.get("itc_ineligible_cess")) + _recon_float(gstr3b.get("itc_ineligible_other_cess")),
+            gstr3b.get("tax_paid_itc_cess"),
+        ),
+    }
+    available_itc = gstr2b_totals["itcAvailable"]
+    reconciliation["itcClaimed"]["comparisons"] = [
+        _recon_comparison("IGST", "gstr2b", available_itc["igst"], "gstr3b", gstr3b_itc["igst"]),
+        _recon_comparison("CGST", "gstr2b", available_itc["cgst"], "gstr3b", gstr3b_itc["cgst"]),
+        _recon_comparison("SGST/UTGST", "gstr2b", available_itc["sgst"], "gstr3b", gstr3b_itc["sgst"]),
+    ]
+
+    net_liability = {
+        "igst": gstr3b_outward["igst"] - gstr3b_itc["igst"],
+        "cgst": gstr3b_outward["cgst"] - gstr3b_itc["cgst"],
+        "sgst": gstr3b_outward["sgst"] - gstr3b_itc["sgst"],
+    }
+    tax_paid = {
+        "igst": _recon_float(gstr3b.get("tax_paid_cash_igst")) + _recon_float(gstr3b.get("tax_paid_itc_igst")),
+        "cgst": _recon_float(gstr3b.get("tax_paid_cash_cgst")) + _recon_float(gstr3b.get("tax_paid_itc_cgst")),
+        "sgst": _recon_float(gstr3b.get("tax_paid_cash_sgst")) + _recon_float(gstr3b.get("tax_paid_itc_sgst")),
+    }
+    reconciliation["taxLiability"]["comparisons"] = [
+        {
+            "field": "IGST Liability",
+            "computed": max(net_liability["igst"], 0),
+            "declared": _recon_float(gstr3b.get("tax_payable_igst")),
+            "paid": tax_paid["igst"],
+            "status": "match" if abs(max(net_liability["igst"], 0) - _recon_float(gstr3b.get("tax_payable_igst"))) < 1 else "mismatch",
+        },
+        {
+            "field": "CGST Liability",
+            "computed": max(net_liability["cgst"], 0),
+            "declared": _recon_float(gstr3b.get("tax_payable_cgst")),
+            "paid": tax_paid["cgst"],
+            "status": "match" if abs(max(net_liability["cgst"], 0) - _recon_float(gstr3b.get("tax_payable_cgst"))) < 1 else "mismatch",
+        },
+        {
+            "field": "SGST/UTGST Liability",
+            "computed": max(net_liability["sgst"], 0),
+            "declared": _recon_float(gstr3b.get("tax_payable_sgst")),
+            "paid": tax_paid["sgst"],
+            "status": "match" if abs(max(net_liability["sgst"], 0) - _recon_float(gstr3b.get("tax_payable_sgst"))) < 1 else "mismatch",
+        },
+    ]
+    return reconciliation
+
+
+def _recon_gstr3b_response(
+    db: Session,
+    *,
+    client_id: int,
+    financial_year_id: int,
+    period_scope: dict[str, Any],
+    scope: GstinScope,
+) -> dict[str, Any]:
+    gstr3b_filters = ["client_id = :client_id", "financial_year_id = :financial_year_id"]
+    gstr3b_params: dict[str, Any] = {"client_id": client_id, "financial_year_id": financial_year_id}
+    _recon_append_period_filters(gstr3b_filters, gstr3b_params, period_scope, date_expr=GSTR3B_PERIOD_DATE_EXPR)
+    _append_return_gstin_text_scope(gstr3b_filters, gstr3b_params, scope)
+    gstr3b_rows = db.execute(
+        text(f"SELECT * FROM gstr3b_data WHERE {' AND '.join(gstr3b_filters)}"),
+        gstr3b_params,
+    ).mappings().all()
+    gstr3b = _recon_gstr3b_aggregate_rows([_sql_row_dict(row) for row in gstr3b_rows])
+
+    gstr1_filters = ["client_id = :client_id", "financial_year_id = :financial_year_id"]
+    gstr1_params: dict[str, Any] = {"client_id": client_id, "financial_year_id": financial_year_id}
+    _recon_append_period_filters(gstr1_filters, gstr1_params, period_scope)
+    _append_return_gstin_scope(gstr1_filters, gstr1_params, scope)
+    gstr1_rows = db.execute(
+        text(
+            f"""
+            SELECT invoice_type,
+                   SUM(taxable_value) AS taxable_value,
+                   SUM(igst) AS igst,
+                   SUM(cgst) AS cgst,
+                   SUM(sgst) AS sgst,
+                   SUM(cess) AS cess,
+                   COUNT(*)::int AS invoice_count
+              FROM gstr1_data
+             WHERE {' AND '.join(gstr1_filters)}
+             GROUP BY invoice_type
+            """
+        ),
+        gstr1_params,
+    ).mappings().all()
+    gstr1_summary = [_sql_row_dict(row) for row in gstr1_rows]
+    gstr1_totals = _recon_gstr1_totals(gstr1_summary)
+
+    gstr2b_filters = ["client_id = :client_id", "financial_year_id = :financial_year_id"]
+    gstr2b_params: dict[str, Any] = {"client_id": client_id, "financial_year_id": financial_year_id}
+    _recon_append_period_filters(gstr2b_filters, gstr2b_params, period_scope)
+    _append_return_gstin_scope(gstr2b_filters, gstr2b_params, scope)
+    gstr2b_rows = db.execute(
+        text(
+            f"""
+            SELECT itc_availability,
+                   note_type,
+                   SUM(taxable_value) AS taxable_value,
+                   SUM(igst) AS igst,
+                   SUM(cgst) AS cgst,
+                   SUM(sgst) AS sgst,
+                   SUM(cess) AS cess,
+                   COUNT(*)::int AS invoice_count
+              FROM gstr2b_data
+             WHERE {' AND '.join(gstr2b_filters)}
+             GROUP BY itc_availability, note_type
+            """
+        ),
+        gstr2b_params,
+    ).mappings().all()
+    gstr2b_summary = [_sql_row_dict(row) for row in gstr2b_rows]
+    gstr2b_totals = _recon_gstr2b_totals(gstr2b_summary)
+    return {
+        "gstr3b": gstr3b,
+        "gstr1Summary": gstr1_summary,
+        "gstr1Totals": gstr1_totals,
+        "gstr2bSummary": gstr2b_summary,
+        "gstr2bTotals": gstr2b_totals,
+        "reconciliation": _recon_gstr3b_comparison_payload(
+            gstr3b=gstr3b,
+            gstr1_totals=gstr1_totals,
+            gstr2b_totals=gstr2b_totals,
+        ),
+    }
+
+
 BOOKS_IMPORT_STAGING_TABLES = {
     "sales": "books_import_staging_sales",
     "purchases": "books_import_staging_purchases",
@@ -17803,6 +18147,36 @@ async def gst_reconciliation_v2_purchase_summary(
         scope=scope,
     )
     return _http_success({"summary": summary})
+
+
+@router.get("/reconciliation/gstr3b/{client_id}")
+async def gst_reconciliation_gstr3b(
+    client_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    financial_year_id = _query_financial_year_id(request.query_params, required=True)
+    assert financial_year_id is not None
+    workspace = _resolve_workspace_for_compliance_gst(db, request, user)
+    company = _company_or_404(db, workspace.id, client_id)
+    _portal_financial_year_context(
+        db,
+        workspace_id=int(workspace.id),
+        client_id=client_id,
+        financial_year_id=financial_year_id,
+    )
+    scope = _resolve_return_gstin_scope(db, company, request, fallback_to_primary=False)
+    period_scope = _recon_period_scope_from_request(request)
+    return _http_success(
+        _recon_gstr3b_response(
+            db,
+            client_id=client_id,
+            financial_year_id=financial_year_id,
+            period_scope=period_scope,
+            scope=scope,
+        )
+    )
 
 
 @router.api_route(

@@ -81,6 +81,82 @@ class ComplianceGstReconciliationV2HelperTests(unittest.TestCase):
         self.assertEqual(summary["taxableValueDifference"], -200)
         self.assertEqual(summary["taxDifference"], -36)
 
+    def test_gstr3b_aggregate_sums_period_rows(self):
+        aggregate = gst_proxy._recon_gstr3b_aggregate_rows(
+            [
+                {
+                    "return_period": "042025",
+                    "outward_taxable_igst": 100,
+                    "itc_net_igst": 25,
+                    "tax_payable_igst": 75,
+                },
+                {
+                    "return_period": "052025",
+                    "outward_taxable_igst": "40",
+                    "itc_net_igst": "5",
+                    "tax_payable_igst": "35",
+                },
+            ]
+        )
+
+        self.assertIsNotNone(aggregate)
+        assert aggregate is not None
+        self.assertIsNone(aggregate["return_period"])
+        self.assertEqual(aggregate["outward_taxable_igst"], 140)
+        self.assertEqual(aggregate["itc_net_igst"], 30)
+        self.assertEqual(aggregate["tax_payable_igst"], 110)
+
+    def test_gstr1_totals_subtract_credit_notes(self):
+        totals = gst_proxy._recon_gstr1_totals(
+            [
+                {"invoice_type": "B2B", "taxable_value": 1000, "igst": 100, "cgst": 50, "sgst": 50, "cess": 5},
+                {"invoice_type": "CDNR", "taxable_value": 200, "igst": 20, "cgst": 10, "sgst": 10, "cess": 1},
+            ]
+        )
+
+        self.assertEqual(totals["taxableValue"], 800)
+        self.assertEqual(totals["igst"], 80)
+        self.assertEqual(totals["cgst"], 40)
+        self.assertEqual(totals["sgst"], 40)
+        self.assertEqual(totals["cess"], 4)
+
+    def test_gstr2b_totals_bucket_credit_notes_by_itc_availability(self):
+        totals = gst_proxy._recon_gstr2b_totals(
+            [
+                {"itc_availability": "Available", "note_type": None, "igst": 100, "cgst": 50, "sgst": 50, "cess": 5},
+                {"itc_availability": "Y", "note_type": "C", "igst": 10, "cgst": 5, "sgst": 5, "cess": 1},
+                {"itc_availability": "N", "note_type": None, "igst": 7, "cgst": 3, "sgst": 3, "cess": 0},
+                {"itc_availability": "Not Available", "note_type": None, "igst": 2, "cgst": 1, "sgst": 1, "cess": 0},
+            ]
+        )
+
+        self.assertEqual(totals["itcAvailable"], {"igst": 90.0, "cgst": 45.0, "sgst": 45.0, "cess": 4.0})
+        self.assertEqual(totals["itcNotAvailable"], {"igst": 9.0, "cgst": 4.0, "sgst": 4.0, "cess": 0.0})
+
+    def test_gstr3b_comparison_payload_marks_matching_values(self):
+        payload = gst_proxy._recon_gstr3b_comparison_payload(
+            gstr3b={
+                "outward_taxable_igst": 100,
+                "outward_taxable_cgst": 50,
+                "outward_taxable_sgst": 50,
+                "itc_net_igst": 20,
+                "itc_net_cgst": 10,
+                "itc_net_sgst": 10,
+                "tax_payable_igst": 80,
+                "tax_payable_cgst": 40,
+                "tax_payable_sgst": 40,
+            },
+            gstr1_totals={"taxableValue": 1000, "igst": 100, "cgst": 50, "sgst": 50, "cess": 0},
+            gstr2b_totals={
+                "itcAvailable": {"igst": 20, "cgst": 10, "sgst": 10, "cess": 0},
+                "itcNotAvailable": {"igst": 0, "cgst": 0, "sgst": 0, "cess": 0},
+            },
+        )
+
+        self.assertTrue(payload["gstr3bExists"])
+        for section in ("outwardSupplies", "itcClaimed", "taxLiability"):
+            self.assertTrue(all(row["status"] == "match" for row in payload[section]["comparisons"]))
+
 
 if __name__ == "__main__":
     unittest.main()
