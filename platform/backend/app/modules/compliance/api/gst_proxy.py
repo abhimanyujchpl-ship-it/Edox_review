@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime
 import gzip
 import json
 from pathlib import Path
@@ -92,6 +92,13 @@ class ScopeSnapshot:
     entity_gstin: str | None = None
     gstn_username: str | None = None
     gstn_password: str | None = None
+
+
+@dataclass(frozen=True)
+class GstinScope:
+    gstin_id: int | None
+    gstin: str
+    requested: bool
 
 
 _scope_cache_lock = threading.Lock()
@@ -589,6 +596,600 @@ def _assert_cloud_file_scope(
     row_gstin = normalize_cloud_gstin(row.get("gstin"))
     if selected_gstin and row_gstin and selected_gstin != row_gstin:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied for GST Portal cloud file.")
+
+
+def _request_gstin_id(request: Request, payload: dict[str, Any] | None = None) -> int | None:
+    payload = payload or {}
+    for source in (payload, request.query_params):
+        for key in ("gstinId", "gstin_id", "selectedGstinId", "selected_gstin_id"):
+            parsed = _parse_positive_int(str(source.get(key) or ""))
+            if parsed:
+                return parsed
+    return None
+
+
+def _normalize_return_gstin(value: Any) -> str:
+    normalized = _clean_text(value, uppercase=True)
+    return normalized if re.match(r"^[0-9A-Z]{15}$", normalized) else ""
+
+
+def _selected_gstin_from_request(request: Request, payload: dict[str, Any] | None = None, explicit: Any = None) -> str:
+    payload = payload or {}
+    candidates = [
+        explicit,
+        payload.get("gstin"),
+        payload.get("gstinNumber"),
+        payload.get("selectedGstin"),
+        payload.get("selected_gstin"),
+        request.query_params.get("gstin"),
+        request.query_params.get("gstinNumber"),
+        request.query_params.get("selectedGstin"),
+        request.query_params.get("selected_gstin"),
+        request.headers.get("x-selected-gstin"),
+        request.headers.get("x-company-gstin"),
+    ]
+    for candidate in candidates:
+        normalized = _normalize_return_gstin(candidate)
+        if normalized:
+            return normalized
+    return ""
+
+
+def _has_requested_gstin_scope(
+    request: Request,
+    payload: dict[str, Any] | None = None,
+    *,
+    requested_gstin_id: int | None = None,
+    gstin: Any = None,
+) -> bool:
+    return bool(
+        requested_gstin_id
+        or _request_gstin_id(request, payload)
+        or _selected_gstin_from_request(request, payload, gstin)
+    )
+
+
+def _resolve_return_gstin_scope(
+    db: Session,
+    company: Company,
+    request: Request,
+    payload: dict[str, Any] | None = None,
+    *,
+    requested_gstin_id: int | None = None,
+    gstin: Any = None,
+    fallback_to_primary: bool = False,
+) -> GstinScope:
+    payload = payload or {}
+    direct_id = requested_gstin_id or _request_gstin_id(request, payload)
+    selected_gstin = _selected_gstin_from_request(request, payload, gstin)
+    requested = bool(direct_id or selected_gstin)
+    client_id = int(company.id)
+
+    if selected_gstin:
+        row = db.execute(
+            text(
+                """
+                SELECT id, gstin
+                  FROM client_gstins
+                 WHERE client_id = :client_id AND UPPER(COALESCE(gstin, '')) = :gstin
+                 LIMIT 1
+                """
+            ),
+            {"client_id": client_id, "gstin": selected_gstin},
+        ).mappings().first()
+        if row:
+            return GstinScope(gstin_id=int(row["id"]), gstin=_clean_text(row.get("gstin"), uppercase=True), requested=requested)
+
+    if direct_id:
+        row = db.execute(
+            text(
+                """
+                SELECT id, gstin
+                  FROM client_gstins
+                 WHERE client_id = :client_id AND id = :gstin_id
+                 LIMIT 1
+                """
+            ),
+            {"client_id": client_id, "gstin_id": direct_id},
+        ).mappings().first()
+        if row:
+            return GstinScope(gstin_id=int(row["id"]), gstin=_clean_text(row.get("gstin"), uppercase=True), requested=requested)
+
+        platform_gstin = (
+            db.query(EntityGstin)
+            .filter(EntityGstin.entity_id == client_id, EntityGstin.id == direct_id)
+            .first()
+        )
+        if platform_gstin:
+            mapped_gstin = _clean_text(platform_gstin.gstin, uppercase=True)
+            sidecar_row = db.execute(
+                text(
+                    """
+                    SELECT id, gstin
+                      FROM client_gstins
+                     WHERE client_id = :client_id AND UPPER(COALESCE(gstin, '')) = :gstin
+                     LIMIT 1
+                    """
+                ),
+                {"client_id": client_id, "gstin": mapped_gstin},
+            ).mappings().first()
+            if sidecar_row:
+                return GstinScope(
+                    gstin_id=int(sidecar_row["id"]),
+                    gstin=_clean_text(sidecar_row.get("gstin"), uppercase=True),
+                    requested=requested,
+                )
+            return GstinScope(gstin_id=direct_id, gstin=mapped_gstin, requested=requested)
+
+    if requested or not fallback_to_primary:
+        return GstinScope(gstin_id=None, gstin=selected_gstin, requested=requested)
+
+    primary = db.execute(
+        text(
+            """
+            SELECT id, gstin
+              FROM client_gstins
+             WHERE client_id = :client_id
+             ORDER BY is_primary DESC, created_at
+             LIMIT 1
+            """
+        ),
+        {"client_id": client_id},
+    ).mappings().first()
+    if primary:
+        return GstinScope(gstin_id=int(primary["id"]), gstin=_clean_text(primary.get("gstin"), uppercase=True), requested=False)
+    return GstinScope(gstin_id=None, gstin="", requested=False)
+
+
+def _append_return_gstin_scope(filters: list[str], params: dict[str, Any], scope: GstinScope, *, alias: str = "") -> None:
+    column = f"{alias}.gstin_id" if alias else "gstin_id"
+    if scope.gstin_id:
+        filters.append(f"{column} = :gstin_id")
+        params["gstin_id"] = scope.gstin_id
+    elif scope.requested:
+        filters.append("1 = 0")
+
+
+def _normalize_gst_date(value: Any) -> str | None:
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        return value.date().isoformat()
+    if isinstance(value, date):
+        return value.isoformat()
+    raw = str(value or "").strip()
+    if not raw:
+        return None
+    iso = re.match(r"^(\d{4})-(\d{2})-(\d{2})", raw)
+    if iso:
+        return f"{iso.group(1)}-{iso.group(2)}-{iso.group(3)}"
+    dmy = re.match(r"^(\d{1,2})[-/](\d{1,2})[-/](\d{4})$", raw)
+    if dmy:
+        return f"{dmy.group(3)}-{dmy.group(2).zfill(2)}-{dmy.group(1).zfill(2)}"
+    try:
+        return datetime.fromisoformat(raw.replace("Z", "+00:00")).date().isoformat()
+    except ValueError:
+        return raw
+
+
+GSTR1_AMENDMENT_TYPES = {
+    "B2BA",
+    "B2CLA",
+    "B2CSA",
+    "CDNRA",
+    "CDNRA-C",
+    "CDNRA-D",
+    "CDNURA",
+    "CDNURA-C",
+    "CDNURA-D",
+    "EXP-A",
+    "EXPA",
+}
+GSTR1_ORIGINAL_NUMBER_KEYS = (
+    "oinum",
+    "ont_num",
+    "old_inum",
+    "old_nt_num",
+    "orig_inum",
+    "orig_nt_num",
+    "original_invoice_number",
+    "original_note_number",
+    "odoc_num",
+    "odocnum",
+)
+GSTR1_ORIGINAL_DATE_KEYS = (
+    "oidt",
+    "ont_dt",
+    "old_idt",
+    "old_nt_dt",
+    "orig_idt",
+    "orig_nt_dt",
+    "original_invoice_date",
+    "original_note_date",
+    "odoc_dt",
+    "odocdt",
+)
+GSTR1_CURRENT_NUMBER_KEYS = ("inum", "nt_num", "doc_num", "invoice_number", "note_number")
+GSTR1_CURRENT_DATE_KEYS = ("idt", "nt_dt", "doc_dt", "invoice_date", "note_date")
+
+
+def _gstr1_raw_data(row: dict[str, Any]) -> dict[str, Any]:
+    raw_data = row.get("raw_data")
+    if isinstance(raw_data, dict):
+        return raw_data
+    if not isinstance(raw_data, str) or not raw_data.strip():
+        return {}
+    try:
+        parsed = json.loads(raw_data)
+    except json.JSONDecodeError:
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
+def _gstr1_first_value(source: dict[str, Any], keys: tuple[str, ...]) -> Any:
+    for key in keys:
+        value = source.get(key)
+        if value is not None and str(value).strip():
+            return value
+    return ""
+
+
+def _gstr1_type(value: Any) -> str:
+    return re.sub(r"\s+", "", str(value or "").upper()).strip()
+
+
+def _gstr1_doc_number(value: Any) -> str:
+    return re.sub(r"[^A-Z0-9]", "", str(value or "").upper().strip())
+
+
+def _gstr1_period_sort(value: Any) -> int:
+    match = re.match(r"^(\d{2})(\d{4})$", str(value or ""))
+    return int(f"{match.group(2)}{match.group(1)}") if match else 0
+
+
+def _gstr1_date_sort(value: Any) -> int:
+    normalized = _normalize_gst_date(value)
+    if not normalized:
+        return 0
+    try:
+        return date.fromisoformat(normalized[:10]).toordinal()
+    except ValueError:
+        return 0
+
+
+def _gstr1_sort_key(row: dict[str, Any]) -> tuple[int, int, int, int]:
+    return (
+        _gstr1_period_sort(row.get("return_period")),
+        _gstr1_date_sort(row.get("filing_date") or row.get("invoice_date") or row.get("created_at")),
+        _gstr1_date_sort(row.get("created_at")),
+        int(row.get("id") or 0),
+    )
+
+
+def _gstr1_base_type(row: dict[str, Any]) -> str:
+    row_type = _gstr1_type(row.get("invoice_type"))
+    if row_type == "B2BA":
+        return "B2B"
+    if row_type == "B2CLA":
+        return "B2CL"
+    if row_type == "B2CSA":
+        return "B2CS"
+    if row_type in {"EXP-A", "EXPA"}:
+        return "EXP"
+    if row_type.startswith("CDNRA"):
+        if "-D" in row_type:
+            return "CDNR-D"
+        if "-C" in row_type:
+            return "CDNR-C"
+        return "CDNR-D" if "DEBIT" in _gstr1_type(row.get("note_type")) else "CDNR-C"
+    if row_type.startswith("CDNURA"):
+        if "-D" in row_type:
+            return "CDNUR-D"
+        if "-C" in row_type:
+            return "CDNUR-C"
+        return "CDNUR-D" if "DEBIT" in _gstr1_type(row.get("note_type")) else "CDNUR-C"
+    return row_type
+
+
+def _gstr1_is_amendment(row: dict[str, Any]) -> bool:
+    row_type = _gstr1_type(row.get("invoice_type"))
+    if row_type in GSTR1_AMENDMENT_TYPES:
+        return True
+    if row_type.endswith("A") and any(row_type.startswith(prefix) for prefix in ("B2B", "B2CL", "B2CS", "EXP")):
+        return True
+    raw_data = _gstr1_raw_data(row)
+    return bool(_gstr1_first_value(raw_data, GSTR1_ORIGINAL_NUMBER_KEYS) or _gstr1_first_value(raw_data, GSTR1_ORIGINAL_DATE_KEYS))
+
+
+def _gstr1_party_key(row: dict[str, Any]) -> str:
+    return _clean_text(row.get("receiver_gstin") or row.get("party_gstin") or row.get("supplier_gstin"), uppercase=True)
+
+
+def _gstr1_original_reference(row: dict[str, Any]) -> dict[str, str]:
+    raw_data = _gstr1_raw_data(row)
+    number = (
+        _gstr1_first_value(raw_data, GSTR1_ORIGINAL_NUMBER_KEYS)
+        or row.get("original_invoice_number")
+        or row.get("invoice_number")
+        or ""
+    )
+    raw_date = (
+        _gstr1_first_value(raw_data, GSTR1_ORIGINAL_DATE_KEYS)
+        or row.get("original_invoice_date")
+        or row.get("invoice_date")
+    )
+    return {"number": str(number or ""), "date": _normalize_gst_date(raw_date) or ""}
+
+
+def _gstr1_current_reference(row: dict[str, Any]) -> dict[str, str]:
+    raw_data = _gstr1_raw_data(row)
+    number = row.get("invoice_number") or _gstr1_first_value(raw_data, GSTR1_CURRENT_NUMBER_KEYS) or ""
+    raw_date = row.get("invoice_date") or _gstr1_first_value(raw_data, GSTR1_CURRENT_DATE_KEYS)
+    return {"number": str(number or ""), "date": _normalize_gst_date(raw_date) or ""}
+
+
+def _gstr1_group_key(row: dict[str, Any], reference: dict[str, str]) -> str | None:
+    number = _gstr1_doc_number(reference.get("number"))
+    if not number:
+        return None
+    return "|".join([_gstr1_base_type(row), _gstr1_party_key(row), number, reference.get("date") or ""])
+
+
+def _gstr1_compact_transaction(row: dict[str, Any] | None, version_type: str = "") -> dict[str, Any] | None:
+    if not row:
+        return None
+    payload = {
+        "id": row.get("id"),
+        "invoice_type": row.get("invoice_type"),
+        "note_type": row.get("note_type"),
+        "return_period": row.get("return_period"),
+        "invoice_number": row.get("invoice_number"),
+        "invoice_date": row.get("invoice_date"),
+        "original_invoice_number": row.get("original_invoice_number"),
+        "original_invoice_date": row.get("original_invoice_date"),
+        "receiver_gstin": row.get("receiver_gstin") or row.get("party_gstin") or "",
+        "receiver_name": row.get("receiver_name") or "",
+        "place_of_supply": row.get("place_of_supply"),
+        "taxable_value": row.get("taxable_value") or 0,
+        "igst": row.get("igst") or 0,
+        "cgst": row.get("cgst") or 0,
+        "sgst": row.get("sgst") or 0,
+        "cess": row.get("cess") or 0,
+        "invoice_value": row.get("invoice_value") or 0,
+    }
+    if version_type:
+        payload["version_type"] = version_type
+    return payload
+
+
+def _gstr1_decorate_amendment(
+    row: dict[str, Any] | None,
+    original: dict[str, Any] | None,
+    amendments: list[dict[str, Any]],
+) -> dict[str, Any]:
+    sorted_amendments = sorted(amendments, key=_gstr1_sort_key)
+    latest = row or sorted_amendments[-1]
+    original_ref = _gstr1_original_reference(latest)
+    original_snapshot = _gstr1_compact_transaction(original, "original")
+    history: list[dict[str, Any]] = []
+    if original_snapshot:
+        history.append(original_snapshot)
+    for index, amendment in enumerate(sorted_amendments, start=1):
+        compact = _gstr1_compact_transaction(amendment, "amendment") or {}
+        amendment_ref = _gstr1_original_reference(amendment)
+        compact.update(
+            {
+                "amendment_sequence": index,
+                "original_invoice_number": amendment_ref.get("number") or original_ref.get("number"),
+                "original_invoice_date": amendment_ref.get("date") or original_ref.get("date"),
+            }
+        )
+        history.append(compact)
+    payload = dict(latest)
+    payload.update(
+        {
+            "is_amended": True,
+            "is_amendment_record": True,
+            "amendment_count": len(sorted_amendments),
+            "original_invoice_number": original_ref.get("number") or (original or {}).get("invoice_number") or "",
+            "original_invoice_date": original_ref.get("date") or _normalize_gst_date((original or {}).get("invoice_date")),
+            "original_transaction": original_snapshot,
+            "amendment_history": history,
+            "superseded_gstr1_ids": [
+                *(([original["id"]] if original and original.get("id") else [])),
+                *[amendment["id"] for amendment in sorted_amendments if amendment.get("id")],
+            ],
+        }
+    )
+    return payload
+
+
+def _build_effective_gstr1_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    groups: dict[str, dict[str, list[dict[str, Any]]]] = {}
+    passthrough: list[dict[str, Any]] = []
+    for row in rows:
+        if _gstr1_is_amendment(row):
+            key = _gstr1_group_key(row, _gstr1_original_reference(row))
+            if not key:
+                passthrough.append(_gstr1_decorate_amendment(row, None, [row]))
+                continue
+            groups.setdefault(key, {"originals": [], "amendments": []})["amendments"].append(row)
+            continue
+        key = _gstr1_group_key(row, _gstr1_current_reference(row))
+        if not key:
+            passthrough.append(row)
+            continue
+        groups.setdefault(key, {"originals": [], "amendments": []})["originals"].append(row)
+
+    effective = list(passthrough)
+    for group in groups.values():
+        if not group["amendments"]:
+            effective.extend(group["originals"])
+            continue
+        original = sorted(group["originals"], key=_gstr1_sort_key)[0] if group["originals"] else None
+        latest = sorted(group["amendments"], key=_gstr1_sort_key)[-1]
+        effective.append(_gstr1_decorate_amendment(latest, original, group["amendments"]))
+    return sorted(effective, key=_gstr1_sort_key, reverse=True)
+
+
+def _gstr1_has_date_in_range(row: dict[str, Any], start_date: str | None, end_date: str | None) -> bool:
+    if not start_date and not end_date:
+        return True
+    candidates = [
+        row.get("invoice_date"),
+        row.get("original_invoice_date"),
+        (row.get("original_transaction") or {}).get("invoice_date") if isinstance(row.get("original_transaction"), dict) else None,
+    ]
+    for candidate in [value for value in candidates if value]:
+        normalized = _normalize_gst_date(candidate)
+        if not normalized:
+            continue
+        if start_date and normalized < (_normalize_gst_date(start_date) or start_date):
+            continue
+        if end_date and normalized > (_normalize_gst_date(end_date) or end_date):
+            continue
+        return True
+    return False
+
+
+def _gstr1_matches_return_period(row: dict[str, Any], return_period: str | None) -> bool:
+    if not return_period:
+        return True
+    if row.get("return_period") == return_period:
+        return True
+    original_transaction = row.get("original_transaction") if isinstance(row.get("original_transaction"), dict) else {}
+    if original_transaction.get("return_period") == return_period:
+        return True
+    history = row.get("amendment_history")
+    return isinstance(history, list) and any(isinstance(item, dict) and item.get("return_period") == return_period for item in history)
+
+
+def _filter_effective_gstr1_rows(
+    rows: list[dict[str, Any]],
+    *,
+    return_period: str | None,
+    start_date: str | None,
+    end_date: str | None,
+) -> list[dict[str, Any]]:
+    return [
+        row
+        for row in rows
+        if _gstr1_matches_return_period(row, return_period) and _gstr1_has_date_in_range(row, start_date, end_date)
+    ]
+
+
+def _number_value(value: Any) -> float:
+    try:
+        return float(value or 0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _gstr1_note_signal(row: dict[str, Any]) -> str:
+    return " ".join(
+        str(row.get(key) or "").lower()
+        for key in ("note_type", "document_type", "invoice_type", "vch_type", "voucher_reference", "invoice_number")
+    )
+
+
+def _gstr1_has_debit_note_signal(row: dict[str, Any]) -> bool:
+    return bool(re.search(r"\b(debit|dr[ ._-]?note|dn|dbn|cdnr-d|cdnur-d|cdnra-d|cdnura-d)\b", _gstr1_note_signal(row)))
+
+
+def _gstr1_has_credit_note_signal(row: dict[str, Any]) -> bool:
+    if _gstr1_has_debit_note_signal(row):
+        return False
+    return bool(
+        re.search(r"\b(credit|cr[ ._-]?note|cn|crn|cdnr-c|cdnur-c|cdnra-c|cdnura-c)\b", _gstr1_note_signal(row))
+        or _number_value(row.get("taxable_value")) < 0
+        or _number_value(row.get("invoice_value")) < 0
+    )
+
+
+def _gstr1_signed_amount(row: dict[str, Any], field_name: str) -> float:
+    value = _number_value(row.get(field_name))
+    if _gstr1_has_debit_note_signal(row):
+        return abs(value)
+    if _gstr1_has_credit_note_signal(row):
+        return -abs(value)
+    return value
+
+
+def _summarize_gstr1_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    summary: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        invoice_type = str(row.get("invoice_type") or "UNKNOWN")
+        bucket = summary.setdefault(
+            invoice_type,
+            {
+                "invoice_type": invoice_type,
+                "count": 0,
+                "total_taxable": 0,
+                "total_igst": 0,
+                "total_cgst": 0,
+                "total_sgst": 0,
+                "total_cess": 0,
+            },
+        )
+        bucket["count"] += 1
+        bucket["total_taxable"] += _gstr1_signed_amount(row, "taxable_value")
+        bucket["total_igst"] += _gstr1_signed_amount(row, "igst")
+        bucket["total_cgst"] += _gstr1_signed_amount(row, "cgst")
+        bucket["total_sgst"] += _gstr1_signed_amount(row, "sgst")
+        bucket["total_cess"] += _gstr1_signed_amount(row, "cess")
+    return list(summary.values())
+
+
+GSTR2B_PERIOD_DATE_EXPR = "COALESCE(invoice_date, to_date(return_period, 'MMYYYY'))"
+
+
+def _query_financial_year_id(query: Any, *, required: bool = False) -> int | None:
+    financial_year_id = _parse_positive_int(str(query.get("financialYearId") or query.get("financial_year_id") or ""))
+    if required and not financial_year_id:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Financial year is required.")
+    return financial_year_id
+
+
+def _append_gstr2b_filters(
+    filters: list[str],
+    params: dict[str, Any],
+    query: Any,
+    scope: GstinScope,
+    *,
+    require_financial_year: bool = False,
+    include_document_filters: bool = False,
+) -> None:
+    return_period = str(query.get("returnPeriod") or query.get("return_period") or "").strip()
+    if return_period:
+        filters.append("return_period = :return_period")
+        params["return_period"] = return_period
+
+    start_date = str(query.get("start_date") or query.get("startDate") or "").strip()
+    if start_date:
+        filters.append(f"{GSTR2B_PERIOD_DATE_EXPR} >= CAST(:start_date AS date)")
+        params["start_date"] = start_date
+
+    end_date = str(query.get("end_date") or query.get("endDate") or "").strip()
+    if end_date:
+        filters.append(f"{GSTR2B_PERIOD_DATE_EXPR} <= CAST(:end_date AS date)")
+        params["end_date"] = end_date
+
+    financial_year_id = _query_financial_year_id(query, required=require_financial_year)
+    if financial_year_id:
+        filters.append("financial_year_id = :financial_year_id")
+        params["financial_year_id"] = financial_year_id
+
+    if include_document_filters:
+        document_type = str(query.get("document_type") or query.get("documentType") or "").strip()
+        if document_type:
+            filters.append("document_type = :document_type")
+            params["document_type"] = document_type
+        if "is_rejected" in query or "isRejected" in query:
+            raw = str(query.get("is_rejected") if "is_rejected" in query else query.get("isRejected")).strip().lower()
+            filters.append("is_rejected = :is_rejected")
+            params["is_rejected"] = raw == "true"
+
+    _append_return_gstin_scope(filters, params, scope)
 
 
 def _cache_get_scope(key: str) -> ScopeSnapshot | None:
@@ -2327,6 +2928,401 @@ async def gst_books_import_from_connector(
         status_code=upstream.status_code,
         headers=response_headers,
     )
+
+
+@router.get("/gstr1/client/{client_id}")
+async def gst_gstr1_for_client(
+    client_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    workspace = _resolve_workspace_for_compliance_gst(db, request, user)
+    company = _company_or_404(db, workspace.id, client_id)
+    financial_year_id = _query_financial_year_id(request.query_params, required=True)
+    page = _parse_page(request.query_params.get("page"))
+    requested_limit = _parse_positive_int(request.query_params.get("limit")) or 0
+    limit = min(1000, requested_limit) if requested_limit > 0 else 0
+    offset = (page - 1) * limit if limit > 0 else 0
+    scope = _resolve_return_gstin_scope(db, company, request, fallback_to_primary=False)
+
+    filters = ["g.client_id = :client_id", "(g.financial_year_id = :financial_year_id OR g.financial_year_id IS NULL)"]
+    params: dict[str, Any] = {"client_id": client_id, "financial_year_id": financial_year_id}
+    _append_return_gstin_scope(filters, params, scope, alias="g")
+    where_sql = " AND ".join(filters)
+    rows = db.execute(
+        text(
+            f"""
+            SELECT
+                g.*,
+                COALESCE(NULLIF(g.supplier_gstin, ''), NULLIF(cg.gstin, ''), NULLIF(c.gstin, '')) AS supplier_gstin_fallback,
+                COALESCE(
+                  NULLIF(g.receiver_name, ''),
+                  NULLIF(g.raw_data->>'receiver_name', ''),
+                  NULLIF(g.raw_data->>'cname', ''),
+                  NULLIF(g.raw_data->>'party_name', ''),
+                  NULLIF(g.receiver_gstin, ''),
+                  NULLIF(g.party_gstin, ''),
+                  'Unregistered'
+                ) AS receiver_name_fallback
+              FROM gstr1_data g
+              LEFT JOIN client_gstins cg ON cg.id = g.gstin_id
+              LEFT JOIN clients c ON c.id = g.client_id
+             WHERE {where_sql}
+             ORDER BY COALESCE(g.invoice_date, to_date(g.return_period, 'MMYYYY')) DESC NULLS LAST, g.invoice_date DESC
+            """
+        ),
+        params,
+    ).mappings().all()
+    raw_records: list[dict[str, Any]] = []
+    for row in rows:
+        record = _sql_row_dict(row)
+        supplier_gstin = record.get("supplier_gstin") or record.get("supplier_gstin_fallback") or None
+        receiver_name = record.get("receiver_name") or record.get("receiver_name_fallback") or None
+        record.pop("supplier_gstin_fallback", None)
+        record.pop("receiver_name_fallback", None)
+        record["supplier_gstin"] = supplier_gstin
+        record["receiver_name"] = receiver_name
+        raw_records.append(record)
+
+    effective_records = _filter_effective_gstr1_rows(
+        _build_effective_gstr1_rows(raw_records),
+        return_period=request.query_params.get("returnPeriod") or request.query_params.get("return_period"),
+        start_date=request.query_params.get("start_date") or request.query_params.get("startDate"),
+        end_date=request.query_params.get("end_date") or request.query_params.get("endDate"),
+    )
+    records = effective_records[offset : offset + limit] if limit > 0 else effective_records
+    total_records = len(effective_records)
+    return {
+        "success": True,
+        "data": {
+            "records": records,
+            "summary": _summarize_gstr1_rows(effective_records),
+            "total": total_records,
+            "pagination": {
+                "page": page,
+                "limit": limit or total_records or len(records),
+                "totalRecords": total_records,
+                "totalPages": max(1, (total_records + limit - 1) // limit) if limit > 0 else 1,
+            },
+        },
+    }
+
+
+@router.put("/gstr1/filing/{client_id}/{return_period}")
+async def gst_update_gstr1_filing(
+    client_id: int,
+    return_period: str,
+    payload: Dict[str, Any],
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    workspace = _resolve_workspace_for_compliance_gst(db, request, user)
+    _company_or_404(db, workspace.id, client_id)
+    updates: list[str] = []
+    params: dict[str, Any] = {"client_id": client_id, "return_period": return_period}
+
+    if "arn" in payload:
+        updates.append("arn = :arn")
+        params["arn"] = _clean_optional_text(payload.get("arn"))
+
+    if "filingDate" in payload or "filing_date" in payload:
+        raw_date = _clean_text(payload.get("filingDate") if "filingDate" in payload else payload.get("filing_date"))
+        normalized = None
+        if raw_date and (re.match(r"^\d{2}-\d{2}-\d{4}$", raw_date) or re.match(r"^\d{4}-\d{2}-\d{2}$", raw_date)):
+            normalized = _normalize_gst_date(raw_date)
+        updates.append("filing_date = :filing_date")
+        params["filing_date"] = normalized
+
+    if not updates:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="No fields to update.")
+
+    filters = ["client_id = :client_id", "return_period = :return_period"]
+    financial_year_id = _parse_positive_int(str(payload.get("financialYearId") or payload.get("financial_year_id") or ""))
+    if financial_year_id:
+        filters.append("financial_year_id = :financial_year_id")
+        params["financial_year_id"] = financial_year_id
+
+    result = db.execute(
+        text(f"UPDATE gstr1_data SET {', '.join(updates)} WHERE {' AND '.join(filters)}"),
+        params,
+    )
+    db.commit()
+    updated = int(result.rowcount or 0)
+    return {
+        "success": True,
+        "updated": updated,
+        "message": "GSTR-1 filing info updated." if updated > 0 else "No GSTR-1 records found for the period.",
+    }
+
+
+@router.delete("/gstr1/client/{client_id}/period/{return_period}")
+async def gst_delete_gstr1_period(
+    client_id: int,
+    return_period: str,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    workspace = _resolve_workspace_for_compliance_gst(db, request, user)
+    company = _company_or_404(db, workspace.id, client_id)
+    scope = _resolve_return_gstin_scope(db, company, request, fallback_to_primary=False)
+    filters = ["client_id = :client_id", "return_period = :return_period"]
+    params: dict[str, Any] = {"client_id": client_id, "return_period": return_period}
+    financial_year_id = _query_financial_year_id(request.query_params)
+    if financial_year_id:
+        filters.append("financial_year_id = :financial_year_id")
+        params["financial_year_id"] = financial_year_id
+    _append_return_gstin_scope(filters, params, scope)
+    result = db.execute(text(f"DELETE FROM gstr1_data WHERE {' AND '.join(filters)}"), params)
+    db.commit()
+    return {"success": True, "message": f"Deleted {int(result.rowcount or 0)} GSTR-1 records."}
+
+
+@router.get("/gstr2b/client/{client_id}")
+async def gst_gstr2b_for_client(
+    client_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    workspace = _resolve_workspace_for_compliance_gst(db, request, user)
+    company = _company_or_404(db, workspace.id, client_id)
+    scope = _resolve_return_gstin_scope(db, company, request, fallback_to_primary=False)
+    page = _parse_page(request.query_params.get("page"))
+    requested_limit = _parse_positive_int(request.query_params.get("limit")) or 0
+    limit = min(1000, requested_limit) if requested_limit > 0 else 0
+    offset = (page - 1) * limit if limit > 0 else 0
+
+    data_filters = ["client_id = :client_id"]
+    data_params: dict[str, Any] = {"client_id": client_id}
+    _append_gstr2b_filters(
+        data_filters,
+        data_params,
+        request.query_params,
+        scope,
+        require_financial_year=True,
+        include_document_filters=True,
+    )
+    data_sql = f"""
+        SELECT *
+          FROM gstr2b_data
+         WHERE {' AND '.join(data_filters)}
+         ORDER BY document_type, {GSTR2B_PERIOD_DATE_EXPR} DESC NULLS LAST
+    """
+    if limit > 0:
+        data_sql += " LIMIT :limit OFFSET :offset"
+        data_params.update({"limit": limit, "offset": offset})
+
+    summary_filters = ["client_id = :client_id"]
+    summary_params: dict[str, Any] = {"client_id": client_id}
+    _append_gstr2b_filters(
+        summary_filters,
+        summary_params,
+        request.query_params,
+        scope,
+        require_financial_year=True,
+        include_document_filters=False,
+    )
+
+    count_filters = ["client_id = :client_id"]
+    count_params: dict[str, Any] = {"client_id": client_id}
+    _append_gstr2b_filters(
+        count_filters,
+        count_params,
+        request.query_params,
+        scope,
+        require_financial_year=True,
+        include_document_filters=True,
+    )
+
+    records = [_sql_row_dict(row) for row in db.execute(text(data_sql), data_params).mappings().all()]
+    summary_rows = db.execute(
+        text(
+            f"""
+            SELECT
+                document_type,
+                is_rejected,
+                COUNT(*) AS count,
+                SUM(taxable_value) AS total_taxable,
+                SUM(igst) AS total_igst,
+                SUM(cgst) AS total_cgst,
+                SUM(sgst) AS total_sgst,
+                SUM(cess) AS total_cess
+              FROM gstr2b_data
+             WHERE {' AND '.join(summary_filters)}
+             GROUP BY document_type, is_rejected
+             ORDER BY document_type
+            """
+        ),
+        summary_params,
+    ).mappings().all()
+    total_row = db.execute(
+        text(f"SELECT COUNT(*)::int AS total FROM gstr2b_data WHERE {' AND '.join(count_filters)}"),
+        count_params,
+    ).mappings().first()
+    total_records = len(records) if limit == 0 else int((total_row or {}).get("total") or 0)
+    return {
+        "success": True,
+        "data": {
+            "records": records,
+            "summary": [_sql_row_dict(row) for row in summary_rows],
+            "total": total_records,
+            "pagination": {
+                "page": page,
+                "limit": limit or total_records or len(records),
+                "totalRecords": total_records,
+                "totalPages": max(1, (total_records + limit - 1) // limit) if limit > 0 else 1,
+            },
+        },
+    }
+
+
+@router.delete("/gstr2b/client/{client_id}/period/{return_period}")
+async def gst_delete_gstr2b_period(
+    client_id: int,
+    return_period: str,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    workspace = _resolve_workspace_for_compliance_gst(db, request, user)
+    company = _company_or_404(db, workspace.id, client_id)
+    scope = _resolve_return_gstin_scope(db, company, request, fallback_to_primary=False)
+    filters = ["client_id = :client_id", "return_period = :return_period"]
+    params: dict[str, Any] = {"client_id": client_id, "return_period": return_period}
+    financial_year_id = _query_financial_year_id(request.query_params)
+    if financial_year_id:
+        filters.append("financial_year_id = :financial_year_id")
+        params["financial_year_id"] = financial_year_id
+    _append_return_gstin_scope(filters, params, scope)
+    result = db.execute(text(f"DELETE FROM gstr2b_data WHERE {' AND '.join(filters)}"), params)
+    db.commit()
+    return {"success": True, "message": f"Deleted {int(result.rowcount or 0)} GSTR-2B records."}
+
+
+@router.delete("/gstr2b/client/{client_id}/range")
+async def gst_delete_gstr2b_range(
+    client_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    workspace = _resolve_workspace_for_compliance_gst(db, request, user)
+    company = _company_or_404(db, workspace.id, client_id)
+    scope = _resolve_return_gstin_scope(db, company, request, fallback_to_primary=False)
+    financial_year_id = _query_financial_year_id(request.query_params, required=True)
+    start_date = str(request.query_params.get("start_date") or request.query_params.get("startDate") or "").strip()
+    end_date = str(request.query_params.get("end_date") or request.query_params.get("endDate") or "").strip()
+    if not start_date or not end_date:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="financialYearId, start_date and end_date are required.")
+    filters = [
+        "client_id = :client_id",
+        "financial_year_id = :financial_year_id",
+        f"{GSTR2B_PERIOD_DATE_EXPR} >= CAST(:start_date AS date)",
+        f"{GSTR2B_PERIOD_DATE_EXPR} <= CAST(:end_date AS date)",
+    ]
+    params: dict[str, Any] = {
+        "client_id": client_id,
+        "financial_year_id": financial_year_id,
+        "start_date": start_date,
+        "end_date": end_date,
+    }
+    _append_return_gstin_scope(filters, params, scope)
+    result = db.execute(text(f"DELETE FROM gstr2b_data WHERE {' AND '.join(filters)}"), params)
+    db.commit()
+    return {"success": True, "message": f"Deleted {int(result.rowcount or 0)} GSTR-2B records."}
+
+
+@router.get("/gstr2b/client/{client_id}/document-summary")
+async def gst_gstr2b_document_summary(
+    client_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    workspace = _resolve_workspace_for_compliance_gst(db, request, user)
+    company = _company_or_404(db, workspace.id, client_id)
+    scope = _resolve_return_gstin_scope(db, company, request, fallback_to_primary=False)
+    filters = ["client_id = :client_id"]
+    params: dict[str, Any] = {"client_id": client_id}
+    _append_gstr2b_filters(filters, params, request.query_params, scope)
+    rows = db.execute(
+        text(
+            f"""
+            SELECT
+                document_type,
+                is_rejected,
+                COUNT(*) AS count,
+                SUM(taxable_value) AS total_taxable,
+                SUM(igst) AS total_igst,
+                SUM(cgst) AS total_cgst,
+                SUM(sgst) AS total_sgst,
+                SUM(cess) AS total_cess
+              FROM gstr2b_data
+             WHERE {' AND '.join(filters)}
+             GROUP BY document_type, is_rejected
+             ORDER BY document_type, is_rejected
+            """
+        ),
+        params,
+    ).mappings().all()
+    return {"success": True, "data": {"summary": [_sql_row_dict(row) for row in rows]}}
+
+
+@router.get("/gstr2b/client/{client_id}/supplier-summary")
+async def gst_gstr2b_supplier_summary(
+    client_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    workspace = _resolve_workspace_for_compliance_gst(db, request, user)
+    company = _company_or_404(db, workspace.id, client_id)
+    scope = _resolve_return_gstin_scope(db, company, request, fallback_to_primary=False)
+    filters = ["client_id = :client_id"]
+    params: dict[str, Any] = {"client_id": client_id}
+    _append_gstr2b_filters(filters, params, request.query_params, scope)
+    rows = db.execute(
+        text(
+            f"""
+            SELECT
+                supplier_gstin,
+                supplier_name,
+                COUNT(*) AS invoice_count,
+                SUM(taxable_value) AS total_taxable,
+                SUM(igst + cgst + sgst) AS total_tax,
+                SUM(CASE WHEN NOT is_rejected THEN igst + cgst + sgst ELSE 0 END) AS eligible_itc,
+                SUM(CASE WHEN is_rejected THEN igst + cgst + sgst ELSE 0 END) AS ineligible_itc
+              FROM gstr2b_data
+             WHERE {' AND '.join(filters)}
+             GROUP BY supplier_gstin, supplier_name
+             ORDER BY total_taxable DESC
+            """
+        ),
+        params,
+    ).mappings().all()
+    return {"success": True, "data": {"suppliers": [_sql_row_dict(row) for row in rows]}}
+
+
+@router.delete("/gstr2b/{record_id}")
+async def gst_delete_gstr2b_record(
+    record_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    row = db.execute(
+        text("SELECT client_id FROM gstr2b_data WHERE id = :record_id LIMIT 1"),
+        {"record_id": record_id},
+    ).mappings().first()
+    if row:
+        workspace = _resolve_workspace_for_compliance_gst(db, request, user)
+        _company_or_404(db, workspace.id, int(row["client_id"]))
+        db.execute(text("DELETE FROM gstr2b_data WHERE id = :record_id"), {"record_id": record_id})
+        db.commit()
+    return {"success": True, "message": "Record deleted."}
 
 
 @router.api_route(
