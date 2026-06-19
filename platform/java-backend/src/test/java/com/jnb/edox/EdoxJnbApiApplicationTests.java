@@ -3,6 +3,7 @@ package com.jnb.edox;
 import com.jnb.edox.api.ApiErrorResponse;
 import com.jnb.edox.api.ApiException;
 import com.jnb.edox.api.ApiFallbackController;
+import com.jnb.edox.accounting.AccountingService;
 import com.jnb.edox.auth.AuthService;
 import com.jnb.edox.auth.AuthenticatedUser;
 import com.jnb.edox.auth.RegisterRequest;
@@ -81,6 +82,9 @@ class EdoxJnbApiApplicationTests {
 
     @Autowired
     private TrackerService trackerService;
+
+    @Autowired
+    private AccountingService accountingService;
 
     @Autowired
     private ObjectProvider<JdbcTemplate> jdbcTemplateProvider;
@@ -468,6 +472,55 @@ class EdoxJnbApiApplicationTests {
                 .isInstanceOf(ApiException.class)
                 .extracting("status")
                 .isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
+    }
+
+    @Test
+    void accountingRoutesFailSafelyWhenDatabaseIsNotConfigured() {
+        if (Boolean.TRUE.equals(databaseReadinessController.dbReadiness().getBody().get("configured"))) {
+            return;
+        }
+
+        AuthenticatedUser user = new AuthenticatedUser(
+                11L,
+                "accounting_user",
+                "accounting_user@example.test",
+                "Accounting User",
+                "ADMIN",
+                true,
+                101,
+                101,
+                List.of(),
+                List.of("books", "kyc", "finance_reporting", "books_closure", "debtors_followup"),
+                Map.of()
+        );
+        UsernamePasswordAuthenticationToken authentication = new UsernamePasswordAuthenticationToken(user, null);
+
+        assertThatThrownBy(() -> accountingService.listSalesInvoices(authentication, null, null, null))
+                .isInstanceOf(ApiException.class)
+                .extracting("status")
+                .isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
+        assertThatThrownBy(() -> accountingService.listKycEntities(authentication, null))
+                .isInstanceOf(ApiException.class)
+                .extracting("status")
+                .isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
+    }
+
+    @Test
+    void accountingCompatibilityShellsExposeStablePayloads() {
+        assertThat(accountingService.debtorsHealth())
+                .containsEntry("status", "ok")
+                .containsEntry("module", "debtors_followup")
+                .containsEntry("runtime", "java-spring-boot");
+        assertThat(accountingService.masterTypes())
+                .anySatisfy(row -> assertThat(row).containsEntry("key", "bank"));
+        assertThat(accountingService.reportShell("stock-valuation", Map.of("company_id", 1)))
+                .containsEntry("success", true)
+                .containsEntry("report", "stock-valuation")
+                .containsKey("items");
+        assertThat(accountingService.financeShell("analytics/kpis", Map.of("company_id", 1)))
+                .containsEntry("success", true)
+                .containsEntry("key", "analytics/kpis")
+                .containsKey("items");
     }
 
     @Test

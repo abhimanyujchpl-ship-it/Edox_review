@@ -639,28 +639,46 @@ Remaining before Tracker cutover:
 
 ### Go 10 - Books, KYC, Reports, Finance Reporting, And Related Core Modules
 
-Status: `[ ]`
+Status: `[~]`
 
 Goal: Move lower-risk platform accounting and reporting route groups before complex tax/payroll modules.
 
 Checklist:
 
-- [ ] Implement `/api/books/*`.
-- [ ] Implement `/api/kyc/*`.
-- [ ] Implement `/api/reports/*`.
-- [ ] Implement finance reporting routes currently mounted in Python router.
-- [ ] Implement debtors follow-up and related platform-owned routes if they are active in the current router.
+- [x] Implement `/api/books/*` route foundation for sales invoices and credit notes.
+- [x] Implement `/api/kyc/*` route foundation for entities, overview, registrations, parties, contacts, usage-check, and team shell.
+- [x] Implement `/api/reports/*` route foundation for dashboard, vouchers, registers, ledgers, ledger movement, book-data, and compatibility shells.
+- [~] Implement finance reporting routes currently mounted in Python router. Active route shells and stable reads are present; deep statement/adjustment engines remain pending.
+- [~] Implement debtors follow-up and related platform-owned routes if they are active in the current router. CRUD foundations and export shells are present; upload parsing, email, calendar, and report engines remain pending.
 - [ ] Move or document any runtime DDL behind these routes before Java owns writes.
 
 Verification:
 
 - [ ] Relevant module pages load and read/write through Java in local mode.
-- [ ] Reports/downloads preserve expected response headers.
-- [ ] No new runtime DDL is introduced.
+- [~] Reports/downloads preserve expected response headers for CSV shell routes; deeper XLSX/PDF parity remains pending.
+- [x] No new runtime DDL is introduced in the Java route foundation.
+- [x] Default Java test suite passes with Go 10 route foundation loaded.
 
 Deliverable:
 
 - Java accounting/reporting platform APIs.
+
+Implemented in Go 10:
+
+- `com.jnb.edox.accounting.AccountingService`
+- `BooksController`
+- `KycController`
+- `ReportsController`
+- `BooksClosureController`
+- `DebtorsFollowupController`
+- `FinanceReportingController`
+
+Remaining before Go 10 cutover:
+
+- Run live frontend smoke for Books, KYC, Reports, Finance Reporting, Books Closure, and Debtors Follow-up through Java `8126`.
+- Compare finance statement preview/compute, adjustments, debtors uploads, follow-up calendar, and report exports against Python behavior.
+- Add Flyway migrations for any accounting, finance, KYC, books closure, and debtors tables before Java owns writes in a shared database.
+- Keep Python as rollback until live module parity is accepted.
 
 ### Go 11 - Payroll Foundation, Access, Settings, And Masters
 
@@ -993,3 +1011,4 @@ Each domain go should satisfy this before being marked complete:
 | 2026-06-19 | Go 7 completed: Java companies/admin/team foundation added and verified with default tests plus disposable PostgreSQL core platform smoke. |
 | 2026-06-19 | Go 8 completed: Java shared files/reports foundation added and verified with default tests. |
 | 2026-06-19 | Go 9 advanced readiness updated: Tracker backend route foundation verified with default tests plus disposable PostgreSQL Tracker smoke. |
+| 2026-06-19 | Go 10 route foundation added for Books, KYC, Reports, Books Closure, Debtors Follow-up, and Finance Reporting; default Java tests pass, live parity remains pending. |

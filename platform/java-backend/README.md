@@ -4,7 +4,7 @@ This is the parallel Java Spring Boot backend for the Edox_JW migration.
 
 Current status:
 
-- Go 9 Tracker route ownership foundation.
+- Go 10 accounting, KYC, reports, finance reporting, books closure, and debtors follow-up route foundation.
 - Runs separately from the Python backend.
 - Default local port: `8126`.
 - Current Python backend remains the source of truth on `8116`.
@@ -168,6 +168,32 @@ Implemented route groups:
 The validated Tracker migration is now in Java's Flyway path as `db/migration/V2__tracker_tables.sql`.
 
 Tracker cutover is not approved yet. Before pointing the frontend to Java for Tracker permanently, run a cloned DB smoke and compare fixed-asset import/report/depreciation behavior against the current FastAPI routes.
+
+## Accounting, KYC, Reports, And Finance Foundations
+
+Go 10 adds Java route foundations for the next accounting and reporting module group.
+
+Implemented route groups:
+
+- `/api/books/*`
+  - sales invoices list/create/update
+  - credit notes list/create
+- `/api/kyc/*`
+  - entities and entity overview
+  - registrations, parties, contacts, usage-check, team shell
+- `/api/reports/*`
+  - dashboard, vouchers, voucher detail
+  - registers, ledgers, ledger movement, book-data
+  - GST/TDS/stock/raw-XML compatibility shells
+- `/api/books-closure/*`
+  - summary, periods, report rows
+  - masters, ledger options, bank accounts, evidence, adjustment shells
+- `/api/debtors-followup/*`
+  - dashboard, sales reps, customers, categories, aging buckets, holidays, exclusion rules
+  - transactions, queue, followups, reports, settings, CSV export shells
+- finance reporting routes under `/api/trial-balance/*`, `/api/financials/*`, `/api/adjustments/*`, `/api/analytics/*`, `/api/books-review/*`, `/api/disclosures/*`, `/api/cost-centres/*`, `/api/search/*`, `/api/schedules/*`, `/api/validation/*`, and `/api/export/*`
+
+This is a route-ownership foundation, not final cutover approval. Before routing these modules permanently to Java, run frontend parity smoke against Java `8126`, compare finance statement/adjustment engines and debtors upload/report behavior against Python, and add Flyway migrations for any tables Java will own.
 
 ## Database And Flyway
 
