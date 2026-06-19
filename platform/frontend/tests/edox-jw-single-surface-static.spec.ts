@@ -19,7 +19,7 @@ const IMPORT_SPECIFIER_PATTERN =
 const BANNED_PATTERNS: Array<{ label: string; pattern: RegExp }> = [
   {
     label: "direct sidecar loopback port",
-    pattern: /\b(?:localhost|127\.0\.0\.1):(3310|5102|5106|5201|5514|5574|8117)\b/,
+    pattern: /\b(?:localhost|127\.0\.0\.1):(3310|4105|5102|5106|5201|5514|5574|8117)\b/,
   },
   {
     label: "legacy Tracker Vite proxy path",

@@ -13,6 +13,8 @@ The later target is:
 - A Spring Boot backend that preserves the same public API contracts.
 - Flyway-owned database migrations for every domain before or during each domain move.
 
+The cleanup sequence before Java work is tracked in `docs/java-spring-boot-readiness-cleanup.md`.
+
 ## Classification Rules
 
 | Rule | Meaning |
@@ -103,9 +105,10 @@ Flyway baseline decision is complete. Use Flyway `baselineOnMigrate` with baseli
 
 The next implementation slice should keep GST Portal stable and start the next separate backend domain:
 
-1. Clean or remap the 10 orphan `payroll_master_records` rows that reference missing company IDs before adding hard Payroll foreign keys.
-2. Use the Compliance GST validation result in `docs/flyway-validation-compliance-gst.md` while planning the Java/Spring Boot Flyway runner.
-3. Keep 26AS database normalization/Flyway table split as a later design task; the runtime backend surface is now platform-native.
+1. Continue the 9-go Java readiness cleanup plan in `docs/java-spring-boot-readiness-cleanup.md`; Go 1 is complete and Go 2 should audit External Connectors/TRACES.
+2. Clean or remap the 10 orphan `payroll_master_records` rows that reference missing company IDs before adding hard Payroll foreign keys.
+3. Use the Compliance GST validation result in `docs/flyway-validation-compliance-gst.md` while planning the Java/Spring Boot Flyway runner.
+4. Keep 26AS database normalization/Flyway table split as a later design task; the runtime backend surface is now platform-native.
 
 ## Current Guard Coverage
 
@@ -117,4 +120,4 @@ The next implementation slice should keep GST Portal stable and start the next s
 | 26AS | Frontend uses platform route; known public route groups now run natively in `platform/backend`; the proxy fallback and launch dependency are removed; single-surface tests keep `3310` as a forbidden legacy sidecar port. |
 | Compliance GST | Go 10 completed: native platform context, entities, clients/GSTINs, financial years, upload history/files, database cloud-file handoff, portal candidate file listing, portal preview/apply, return imports/data routes, E-invoice routes, direct books sales/purchases routes/exports/imports, generated GSTR-1 downloads, selected Books Sales GSTR-1 JSON, File GSTR-1 helpers, all books-import routes, optimized reconciliation-v2 reads, all standard reconciliation routes, all tagging review/manual/auto-tag/restore/all/B2C workflows, foundational reconciliation report reads, compliance/filing-summary data report reads, base dashboard/settings/control/quality/audit report routes, filing report views, advanced/core/operational report groups, IMS summary/records/export/actions/approvals/fetch-history routes, and ledgers/month-close workflows now run inside `platform/backend`; contract guards lock sidecar inventory, native route ordering, no catch-all fallback, no sidecar env defaults, no legacy launch/watch dependency, and the validated first Flyway draft. |
 | GST Portal | Runtime consolidation is complete for the top-level GST Portal module; source is platform-owned under `external_portals`; route registration lock tracks native groups, no Compliance GST catch-all fallback, and the legacy backend shim-only status. |
-| External Connector workstation agents | Correctly separate by design; remaining work is documentation/config cleanup and contract hardening. |
+| External Connector workstation agents | Correctly separate by design; remaining work is documentation/config cleanup and contract hardening. Single-surface frontend guards now also block direct browser calls to TRACES `4105`; server-side TRACES handoff audit is the next cleanup slice. |

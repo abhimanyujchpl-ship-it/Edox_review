@@ -2,7 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 
 const LOGIN_USERNAME = process.env.PLAYWRIGHT_USERNAME;
 const LOGIN_PASSWORD = process.env.PLAYWRIGHT_PASSWORD;
-const SIDECAR_PORTS = new Set(["3310", "5102", "5106", "5201", "5514", "5574", "8117"]);
+const SIDECAR_PORTS = new Set(["3310", "4105", "5102", "5106", "5201", "5514", "5574", "8117"]);
 const MASTER_ADMIN_STORAGE = {
   token: "master_admin_auth_token",
   user: "master_admin_auth_user",
