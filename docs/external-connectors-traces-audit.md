@@ -93,6 +93,13 @@ Use this split:
 - Convert live TRACES browser actions to an explicit workstation/browser automation boundary, preferably through the existing `/api/automation-agent/*` job model.
 - Until that conversion is implemented, classify `4105` as a temporary local automation adapter that must never receive public browser traffic.
 
+Go 3 implemented this classification in `platform/backend/app/modules/external-connectors/services/traces_service.py`:
+
+- `TRACES_LOCAL_AUTOMATION_ENABLED=false` disables local live TRACES browser automation from the platform backend.
+- `TRACES_LOCAL_AUTOMATION_AUTO_START=false` prevents FastAPI from launching the temporary Node adapter.
+- `TRACES_LOCAL_AUTOMATION_URL` controls the temporary adapter URL, defaulting to `http://127.0.0.1:4105`.
+- Node child processes launched by FastAPI receive `TRACES_AUTOMATION_BOUNDARY=temporary-local-adapter`.
+
 Not recommended:
 
 - Rewriting the Playwright TRACES portal automation directly in Spring Boot.

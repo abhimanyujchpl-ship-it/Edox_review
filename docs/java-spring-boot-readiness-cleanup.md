@@ -15,7 +15,7 @@ The target remains:
 | --- | --- | --- | --- |
 | 1 | Single-surface cleanup guards | Canonical frontend guards block known legacy sidecar ports, including TRACES `4105`; current legacy references are classified before implementation cleanup. | Completed |
 | 2 | External Connectors/TRACES audit | Identify which `modules/External_Connectors/Traces/backend` behavior is still needed by platform routes and which behavior belongs to workstation/browser automation. | Completed |
-| 3 | External Connectors/TRACES cleanup | Remove, replace, or explicitly classify the platform backend `4105` handoff so the public backend boundary is clear before Java. | Pending |
+| 3 | External Connectors/TRACES cleanup | Remove, replace, or explicitly classify the platform backend `4105` handoff so the public backend boundary is clear before Java. | Completed |
 | 4 | Master Admin parity | Compare platform Master Admin routes with `master_admin/backend`, then mark the standalone backend/frontend as reference-only if parity is accepted. | Pending |
 | 5 | Flyway schema ownership inventory | Map current tables/indexes/startup DDL to owning domains: core/auth, tracker, payroll, 26AS, GST Portal, Compliance GST, TDS, external connectors, automation agent, and sync/collector. | Pending |
 | 6 | Runtime DDL cleanup plan | Identify remaining `CREATE TABLE`, `ALTER TABLE`, and `CREATE INDEX` startup code that must move to Flyway before Java owns each domain. | Pending |
@@ -47,6 +47,25 @@ Decision for Java readiness:
 - Do not expose `4105` to browser traffic and do not rewrite the Playwright automation directly in Java.
 
 Go 3 should explicitly classify or replace the current `ensure_traces_node_server()` auto-start behavior in `platform/backend/app/modules/external-connectors/services/traces_service.py`.
+
+## Go 3 Result
+
+The TRACES `4105` handoff is now an explicit temporary local adapter policy instead of an unclassified hidden backend dependency.
+
+Code changes:
+
+- `TRACES_LOCAL_AUTOMATION_ENABLED=false` disables local TRACES live browser automation from the platform backend.
+- `TRACES_LOCAL_AUTOMATION_AUTO_START=false` keeps the adapter usable only if it is already running and prevents FastAPI from launching Node.
+- `TRACES_LOCAL_AUTOMATION_URL` defines the temporary adapter URL; default remains `http://127.0.0.1:4105`.
+- Child Node launches are marked with `TRACES_AUTOMATION_BOUNDARY=temporary-local-adapter`.
+- Fast status checks return inactive without probing `4105` when local automation is disabled.
+
+Java readiness decision:
+
+- Spring Boot should preserve the `/api/external-connectors/traces/*` contracts.
+- Spring Boot should not auto-start Node/Playwright.
+- Live portal work should move behind a workstation/browser automation-agent boundary.
+- Backend-owned TRACES DB/cache/history/file-serving behavior remains part of the backend migration plan.
 
 ## Verification
 

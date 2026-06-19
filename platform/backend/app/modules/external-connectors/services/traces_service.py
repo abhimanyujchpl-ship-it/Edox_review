@@ -6,6 +6,7 @@ import os
 import subprocess
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
@@ -17,7 +18,16 @@ from app.core.database import engine
 BASE_DIR = Path(__file__).resolve().parents[6]
 TRACES_BACKEND_DIR = BASE_DIR / "modules" / "External_Connectors" / "Traces" / "backend"
 TRACES_NODE_ENTRY = TRACES_BACKEND_DIR / "src" / "server.js"
-TRACES_NODE_URL = "http://127.0.0.1:4105"
+TRACES_NODE_URL = os.getenv("TRACES_LOCAL_AUTOMATION_URL", "http://127.0.0.1:4105").rstrip("/")
+TRACES_NODE_PORT = os.getenv("TRACES_LOCAL_AUTOMATION_PORT") or str(urllib.parse.urlparse(TRACES_NODE_URL).port or 4105)
+TRACES_LOCAL_AUTOMATION_DISABLED_MESSAGE = (
+    "TRACES live browser automation is a workstation/browser automation boundary. "
+    "Enable TRACES_LOCAL_AUTOMATION_ENABLED=true only while using the temporary local TRACES adapter."
+)
+TRACES_LOCAL_AUTOMATION_AUTOSTART_DISABLED_MESSAGE = (
+    "TRACES local automation adapter is not running and auto-start is disabled. "
+    "Start the temporary adapter manually or route this live browser action through the automation-agent boundary."
+)
 STATUS_ACTIVE = "ACTIVE"
 STATUS_INACTIVE = "INACTIVE"
 SESSION_TYPE_DEDUCTOR = "deductor"
@@ -32,6 +42,21 @@ TRACE_DEBUG_PATHS = {
     "/api/traces/statement-status",
     "/api/traces/statement-status/cached-rows",
 }
+
+
+def _env_flag(name: str, default: bool) -> bool:
+    raw_value = os.getenv(name)
+    if raw_value is None:
+        return default
+    return str(raw_value).strip().lower() in {"1", "true", "yes", "y", "on"}
+
+
+def _local_automation_enabled() -> bool:
+    return _env_flag("TRACES_LOCAL_AUTOMATION_ENABLED", True)
+
+
+def _local_automation_auto_start_enabled() -> bool:
+    return _env_flag("TRACES_LOCAL_AUTOMATION_AUTO_START", True)
 
 
 def _normalize_session_type(session_type: str | None = None) -> str:
@@ -166,8 +191,14 @@ def _is_node_server_alive() -> bool:
 
 
 def ensure_traces_node_server() -> None:
+    if not _local_automation_enabled():
+        raise RuntimeError(TRACES_LOCAL_AUTOMATION_DISABLED_MESSAGE)
+
     if _is_node_server_alive():
         return
+
+    if not _local_automation_auto_start_enabled():
+        raise RuntimeError(f"{TRACES_LOCAL_AUTOMATION_AUTOSTART_DISABLED_MESSAGE} Adapter URL: {TRACES_NODE_URL}.")
 
     if not TRACES_NODE_ENTRY.exists():
         raise FileNotFoundError(f"TRACES node server entry missing at {TRACES_NODE_ENTRY}")
@@ -175,9 +206,10 @@ def ensure_traces_node_server() -> None:
     creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     env = {
         **os.environ,
-        "PORT": "4105",
+        "PORT": TRACES_NODE_PORT,
         "TRACES_LOGIN_URL": "https://traces.tdscpc.gov.in/auth/login/loginScreen",
         "DOWNLOAD_TEMP_ROOT": "./src/storage/entities",
+        "TRACES_AUTOMATION_BOUNDARY": "temporary-local-adapter",
     }
 
     subprocess.Popen(
@@ -789,6 +821,9 @@ def fast_session_status(entity_id: str, user_id: int | None = None, session_type
         "isBusy": False,
         "currentActionName": None,
     }
+    if not _local_automation_enabled():
+        return safe_inactive
+
     if not _is_node_server_alive():
         return safe_inactive
 
