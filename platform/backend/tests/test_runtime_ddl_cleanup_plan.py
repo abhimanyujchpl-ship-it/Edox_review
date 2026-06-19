@@ -64,8 +64,9 @@ class RuntimeDdlCleanupPlanTests(unittest.TestCase):
 
     def test_plan_points_go7_to_payroll_constraint_cleanup(self):
         self.assertIn("Go 7", self.plan)
-        self.assertIn("10 orphan `payroll_master_records` rows", self.plan)
-        self.assertIn("foreign keys to `companies(id)`", self.plan)
+        self.assertIn("docs/payroll-data-cleanup-before-constraints.md", self.plan)
+        self.assertIn("business confirmation for remap/delete decisions", self.plan)
+        self.assertIn("hard Payroll foreign keys remain blocked", self.plan)
 
 
 if __name__ == "__main__":

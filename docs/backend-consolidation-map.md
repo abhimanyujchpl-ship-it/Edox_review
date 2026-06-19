@@ -105,12 +105,12 @@ Tracker and Payroll Flyway validation is complete. Details are in `docs/flyway-v
 
 Flyway baseline decision is complete. Use Flyway `baselineOnMigrate` with baseline version `1` for the existing database instead of creating a large `V1__baseline_existing_schema.sql` snapshot right now. Details are in `docs/flyway-baseline-decision.md`.
 
-The next implementation slice is Go 7 of the Java readiness cleanup:
+The next implementation slice is Go 8 of the Java readiness cleanup:
 
-1. Clean or remap the 10 orphan `payroll_master_records` rows that reference missing company IDs before adding hard Payroll foreign keys.
+1. Add or document API contract/readiness guards for routes Spring Boot must preserve.
 2. Keep `docs/runtime-ddl-cleanup-plan.md` as the guardrail while drafting new Flyway migrations.
 3. Use the Compliance GST validation result in `docs/flyway-validation-compliance-gst.md` while planning the Java/Spring Boot Flyway runner.
-4. Keep 26AS database normalization/Flyway table split as a later design task; the runtime backend surface is now platform-native.
+4. Keep Payroll hard-FK enforcement blocked until `docs/payroll-data-cleanup-before-constraints.md` is executed and the audit exits cleanly.
 
 ## Current Guard Coverage
 
@@ -118,7 +118,7 @@ The next implementation slice is Go 7 of the Java readiness cleanup:
 | --- | --- |
 | Master Admin | Go 4 parity audit complete. Platform route/static import guards and backend contract lock are in place; standalone `master_admin` is reference-only and must not be migrated as a separate Java service. |
 | Tracker | Frontend calls platform route; Tracker routes for health, ping, entity list/write, dashboard, validation TB mock, rent, generic modules, upload batches, and fixed-assets now run natively in `platform/backend`; platform launch scripts no longer start/watch `5201`; unknown Tracker paths return platform 404; first Flyway draft exists at `platform/backend/db/migration/V2__tracker_tables.sql`. |
-| Payroll | All known Payroll routes now run natively in `platform/backend`; the platform catch-all sidecar proxy and auto-start settings were removed; unknown Payroll paths return platform 404; first Flyway draft exists at `platform/backend/db/migration/V3__payroll_tables.sql`; Tracker/Payroll Flyway validation passed on 2026-06-18; Payroll `entity_id` is confirmed as platform `companies.id` by design, with 10 orphan `payroll_master_records` rows to clean before hard FK enforcement; single-surface tests still block browser calls to `5106`. |
+| Payroll | All known Payroll routes now run natively in `platform/backend`; the platform catch-all sidecar proxy and auto-start settings were removed; unknown Payroll paths return platform 404; first Flyway draft exists at `platform/backend/db/migration/V3__payroll_tables.sql`; Tracker/Payroll Flyway validation passed on 2026-06-18; Payroll `entity_id` is confirmed as platform `companies.id` by design; Go 7 cleanup plan is in `docs/payroll-data-cleanup-before-constraints.md` and hard FK enforcement remains blocked until the audit exits cleanly; single-surface tests still block browser calls to `5106`. |
 | 26AS | Frontend uses platform route; known public route groups now run natively in `platform/backend`; the proxy fallback and launch dependency are removed; single-surface tests keep `3310` as a forbidden legacy sidecar port. |
 | Compliance GST | Go 10 completed: native platform context, entities, clients/GSTINs, financial years, upload history/files, database cloud-file handoff, portal candidate file listing, portal preview/apply, return imports/data routes, E-invoice routes, direct books sales/purchases routes/exports/imports, generated GSTR-1 downloads, selected Books Sales GSTR-1 JSON, File GSTR-1 helpers, all books-import routes, optimized reconciliation-v2 reads, all standard reconciliation routes, all tagging review/manual/auto-tag/restore/all/B2C workflows, foundational reconciliation report reads, compliance/filing-summary data report reads, base dashboard/settings/control/quality/audit report routes, filing report views, advanced/core/operational report groups, IMS summary/records/export/actions/approvals/fetch-history routes, and ledgers/month-close workflows now run inside `platform/backend`; contract guards lock sidecar inventory, native route ordering, no catch-all fallback, no sidecar env defaults, no legacy launch/watch dependency, and the validated first Flyway draft. |
 | GST Portal | Runtime consolidation is complete for the top-level GST Portal module; source is platform-owned under `external_portals`; route registration lock tracks native groups, no Compliance GST catch-all fallback, and the legacy backend shim-only status. |

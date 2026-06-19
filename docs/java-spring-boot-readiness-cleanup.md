@@ -19,7 +19,7 @@ The target remains:
 | 4 | Master Admin parity | Compare platform Master Admin routes with `master_admin/backend`, then mark the standalone backend/frontend as reference-only if parity is accepted. | Completed |
 | 5 | Flyway schema ownership inventory | Map current tables/indexes/startup DDL to owning domains: core/auth, tracker, payroll, 26AS, GST Portal, Compliance GST, TDS, external connectors, automation agent, and sync/collector. | Completed |
 | 6 | Runtime DDL cleanup plan | Identify remaining `CREATE TABLE`, `ALTER TABLE`, and `CREATE INDEX` startup code that must move to Flyway before Java owns each domain. | Completed |
-| 7 | Data cleanup before constraints | Prepare cleanup/remap plan for known data integrity risks, starting with the 10 orphan `payroll_master_records` rows. | Pending |
+| 7 | Data cleanup before constraints | Prepare cleanup/remap plan for known data integrity risks, starting with the 10 orphan `payroll_master_records` rows. | Completed |
 | 8 | API contract locking | Add or document contract locks for routes Spring Boot must preserve, including request/response shape and not-found behavior. | Pending |
 | 9 | Java-readiness handoff | Produce the final migration checklist, domain order, open risks, and first Spring Boot foundation scope. | Pending |
 
@@ -114,6 +114,22 @@ Java readiness decision:
 - Do not remove `Base.metadata.create_all` globally until the core platform Flyway migration covers all SQLAlchemy tables still created by metadata.
 - Use `V7+` for new migrations unless all target environments are confirmed to have not run Flyway yet and lower-number drafts can still be inserted before first migrate.
 - Go 7 should focus on data cleanup before constraints, starting with orphan Payroll entity references.
+
+## Go 7 Result
+
+The Payroll cleanup gate before hard constraints is recorded in `docs/payroll-data-cleanup-before-constraints.md`.
+
+Code and docs changes:
+
+- Ran the read-only Payroll entity audit on 2026-06-19. It still reports the known blocker: only `payroll_master_records` has missing `companies.id` references.
+- Added `platform/backend/tests/test_payroll_constraint_cleanup_plan.py` to keep the cleanup plan, read-only audit tool, and current Payroll Flyway draft aligned.
+- Confirmed `V3__payroll_tables.sql` intentionally does not add hard `entity_id -> companies(id)` foreign keys yet.
+
+Java readiness decision:
+
+- Do not add hard Payroll company FKs until `tools/audit_payroll_entity_scope.py` exits `0`.
+- The actual database cleanup needs business confirmation for whether entity IDs `16`, `17`, and `18` should be remapped, deleted after export, or remapped to an approved archival company.
+- Go 8 can proceed with API contract/readiness guards while the data-write decision is pending.
 
 ## Verification
 

@@ -44,6 +44,6 @@ This list is guarded by `platform/backend/tests/test_runtime_ddl_cleanup_plan.py
 - Because `V6` already exists, use `V7+` for new migrations unless all target environments are confirmed to have not run Flyway yet and lower-number drafts can still be inserted before first migrate.
 - Legacy sidecar schema files for Tracker, Payroll, and Compliance GST are reference-only. They should not become Java runtime schema owners.
 
-## Go 7 Input
+## Go 7 Output
 
-Go 7 should focus on data cleanup before constraints, starting with the known 10 orphan `payroll_master_records` rows that block hard Payroll foreign keys to `companies(id)`.
+Go 7 documented the Payroll data cleanup gate in `docs/payroll-data-cleanup-before-constraints.md`. The actual database cleanup still requires business confirmation for remap/delete decisions, but API contract/readiness guard work can continue in Go 8 while hard Payroll foreign keys remain blocked.

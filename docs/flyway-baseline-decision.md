@@ -44,18 +44,18 @@ Evidence:
 - Payroll business modules call `SELECT 1 FROM companies WHERE id = :entity_id` before writes.
 - Payroll Flyway draft uses integer `entity_id` consistently across `payroll_*` tables.
 
-Current database audit:
+Latest Go 7 database audit on 2026-06-19:
 
 - `companies`: 30 rows.
 - Payroll tables with `entity_id`: 31.
-- Payroll rows with non-null `entity_id`: 323.
+- Payroll rows with non-null `entity_id`: 331.
 - All Payroll entity references resolve to `companies.id` except `payroll_master_records`.
 - `payroll_master_records` has 10 active rows across 3 missing company IDs:
   - `entity_id = 16`: 6 `employee_category`, 1 `leave_general_settings`, 1 `payroll_user`.
   - `entity_id = 17`: 1 `payroll_user`.
   - `entity_id = 18`: 1 `payroll_user`.
 
-Do not add hard foreign keys from Payroll tables to `companies(id)` until those rows are remapped to valid companies or explicitly retired after business confirmation.
+Do not add hard foreign keys from Payroll tables to `companies(id)` until those rows are remapped to valid companies, deleted after export, or remapped to an approved archival company after business confirmation. Cleanup details are in `docs/payroll-data-cleanup-before-constraints.md`.
 
 Reusable audit:
 
@@ -83,7 +83,7 @@ The Java rewrite must preserve these Payroll side effects and calculations:
 
 Before Java Flyway is enabled against a shared database:
 
-1. Clean or remap the 10 orphan `payroll_master_records` rows.
+1. Execute the approved cleanup from `docs/payroll-data-cleanup-before-constraints.md` for the 10 orphan `payroll_master_records` rows.
 2. Run `tools/audit_payroll_entity_scope.py` until it reports no missing company IDs.
 3. Run `tools/validate_flyway_drafts.py` against a fresh scratch database.
 4. Start Spring Boot with Flyway `baselineOnMigrate=true` for existing databases.
