@@ -4,12 +4,12 @@ This is the parallel Java Spring Boot backend for the Edox_JW migration.
 
 Current status:
 
-- Go 5 auth/session/current-user foundation.
+- Go 6 Master Admin route-group foundation.
 - Runs separately from the Python backend.
 - Default local port: `8126`.
 - Current Python backend remains the source of truth on `8116`.
 - Current frontend remains the single browser app on `5513`.
-- Database, Flyway, and live auth verification are opt-in through the `db` profile.
+- Database, Flyway, and live route verification are opt-in through the `db` profile.
 
 ## Run
 
@@ -50,6 +50,36 @@ The default `local` profile still has no datasource. Auth routes in that profile
 Auth settings:
 
 - `EDOX_AUTH_ACCESS_TOKEN_EXPIRE_MINUTES`, default `480`
+
+## Master Admin Foundation
+
+Go 6 adds the platform Master Admin contract under `/api/master-admin/*`. This is the single-frontend platform contract, not the legacy standalone Master Admin backend.
+
+Implemented routes:
+
+- `GET /api/master-admin/dashboard`
+- `GET /api/master-admin/licenses`
+- `POST /api/master-admin/licenses`
+- `PATCH /api/master-admin/licenses/{license_id}`
+- `GET /api/master-admin/users`
+- `POST /api/master-admin/users`
+- `GET /api/master-admin/users/{user_id}`
+- `PATCH /api/master-admin/users/{user_id}`
+- `DELETE /api/master-admin/users/{user_id}`
+- `POST /api/master-admin/users/{user_id}/role`
+- `POST /api/master-admin/users/{user_id}/status`
+- `GET /api/master-admin/modules`
+- `GET /api/master-admin/permissions`
+- `GET /api/master-admin/users/{user_id}/permissions`
+- `PUT /api/master-admin/users/{user_id}/permissions`
+- `POST /api/master-admin/users/{user_id}/permissions`
+- `DELETE /api/master-admin/users/{user_id}/permissions`
+- `GET /api/master-admin/organizations`
+- `POST /api/master-admin/organizations`
+- `POST /api/master-admin/organizations/{organization_id}/assign-license`
+- `GET /api/master-admin/settings`
+
+These routes require an authenticated `MASTER_ADMIN` bearer session. Non-master users receive the same Master Admin access denial detail used by the Python contract.
 
 ## Shared API Foundation
 
@@ -104,6 +134,19 @@ mvn test
 ```
 
 This smoke is meant for a throwaway PostgreSQL database only. It verifies register, login, bearer lookup, logout, and revoked-token rejection.
+
+Optional disposable Master Admin smoke:
+
+```powershell
+$env:SPRING_PROFILES_ACTIVE = "db"
+$env:EDOX_DB_JDBC_URL = "jdbc:postgresql://127.0.0.1:15434/edox_java_master_admin_smoke"
+$env:EDOX_DB_USERNAME = "postgres"
+$env:EDOX_DB_PASSWORD = "edox_test"
+$env:EDOX_JAVA_MASTER_ADMIN_SMOKE = "true"
+mvn test
+```
+
+This smoke is meant for a throwaway PostgreSQL database only. It verifies license create/list, user create/update/status/role/permissions, organization create/license assignment, and dashboard metrics.
 
 ## Build
 

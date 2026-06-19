@@ -12,6 +12,7 @@ import com.jnb.edox.context.RequestContextController;
 import com.jnb.edox.context.RequestContextHolder;
 import com.jnb.edox.health.JavaBackendHealthController;
 import com.jnb.edox.health.DatabaseReadinessController;
+import com.jnb.edox.masteradmin.MasterAdminService;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -19,7 +20,9 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicReference;
@@ -44,6 +47,9 @@ class EdoxJnbApiApplicationTests {
 
     @Autowired
     private AuthService authService;
+
+    @Autowired
+    private MasterAdminService masterAdminService;
 
     @Test
     void contextLoads() {
@@ -188,5 +194,129 @@ class EdoxJnbApiApplicationTests {
 
         authService.logout(authenticated.get().id(), "Bearer " + token);
         assertThat(authService.authenticateBearer(token, null)).isEmpty();
+    }
+
+    @Test
+    void masterAdminRoleGuardRejectsNonMasterUsers() {
+        AuthenticatedUser user = new AuthenticatedUser(
+                7L,
+                "admin",
+                "admin@example.test",
+                "Admin",
+                "ADMIN",
+                true,
+                null,
+                null,
+                List.of(),
+                List.of(),
+                Map.of()
+        );
+
+        assertThatThrownBy(() -> masterAdminService.requireMasterAdmin(new UsernamePasswordAuthenticationToken(user, null)))
+                .isInstanceOf(ApiException.class)
+                .extracting("status")
+                .isEqualTo(HttpStatus.FORBIDDEN);
+    }
+
+    @Test
+    void masterAdminRoleGuardAllowsMasterAdminUsers() {
+        AuthenticatedUser user = new AuthenticatedUser(
+                1L,
+                "sai",
+                "sai@example.test",
+                "Sai",
+                "MASTER_ADMIN",
+                true,
+                null,
+                null,
+                List.of(),
+                List.of(),
+                Map.of()
+        );
+
+        AuthenticatedUser resolved = masterAdminService.requireMasterAdmin(new UsernamePasswordAuthenticationToken(user, null));
+
+        assertThat(resolved.id()).isEqualTo(1L);
+        assertThat(resolved.isMasterAdmin()).isTrue();
+    }
+
+    @Test
+    void masterAdminModuleCatalogMatchesPlatformContract() {
+        Map<String, Object> payload = masterAdminService.listModules();
+
+        assertThat(payload).containsKey("items");
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> items = (List<Map<String, Object>>) payload.get("items");
+        assertThat(items)
+                .anySatisfy(item -> assertThat(item).containsEntry("key", "admin").containsEntry("label", "Admin"))
+                .anySatisfy(item -> assertThat(item).containsEntry("key", "gst_portal").containsEntry("label", "GST Portal"))
+                .anySatisfy(item -> assertThat(item).containsEntry("key", "team").containsEntry("label", "TEAM"));
+    }
+
+    @Test
+    void masterAdminRoutesFailSafelyWhenDatabaseIsNotConfigured() {
+        if (Boolean.TRUE.equals(databaseReadinessController.dbReadiness().getBody().get("configured"))) {
+            return;
+        }
+
+        assertThatThrownBy(() -> masterAdminService.dashboard())
+                .isInstanceOf(ApiException.class)
+                .extracting("status")
+                .isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
+    }
+
+    @Test
+    void masterAdminLifecycleWorksWhenSmokeDatabaseIsExplicitlyEnabled() {
+        if (!Boolean.parseBoolean(System.getenv("EDOX_JAVA_MASTER_ADMIN_SMOKE"))) {
+            return;
+        }
+
+        String suffix = Long.toString(System.nanoTime());
+        Map<String, Object> license = masterAdminService.createLicense(Map.of(
+                "license_name", "Java MA Smoke " + suffix,
+                "owner_username", "owner_" + suffix,
+                "is_active", true
+        ));
+        long licenseId = ((Number) license.get("id")).longValue();
+
+        Map<String, Object> user = masterAdminService.createUser(Map.of(
+                "username", "ma_user_" + suffix,
+                "email", "ma_user_" + suffix + "@local.test",
+                "full_name", "Master Admin Smoke User",
+                "password", "Sai2.0Test",
+                "role", "USER",
+                "is_active", true,
+                "permissions", List.of("admin.view")
+        ));
+        long userId = ((Number) user.get("id")).longValue();
+
+        Map<String, Object> userDetails = masterAdminService.getUser(userId);
+        @SuppressWarnings("unchecked")
+        List<String> directPermissions = (List<String>) userDetails.get("permissions");
+        assertThat(directPermissions).contains("admin.view");
+
+        Map<String, Object> permissionUpdate = masterAdminService.setUserPermissions(userId, Map.of(
+                "permissions", List.of("team.view", "team.open")
+        ));
+        @SuppressWarnings("unchecked")
+        List<String> updatedPermissions = (List<String>) permissionUpdate.get("permissions");
+        assertThat(updatedPermissions).contains("team.view", "team.open");
+
+        masterAdminService.setUserRole(userId, Map.of("role", "ADMIN"));
+        masterAdminService.setUserStatus(userId, Map.of("is_active", false));
+        assertThat(masterAdminService.getUser(userId))
+                .containsEntry("role", "ADMIN")
+                .containsEntry("is_active", false);
+
+        Map<String, Object> organization = masterAdminService.createOrganization(Map.of(
+                "name", "Java MA Org " + suffix,
+                "display_name", "Java MA Org Display " + suffix
+        ));
+        long organizationId = ((Number) organization.get("id")).longValue();
+        assertThat(masterAdminService.assignOrganizationLicense(organizationId, Map.of("workspace_id", licenseId)))
+                .containsEntry("message", "Organization license assigned.");
+
+        assertThat(masterAdminService.dashboard())
+                .containsKeys("total_licenses", "active_users", "organizations", "expiring_licenses", "empty_state");
     }
 }

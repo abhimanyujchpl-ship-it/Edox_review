@@ -380,31 +380,92 @@ Go 5 findings:
 
 ### Go 6 - Master Admin APIs
 
-Status: `[ ]`
+Status: `[x]`
 
 Goal: Move platform Master Admin APIs into Java, not the legacy standalone app.
 
 Checklist:
 
-- [ ] Implement `/api/master-admin/dashboard`.
-- [ ] Implement `/api/master-admin/licenses`.
-- [ ] Implement license create/update behavior.
-- [ ] Implement `/api/master-admin/users`.
-- [ ] Implement user create/update/delete/status/role behavior.
-- [ ] Implement permissions read/update behavior.
-- [ ] Implement organizations and license assignment APIs.
-- [ ] Implement settings APIs.
-- [ ] Preserve only platform Master Admin routes, not standalone `8117` routes.
+- [x] Implement `/api/master-admin/dashboard`.
+- [x] Implement `/api/master-admin/licenses`.
+- [x] Implement license create/update behavior.
+- [x] Implement `/api/master-admin/users`.
+- [x] Implement user create/update/delete/status/role behavior.
+- [x] Implement permissions read/update behavior.
+- [x] Implement organizations and license assignment APIs.
+- [x] Implement settings APIs.
+- [x] Preserve only platform Master Admin routes, not standalone `8117` routes.
+- [x] Preserve Master Admin-only role gate on every route.
 
 Verification:
 
-- [ ] Master Admin frontend can load dashboard from Java during local test.
-- [ ] License/user/organization operations preserve current response shapes.
-- [ ] Non-master users are blocked.
+- [x] Default local Java tests pass without a configured database.
+- [x] Master Admin route group fails safely with controlled `503` when no datasource is configured.
+- [x] Master Admin role guard blocks non-master users.
+- [x] Module catalog preserves current platform module keys and labels used by the frontend.
+- [x] Disposable PostgreSQL smoke passes for license, user, permission, organization, assignment, and dashboard behavior.
+- [x] License/user/organization operations preserve current response shapes for active frontend usage.
+- [x] Python backend remains available as rollback.
+- `[!]` Live Master Admin frontend smoke against the current Edox database was not run in Java. This should be done only after a safe Java `db` profile target is approved, because this go did not read `.env` and did not touch the shared database.
 
 Deliverable:
 
-- Java Master Admin route group.
+- Java Master Admin route group completed on 2026-06-19.
+
+Go 6 findings:
+
+- Added Java Master Admin package under `platform/java-backend/src/main/java/com/jnb/edox/masteradmin`.
+- Added `MasterAdminController` and `MasterAdminService`.
+- Implemented platform routes:
+  - `GET /api/master-admin/dashboard`
+  - `GET /api/master-admin/licenses`
+  - `POST /api/master-admin/licenses`
+  - `PATCH /api/master-admin/licenses/{license_id}`
+  - `GET /api/master-admin/users`
+  - `POST /api/master-admin/users`
+  - `GET /api/master-admin/users/{user_id}`
+  - `PATCH /api/master-admin/users/{user_id}`
+  - `DELETE /api/master-admin/users/{user_id}`
+  - `POST /api/master-admin/users/{user_id}/role`
+  - `POST /api/master-admin/users/{user_id}/status`
+  - `GET /api/master-admin/modules`
+  - `GET /api/master-admin/permissions`
+  - `GET /api/master-admin/users/{user_id}/permissions`
+  - `PUT /api/master-admin/users/{user_id}/permissions`
+  - `POST /api/master-admin/users/{user_id}/permissions`
+  - `DELETE /api/master-admin/users/{user_id}/permissions`
+  - `GET /api/master-admin/organizations`
+  - `POST /api/master-admin/organizations`
+  - `POST /api/master-admin/organizations/{organization_id}/assign-license`
+  - `GET /api/master-admin/settings`
+- Java implementation uses existing platform tables:
+  - `global_users`
+  - `user_sessions`
+  - `workspace_licenses`
+  - `permissions`
+  - `roles`
+  - `user_roles`
+  - `role_permissions`
+  - `user_permissions`
+  - `companies`
+  - `tenant_groups`
+- User writes preserve bcrypt password hashing and sync the `user_roles` link table.
+- User permission writes preserve direct permission assignment semantics and effective permission reads include role permissions.
+- License writes preserve current `workspace_licenses` behavior and ignore standalone-only Master Admin concepts.
+- Organization writes preserve the current `companies.workspace_id` assignment pattern.
+- Tests passed with default local profile:
+  - `..\..\.tmp\apache-maven-3.9.9\bin\mvn.cmd test`
+  - Result: 13 tests passed.
+- Disposable Master Admin smoke passed against PostgreSQL on `127.0.0.1:15434`:
+  - Create license.
+  - Create user with direct permission.
+  - Read user permission payload.
+  - Replace user permissions.
+  - Update user role and status.
+  - Create organization.
+  - Assign organization license.
+  - Read dashboard metrics.
+- The disposable PostgreSQL container was stopped after verification.
 
 ### Go 7 - Companies, Team, Admin, And Core Platform APIs
 
@@ -831,3 +892,4 @@ Each domain go should satisfy this before being marked complete:
 | 2026-06-19 | Go 3 completed: opt-in PostgreSQL/Flyway profile added and baseline verified against disposable PostgreSQL. |
 | 2026-06-19 | Go 4 completed: shared Java API error/request-context foundation added and verified with Maven tests. |
 | 2026-06-19 | Go 5 completed: Java auth/session/current-user foundation added and verified with default tests plus disposable PostgreSQL auth smoke. |
+| 2026-06-19 | Go 6 completed: Java platform Master Admin route group added and verified with default tests plus disposable PostgreSQL Master Admin smoke. |
