@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import calendar
 import csv
 from dataclasses import dataclass
 from datetime import date, datetime
@@ -8488,6 +8489,49 @@ TAGGING_B2C_TAGGED_CONDITION = f"""(
 REPORTS_PERIOD_DATE_EXPR = "to_date({alias}.return_period, 'MMYYYY')"
 REPORTS_NORMALIZED_INVOICE_EXPR = "UPPER(REGEXP_REPLACE(COALESCE({column}, ''), '[^A-Z0-9]', '', 'g'))"
 REPORTS_NORMALIZED_GSTIN_EXPR = "UPPER(REPLACE(COALESCE({column}, ''), ' ', ''))"
+REPORTS_OVERRIDE_MODULES = {"gstr1", "gstr2b", "gstr3b", "ims", "books"}
+REPORTS_FILING_RETURN_TYPES = {"GSTR1", "GSTR3B"}
+REPORTS_FILING_STATUS_VALUES = {"FILED", "NOT_FILED", "PENDING", "NIL_FILED", "NOT_APPLICABLE"}
+REPORTS_DEFAULT_COMPLIANCE_SETTINGS: dict[str, Any] = {
+    "timezone": "Asia/Kolkata",
+    "filingFrequency": "monthly",
+    "statutory": {
+        "gstr1DueDay": 11,
+        "gstr3bDueDay": 20,
+        "gstr2bExpectedDay": 14,
+        "quarterlyGstr1DueDay": 13,
+        "quarterlyGstr3bDueDay": 22,
+    },
+    "internal": {
+        "gstr1TargetDay": 9,
+        "gstr3bTargetDay": 18,
+        "gstr2bTargetDay": 14,
+        "quarterlyGstr1TargetDay": 11,
+        "quarterlyGstr3bTargetDay": 20,
+    },
+    "graceDays": 0,
+    "imsApprovalWorkflow": {
+        "enabled": False,
+        "allowSelfApproval": False,
+        "autoApplyNoAction": True,
+    },
+    "complianceOverrideWorkflow": {
+        "enabled": True,
+        "requireApproval": True,
+        "allowSelfApproval": False,
+    },
+    "complianceControl": {
+        "enforceReturnPeriodSelection": True,
+        "strictPeriodLock": False,
+        "dueAlertDays": 5,
+    },
+    "dataQuality": {
+        "strictGstinValidation": True,
+        "duplicateInvoiceGuard": True,
+        "anomalyAlerts": True,
+        "auditTrailRequired": True,
+    },
+}
 TAGGING_EINVOICE_DOCUMENT_CONDITION = """COALESCE(
     NULLIF(UPPER(TRIM({alias}.document_type)), ''),
     NULLIF(UPPER(TRIM({alias}.invoice_type)), '')
@@ -10314,6 +10358,359 @@ def _reports_gstin_id_scope_sql(alias: str, scope: GstinScope) -> str:
     return ""
 
 
+def _reports_month_label(return_period: Any) -> str:
+    normalized = _einvoice_normalize_return_period(return_period)
+    if not normalized:
+        return str(return_period or "")
+    return f"{_books_gstr1_month_name(normalized)} {normalized[2:]}"
+
+
+def _reports_generate_months(financial_year: dict[str, Any]) -> list[dict[str, Any]]:
+    return [
+        {
+            "label": _reports_month_label(period),
+            "period": period,
+            "month": int(period[:2]),
+            "year": int(period[2:]),
+        }
+        for period in _books_gstr1_financial_year_periods(financial_year)
+    ]
+
+
+def _reports_return_period_month_date(return_period: Any) -> str | None:
+    normalized = _einvoice_normalize_return_period(return_period)
+    if not normalized:
+        return None
+    return f"{normalized[2:]}-{normalized[:2]}-01"
+
+
+def _reports_filter_months(financial_year: dict[str, Any], period_scope: dict[str, Any]) -> list[dict[str, Any]]:
+    months = _reports_generate_months(financial_year)
+    return_period = period_scope.get("returnPeriod")
+    if return_period:
+        months = [month for month in months if month["period"] == return_period]
+    start_date = period_scope.get("startDate")
+    end_date = period_scope.get("endDate")
+    if start_date:
+        start = date.fromisoformat(start_date)
+        months = [month for month in months if date(month["year"], month["month"], 1) >= start]
+    if end_date:
+        end = date.fromisoformat(end_date)
+        months = [month for month in months if date(month["year"], month["month"], 1) <= end]
+    return months
+
+
+def _reports_date_for_following_month(return_period: Any, day: Any) -> str | None:
+    normalized = _einvoice_normalize_return_period(return_period)
+    due_day = _parse_positive_int(str(day or ""))
+    if not normalized or not due_day:
+        return None
+    month = int(normalized[:2]) + 1
+    year = int(normalized[2:])
+    if month > 12:
+        month = 1
+        year += 1
+    due_day = min(due_day, calendar.monthrange(year, month)[1])
+    return f"{year}-{month:02d}-{due_day:02d}"
+
+
+def _reports_to_positive_int(value: Any, fallback: int) -> int:
+    parsed = _parse_positive_int(str(value or ""))
+    return parsed if parsed is not None else fallback
+
+
+def _reports_bool(value: Any, fallback: bool = False) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return value != 0
+    normalized = str(value or "").strip().lower()
+    if normalized in {"true", "1", "yes", "y", "on"}:
+        return True
+    if normalized in {"false", "0", "no", "n", "off"}:
+        return False
+    return fallback
+
+
+def _reports_dict(value: Any) -> dict[str, Any]:
+    if isinstance(value, dict):
+        return value
+    return {}
+
+
+def _reports_normalize_compliance_settings(raw: Any) -> dict[str, Any]:
+    root = _reports_dict(raw)
+    defaults = REPORTS_DEFAULT_COMPLIANCE_SETTINGS
+    statutory = _reports_dict(root.get("statutory"))
+    internal = _reports_dict(root.get("internal"))
+    ims_approval = _reports_dict(root.get("imsApprovalWorkflow"))
+    override = _reports_dict(root.get("complianceOverrideWorkflow"))
+    control = _reports_dict(root.get("complianceControl"))
+    quality = _reports_dict(root.get("dataQuality"))
+    return {
+        "timezone": _clean_text(root.get("timezone")) or defaults["timezone"],
+        "filingFrequency": "quarterly" if str(root.get("filingFrequency") or "").strip().lower() == "quarterly" else "monthly",
+        "statutory": {
+            "gstr1DueDay": _reports_to_positive_int(statutory.get("gstr1DueDay"), defaults["statutory"]["gstr1DueDay"]),
+            "gstr3bDueDay": _reports_to_positive_int(statutory.get("gstr3bDueDay"), defaults["statutory"]["gstr3bDueDay"]),
+            "gstr2bExpectedDay": _reports_to_positive_int(statutory.get("gstr2bExpectedDay"), defaults["statutory"]["gstr2bExpectedDay"]),
+            "quarterlyGstr1DueDay": _reports_to_positive_int(statutory.get("quarterlyGstr1DueDay"), defaults["statutory"]["quarterlyGstr1DueDay"]),
+            "quarterlyGstr3bDueDay": _reports_to_positive_int(statutory.get("quarterlyGstr3bDueDay"), defaults["statutory"]["quarterlyGstr3bDueDay"]),
+        },
+        "internal": {
+            "gstr1TargetDay": _reports_to_positive_int(internal.get("gstr1TargetDay"), defaults["internal"]["gstr1TargetDay"]),
+            "gstr3bTargetDay": _reports_to_positive_int(internal.get("gstr3bTargetDay"), defaults["internal"]["gstr3bTargetDay"]),
+            "gstr2bTargetDay": _reports_to_positive_int(internal.get("gstr2bTargetDay"), defaults["internal"]["gstr2bTargetDay"]),
+            "quarterlyGstr1TargetDay": _reports_to_positive_int(internal.get("quarterlyGstr1TargetDay"), defaults["internal"]["quarterlyGstr1TargetDay"]),
+            "quarterlyGstr3bTargetDay": _reports_to_positive_int(internal.get("quarterlyGstr3bTargetDay"), defaults["internal"]["quarterlyGstr3bTargetDay"]),
+        },
+        "graceDays": _reports_to_positive_int(root.get("graceDays"), defaults["graceDays"]),
+        "imsApprovalWorkflow": {
+            "enabled": _reports_bool(ims_approval.get("enabled"), defaults["imsApprovalWorkflow"]["enabled"]),
+            "allowSelfApproval": _reports_bool(ims_approval.get("allowSelfApproval"), defaults["imsApprovalWorkflow"]["allowSelfApproval"]),
+            "autoApplyNoAction": _reports_bool(ims_approval.get("autoApplyNoAction"), defaults["imsApprovalWorkflow"]["autoApplyNoAction"]),
+        },
+        "complianceOverrideWorkflow": {
+            "enabled": _reports_bool(override.get("enabled"), defaults["complianceOverrideWorkflow"]["enabled"]),
+            "requireApproval": _reports_bool(override.get("requireApproval"), defaults["complianceOverrideWorkflow"]["requireApproval"]),
+            "allowSelfApproval": _reports_bool(override.get("allowSelfApproval"), defaults["complianceOverrideWorkflow"]["allowSelfApproval"]),
+        },
+        "complianceControl": {
+            "enforceReturnPeriodSelection": _reports_bool(control.get("enforceReturnPeriodSelection"), defaults["complianceControl"]["enforceReturnPeriodSelection"]),
+            "strictPeriodLock": _reports_bool(control.get("strictPeriodLock"), defaults["complianceControl"]["strictPeriodLock"]),
+            "dueAlertDays": _reports_to_positive_int(control.get("dueAlertDays"), defaults["complianceControl"]["dueAlertDays"]),
+        },
+        "dataQuality": {
+            "strictGstinValidation": _reports_bool(quality.get("strictGstinValidation"), defaults["dataQuality"]["strictGstinValidation"]),
+            "duplicateInvoiceGuard": _reports_bool(quality.get("duplicateInvoiceGuard"), defaults["dataQuality"]["duplicateInvoiceGuard"]),
+            "anomalyAlerts": _reports_bool(quality.get("anomalyAlerts"), defaults["dataQuality"]["anomalyAlerts"]),
+            "auditTrailRequired": _reports_bool(quality.get("auditTrailRequired"), defaults["dataQuality"]["auditTrailRequired"]),
+        },
+    }
+
+
+def _reports_compliance_settings(db: Session, client_id: int) -> dict[str, Any]:
+    row = db.execute(
+        text("SELECT settings FROM compliance_settings WHERE client_id = :client_id LIMIT 1"),
+        {"client_id": client_id},
+    ).mappings().first()
+    return _reports_normalize_compliance_settings(_sql_row_dict(row).get("settings") if row else {})
+
+
+def _reports_is_quarter_end(return_period: Any) -> bool:
+    normalized = _einvoice_normalize_return_period(return_period)
+    return bool(normalized and int(normalized[:2]) in {3, 6, 9, 12})
+
+
+def _reports_due_dates(return_period: Any, settings: dict[str, Any] | None = None) -> dict[str, Any]:
+    settings = settings or {}
+    statutory = _reports_dict(settings.get("statutory"))
+    internal = _reports_dict(settings.get("internal"))
+    is_quarterly = settings.get("filingFrequency") == "quarterly"
+    is_quarter_end = _reports_is_quarter_end(return_period)
+    gstr_returns_applicable = (not is_quarterly) or is_quarter_end
+    gstr1_due_day = statutory.get("quarterlyGstr1DueDay" if is_quarterly else "gstr1DueDay") or (13 if is_quarterly else 11)
+    gstr3b_due_day = statutory.get("quarterlyGstr3bDueDay" if is_quarterly else "gstr3bDueDay") or (22 if is_quarterly else 20)
+    gstr1_internal_day = internal.get("quarterlyGstr1TargetDay" if is_quarterly else "gstr1TargetDay") or (11 if is_quarterly else 9)
+    gstr3b_internal_day = internal.get("quarterlyGstr3bTargetDay" if is_quarterly else "gstr3bTargetDay") or (20 if is_quarterly else 18)
+    gstr2b_expected_day = statutory.get("gstr2bExpectedDay") or 14
+    gstr2b_internal_day = internal.get("gstr2bTargetDay") or 14
+    return {
+        "gstr1": _reports_date_for_following_month(return_period, gstr1_due_day) if gstr_returns_applicable else None,
+        "gstr3b": _reports_date_for_following_month(return_period, gstr3b_due_day) if gstr_returns_applicable else None,
+        "gstr2bExpected": _reports_date_for_following_month(return_period, gstr2b_expected_day),
+        "internal": {
+            "gstr1": _reports_date_for_following_month(return_period, gstr1_internal_day) if gstr_returns_applicable else None,
+            "gstr3b": _reports_date_for_following_month(return_period, gstr3b_internal_day) if gstr_returns_applicable else None,
+            "gstr2b": _reports_date_for_following_month(return_period, gstr2b_internal_day),
+        },
+        "applicability": {
+            "gstr1": gstr_returns_applicable,
+            "gstr3b": gstr_returns_applicable,
+        },
+    }
+
+
+def _reports_normalize_return_type(value: Any) -> str | None:
+    normalized = re.sub(r"[^A-Z0-9]+", "", str(value or "").strip().upper())
+    if normalized in REPORTS_FILING_RETURN_TYPES:
+        return normalized
+    if normalized in {"GSTR01", "1"}:
+        return "GSTR1"
+    if normalized in {"GSTR03B", "3B"}:
+        return "GSTR3B"
+    return None
+
+
+def _reports_normalize_filing_status(value: Any, fallback: str = "NOT_FILED") -> str:
+    normalized = re.sub(r"[^A-Z_]+", "", str(value or "").strip().upper().replace("-", "_").replace(" ", "_"))
+    if not normalized:
+        return fallback
+    if normalized in REPORTS_FILING_STATUS_VALUES:
+        return normalized
+    if normalized in {"FILED", "SUBMITTED", "DONE", "YES"}:
+        return "FILED"
+    if normalized in {"NIL", "NILRETURN", "NIL_FILED"}:
+        return "NIL_FILED"
+    if normalized in {"PENDING", "IN_PROGRESS", "DUE", "OVERDUE"}:
+        return "PENDING"
+    if normalized in {"NOTFILED", "NOT_FILED", "NO"}:
+        return "NOT_FILED"
+    if normalized in {"NA", "N_A", "NOTAPPLICABLE", "NOT_APPLICABLE"}:
+        return "NOT_APPLICABLE"
+    return fallback
+
+
+def _reports_filing_status_is_filed(status_value: Any) -> bool:
+    return _reports_normalize_filing_status(status_value) in {"FILED", "NIL_FILED"}
+
+
+def _reports_filing_status_to_compliance(status_value: Any) -> str:
+    normalized = _reports_normalize_filing_status(status_value)
+    if normalized in {"FILED", "NIL_FILED"}:
+        return "Filed"
+    if normalized == "NOT_APPLICABLE":
+        return "Not Available"
+    return "Pending"
+
+
+def _reports_normalize_source(value: Any, fallback: str = "MANUAL") -> str:
+    normalized = re.sub(r"[^A-Z0-9_]+", "", str(value or "").strip().upper().replace("-", "_").replace(" ", "_"))
+    return (normalized or fallback)[:32]
+
+
+def _reports_normalize_arn(value: Any) -> str | None:
+    text_value = str(value or "").strip()
+    if not text_value or text_value.upper() == "NA" or text_value == "-":
+        return None
+    return text_value[:64]
+
+
+def _reports_normalize_module_key(value: Any) -> str | None:
+    normalized = re.sub(r"[\s-]+", "_", str(value or "").strip().lower())
+    if normalized in {"book", "books_sales", "books_purchases"}:
+        return "books"
+    return normalized if normalized in REPORTS_OVERRIDE_MODULES else None
+
+
+def _reports_financial_year_for_client(
+    db: Session,
+    *,
+    client_id: int,
+    financial_year_id: int,
+    period_scope: dict[str, Any],
+) -> dict[str, Any] | None:
+    direct = db.execute(
+        text(
+            """
+            SELECT id, client_id, year_start, year_end, name, is_active
+              FROM financial_years
+             WHERE id = :financial_year_id AND client_id = :client_id
+             LIMIT 1
+            """
+        ),
+        {"financial_year_id": financial_year_id, "client_id": client_id},
+    ).mappings().first()
+    if direct:
+        row = _sql_row_dict(direct)
+        row["_requested_financial_year_id"] = financial_year_id
+        row["_was_remapped"] = False
+        row["_remap_reason"] = "direct"
+        return row
+
+    filter_date = (
+        _reports_return_period_month_date(period_scope.get("returnPeriod"))
+        or period_scope.get("startDate")
+        or period_scope.get("endDate")
+    )
+    if filter_date:
+        by_filter = db.execute(
+            text(
+                """
+                SELECT id, client_id, year_start, year_end, name, is_active
+                  FROM financial_years
+                 WHERE client_id = :client_id
+                   AND CAST(:filter_date AS date) BETWEEN year_start::date AND year_end::date
+                 ORDER BY is_active DESC, year_start DESC, id DESC
+                 LIMIT 1
+                """
+            ),
+            {"client_id": client_id, "filter_date": filter_date},
+        ).mappings().first()
+        if by_filter:
+            row = _sql_row_dict(by_filter)
+            row["_requested_financial_year_id"] = financial_year_id
+            row["_was_remapped"] = True
+            row["_remap_reason"] = "filter_date"
+            return row
+
+    requested = db.execute(
+        text("SELECT year_start, year_end FROM financial_years WHERE id = :financial_year_id LIMIT 1"),
+        {"financial_year_id": financial_year_id},
+    ).mappings().first()
+    if requested:
+        requested_row = _sql_row_dict(requested)
+        by_range = db.execute(
+            text(
+                """
+                SELECT id, client_id, year_start, year_end, name, is_active
+                  FROM financial_years
+                 WHERE client_id = :client_id
+                   AND year_start::date = CAST(:year_start AS date)
+                   AND year_end::date = CAST(:year_end AS date)
+                 LIMIT 1
+                """
+            ),
+            {"client_id": client_id, "year_start": requested_row.get("year_start"), "year_end": requested_row.get("year_end")},
+        ).mappings().first()
+        if by_range:
+            row = _sql_row_dict(by_range)
+            row["_requested_financial_year_id"] = financial_year_id
+            row["_was_remapped"] = True
+            row["_remap_reason"] = "matching_year_range"
+            return row
+
+    active = db.execute(
+        text(
+            """
+            SELECT id, client_id, year_start, year_end, name, is_active
+              FROM financial_years
+             WHERE client_id = :client_id
+             ORDER BY is_active DESC, year_start DESC, id DESC
+             LIMIT 1
+            """
+        ),
+        {"client_id": client_id},
+    ).mappings().first()
+    if active:
+        row = _sql_row_dict(active)
+        row["_requested_financial_year_id"] = financial_year_id
+        row["_was_remapped"] = True
+        row["_remap_reason"] = "client_active_fallback"
+        return row
+    return None
+
+
+def _reports_empty_compliance_response() -> dict[str, Any]:
+    return {
+        "data": {
+            "complianceStatus": [],
+            "pendingActions": [],
+            "summary": {
+                "gstr1Filed": 0,
+                "gstr1Pending": 0,
+                "gstr3bFiled": 0,
+                "gstr3bPending": 0,
+                "imsAvailable": 0,
+                "imsPending": 0,
+                "imsAccepted": 0,
+                "imsRejected": 0,
+                "totalMonths": 0,
+            },
+        }
+    }
+
+
 def _reports_reconciliation_summary_response(
     db: Session,
     *,
@@ -10803,6 +11200,723 @@ def _reports_missing_response(
             )
 
     return {"data": rows, "count": len(rows)}
+
+
+def _reports_compliance_response(
+    db: Session,
+    *,
+    client_id: int,
+    financial_year_id: int,
+    financial_year: dict[str, Any],
+    period_scope: dict[str, Any],
+    scope: GstinScope,
+) -> dict[str, Any]:
+    settings = _reports_compliance_settings(db, client_id)
+    filtered_months = _reports_filter_months(financial_year, period_scope)
+    return_periods = [month["period"] for month in filtered_months]
+    if not return_periods:
+        return _reports_empty_compliance_response()
+
+    params: dict[str, Any] = {
+        "client_id": client_id,
+        "financial_year_id": financial_year_id,
+        "return_periods": return_periods,
+    }
+
+    gstr1_filters = [
+        "g.client_id = :client_id",
+        "g.financial_year_id = :financial_year_id",
+        "g.return_period = ANY(:return_periods)",
+    ]
+    gstr2b_filters = [
+        "g.client_id = :client_id",
+        "g.financial_year_id = :financial_year_id",
+        "g.return_period = ANY(:return_periods)",
+    ]
+    gstr3b_filters = [
+        "g.client_id = :client_id",
+        "g.financial_year_id = :financial_year_id",
+        "g.return_period = ANY(:return_periods)",
+    ]
+    books_sales_filters = [
+        "b.client_id = :client_id",
+        "b.financial_year_id = :financial_year_id",
+        "b.return_period = ANY(:return_periods)",
+    ]
+    books_purchases_filters = [
+        "b.client_id = :client_id",
+        "b.financial_year_id = :financial_year_id",
+        "b.return_period = ANY(:return_periods)",
+    ]
+    _append_return_gstin_scope(gstr1_filters, params, scope, alias="g")
+    _append_return_gstin_scope(gstr2b_filters, params, scope, alias="g")
+    _append_return_gstin_text_scope(gstr3b_filters, params, scope, alias="g")
+    _append_return_gstin_scope(books_sales_filters, params, scope, alias="b")
+    _append_return_gstin_scope(books_purchases_filters, params, scope, alias="b")
+
+    gstr1_map = _reports_map_by_period(
+        _reports_rows(
+            db,
+            f"""
+            SELECT g.return_period,
+                   COUNT(*)::int AS count,
+                   MAX(g.filing_date) AS filing_date,
+                   MAX(g.arn) AS arn
+              FROM gstr1_data g
+             WHERE {' AND '.join(gstr1_filters)}
+             GROUP BY g.return_period
+            """,
+            params,
+        )
+    )
+    gstr2b_map = _reports_map_by_period(
+        _reports_rows(
+            db,
+            f"""
+            SELECT g.return_period,
+                   COUNT(*)::int AS count,
+                   MAX(g.generated_date) AS generated_date
+              FROM gstr2b_data g
+             WHERE {' AND '.join(gstr2b_filters)}
+             GROUP BY g.return_period
+            """,
+            params,
+        )
+    )
+    gstr3b_map = _reports_map_by_period(
+        _reports_rows(
+            db,
+            f"SELECT g.* FROM gstr3b_data g WHERE {' AND '.join(gstr3b_filters)}",
+            params,
+        )
+    )
+    books_sales_map = _reports_map_by_period(
+        _reports_rows(
+            db,
+            f"""
+            SELECT b.return_period,
+                   COUNT(*)::int AS count,
+                   MAX(b.created_at) AS last_uploaded_at
+              FROM books_sales b
+             WHERE {' AND '.join(books_sales_filters)}
+             GROUP BY b.return_period
+            """,
+            params,
+        )
+    )
+    books_purchases_map = _reports_map_by_period(
+        _reports_rows(
+            db,
+            f"""
+            SELECT b.return_period,
+                   COUNT(*)::int AS count,
+                   MAX(b.created_at) AS last_uploaded_at
+              FROM books_purchases b
+             WHERE {' AND '.join(books_purchases_filters)}
+             GROUP BY b.return_period
+            """,
+            params,
+        )
+    )
+
+    ims_filters = [
+        "g.client_id = :client_id",
+        "g.financial_year_id = :financial_year_id",
+        "g.return_period = ANY(:return_periods)",
+    ]
+    _append_return_gstin_scope(ims_filters, params, scope, alias="g")
+    ims_map = _reports_map_by_period(
+        _reports_rows(
+            db,
+            f"""
+            WITH ims_raw AS (
+                SELECT g.return_period,
+                       CASE
+                         WHEN ia.action_status IS NOT NULL THEN ia.action_status
+                         WHEN LOWER(REGEXP_REPLACE(COALESCE(g.ims_status, ''), '[^a-z]', '', 'g')) IN ('accepted', 'accept', 'a') THEN 'ACCEPTED'
+                         WHEN LOWER(REGEXP_REPLACE(COALESCE(g.ims_status, ''), '[^a-z]', '', 'g')) IN ('rejected', 'reject', 'r') THEN 'REJECTED'
+                         WHEN LOWER(REGEXP_REPLACE(COALESCE(g.ims_status, ''), '[^a-z]', '', 'g')) IN ('pending', 'p') THEN 'PENDING'
+                         WHEN LOWER(REGEXP_REPLACE(COALESCE(g.ims_status, ''), '[^a-z]', '', 'g')) IN ('noaction', 'none', 'na', 'noresponse') THEN 'NO_ACTION'
+                         ELSE 'NO_ACTION'
+                       END AS normalized_status,
+                       (
+                         LOWER(COALESCE(g3.filing_status, '')) = 'filed'
+                         OR g3.filing_date IS NOT NULL
+                         OR g3.arn IS NOT NULL
+                       ) AS gstr3b_filed
+                  FROM gstr2b_data g
+                  LEFT JOIN ims_actions ia
+                    ON ia.client_id = g.client_id
+                   AND ia.financial_year_id = g.financial_year_id
+                   AND ia.gstr2b_id = g.id
+                  LEFT JOIN gstr3b_data g3
+                    ON g3.client_id = g.client_id
+                   AND g3.financial_year_id = g.financial_year_id
+                   AND g3.return_period = g.return_period
+                 WHERE {' AND '.join(ims_filters)}
+            ),
+            ims_effective AS (
+                SELECT return_period,
+                       CASE
+                         WHEN normalized_status IN ('NO_ACTION', 'PENDING') AND gstr3b_filed THEN 'DEEMED_ACCEPTED'
+                         ELSE normalized_status
+                       END AS effective_status
+                  FROM ims_raw
+            )
+            SELECT return_period,
+                   COUNT(*)::int AS total_count,
+                   COUNT(*) FILTER (WHERE effective_status = 'ACCEPTED')::int AS accepted_count,
+                   COUNT(*) FILTER (WHERE effective_status = 'REJECTED')::int AS rejected_count,
+                   COUNT(*) FILTER (WHERE effective_status = 'PENDING')::int AS pending_count,
+                   COUNT(*) FILTER (WHERE effective_status = 'NO_ACTION')::int AS no_action_count,
+                   COUNT(*) FILTER (WHERE effective_status = 'DEEMED_ACCEPTED')::int AS deemed_accepted_count
+              FROM ims_effective
+             GROUP BY return_period
+            """,
+            params,
+        )
+    )
+
+    filing_summary_rows = _reports_rows(
+        db,
+        """
+        SELECT return_period,
+               return_type,
+               filing_status,
+               filed_date,
+               due_date,
+               arn,
+               source,
+               synced_at
+          FROM gst_filing_summary
+         WHERE client_id = :client_id
+           AND financial_year_id = :financial_year_id
+           AND return_period = ANY(:return_periods)
+        """,
+        params,
+    )
+    filing_summary_map: dict[str, dict[str, Any]] = {}
+    for row in filing_summary_rows:
+        return_type = _reports_normalize_return_type(row.get("return_type"))
+        if return_type:
+            filing_summary_map[f"{row.get('return_period')}:{return_type}"] = row
+
+    overrides = _reports_rows(
+        db,
+        """
+        SELECT id,
+               return_period,
+               module_key,
+               override_status,
+               reason,
+               requested_at,
+               approval_status
+          FROM compliance_status_overrides
+         WHERE client_id = :client_id
+           AND financial_year_id = :financial_year_id
+           AND return_period = ANY(:return_periods)
+           AND is_active = TRUE
+           AND approval_status = 'APPROVED'
+         ORDER BY requested_at DESC, id DESC
+        """,
+        params,
+    )
+    override_map: dict[str, dict[str, Any]] = {}
+    for row in overrides:
+        module_key = _reports_normalize_module_key(row.get("module_key"))
+        return_period = str(row.get("return_period") or "")
+        if module_key and return_period:
+            override_map.setdefault(f"{return_period}:{module_key}", row)
+
+    compliance_status: list[dict[str, Any]] = []
+    for month in filtered_months:
+        return_period = month["period"]
+        gstr1 = gstr1_map.get(return_period) or {}
+        gstr2b = gstr2b_map.get(return_period) or {}
+        gstr3b = gstr3b_map.get(return_period) or {}
+        books_sales = books_sales_map.get(return_period) or {}
+        books_purchases = books_purchases_map.get(return_period) or {}
+        ims = ims_map.get(return_period) or {}
+
+        ims_total = int(ims.get("total_count") or 0)
+        ims_accepted = int(ims.get("accepted_count") or 0)
+        ims_rejected = int(ims.get("rejected_count") or 0)
+        ims_pending = int(ims.get("pending_count") or 0)
+        ims_no_action = int(ims.get("no_action_count") or 0)
+        ims_deemed_accepted = int(ims.get("deemed_accepted_count") or 0)
+        ims_status = "Not Available"
+        if ims_total > 0:
+            if ims_pending + ims_no_action > 0:
+                ims_status = "Pending"
+            elif ims_rejected > 0 and ims_accepted + ims_deemed_accepted == 0:
+                ims_status = "Rejected"
+            elif ims_rejected > 0:
+                ims_status = "Partially Rejected"
+            elif ims_deemed_accepted > 0 and ims_accepted == 0:
+                ims_status = "Deemed Accepted"
+            else:
+                ims_status = "Accepted"
+
+        due_dates = _reports_due_dates(return_period, settings)
+        gstr1_summary = filing_summary_map.get(f"{return_period}:GSTR1") or {}
+        gstr3b_summary = filing_summary_map.get(f"{return_period}:GSTR3B") or {}
+        gstr1_raw_filed = bool(gstr1.get("filing_date") or gstr1.get("arn"))
+        gstr3b_raw_filed = bool(
+            gstr3b
+            and (
+                str(gstr3b.get("filing_status") or "").lower() == "filed"
+                or gstr3b.get("filing_date")
+                or gstr3b.get("arn")
+            )
+        )
+        gstr1_filing_status = (
+            _reports_normalize_filing_status(gstr1_summary.get("filing_status"))
+            if gstr1_summary
+            else ("FILED" if gstr1_raw_filed else "NOT_FILED")
+        )
+        gstr3b_filing_status = (
+            _reports_normalize_filing_status(gstr3b_summary.get("filing_status"))
+            if gstr3b_summary
+            else ("FILED" if gstr3b_raw_filed else "NOT_FILED")
+        )
+
+        status_row = {
+            "month": month["label"],
+            "returnPeriod": return_period,
+            "dueDate": {
+                "gstr1": _normalize_gst_date(gstr1_summary.get("due_date")) or due_dates["gstr1"],
+                "gstr3b": _normalize_gst_date(gstr3b_summary.get("due_date")) or due_dates["gstr3b"],
+                "gstr2bExpected": due_dates["gstr2bExpected"],
+                "internal": due_dates["internal"],
+                "applicability": due_dates["applicability"],
+            },
+            "gstr1": {
+                "status": _reports_filing_status_to_compliance(gstr1_filing_status),
+                "filingStatus": gstr1_filing_status,
+                "invoices": int(gstr1.get("count") or 0),
+                "arn": _reports_normalize_arn(gstr1_summary.get("arn")) or _reports_normalize_arn(gstr1.get("arn")),
+                "filedDate": _normalize_gst_date(gstr1_summary.get("filed_date")) or _normalize_gst_date(gstr1.get("filing_date")),
+                "source": _reports_normalize_source(gstr1_summary.get("source"), "MANUAL") if gstr1_summary else "DERIVED_DATA",
+                "syncedAt": gstr1_summary.get("synced_at"),
+            },
+            "gstr2b": {
+                "status": "Available" if int(gstr2b.get("count") or 0) > 0 else "Not Available",
+                "invoices": int(gstr2b.get("count") or 0),
+                "generatedDate": gstr2b.get("generated_date"),
+            },
+            "ims": {
+                "status": ims_status,
+                "invoices": ims_total,
+                "accepted": ims_accepted,
+                "rejected": ims_rejected,
+                "pending": ims_pending,
+                "noAction": ims_no_action,
+                "deemedAccepted": ims_deemed_accepted,
+            },
+            "gstr3b": {
+                "status": _reports_filing_status_to_compliance(gstr3b_filing_status),
+                "filingStatus": gstr3b_filing_status,
+                "taxPayable": _recon_amount(gstr3b.get("tax_payable_igst")) + _recon_amount(gstr3b.get("tax_payable_cgst")) + _recon_amount(gstr3b.get("tax_payable_sgst")),
+                "itcClaimed": _recon_amount(gstr3b.get("itc_net_igst")) + _recon_amount(gstr3b.get("itc_net_cgst")) + _recon_amount(gstr3b.get("itc_net_sgst")),
+                "arn": _reports_normalize_arn(gstr3b_summary.get("arn")) or _reports_normalize_arn(gstr3b.get("arn")),
+                "filedDate": _normalize_gst_date(gstr3b_summary.get("filed_date")) or _normalize_gst_date(gstr3b.get("filing_date")),
+                "source": _reports_normalize_source(gstr3b_summary.get("source"), "MANUAL") if gstr3b_summary else "DERIVED_DATA",
+                "syncedAt": gstr3b_summary.get("synced_at"),
+                "gstin": gstr3b.get("gstin"),
+                "legalName": gstr3b.get("legal_name"),
+                "tradeName": gstr3b.get("trade_name"),
+            },
+            "booksData": {
+                "salesCount": int(books_sales.get("count") or 0),
+                "purchasesCount": int(books_purchases.get("count") or 0),
+                "status": "Updated" if int(books_sales.get("count") or 0) > 0 or int(books_purchases.get("count") or 0) > 0 else "Pending",
+                "lastUploadedAt": books_sales.get("last_uploaded_at") or books_purchases.get("last_uploaded_at"),
+            },
+        }
+        for module_key, target_key in (
+            ("gstr1", "gstr1"),
+            ("gstr2b", "gstr2b"),
+            ("gstr3b", "gstr3b"),
+            ("ims", "ims"),
+            ("books", "booksData"),
+        ):
+            override = override_map.get(f"{return_period}:{module_key}")
+            if override:
+                status_row[target_key]["status"] = override.get("override_status")
+                status_row[target_key]["override"] = {
+                    "id": override.get("id"),
+                    "reason": override.get("reason"),
+                    "appliedAt": override.get("requested_at"),
+                }
+        compliance_status.append(status_row)
+
+    pending_actions: list[dict[str, Any]] = []
+    today = date.today()
+    for row in compliance_status:
+        due_date_value = row["dueDate"].get("gstr3b")
+        try:
+            gstr3b_due = date.fromisoformat(due_date_value) if due_date_value else None
+        except ValueError:
+            gstr3b_due = None
+        priority = "high" if gstr3b_due and gstr3b_due < today else "medium"
+        if row["gstr1"]["status"] == "Pending":
+            pending_actions.append({"type": "GSTR-1", "period": row["returnPeriod"], "action": "File GSTR-1", "dueDate": row["dueDate"].get("gstr1"), "priority": priority})
+        if row["gstr3b"]["status"] == "Pending":
+            pending_actions.append({"type": "GSTR-3B", "period": row["returnPeriod"], "action": "File GSTR-3B", "dueDate": row["dueDate"].get("gstr3b"), "priority": priority})
+        if row["ims"]["status"] == "Pending":
+            pending_actions.append({"type": "IMS", "period": row["returnPeriod"], "action": "Review pending IMS documents", "dueDate": row["dueDate"].get("gstr3b"), "priority": priority})
+        if row["booksData"]["status"] == "Pending":
+            pending_actions.append({"type": "Books", "period": row["returnPeriod"], "action": "Update Books Data", "dueDate": None, "priority": "low"})
+
+    return {
+        "data": {
+            "complianceStatus": compliance_status,
+            "pendingActions": pending_actions,
+            "summary": {
+                "gstr1Filed": sum(1 for row in compliance_status if row["gstr1"]["status"] == "Filed"),
+                "gstr1Pending": sum(1 for row in compliance_status if row["gstr1"]["status"] == "Pending"),
+                "gstr3bFiled": sum(1 for row in compliance_status if row["gstr3b"]["status"] == "Filed"),
+                "gstr3bPending": sum(1 for row in compliance_status if row["gstr3b"]["status"] == "Pending"),
+                "imsAvailable": sum(1 for row in compliance_status if int(row["ims"].get("invoices") or 0) > 0),
+                "imsPending": sum(1 for row in compliance_status if row["ims"]["status"] == "Pending"),
+                "imsAccepted": sum(1 for row in compliance_status if row["ims"]["status"] in {"Accepted", "Deemed Accepted"}),
+                "imsRejected": sum(1 for row in compliance_status if row["ims"]["status"] in {"Rejected", "Partially Rejected"}),
+                "totalMonths": len(filtered_months),
+            },
+        }
+    }
+
+
+def _reports_filing_summary_response(
+    db: Session,
+    *,
+    client_id: int,
+    requested_financial_year_id: int,
+    financial_year: dict[str, Any],
+    period_scope: dict[str, Any],
+    scope: GstinScope,
+) -> dict[str, Any]:
+    financial_year_id = int(financial_year["id"])
+    settings = _reports_compliance_settings(db, client_id)
+    filtered_months = _reports_filter_months(financial_year, period_scope)
+    return_periods = [month["period"] for month in filtered_months]
+    if not return_periods:
+        return _http_success(
+            {
+                "financialYearId": financial_year_id,
+                "requestedFinancialYearId": requested_financial_year_id,
+                "financialYearRemapped": bool(financial_year.get("_was_remapped")),
+                "rows": [],
+                "summary": {
+                    "totalMonths": 0,
+                    "gstr1Filed": 0,
+                    "gstr1Pending": 0,
+                    "gstr3bFiled": 0,
+                    "gstr3bPending": 0,
+                },
+            }
+        )
+
+    params: dict[str, Any] = {"client_id": client_id, "financial_year_id": financial_year_id, "return_periods": return_periods}
+    summary_rows = _reports_rows(
+        db,
+        """
+        SELECT return_period,
+               return_type,
+               filing_status,
+               filed_date,
+               due_date,
+               arn,
+               source,
+               synced_at,
+               updated_at
+          FROM gst_filing_summary
+         WHERE client_id = :client_id
+           AND financial_year_id = :financial_year_id
+           AND return_period = ANY(:return_periods)
+        """,
+        params,
+    )
+    gstr1_filters = ["g.client_id = :client_id", "g.financial_year_id = :financial_year_id", "g.return_period = ANY(:return_periods)"]
+    gstr3b_filters = ["g.client_id = :client_id", "g.financial_year_id = :financial_year_id", "g.return_period = ANY(:return_periods)"]
+    _append_return_gstin_scope(gstr1_filters, params, scope, alias="g")
+    _append_return_gstin_text_scope(gstr3b_filters, params, scope, alias="g")
+    gstr1_rows = _reports_rows(
+        db,
+        f"""
+        SELECT g.return_period,
+               MAX(g.filing_date) AS filing_date,
+               MAX(g.arn) AS arn,
+               BOOL_OR(g.filing_date IS NOT NULL OR NULLIF(TRIM(COALESCE(g.arn, '')), '') IS NOT NULL) AS is_filed
+          FROM gstr1_data g
+         WHERE {' AND '.join(gstr1_filters)}
+         GROUP BY g.return_period
+        """,
+        params,
+    )
+    gstr3b_rows = _reports_rows(
+        db,
+        f"""
+        SELECT g.return_period,
+               MAX(g.filing_date) AS filing_date,
+               MAX(g.arn) AS arn,
+               BOOL_OR(LOWER(COALESCE(g.filing_status, '')) = 'filed' OR g.filing_date IS NOT NULL OR NULLIF(TRIM(COALESCE(g.arn, '')), '') IS NOT NULL) AS is_filed
+          FROM gstr3b_data g
+         WHERE {' AND '.join(gstr3b_filters)}
+         GROUP BY g.return_period
+        """,
+        params,
+    )
+    summary_map: dict[str, dict[str, Any]] = {}
+    for row in summary_rows:
+        return_type = _reports_normalize_return_type(row.get("return_type"))
+        if return_type:
+            summary_map[f"{row.get('return_period')}:{return_type}"] = row
+    gstr1_map = _reports_map_by_period(gstr1_rows)
+    gstr3b_map = _reports_map_by_period(gstr3b_rows)
+
+    rows: list[dict[str, Any]] = []
+    for month in filtered_months:
+        period = month["period"]
+        due_dates = _reports_due_dates(period, settings)
+        gstr1_summary = summary_map.get(f"{period}:GSTR1") or {}
+        gstr3b_summary = summary_map.get(f"{period}:GSTR3B") or {}
+        gstr1_fallback = gstr1_map.get(period) or {}
+        gstr3b_fallback = gstr3b_map.get(period) or {}
+        gstr1_status = _reports_normalize_filing_status(gstr1_summary.get("filing_status")) if gstr1_summary else ("FILED" if gstr1_fallback.get("is_filed") else "NOT_FILED")
+        gstr3b_status = _reports_normalize_filing_status(gstr3b_summary.get("filing_status")) if gstr3b_summary else ("FILED" if gstr3b_fallback.get("is_filed") else "NOT_FILED")
+        rows.append(
+            {
+                "month": month["label"],
+                "returnPeriod": period,
+                "gstr1": {
+                    "filingStatus": gstr1_status,
+                    "status": _reports_filing_status_to_compliance(gstr1_status),
+                    "filedDate": _normalize_gst_date(gstr1_summary.get("filed_date")) or _normalize_gst_date(gstr1_fallback.get("filing_date")),
+                    "dueDate": _normalize_gst_date(gstr1_summary.get("due_date")) or due_dates["gstr1"],
+                    "arn": _reports_normalize_arn(gstr1_summary.get("arn")) or _reports_normalize_arn(gstr1_fallback.get("arn")),
+                    "source": _reports_normalize_source(gstr1_summary.get("source"), "MANUAL") if gstr1_summary else "DERIVED_DATA",
+                    "syncedAt": gstr1_summary.get("synced_at"),
+                    "updatedAt": gstr1_summary.get("updated_at"),
+                },
+                "gstr3b": {
+                    "filingStatus": gstr3b_status,
+                    "status": _reports_filing_status_to_compliance(gstr3b_status),
+                    "filedDate": _normalize_gst_date(gstr3b_summary.get("filed_date")) or _normalize_gst_date(gstr3b_fallback.get("filing_date")),
+                    "dueDate": _normalize_gst_date(gstr3b_summary.get("due_date")) or due_dates["gstr3b"],
+                    "arn": _reports_normalize_arn(gstr3b_summary.get("arn")) or _reports_normalize_arn(gstr3b_fallback.get("arn")),
+                    "source": _reports_normalize_source(gstr3b_summary.get("source"), "MANUAL") if gstr3b_summary else "DERIVED_DATA",
+                    "syncedAt": gstr3b_summary.get("synced_at"),
+                    "updatedAt": gstr3b_summary.get("updated_at"),
+                },
+            }
+        )
+
+    return _http_success(
+        {
+            "financialYearId": financial_year_id,
+            "requestedFinancialYearId": requested_financial_year_id,
+            "financialYearRemapped": bool(financial_year.get("_was_remapped")),
+            "rows": rows,
+            "summary": {
+                "totalMonths": len(rows),
+                "gstr1Filed": sum(1 for row in rows if _reports_filing_status_is_filed(row["gstr1"]["filingStatus"])),
+                "gstr1Pending": sum(1 for row in rows if not _reports_filing_status_is_filed(row["gstr1"]["filingStatus"])),
+                "gstr3bFiled": sum(1 for row in rows if _reports_filing_status_is_filed(row["gstr3b"]["filingStatus"])),
+                "gstr3bPending": sum(1 for row in rows if not _reports_filing_status_is_filed(row["gstr3b"]["filingStatus"])),
+            },
+        }
+    )
+
+
+def _reports_filing_summary_rebuild_response(
+    db: Session,
+    user: LocalAuthUser,
+    *,
+    client_id: int,
+    requested_financial_year_id: int,
+    financial_year: dict[str, Any],
+    period_scope: dict[str, Any],
+    overwrite: bool,
+    scope: GstinScope,
+) -> dict[str, Any]:
+    financial_year_id = int(financial_year["id"])
+    settings = _reports_compliance_settings(db, client_id)
+    filtered_months = _reports_filter_months(financial_year, period_scope)
+    return_periods = [month["period"] for month in filtered_months]
+    if not return_periods:
+        return _http_success(
+            {
+                "financialYearId": financial_year_id,
+                "requestedFinancialYearId": requested_financial_year_id,
+                "financialYearRemapped": bool(financial_year.get("_was_remapped")),
+                "upserted": 0,
+                "skipped": 0,
+            },
+            message="No periods matched filters.",
+        )
+
+    params: dict[str, Any] = {"client_id": client_id, "financial_year_id": financial_year_id, "return_periods": return_periods}
+    existing_rows = _reports_rows(
+        db,
+        """
+        SELECT return_period, return_type
+          FROM gst_filing_summary
+         WHERE client_id = :client_id
+           AND financial_year_id = :financial_year_id
+           AND return_period = ANY(:return_periods)
+        """,
+        params,
+    )
+    existing_keys = {f"{row.get('return_period')}:{_reports_normalize_return_type(row.get('return_type'))}" for row in existing_rows}
+    gstr1_filters = ["g.client_id = :client_id", "g.financial_year_id = :financial_year_id", "g.return_period = ANY(:return_periods)"]
+    gstr3b_filters = ["g.client_id = :client_id", "g.financial_year_id = :financial_year_id", "g.return_period = ANY(:return_periods)"]
+    _append_return_gstin_scope(gstr1_filters, params, scope, alias="g")
+    _append_return_gstin_text_scope(gstr3b_filters, params, scope, alias="g")
+    gstr1_map = _reports_map_by_period(
+        _reports_rows(
+            db,
+            f"""
+            SELECT g.return_period,
+                   MAX(g.filing_date) AS filing_date,
+                   MAX(g.arn) AS arn,
+                   BOOL_OR(g.filing_date IS NOT NULL OR NULLIF(TRIM(COALESCE(g.arn, '')), '') IS NOT NULL) AS is_filed
+              FROM gstr1_data g
+             WHERE {' AND '.join(gstr1_filters)}
+             GROUP BY g.return_period
+            """,
+            params,
+        )
+    )
+    gstr3b_map = _reports_map_by_period(
+        _reports_rows(
+            db,
+            f"""
+            SELECT g.return_period,
+                   MAX(g.filing_date) AS filing_date,
+                   MAX(g.arn) AS arn,
+                   BOOL_OR(LOWER(COALESCE(g.filing_status, '')) = 'filed' OR g.filing_date IS NOT NULL OR NULLIF(TRIM(COALESCE(g.arn, '')), '') IS NOT NULL) AS is_filed
+              FROM gstr3b_data g
+             WHERE {' AND '.join(gstr3b_filters)}
+             GROUP BY g.return_period
+            """,
+            params,
+        )
+    )
+
+    upserted = 0
+    skipped = 0
+    actor_id = _tagging_user_id(user)
+    try:
+        for month in filtered_months:
+            period = month["period"]
+            due_dates = _reports_due_dates(period, settings)
+            targets = [
+                ("GSTR1", gstr1_map.get(period) or {}, due_dates["gstr1"]),
+                ("GSTR3B", gstr3b_map.get(period) or {}, due_dates["gstr3b"]),
+            ]
+            for return_type, fallback, due_date_value in targets:
+                key = f"{period}:{return_type}"
+                if not overwrite and key in existing_keys:
+                    skipped += 1
+                    continue
+                is_filed = bool(fallback.get("is_filed"))
+                filing_status = "FILED" if is_filed else "NOT_FILED"
+                filed_date = _normalize_gst_date(fallback.get("filing_date")) if is_filed else None
+                arn = _reports_normalize_arn(fallback.get("arn")) if is_filed else None
+                result = db.execute(
+                    text(
+                        """
+                        INSERT INTO gst_filing_summary (
+                            client_id,
+                            financial_year_id,
+                            return_period,
+                            return_type,
+                            filing_status,
+                            filed_date,
+                            due_date,
+                            arn,
+                            source,
+                            raw_data,
+                            synced_at,
+                            created_by,
+                            updated_at
+                        )
+                        VALUES (
+                            :client_id,
+                            :financial_year_id,
+                            :return_period,
+                            :return_type,
+                            :filing_status,
+                            CAST(:filed_date AS date),
+                            CAST(:due_date AS date),
+                            :arn,
+                            'DERIVED_DATA',
+                            NULL,
+                            CURRENT_TIMESTAMP,
+                            :created_by,
+                            CURRENT_TIMESTAMP
+                        )
+                        ON CONFLICT (client_id, financial_year_id, return_period, return_type)
+                        DO UPDATE SET
+                            filing_status = EXCLUDED.filing_status,
+                            filed_date = EXCLUDED.filed_date,
+                            due_date = EXCLUDED.due_date,
+                            arn = EXCLUDED.arn,
+                            source = EXCLUDED.source,
+                            synced_at = CURRENT_TIMESTAMP,
+                            created_by = EXCLUDED.created_by,
+                            updated_at = CURRENT_TIMESTAMP
+                        """
+                    ),
+                    {
+                        "client_id": client_id,
+                        "financial_year_id": financial_year_id,
+                        "return_period": period,
+                        "return_type": return_type,
+                        "filing_status": filing_status,
+                        "filed_date": filed_date,
+                        "due_date": due_date_value,
+                        "arn": arn,
+                        "created_by": actor_id,
+                    },
+                )
+                upserted += int(result.rowcount or 0)
+        _books_log_gst_activity(
+            db,
+            client_id=client_id,
+            financial_year_id=financial_year_id,
+            module_key="gstr3b",
+            action_type="filing_summary_rebuild",
+            severity="info",
+            entity_type="filing_summary",
+            entity_ids={"returnPeriods": return_periods},
+            details={
+                "upserted": upserted,
+                "skipped": skipped,
+                "overwrite": overwrite,
+                "requestedFinancialYearId": requested_financial_year_id,
+                "financialYearRemapped": bool(financial_year.get("_was_remapped")),
+                "financialYearRemapReason": financial_year.get("_remap_reason"),
+            },
+            created_by=actor_id,
+        )
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+
+    return _http_success(
+        {
+            "financialYearId": financial_year_id,
+            "requestedFinancialYearId": requested_financial_year_id,
+            "financialYearRemapped": bool(financial_year.get("_was_remapped")),
+            "upserted": upserted,
+            "skipped": skipped,
+            "periods": len(return_periods),
+        },
+        message=f"Filing summary rebuilt for {len(return_periods)} period(s).",
+    )
 
 
 def _tagging_ignore_books_sales(
@@ -22714,6 +23828,129 @@ async def gst_reports_missing(
         scope=scope,
         report_type=_reports_report_type(request),
         source=_reports_missing_source(request),
+    )
+
+
+@router.get("/reports/compliance/{client_id}")
+async def gst_reports_compliance(
+    client_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    financial_year_id = _query_financial_year_id(request.query_params, required=True)
+    assert financial_year_id is not None
+    workspace = _resolve_workspace_for_compliance_gst(db, request, user)
+    company = _company_or_404(db, workspace.id, client_id)
+    financial_year = _portal_financial_year_context(
+        db,
+        workspace_id=int(workspace.id),
+        client_id=client_id,
+        financial_year_id=financial_year_id,
+    )
+    scope = _resolve_return_gstin_scope(db, company, request, fallback_to_primary=False)
+    return _reports_compliance_response(
+        db,
+        client_id=client_id,
+        financial_year_id=financial_year_id,
+        financial_year=financial_year,
+        period_scope=_recon_period_scope_from_request(request),
+        scope=scope,
+    )
+
+
+@router.get("/reports/filing-summary/{client_id}")
+async def gst_reports_filing_summary(
+    client_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    requested_financial_year_id = _query_financial_year_id(request.query_params, required=True)
+    assert requested_financial_year_id is not None
+    workspace = _resolve_workspace_for_compliance_gst(db, request, user)
+    company = _company_or_404(db, workspace.id, client_id)
+    period_scope = _recon_period_scope_from_request(request)
+    financial_year = _reports_financial_year_for_client(
+        db,
+        client_id=client_id,
+        financial_year_id=requested_financial_year_id,
+        period_scope=period_scope,
+    )
+    if not financial_year:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Financial year not found for selected client.")
+    scope = _resolve_return_gstin_scope(db, company, request, fallback_to_primary=False)
+    return _reports_filing_summary_response(
+        db,
+        client_id=client_id,
+        requested_financial_year_id=requested_financial_year_id,
+        financial_year=financial_year,
+        period_scope=period_scope,
+        scope=scope,
+    )
+
+
+@router.put("/reports/filing-summary/{client_id}")
+async def gst_reports_filing_summary_update_disabled(
+    client_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> JSONResponse:
+    workspace = _resolve_workspace_for_compliance_gst(db, request, user)
+    _company_or_404(db, workspace.id, client_id)
+    return JSONResponse(
+        status_code=status.HTTP_405_METHOD_NOT_ALLOWED,
+        content={
+            "success": False,
+            "message": 'Manual filing summary updates are disabled. Use "Fetch From GST Portal".',
+        },
+    )
+
+
+@router.post("/reports/filing-summary/{client_id}/rebuild")
+async def gst_reports_filing_summary_rebuild(
+    client_id: int,
+    payload: Dict[str, Any],
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    requested_financial_year_id = _parse_positive_int(
+        str(payload.get("financialYearId") or payload.get("financial_year_id") or request.query_params.get("financialYearId") or "")
+    )
+    if not requested_financial_year_id:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="financialYearId is required.")
+    start_date = _books_parse_filter_date(payload.get("start_date") or payload.get("startDate") or request.query_params.get("start_date") or request.query_params.get("startDate"))
+    end_date = _books_parse_filter_date(payload.get("end_date") or payload.get("endDate") or request.query_params.get("end_date") or request.query_params.get("endDate"))
+    _books_validate_date_range(start_date, end_date)
+    period_scope = {
+        "returnPeriod": _einvoice_normalize_return_period(payload.get("returnPeriod") or payload.get("return_period") or request.query_params.get("returnPeriod") or request.query_params.get("return_period")),
+        "startDate": start_date,
+        "endDate": end_date,
+    }
+    workspace = _resolve_workspace_for_compliance_gst(db, request, user)
+    company = _company_or_404(db, workspace.id, client_id)
+    financial_year = _reports_financial_year_for_client(
+        db,
+        client_id=client_id,
+        financial_year_id=requested_financial_year_id,
+        period_scope=period_scope,
+    )
+    if not financial_year:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Financial year not found for selected client.")
+    parsed_overwrite = _books_parse_bool(payload.get("overwrite"))
+    overwrite = parsed_overwrite if parsed_overwrite is not None else bool(payload.get("overwrite"))
+    scope = _resolve_return_gstin_scope(db, company, request, payload, fallback_to_primary=False)
+    return _reports_filing_summary_rebuild_response(
+        db,
+        user,
+        client_id=client_id,
+        requested_financial_year_id=requested_financial_year_id,
+        financial_year=financial_year,
+        period_scope=period_scope,
+        overwrite=overwrite,
+        scope=scope,
     )
 
 

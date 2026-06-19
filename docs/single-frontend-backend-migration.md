@@ -25,7 +25,7 @@
 | Area | Current state | Target before Java rewrite |
 | --- | --- | --- |
 | Platform backend | Main API and auth on `8116` | Keep as single public API entry point |
-| GST backend | Node service on `5102`, still called through platform backend gateway for remaining Compliance GST IMS, report routes, ledger, and month-close paths; context, clients/GSTINs, financial years, uploads, database cloud-file handoff, portal candidate file listing, portal preview/apply, GSTR-1/GSTR-2B/GSTR-3B/E-invoice imports, direct books sales/purchases routes/exports/imports, generated GSTR-1 downloads, Books Sales GSTR-1 JSON, File GSTR-1 helpers, all books-import routes, optimized reconciliation-v2 reads, all standard reconciliation routes, all tagging review/manual/auto-tag/restore/all/B2C workflows, and foundational reconciliation report reads now run in `platform/backend` | Continue Compliance GST separately from the top-level GST Portal module; continue Go 7 reports |
+| GST backend | Node service on `5102`, still called through platform backend gateway for remaining Compliance GST IMS, report routes, ledger, and month-close paths; context, clients/GSTINs, financial years, uploads, database cloud-file handoff, portal candidate file listing, portal preview/apply, GSTR-1/GSTR-2B/GSTR-3B/E-invoice imports, direct books sales/purchases routes/exports/imports, generated GSTR-1 downloads, Books Sales GSTR-1 JSON, File GSTR-1 helpers, all books-import routes, optimized reconciliation-v2 reads, all standard reconciliation routes, all tagging review/manual/auto-tag/restore/all/B2C workflows, foundational reconciliation report reads, and compliance/filing-summary data report reads now run in `platform/backend` | Continue Compliance GST separately from the top-level GST Portal module; continue Go 7 reports |
 | Payroll backend | All known Payroll routes run inside `platform/backend`; the `5106` sidecar proxy/auto-start dependency was removed; first Flyway draft exists at `platform/backend/db/migration/V3__payroll_tables.sql` | Validate Payroll Flyway ownership, then keep Node source reference-only until parity acceptance |
 | Tracker backend | Tracker routes run inside `platform/backend`; legacy Node source is not launched by platform scripts; first Flyway draft exists at `platform/backend/db/migration/V2__tracker_tables.sql` | Validate Tracker Flyway ownership and retire legacy source after parity acceptance |
 | 26AS backend | Known 26AS public route groups now run in `platform/backend`, including profile, generic data/import/demo, Data Dock upload/preview/save/export, Recon Hub, Credit Link, reconciliation, gaps, TDS Receivables, and Form 26AS portal sync state routes; the proxy fallback and `3310` launch dependency were removed | Keep legacy Node source reference-only until parity acceptance and plan Flyway-owned table split later |
@@ -49,7 +49,7 @@ These folders are retained for reference or bridge parity while the app is conso
 
 1. Keep tightening guards around legacy standalone folders without deleting them prematurely.
 2. Clean or remap the 10 orphan `payroll_master_records` rows found by the Payroll entity audit before hard Payroll foreign keys are added.
-3. Continue Compliance GST consolidation using `docs/compliance-gst-consolidation-prep.md`; next Go 7 report slice is compliance and filing-summary reports.
+3. Continue Compliance GST consolidation using `docs/compliance-gst-consolidation-prep.md`; next Go 7 report slice is dashboard/settings/control-style report routes plus the filing-summary portal-fetch decision.
 4. Create Spring Boot/Flyway foundation only after the single public frontend/backend surface and first sidecar merge pattern are stable.
 
 ## Completed Slices
@@ -101,3 +101,4 @@ These folders are retained for reference or bridge parity while the app is conso
 - Compliance GST Go 6 phase 7 moved GSTR1/books and GSTR2B/purchases restore-tags and all-transactions views into `platform/backend`.
 - Compliance GST Go 6 phase 8 moved B2C summary, detailed comparison, and tagged B2C views into `platform/backend`; the tagging route group is now native.
 - Compliance GST Go 7 phase 1 moved reconciliation-summary, matched, mismatched, and missing report reads into `platform/backend`.
+- Compliance GST Go 7 phase 2 moved compliance and filing-summary data/rebuild report reads into `platform/backend`, with manual filing-summary PUT returning the same disabled operation response and portal fetch left sidecar-backed.
