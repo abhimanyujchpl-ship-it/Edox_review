@@ -4,7 +4,7 @@ This is the parallel Java Spring Boot backend for the Edox_JW migration.
 
 Current status:
 
-- Go 10 accounting, KYC, reports, finance reporting, books closure, and debtors follow-up route foundation.
+- Go 11 Payroll foundation route ownership and Java-owned Payroll Flyway draft.
 - Runs separately from the Python backend.
 - Default local port: `8126`.
 - Current Python backend remains the source of truth on `8116`.
@@ -195,6 +195,39 @@ Implemented route groups:
 
 This is a route-ownership foundation, not final cutover approval. Before routing these modules permanently to Java, run frontend parity smoke against Java `8126`, compare finance statement/adjustment engines and debtors upload/report behavior against Python, and add Flyway migrations for any tables Java will own.
 
+## Payroll Foundation
+
+Go 11 adds Java route foundations for `/api/payroll/*`.
+
+Implemented route groups:
+
+- shell and navigation:
+  - `GET /api/payroll/health`
+  - `GET /api/payroll/menu`
+  - `GET /api/payroll/overview`
+- access and dashboards:
+  - `GET /api/payroll/entities`
+  - `GET /api/payroll/access-context`
+  - `GET /api/payroll/leave-approvers`
+  - `GET /api/payroll/dashboard`
+  - `GET /api/payroll/onboarding-status`
+- business settings:
+  - company details
+  - payout date
+  - compliance details, organization units, users, roles, departments, designations, and function roles
+- master setup:
+  - employee-management masters
+  - leave-management masters
+  - attendance-management masters
+- salary setup:
+  - salary structures, components, statutory rules, preview/import/export/status/default/duplicate shells
+  - employee salary assignment options, list/detail/create/update/delete/import/export
+  - salary-advice processing settings singleton
+
+The validated Payroll migration is now in Java's Flyway path as `db/migration/V3__payroll_tables.sql`. It intentionally does not add hard `entity_id -> companies(id)` foreign keys; those remain blocked until the documented Payroll orphan cleanup is completed and re-audited.
+
+Payroll cutover is not approved yet. Before pointing the frontend to Java for Payroll permanently, run live smoke against Java `8126` for dashboard, onboarding, settings, masters, salary structures, and salary assignments. Go 12 still owns the behavior-heavy Java migration for leave, attendance, approvals, payouts, payroll generation, reports, notifications, and tickets.
+
 ## Database And Flyway
 
 The default `local` profile does not create a datasource and does not touch the Edox database.
@@ -215,6 +248,7 @@ Flyway settings in the `db` profile:
 - `spring.flyway.baseline-version=1`
 - `spring.flyway.baseline-description=Existing Edox Python schema`
 - `db/migration/V2__tracker_tables.sql` is present for Java-owned Tracker schema migration.
+- `db/migration/V3__payroll_tables.sql` is present for Java-owned Payroll schema migration without hard company foreign keys.
 
 Do not point the `db` profile at the shared Edox database until the Java/Flyway baseline is approved for that environment.
 

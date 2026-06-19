@@ -682,28 +682,44 @@ Remaining before Go 10 cutover:
 
 ### Go 11 - Payroll Foundation, Access, Settings, And Masters
 
-Status: `[ ]`
+Status: `[~]`
 
 Goal: Move Payroll foundation routes while respecting the existing payroll data cleanup gate.
 
 Checklist:
 
-- [ ] Implement Payroll shell/access/dashboard/onboarding routes.
-- [ ] Implement settings routes.
-- [ ] Implement masters routes.
-- [ ] Implement salary setup and salary assignment foundation.
-- [ ] Preserve platform 404 for unknown Payroll paths.
-- [ ] Keep hard company FKs blocked until payroll cleanup audit exits cleanly.
+- [x] Implement Payroll shell/access/dashboard/onboarding routes.
+- [x] Implement settings routes for company details and payout date.
+- [x] Implement masters routes for business settings, employee management, leave management, and attendance management.
+- [x] Implement salary setup and salary assignment foundation.
+- [x] Preserve platform 404 for unknown Payroll paths; Java only maps known Payroll route groups.
+- [x] Keep hard company FKs blocked until payroll cleanup audit exits cleanly.
+- [x] Move the validated idempotent Payroll Flyway draft into the Java migration path as `V3__payroll_tables.sql`.
 
 Verification:
 
 - [ ] Payroll dashboard loads.
 - [ ] Payroll settings/masters work for `sai`.
-- [ ] No hard FK migration is added prematurely.
+- [x] No hard FK migration is added prematurely.
+- [x] Default Java test suite passes with Payroll routes and `V3__payroll_tables.sql` loaded.
 
 Deliverable:
 
 - Java Payroll foundation routes.
+
+Implemented in Go 11:
+
+- `com.jnb.edox.payroll.PayrollService`
+- `PayrollController`
+- `db/migration/V3__payroll_tables.sql`
+- Focused tests for Payroll Flyway ownership, shell payloads, and safe no-database behavior.
+
+Remaining before Payroll cutover:
+
+- Run live frontend smoke for Payroll dashboard, onboarding, business settings, master setup, salary structures, and salary assignments through Java `8126`.
+- Compare Java route behavior against `platform/backend/tests/test_payroll_native_routes.py`.
+- Keep Go 12 side-effect workflows in Python until Java preserves leave, attendance, approvals, payouts, payroll generation, reports, notifications, and ticket behavior.
+- Do not add hard Payroll `entity_id -> companies(id)` foreign keys until the documented orphan `payroll_master_records` cleanup is completed and re-audited.
 
 ### Go 12 - Payroll Operations, Approvals, Payouts, And Reports
 
@@ -1012,3 +1028,4 @@ Each domain go should satisfy this before being marked complete:
 | 2026-06-19 | Go 8 completed: Java shared files/reports foundation added and verified with default tests. |
 | 2026-06-19 | Go 9 advanced readiness updated: Tracker backend route foundation verified with default tests plus disposable PostgreSQL Tracker smoke. |
 | 2026-06-19 | Go 10 route foundation added for Books, KYC, Reports, Books Closure, Debtors Follow-up, and Finance Reporting; default Java tests pass, live parity remains pending. |
+| 2026-06-19 | Go 11 Payroll foundation added with Java shell/access/dashboard/onboarding, settings, masters, salary setup, salary assignments, and Java-owned `V3__payroll_tables.sql`; default Java tests pass, live Payroll parity remains pending. |

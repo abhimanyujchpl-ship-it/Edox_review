@@ -17,6 +17,7 @@ import com.jnb.edox.files.StoredUpload;
 import com.jnb.edox.health.JavaBackendHealthController;
 import com.jnb.edox.health.DatabaseReadinessController;
 import com.jnb.edox.masteradmin.MasterAdminService;
+import com.jnb.edox.payroll.PayrollService;
 import com.jnb.edox.platform.CorePlatformService;
 import com.jnb.edox.platform.TeamAttachmentService;
 import com.jnb.edox.tracker.TrackerService;
@@ -85,6 +86,9 @@ class EdoxJnbApiApplicationTests {
 
     @Autowired
     private AccountingService accountingService;
+
+    @Autowired
+    private PayrollService payrollService;
 
     @Autowired
     private ObjectProvider<JdbcTemplate> jdbcTemplateProvider;
@@ -449,6 +453,11 @@ class EdoxJnbApiApplicationTests {
     }
 
     @Test
+    void payrollFlywayMigrationIsOwnedByJavaPath() {
+        assertThat(new ClassPathResource("db/migration/V3__payroll_tables.sql").exists()).isTrue();
+    }
+
+    @Test
     void trackerRoutesFailSafelyWhenDatabaseIsNotConfigured() {
         if (Boolean.TRUE.equals(databaseReadinessController.dbReadiness().getBody().get("configured"))) {
             return;
@@ -472,6 +481,74 @@ class EdoxJnbApiApplicationTests {
                 .isInstanceOf(ApiException.class)
                 .extracting("status")
                 .isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
+    }
+
+    @Test
+    void payrollRoutesFailSafelyWhenDatabaseIsNotConfigured() {
+        if (Boolean.TRUE.equals(databaseReadinessController.dbReadiness().getBody().get("configured"))) {
+            return;
+        }
+
+        AuthenticatedUser user = new AuthenticatedUser(
+                12L,
+                "payroll_user",
+                "payroll_user@example.test",
+                "Payroll User",
+                "ADMIN",
+                true,
+                101,
+                101,
+                List.of(),
+                List.of("payroll"),
+                Map.of()
+        );
+        UsernamePasswordAuthenticationToken authentication = new UsernamePasswordAuthenticationToken(user, null);
+
+        assertThatThrownBy(() -> payrollService.entities(authentication, null))
+                .isInstanceOf(ApiException.class)
+                .extracting("status")
+                .isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
+        assertThatThrownBy(() -> payrollService.dashboard(authentication, 1L, "2026-06"))
+                .isInstanceOf(ApiException.class)
+                .extracting("status")
+                .isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
+    }
+
+    @Test
+    void payrollShellsExposeStablePayloads() {
+        AuthenticatedUser user = new AuthenticatedUser(
+                13L,
+                "payroll_admin",
+                "payroll_admin@example.test",
+                "Payroll Admin",
+                "ADMIN",
+                true,
+                101,
+                101,
+                List.of(),
+                List.of("payroll"),
+                Map.of()
+        );
+        UsernamePasswordAuthenticationToken authentication = new UsernamePasswordAuthenticationToken(user, null);
+
+        assertThat(payrollService.health())
+                .containsEntry("module", "Payroll")
+                .containsEntry("status", "ready")
+                .containsEntry("backend", "java-platform");
+        assertThat(payrollService.menu())
+                .containsEntry("module", "Payroll")
+                .containsKey("primary");
+        assertThat(payrollService.overview(authentication, 7L))
+                .containsEntry("entity_id", 7L)
+                .containsEntry("status", "shell_ready");
+        assertThat(payrollService.salaryStructurePreview(authentication, Map.of(
+                "components", List.of(
+                        Map.of("component_type", "earning", "calculation_value", 50000),
+                        Map.of("component_type", "deduction", "calculation_value", 5000)
+                )
+        )))
+                .containsEntry("success", true)
+                .containsKey("data");
     }
 
     @Test
