@@ -43,6 +43,15 @@ class MasterAdminContractTests(unittest.TestCase):
         self.assertIn("/api/auth/master-admin/login", routes)
         self.assertIn("POST", routes["/api/auth/master-admin/login"])
 
+    def test_master_admin_login_accepts_username_or_email(self):
+        repo_root = Path(__file__).resolve().parents[3]
+        auth_api = repo_root / "platform" / "backend" / "app" / "api" / "auth.py"
+        content = auth_api.read_text(encoding="utf-8")
+
+        self.assertIn("Username or email is required.", content)
+        self.assertIn("Invalid username/email or password.", content)
+        self.assertNotIn("A valid email is required.", content)
+
     def test_platform_master_admin_routes_do_not_use_legacy_standalone_prefixes(self):
         for route in master_admin.router.routes:
             path = getattr(route, "path", "")

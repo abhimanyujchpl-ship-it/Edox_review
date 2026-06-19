@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
-import { CircleUserRound, LogOut, Mail, Menu, Phone, X } from "lucide-react";
+import { CircleUserRound, LogOut, Mail, Menu, Phone, ShieldCheck, X } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 
 import api from "../lib/api";
@@ -377,6 +377,7 @@ export default function ModuleShell({
     () => moduleOptions.filter((option) => canAccessModule(user, option.key)),
     [moduleOptions, user]
   );
+  const isMasterAdminUser = (user?.role || "").toUpperCase() === "MASTER_ADMIN";
   const navigationMatch = useMemo(() => getNavigationMatch(location.pathname), [location.pathname]);
 
   useEffect(() => {
@@ -1111,6 +1112,18 @@ export default function ModuleShell({
                   >
                     Top-Level Modules
                   </button>
+                  {isMasterAdminUser ? (
+                    <button
+                      onClick={() => {
+                        setModuleMenuOpen(false);
+                        navigate("/master-admin/dashboard");
+                      }}
+                      className="w-full rounded-lg px-2.5 py-2 text-left text-xs text-slate-600 hover:bg-slate-100 flex items-center gap-2"
+                    >
+                      <ShieldCheck className="w-3.5 h-3.5" />
+                      Master Admin
+                    </button>
+                  ) : null}
                   {visibleModuleOptions.map((option) => (
                     <button
                       key={option.key}

@@ -82,3 +82,21 @@ test("platform frontend does not import standalone Master Admin app sources", as
 
   expect(failures).toEqual([]);
 });
+
+test("MASTER_ADMIN users can see canonical Master Admin entry points", async () => {
+  const moduleHome = await readFile(path.join(CANONICAL_PLATFORM_SOURCE_ROOT, "pages/module/ModuleHomePage.tsx"), "utf8");
+  const moduleShell = await readFile(path.join(CANONICAL_PLATFORM_SOURCE_ROOT, "components/ModuleShell.tsx"), "utf8");
+  const masterAdminLogin = await readFile(
+    path.join(CANONICAL_PLATFORM_SOURCE_ROOT, "pages/master-admin/MasterAdminLoginPage.tsx"),
+    "utf8",
+  );
+
+  for (const content of [moduleHome, moduleShell]) {
+    expect(content).toContain("MASTER_ADMIN");
+    expect(content).toContain("Master Admin");
+    expect(content).toContain("/master-admin/dashboard");
+  }
+
+  expect(masterAdminLogin).toContain("Username or email");
+  expect(masterAdminLogin).toContain("sai or masteradmin@edox.app");
+});

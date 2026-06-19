@@ -249,22 +249,22 @@ def master_admin_login(
     payload: MasterAdminLoginRequest,
     db: Session = Depends(get_db),
 ) -> LoginResponse:
-    email = _normalize_identifier(payload.email)
+    identifier = _normalize_identifier(payload.email)
     password = payload.password or ""
 
-    if not email or "@" not in email:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="A valid email is required.")
+    if not identifier:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Username or email is required.")
     if not password:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Password is required.")
 
     try:
-        user = _find_user_for_login(db, email)
+        user = _find_user_for_login(db, identifier)
     except OperationalError as exc:
         _raise_db_unavailable(exc)
     if not user or not verify_password(password, user.password_hash):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid email or password.",
+            detail="Invalid username/email or password.",
         )
     if not user.is_active:
         raise HTTPException(

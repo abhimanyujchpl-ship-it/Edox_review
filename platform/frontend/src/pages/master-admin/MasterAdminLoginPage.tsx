@@ -7,7 +7,7 @@ import { useMasterAdminAuth } from "../../contexts/MasterAdminAuthContext";
 export default function MasterAdminLoginPage() {
   const { login } = useMasterAdminAuth();
   const navigate = useNavigate();
-  const [email, setEmail] = useState("");
+  const [identifier, setIdentifier] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState("");
@@ -19,7 +19,7 @@ export default function MasterAdminLoginPage() {
     setLoading(true);
 
     try {
-      await login(email, password);
+      await login(identifier, password);
       navigate("/master-admin/dashboard", { replace: true });
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "Server error, please try again");
@@ -62,13 +62,13 @@ export default function MasterAdminLoginPage() {
 
         <form className="space-y-4" onSubmit={onSubmit}>
           <div>
-            <label className="block text-xs font-medium text-slate-600 mb-1.5">Email</label>
+            <label className="block text-xs font-medium text-slate-600 mb-1.5">Username or email</label>
             <input
-              type="email"
-              value={email}
-              onChange={(event) => setEmail(event.target.value)}
+              type="text"
+              value={identifier}
+              onChange={(event) => setIdentifier(event.target.value)}
               className="w-full h-11 rounded-xl border border-slate-200 px-3 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-200 focus:border-blue-500 transition"
-              placeholder="masteradmin@edox.app"
+              placeholder="sai or masteradmin@edox.app"
               autoFocus
               required
             />
