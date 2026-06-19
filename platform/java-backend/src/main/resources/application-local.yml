@@ -1,0 +1,5 @@
+# Database and Flyway are intentionally introduced in Go 3.
+# Go 2 must remain a runnable Java shell that does not touch the Edox database.
+spring:
+  main:
+    banner-mode: console

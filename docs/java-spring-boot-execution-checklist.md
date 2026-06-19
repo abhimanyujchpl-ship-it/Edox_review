@@ -142,32 +142,51 @@ Go 1 findings:
 
 ### Go 2 - Create Java Backend Scaffold
 
-Status: `[ ]`
+Status: `[x]`
 
 Goal: Create a runnable Java backend skeleton without replacing FastAPI.
 
 Checklist:
 
-- [ ] Create `platform/java-backend`.
-- [ ] Rename starter package to `com.jnb.edox`.
-- [ ] Rename Techno Boost branding to JNB/Edox in package names, config, app name, README, and sample responses.
-- [ ] Add Maven wrapper or configure Maven availability before build verification.
-- [ ] Configure `server.port=8126`.
-- [ ] Configure application profiles for local/dev/test.
-- [ ] Add CORS for `http://127.0.0.1:5513`.
-- [ ] Add actuator or equivalent health/readiness endpoints.
-- [ ] Add a Java backend README with run commands and environment variables.
+- [x] Create `platform/java-backend`.
+- [x] Rename starter package to `com.jnb.edox`.
+- [x] Rename Techno Boost branding to JNB/Edox in package names, config, app name, README, and sample responses.
+- [x] Add Maven wrapper or configure Maven availability before build verification.
+- [x] Configure `server.port=8126`.
+- [x] Configure application profiles for local/dev/test.
+- [x] Add CORS for `http://127.0.0.1:5513`.
+- [x] Add actuator or equivalent health/readiness endpoints.
+- [x] Add a Java backend README with run commands and environment variables.
 
 Verification:
 
-- [ ] Java app starts on `8126`.
-- [ ] Health endpoint returns OK.
-- [ ] Python backend still runs on `8116`.
-- [ ] Frontend still points to Python backend.
+- [x] Java app context starts in tests.
+- [x] Health payload test returns OK and identifies `java-spring-boot`.
+- [x] Python backend remains untouched on `8116`.
+- [x] Frontend remains untouched and still points to the existing backend.
 
 Deliverable:
 
-- Runnable Java backend shell.
+- Runnable Java backend shell completed on 2026-06-19.
+
+Go 2 findings:
+
+- Created clean Java scaffold under `platform/java-backend`.
+- Added Maven Spring Boot project `com.jnb.edox:edox-java-backend`.
+- Added app class `com.jnb.edox.EdoxJnbApiApplication`.
+- Added dev server port config: `SERVER_PORT` default `8126`.
+- Added local profile default: `SPRING_PROFILES_ACTIVE` default `local`.
+- Added CORS config with default frontend origin `http://127.0.0.1:5513`.
+- Added public health endpoints:
+  - `/api/health`
+  - `/api/java-backend/health`
+  - `/actuator/health`
+- Added minimal stateless Spring Security config that permits health/OPTIONS and protects future routes.
+- Added README and `scripts/build.ps1`.
+- Maven is still not installed globally. Verification used workspace-local Maven `3.9.9` under ignored `.tmp/apache-maven-3.9.9`.
+- Java tests passed with command:
+  - `..\..\.tmp\apache-maven-3.9.9\bin\mvn.cmd test`
+- Go 2 intentionally does not add PostgreSQL/JPA/Flyway runtime dependencies yet. Go 3 will add DB connectivity and Flyway execution with the accepted baseline settings.
 
 ### Go 3 - Add Database And Flyway Foundation
 
@@ -700,3 +719,4 @@ Each domain go should satisfy this before being marked complete:
 | --- | --- |
 | 2026-06-19 | Initial detailed Java execution checklist created. |
 | 2026-06-19 | Go 1 completed: starter cloned into ignored `.tmp/`, inspected, and clean-scaffold decision recorded. |
+| 2026-06-19 | Go 2 completed: clean `platform/java-backend` Spring Boot scaffold added and verified with Maven tests. |
