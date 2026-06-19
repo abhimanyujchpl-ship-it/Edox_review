@@ -20,7 +20,7 @@ The target remains:
 | 5 | Flyway schema ownership inventory | Map current tables/indexes/startup DDL to owning domains: core/auth, tracker, payroll, 26AS, GST Portal, Compliance GST, TDS, external connectors, automation agent, and sync/collector. | Completed |
 | 6 | Runtime DDL cleanup plan | Identify remaining `CREATE TABLE`, `ALTER TABLE`, and `CREATE INDEX` startup code that must move to Flyway before Java owns each domain. | Completed |
 | 7 | Data cleanup before constraints | Prepare cleanup/remap plan for known data integrity risks, starting with the 10 orphan `payroll_master_records` rows. | Completed |
-| 8 | API contract locking | Add or document contract locks for routes Spring Boot must preserve, including request/response shape and not-found behavior. | Pending |
+| 8 | API contract locking | Add or document contract locks for routes Spring Boot must preserve, including request/response shape and not-found behavior. | Completed |
 | 9 | Java-readiness handoff | Produce the final migration checklist, domain order, open risks, and first Spring Boot foundation scope. | Pending |
 
 ## Go 1 Result
@@ -130,6 +130,23 @@ Java readiness decision:
 - Do not add hard Payroll company FKs until `tools/audit_payroll_entity_scope.py` exits `0`.
 - The actual database cleanup needs business confirmation for whether entity IDs `16`, `17`, and `18` should be remapped, deleted after export, or remapped to an approved archival company.
 - Go 8 can proceed with API contract/readiness guards while the data-write decision is pending.
+
+## Go 8 Result
+
+The Java API contract readiness index is recorded in `docs/java-api-contract-readiness.md`.
+
+Code and docs changes:
+
+- Added `platform/backend/tests/test_java_api_contract_readiness.py` to keep the Java handoff route prefixes, router mounts, existing guard matrix, sidecar-port boundary, not-found behavior, and automation boundary decisions aligned.
+- Documented the Spring Boot replacement target as the current `platform/backend/app/api/router.py` `/api/*` surface.
+- Kept Tracker, Payroll, 26AS, GST Portal, and Compliance GST as platform-native contracts with no catch-all sidecar fallback.
+- Reconfirmed that TRACES live browser automation must not be auto-started from Spring Boot and belongs behind an explicit workstation/browser automation boundary.
+
+Java readiness decision:
+
+- Spring Boot should start by preserving the platform `/api/*` contract and introducing Flyway/security/request-context infrastructure before replacing domain implementations.
+- Domain-by-domain Java migration should keep the existing backend and frontend guards green or replace them with equivalent Java-side contract tests.
+- Go 9 should produce the final Java handoff checklist, domain order, and first Spring Boot foundation scope.
 
 ## Verification
 

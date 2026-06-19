@@ -48,7 +48,7 @@ These folders are retained for reference or bridge parity while the app is conso
 
 ## Next Slices
 
-1. Continue Go 8 of the Java readiness cleanup tracker in `docs/java-spring-boot-readiness-cleanup.md`: API contract/readiness guards.
+1. Complete Go 9 of the Java readiness cleanup tracker in `docs/java-spring-boot-readiness-cleanup.md`: final Java handoff checklist, domain order, open risks, and first Spring Boot foundation scope.
 2. Keep tightening guards around legacy standalone folders without deleting them prematurely.
 3. Use `docs/runtime-ddl-cleanup-plan.md` while drafting new Flyway migrations.
 4. Use `docs/flyway-validation-compliance-gst.md` while planning the Java/Spring Boot Flyway runner for Compliance GST.
@@ -75,6 +75,7 @@ These folders are retained for reference or bridge parity while the app is conso
 - Java readiness cleanup Go 5 documented Flyway schema ownership in `docs/flyway-schema-ownership-inventory.md` and added a static backend guard for current Flyway drafts and runtime-DDL source files.
 - Java readiness cleanup Go 6 documented runtime-DDL cleanup sequencing in `docs/runtime-ddl-cleanup-plan.md` and added a guard that fails if new platform runtime-DDL source files appear without being planned.
 - Java readiness cleanup Go 7 documented the Payroll data cleanup gate in `docs/payroll-data-cleanup-before-constraints.md`; hard Payroll company FKs remain blocked until the read-only audit exits cleanly after business-approved remap/delete.
+- Java readiness cleanup Go 8 documented the Spring Boot API handoff in `docs/java-api-contract-readiness.md` and added `platform/backend/tests/test_java_api_contract_readiness.py` to lock route prefixes, current router mounts, existing guards, not-found behavior, sidecar-port boundaries, and automation boundaries.
 - Added a backend consolidation map covering sidecar classification, merge order, public API contracts, and Flyway preparation.
 - Tracker consolidation prep now has route/table inventory plus sidecar API behavior tests for health, entities, dashboard, rent, generic module, upload batches, and fixed-assets.
 - Tracker read-only routes `health`, `ping`, `entities`, `dashboard`, validation TB mock, fixed-assets read/report/status/master GET routes, fixed-assets master mutations, fixed-assets asset create/update/import, fixed-assets delete, attachment append, tracker-status update, core rent routes, rent imports/upload batches, entity writes, and generic Tracker module routes now run natively in `platform/backend`.

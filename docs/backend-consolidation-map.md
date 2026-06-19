@@ -15,7 +15,7 @@ The later target is:
 
 The cleanup sequence before Java work is tracked in `docs/java-spring-boot-readiness-cleanup.md`.
 
-The Flyway schema ownership inventory is tracked in `docs/flyway-schema-ownership-inventory.md`. Runtime DDL cleanup sequencing is tracked in `docs/runtime-ddl-cleanup-plan.md`.
+The Flyway schema ownership inventory is tracked in `docs/flyway-schema-ownership-inventory.md`. Runtime DDL cleanup sequencing is tracked in `docs/runtime-ddl-cleanup-plan.md`. The Spring Boot API handoff index is tracked in `docs/java-api-contract-readiness.md`.
 
 ## Classification Rules
 
@@ -105,12 +105,13 @@ Tracker and Payroll Flyway validation is complete. Details are in `docs/flyway-v
 
 Flyway baseline decision is complete. Use Flyway `baselineOnMigrate` with baseline version `1` for the existing database instead of creating a large `V1__baseline_existing_schema.sql` snapshot right now. Details are in `docs/flyway-baseline-decision.md`.
 
-The next implementation slice is Go 8 of the Java readiness cleanup:
+The next implementation slice is Go 9 of the Java readiness cleanup:
 
-1. Add or document API contract/readiness guards for routes Spring Boot must preserve.
-2. Keep `docs/runtime-ddl-cleanup-plan.md` as the guardrail while drafting new Flyway migrations.
-3. Use the Compliance GST validation result in `docs/flyway-validation-compliance-gst.md` while planning the Java/Spring Boot Flyway runner.
-4. Keep Payroll hard-FK enforcement blocked until `docs/payroll-data-cleanup-before-constraints.md` is executed and the audit exits cleanly.
+1. Produce the final Java migration checklist, domain order, open risks, and first Spring Boot foundation scope.
+2. Use `docs/java-api-contract-readiness.md` as the route-contract handoff index.
+3. Keep `docs/runtime-ddl-cleanup-plan.md` as the guardrail while drafting new Flyway migrations.
+4. Use the Compliance GST validation result in `docs/flyway-validation-compliance-gst.md` while planning the Java/Spring Boot Flyway runner.
+5. Keep Payroll hard-FK enforcement blocked until `docs/payroll-data-cleanup-before-constraints.md` is executed and the audit exits cleanly.
 
 ## Current Guard Coverage
 
@@ -123,3 +124,4 @@ The next implementation slice is Go 8 of the Java readiness cleanup:
 | Compliance GST | Go 10 completed: native platform context, entities, clients/GSTINs, financial years, upload history/files, database cloud-file handoff, portal candidate file listing, portal preview/apply, return imports/data routes, E-invoice routes, direct books sales/purchases routes/exports/imports, generated GSTR-1 downloads, selected Books Sales GSTR-1 JSON, File GSTR-1 helpers, all books-import routes, optimized reconciliation-v2 reads, all standard reconciliation routes, all tagging review/manual/auto-tag/restore/all/B2C workflows, foundational reconciliation report reads, compliance/filing-summary data report reads, base dashboard/settings/control/quality/audit report routes, filing report views, advanced/core/operational report groups, IMS summary/records/export/actions/approvals/fetch-history routes, and ledgers/month-close workflows now run inside `platform/backend`; contract guards lock sidecar inventory, native route ordering, no catch-all fallback, no sidecar env defaults, no legacy launch/watch dependency, and the validated first Flyway draft. |
 | GST Portal | Runtime consolidation is complete for the top-level GST Portal module; source is platform-owned under `external_portals`; route registration lock tracks native groups, no Compliance GST catch-all fallback, and the legacy backend shim-only status. |
 | External Connector workstation agents | Correctly separate by design; remaining work is documentation/config cleanup and contract hardening. Single-surface frontend guards block direct browser calls to TRACES `4105`; Go 3 made the server-side TRACES local adapter explicit/config-gated before Java. |
+| Java API handoff | Go 8 route-contract index is in `docs/java-api-contract-readiness.md`; static backend guard locks the Spring Boot route prefixes, current router mounts, guard matrix, not-found behavior, sidecar-port boundary, and no implicit Node/Playwright automation startup. |
