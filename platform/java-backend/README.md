@@ -4,12 +4,12 @@ This is the parallel Java Spring Boot backend for the Edox_JW migration.
 
 Current status:
 
-- Go 4 shared API/error/request-context foundation only.
+- Go 5 auth/session/current-user foundation.
 - Runs separately from the Python backend.
 - Default local port: `8126`.
 - Current Python backend remains the source of truth on `8116`.
 - Current frontend remains the single browser app on `5513`.
-- Database and Flyway execution are opt-in through the `db` profile.
+- Database, Flyway, and live auth verification are opt-in through the `db` profile.
 
 ## Run
 
@@ -28,6 +28,29 @@ Health checks:
 - `http://127.0.0.1:8126/api/java-backend/request-context`
 - `http://127.0.0.1:8126/actuator/health`
 
+## Auth And Session Foundation
+
+Go 5 adds the first Java implementation of the current FastAPI auth contract:
+
+- `POST /api/auth/login`
+- `POST /api/auth/master-admin/login`
+- `POST /api/auth/logout`
+- `POST /api/auth/register`
+- `POST /api/auth/reset-password`
+- `GET /api/auth/me`
+- `GET /api/me`
+- `GET /api/me/effective-access`
+
+The Java implementation preserves the current response style with `access_token`, `token_type`, `expires_at`, and the user access payload. Session tokens are stored as SHA-256 hashes in `user_sessions`, matching the Python backend pattern.
+
+Password verification supports the current bcrypt hashes and the legacy `pbkdf2_sha256$...` format found in older Edox users.
+
+The default `local` profile still has no datasource. Auth routes in that profile return a controlled `503` instead of touching any database. Configure the `db` profile only against a safe database target.
+
+Auth settings:
+
+- `EDOX_AUTH_ACCESS_TOKEN_EXPIRE_MINUTES`, default `480`
+
 ## Shared API Foundation
 
 Go 4 adds the shared behavior that future migrated route groups should use:
@@ -35,7 +58,7 @@ Go 4 adds the shared behavior that future migrated route groups should use:
 - `X-Request-Id` is accepted from the client or generated server-side.
 - The same `X-Request-Id` is returned on the response.
 - `X-License-Id`, `X-Workspace-Id`, and `workspace_id` are parsed into a request context.
-- Authenticated user fields exist in the request context as a scaffold; real session/user loading starts in Go 5.
+- Authenticated user fields are populated from bearer sessions when the Java DB profile is active.
 - API errors keep FastAPI-compatible `detail` while also carrying status/path/request metadata.
 - Unknown `/api/**` paths have a platform 404 fallback instead of any sidecar proxy behavior.
 
@@ -68,6 +91,19 @@ Flyway settings in the `db` profile:
 - `spring.flyway.baseline-description=Existing Edox Python schema`
 
 Do not point the `db` profile at the shared Edox database until the Java/Flyway baseline is approved for that environment.
+
+Optional disposable auth smoke:
+
+```powershell
+$env:SPRING_PROFILES_ACTIVE = "db"
+$env:EDOX_DB_JDBC_URL = "jdbc:postgresql://127.0.0.1:15433/edox_java_auth_smoke"
+$env:EDOX_DB_USERNAME = "postgres"
+$env:EDOX_DB_PASSWORD = "edox_test"
+$env:EDOX_JAVA_AUTH_SMOKE = "true"
+mvn test
+```
+
+This smoke is meant for a throwaway PostgreSQL database only. It verifies register, login, bearer lookup, logout, and revoked-token rejection.
 
 ## Build
 

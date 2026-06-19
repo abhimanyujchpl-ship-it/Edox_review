@@ -314,32 +314,69 @@ Go 4 findings:
 
 ### Go 5 - Auth, Session, And `/api/me`
 
-Status: `[ ]`
+Status: `[x]`
 
 Goal: Preserve login/session/user context behavior before domain APIs move.
 
 Checklist:
 
-- [ ] Implement `/api/auth/login`.
-- [ ] Implement `/api/auth/master-admin/login`.
-- [ ] Implement logout/session revoke route if present in Python contract.
-- [ ] Implement `/api/me`.
-- [ ] Preserve username or email login behavior.
-- [ ] Preserve inactive account handling.
-- [ ] Preserve `MASTER_ADMIN` role handling.
-- [ ] Preserve user response fields used by frontend permissions.
-- [ ] Preserve accessible license response shape.
+- [x] Implement `/api/auth/login`.
+- [x] Implement `/api/auth/master-admin/login`.
+- [x] Implement logout/session revoke route if present in Python contract.
+- [x] Implement `/api/auth/me`.
+- [x] Implement `/api/me`.
+- [x] Implement `/api/me/effective-access`.
+- [x] Preserve username or email login behavior.
+- [x] Preserve inactive account handling.
+- [x] Preserve `MASTER_ADMIN` role handling.
+- [x] Preserve user response fields used by frontend permissions.
+- [x] Preserve accessible license response shape with defensive fallbacks while Java module tables are still moving.
+- [x] Preserve bcrypt and legacy `pbkdf2_sha256$...` password verification.
+- [x] Preserve SHA-256 session token hash storage.
+- [x] Populate Java request context from bearer sessions.
 
 Verification:
 
-- [ ] `sai` can login normally against Java in a local test.
-- [ ] `sai` can login to Master Admin against Java in a local test.
-- [ ] Frontend user payload fields match the Python response contract.
-- [ ] Python backend remains available as rollback.
+- [x] Default local Java tests pass without a configured database.
+- [x] Auth routes fail safely with a controlled `503` when no datasource is configured.
+- [x] Disposable PostgreSQL auth smoke passes for register, login, bearer lookup, logout, and revoked-token rejection.
+- [x] Frontend user payload fields are shaped to match the Python response contract.
+- [x] Python backend remains available as rollback.
+- `[!]` Live `sai` login against the current Edox database was not run in Java. This should be done only after a safe Java `db` profile target is approved, because this go did not read `.env` and did not touch the shared database.
 
 Deliverable:
 
-- Java auth and current-user APIs.
+- Java auth and current-user APIs completed on 2026-06-19.
+
+Go 5 findings:
+
+- Added Java auth package under `platform/java-backend/src/main/java/com/jnb/edox/auth`.
+- Added routes:
+  - `POST /api/auth/login`
+  - `POST /api/auth/master-admin/login`
+  - `POST /api/auth/logout`
+  - `POST /api/auth/register`
+  - `POST /api/auth/reset-password`
+  - `GET /api/auth/me`
+  - `GET /api/me`
+  - `GET /api/me/effective-access`
+- Added bearer session filter before Spring Security authorization.
+- Session lookup uses `user_sessions.token_hash = sha256(token)`.
+- New tokens are generated from 48 random bytes and default to the existing 480 minute TTL.
+- Added `EDOX_AUTH_ACCESS_TOKEN_EXPIRE_MINUTES`, default `480`.
+- Login supports username, email, and phone where the current schema has those fields.
+- Master Admin login requires a `MASTER_ADMIN` role or a truthy master-admin flag column when present.
+- User payload building is table-tolerant while Java is still being introduced. Missing optional license/access tables return empty access sections instead of failing the login.
+- Tests passed with default local profile:
+  - `..\..\.tmp\apache-maven-3.9.9\bin\mvn.cmd test`
+  - Result: 8 tests passed.
+- Disposable auth smoke passed against PostgreSQL on `127.0.0.1:15433`:
+  - Register user.
+  - Login user.
+  - Load current user from bearer token.
+  - Logout session.
+  - Confirm revoked token is rejected.
+- The disposable PostgreSQL container was stopped after verification.
 
 ### Go 6 - Master Admin APIs
 
@@ -793,3 +830,4 @@ Each domain go should satisfy this before being marked complete:
 | 2026-06-19 | Go 2 completed: clean `platform/java-backend` Spring Boot scaffold added and verified with Maven tests. |
 | 2026-06-19 | Go 3 completed: opt-in PostgreSQL/Flyway profile added and baseline verified against disposable PostgreSQL. |
 | 2026-06-19 | Go 4 completed: shared Java API error/request-context foundation added and verified with Maven tests. |
+| 2026-06-19 | Go 5 completed: Java auth/session/current-user foundation added and verified with default tests plus disposable PostgreSQL auth smoke. |

@@ -24,6 +24,8 @@ management:
       show-details: never
 
 edox:
+  auth:
+    access-token-expire-minutes: ${EDOX_AUTH_ACCESS_TOKEN_EXPIRE_MINUTES:480}
   cors:
     allowed-origin: ${EDOX_FRONTEND_ORIGIN:http://127.0.0.1:5513}
   files:

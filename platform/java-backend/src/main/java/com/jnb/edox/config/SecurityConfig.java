@@ -1,19 +1,26 @@
 package com.jnb.edox.config;
 
+import com.jnb.edox.auth.AuthService;
+import com.jnb.edox.auth.AuthSessionFilter;
+import com.jnb.edox.context.RequestContextHolder;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.HttpMethod;
+import org.springframework.http.MediaType;
 import org.springframework.security.config.Customizer;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
 import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
 import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
 import org.springframework.web.cors.CorsConfiguration;
 import org.springframework.web.cors.CorsConfigurationSource;
 import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
 
+import java.io.IOException;
 import java.util.List;
 
 @Configuration
@@ -21,9 +28,14 @@ import java.util.List;
 public class SecurityConfig {
 
     private final String allowedOrigin;
+    private final AuthService authService;
 
-    public SecurityConfig(@Value("${edox.cors.allowed-origin:http://127.0.0.1:5513}") String allowedOrigin) {
+    public SecurityConfig(
+            @Value("${edox.cors.allowed-origin:http://127.0.0.1:5513}") String allowedOrigin,
+            AuthService authService
+    ) {
         this.allowedOrigin = allowedOrigin;
+        this.authService = authService;
     }
 
     @Bean
@@ -45,8 +57,18 @@ public class SecurityConfig {
                                 "/actuator/health",
                                 "/actuator/info"
                         ).permitAll()
+                        .requestMatchers(HttpMethod.POST, "/api/auth/login").permitAll()
+                        .requestMatchers(HttpMethod.POST, "/api/auth/master-admin/login").permitAll()
+                        .requestMatchers(HttpMethod.POST, "/api/auth/register").permitAll()
+                        .requestMatchers(HttpMethod.POST, "/api/auth/reset-password").permitAll()
                         .anyRequest().authenticated())
-                .anonymous(Customizer.withDefaults());
+                .exceptionHandling(exceptions -> exceptions
+                        .authenticationEntryPoint((request, response, exc) ->
+                                writeError(response, request.getRequestURI(), HttpStatus.UNAUTHORIZED, "Not authenticated"))
+                        .accessDeniedHandler((request, response, exc) ->
+                                writeError(response, request.getRequestURI(), HttpStatus.FORBIDDEN, "Insufficient permissions")))
+                .anonymous(Customizer.withDefaults())
+                .addFilterBefore(new AuthSessionFilter(authService), UsernamePasswordAuthenticationFilter.class);
 
         return http.build();
     }
@@ -64,5 +86,29 @@ public class SecurityConfig {
         UrlBasedCorsConfigurationSource source = new UrlBasedCorsConfigurationSource();
         source.registerCorsConfiguration("/**", configuration);
         return source;
+    }
+
+    private void writeError(
+            jakarta.servlet.http.HttpServletResponse response,
+            String path,
+            HttpStatus status,
+            String detail
+    ) throws IOException {
+        response.setStatus(status.value());
+        response.setContentType(MediaType.APPLICATION_JSON_VALUE);
+        String requestId = RequestContextHolder.currentRequestId();
+        response.getWriter().write("""
+                {"detail":"%s","status":%d,"error":"%s","path":"%s","request_id":%s}
+                """.formatted(
+                escape(detail),
+                status.value(),
+                escape(status.getReasonPhrase()),
+                escape(path),
+                requestId == null ? "null" : "\"" + escape(requestId) + "\""
+        ));
+    }
+
+    private String escape(String raw) {
+        return raw == null ? "" : raw.replace("\\", "\\\\").replace("\"", "\\\"");
     }
 }

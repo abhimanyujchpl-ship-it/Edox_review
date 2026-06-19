@@ -1,7 +1,11 @@
 package com.jnb.edox;
 
 import com.jnb.edox.api.ApiErrorResponse;
+import com.jnb.edox.api.ApiException;
 import com.jnb.edox.api.ApiFallbackController;
+import com.jnb.edox.auth.AuthService;
+import com.jnb.edox.auth.AuthenticatedUser;
+import com.jnb.edox.auth.RegisterRequest;
 import com.jnb.edox.context.EdoxRequestContextFilter;
 import com.jnb.edox.context.RequestContext;
 import com.jnb.edox.context.RequestContextController;
@@ -17,9 +21,11 @@ import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
 
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 @SpringBootTest
 class EdoxJnbApiApplicationTests {
@@ -35,6 +41,9 @@ class EdoxJnbApiApplicationTests {
 
     @Autowired
     private RequestContextController requestContextController;
+
+    @Autowired
+    private AuthService authService;
 
     @Test
     void contextLoads() {
@@ -136,5 +145,48 @@ class EdoxJnbApiApplicationTests {
         } finally {
             RequestContextHolder.clear();
         }
+    }
+
+    @Test
+    void authFailsSafelyWhenDatabaseIsNotConfigured() {
+        if (Boolean.TRUE.equals(databaseReadinessController.dbReadiness().getBody().get("configured"))) {
+            return;
+        }
+
+        assertThatThrownBy(() -> authService.login("sai", "Sai2.0", false))
+                .isInstanceOf(ApiException.class)
+                .extracting("status")
+                .isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
+    }
+
+    @Test
+    void authLifecycleWorksWhenSmokeDatabaseIsExplicitlyEnabled() {
+        if (!Boolean.parseBoolean(System.getenv("EDOX_JAVA_AUTH_SMOKE"))) {
+            return;
+        }
+
+        String suffix = Long.toString(System.nanoTime());
+        String username = "java_smoke_" + suffix;
+        String email = username + "@local.test";
+        String password = "Sai2.0Test";
+
+        Map<String, Object> registered = authService.register(
+                new RegisterRequest(username, email, "Java Smoke", password, null)
+        );
+        assertThat(registered)
+                .containsEntry("token_type", "bearer")
+                .containsKey("access_token")
+                .containsKey("expires_at")
+                .containsKey("user");
+
+        Map<String, Object> login = authService.login(username, password, false);
+        String token = String.valueOf(login.get("access_token"));
+        Optional<AuthenticatedUser> authenticated = authService.authenticateBearer(token, null);
+
+        assertThat(authenticated).isPresent();
+        assertThat(authenticated.get().username()).isEqualTo(username);
+
+        authService.logout(authenticated.get().id(), "Bearer " + token);
+        assertThat(authService.authenticateBearer(token, null)).isEmpty();
     }
 }
