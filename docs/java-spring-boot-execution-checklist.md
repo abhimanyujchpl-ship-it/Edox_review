@@ -748,6 +748,7 @@ Verification:
 - [x] Default Java test suite passes with the workspace-local Maven binary.
 - [~] Payroll monthly generation calculation now follows the Python assignment/component/attendance/recovery/statutory model; live-data parity testing remains pending.
 - [~] Approved leave/WFH/missed-punch attendance side effects, leave balance/ledger recalculation, self check-in/out guards, and manual attendance duplicate policy are implemented in Java; live data parity still needs testing.
+- [x] Live access-scope smoke for user `sai` matches Python: login succeeds, Payroll entities are empty, and explicit entity Payroll routes return 403.
 - [ ] Payroll frontend critical flows work against Java in local mode.
 
 Deliverable:
@@ -763,6 +764,8 @@ Notes:
 - Leave applications now recalculate Java leave balances and write idempotent opening/application ledger rows using active employee, leave type, leave template quota, holiday, pending, approved, unpaid, and LOP rules from Python.
 - Monthly generation now builds Java payroll rows from active assignments, salary components, attendance summaries, advance/loan recoveries, processing settings, PF/ESI/PT/TDS rules, and recalculated net-pay fields.
 - Self check-in/out now blocks repeated check-in, checkout before check-in, and repeated checkout with the Python response messages; manual attendance create now merges into the existing same-employee/date row while updates block collisions with another row.
+- Java Payroll access now matches Python by requiring an active Payroll User Management row; platform/master admin status alone no longer bypasses Payroll entity access.
+- Live smoke was run with Java on `8126`, Python on `8116`, DB profile enabled, Flyway disabled, and Hikari capped at two connections. For user `sai`, both backends returned zero Payroll entities and 403 for explicit entity `20`, so full positive Payroll workflow smoke needs a user with an active Payroll user mapping.
 - Live Python-vs-Java payroll data parity remains pending for focused parity testing before cutover.
 - Verification command: `..\..\.tmp\apache-maven-3.9.9\bin\mvn.cmd test`
 - Result: `Tests run: 31, Failures: 0, Errors: 0, Skipped: 0`.
@@ -1053,3 +1056,4 @@ Each domain go should satisfy this before being marked complete:
 | 2026-06-19 | Go 12 Payroll parity follow-up added Java leave balance and leave ledger recalculation for leave applications; default Java tests pass, monthly payroll and live parity remain pending. |
 | 2026-06-19 | Go 12 Payroll parity follow-up added Java monthly payroll generation calculations for assignments, components, attendance, recoveries, statutory deductions, and net pay; default Java tests pass, live parity remains pending. |
 | 2026-06-19 | Go 12 Payroll parity follow-up added Java self check-in/out edge guards and manual attendance duplicate merge/block policy; default Java tests pass, live Payroll parity remains pending. |
+| 2026-06-19 | Go 12 live Payroll smoke found and fixed Java platform-admin Payroll access bypass; Java now matches Python denial behavior for unmapped user `sai`, and positive Payroll smoke remains blocked until a mapped Payroll user is available. |

@@ -173,10 +173,7 @@ public class PayrollService {
                     WHERE workspace_id = ?
                     ORDER BY lower(display_name), id
                     """, workspaceId);
-            if (isPlatformAdmin(user)) {
-                return rowPayloads(companies);
-            }
-            List<Map<String, Object>> payrollUsers = payrollUserRows(user.email());
+            List<Map<String, Object>> payrollUsers = activePayrollUserRows(user.email());
             if (payrollUsers.isEmpty()) {
                 return List.of();
             }
@@ -195,9 +192,6 @@ public class PayrollService {
         long normalizedEntityId = requireEntityId(entityId);
         try {
             ensureEntityExists(normalizedEntityId);
-            if (isPlatformAdmin(user)) {
-                return envelope(adminAccessContext(user));
-            }
             Map<String, Object> context = payrollAccessContext(user, normalizedEntityId);
             if (!Boolean.TRUE.equals(context.get("tracked"))) {
                 throw new ApiException(HttpStatus.FORBIDDEN, "You do not have permission to access this payroll resource.");
@@ -774,10 +768,7 @@ public class PayrollService {
     public Map<String, Object> leaveDashboard(Authentication authentication, Long entityId, Long employeeId) {
         AuthenticatedUser user = corePlatformService.requireAuthenticated(authentication);
         long normalizedEntityId = requirePayrollAccess(authentication, entityId);
-        String role = "admin";
-        if (!isPlatformAdmin(user)) {
-            role = clean(payrollAccessContext(user, normalizedEntityId).get("role_category"));
-        }
+        String role = clean(payrollAccessContext(user, normalizedEntityId).get("role_category"));
         Map<String, Object> balancesEnvelope = listLeaveBalances(authentication, normalizedEntityId, employeeId, null);
         @SuppressWarnings("unchecked")
         List<Map<String, Object>> balances = (List<Map<String, Object>>) balancesEnvelope.getOrDefault("data", List.of());
@@ -1006,16 +997,13 @@ public class PayrollService {
     public Map<String, Object> selfCheck(Authentication authentication, Map<String, Object> payload, boolean checkout) {
         AuthenticatedUser user = corePlatformService.requireAuthenticated(authentication);
         long entityId = requirePayrollAccess(authentication, asLong(payload.get("entity_id")));
-        Map<String, Object> context = isPlatformAdmin(user) ? adminAccessContext(user) : payrollAccessContext(user, entityId);
+        Map<String, Object> context = payrollAccessContext(user, entityId);
         Map<String, Object> employee = mapValue(context.get("employee"));
         Long employeeId = asLong(first(employee, "id", "employee_id"));
         String employeeCode = clean(first(employee, "employeeCode", "employee_code"));
         String employeeName = clean(first(employee, "employeeName", "employee_name"));
-        if (employeeName.isBlank()) {
-            employeeName = clean(first(payload, "employee_name", "name"));
-        }
-        if (employeeName.isBlank()) {
-            employeeName = clean(user.fullName()).isBlank() ? user.username() : user.fullName();
+        if (employeeId == null && employeeCode.isBlank() && employeeName.isBlank()) {
+            throw new ApiException(HttpStatus.FORBIDDEN, "You do not have permission to perform this payroll action.");
         }
         LocalDate today = LocalDate.now(INDIA_ZONE);
         String payrollMonth = today.format(DateTimeFormatter.ofPattern("yyyy-MM"));
@@ -3721,9 +3709,6 @@ public class PayrollService {
         long normalizedEntityId = requireEntityId(entityId);
         try {
             ensureEntityExists(normalizedEntityId);
-            if (isPlatformAdmin(user)) {
-                return normalizedEntityId;
-            }
             Map<String, Object> context = payrollAccessContext(user, normalizedEntityId);
             if (!"admin".equals(context.get("role_category"))) {
                 throw new ApiException(HttpStatus.FORBIDDEN, "You do not have permission to access this payroll resource.");
@@ -3741,9 +3726,6 @@ public class PayrollService {
         long normalizedEntityId = requireEntityId(entityId);
         try {
             ensureEntityExists(normalizedEntityId);
-            if (isPlatformAdmin(user)) {
-                return normalizedEntityId;
-            }
             Map<String, Object> context = payrollAccessContext(user, normalizedEntityId);
             if (!Boolean.TRUE.equals(context.get("tracked"))) {
                 throw new ApiException(HttpStatus.FORBIDDEN, "You do not have permission to access this payroll resource.");
@@ -3761,12 +3743,9 @@ public class PayrollService {
         if (email.isBlank()) {
             return map("tracked", false, "role_category", "unmapped", "permissions", permissions("user"));
         }
-        List<Map<String, Object>> rows = payrollUserRows(email);
+        List<Map<String, Object>> rows = activePayrollUserRows(email);
         for (Map<String, Object> row : rows) {
             Map<String, Object> payload = jsonMap(row.get("payload"));
-            if (inactiveStatus(payload.get("status"))) {
-                continue;
-            }
             Set<Long> entityIds = allowedEntityIds(List.of(row));
             if (!entityIds.isEmpty() && !entityIds.contains(entityId)) {
                 continue;
@@ -3810,29 +3789,6 @@ public class PayrollService {
                 "permissions", permissions,
                 "employee", employee.isEmpty() ? null : employee,
                 "user", payrollUser.isEmpty() ? null : map("id", payrollUser.get("id"), "user_name", first(payload, "user_name", "username"), "email", payload.get("email"), "status", payload.get("status"))
-        );
-    }
-
-    private Map<String, Object> adminAccessContext(AuthenticatedUser user) {
-        Map<String, Object> permissions = permissions("admin");
-        return map(
-                "user_id", user.id(),
-                "username", user.username(),
-                "email", user.email(),
-                "role_category", "admin",
-                "payroll_role", "Payroll Admin",
-                "employee_id", null,
-                "employee_code", null,
-                "employee_name", user.fullName(),
-                "department_id", null,
-                "designation_id", null,
-                "reporting_manager_id", null,
-                "allowed_permissions", permissions,
-                "is_payroll_admin", true,
-                "is_payroll_user", false,
-                "permissions", permissions,
-                "employee", null,
-                "user", map("id", user.id(), "user_name", user.username(), "email", user.email(), "status", user.active() ? "active" : "inactive")
         );
     }
 
@@ -3881,6 +3837,13 @@ public class PayrollService {
                   AND lower(payload->>'email') = lower(?)
                 ORDER BY updated_at DESC, id DESC
                 """, email));
+    }
+
+    private List<Map<String, Object>> activePayrollUserRows(String email) {
+        return payrollUserRows(email).stream()
+                .filter(row -> asBoolean(row.get("is_active"), false))
+                .filter(row -> !inactiveStatus(jsonMap(row.get("payload")).get("status")))
+                .toList();
     }
 
     private Set<Long> allowedEntityIds(List<Map<String, Object>> payrollUserRows) {
@@ -4298,10 +4261,6 @@ public class PayrollService {
         if (!exists("SELECT 1 FROM companies WHERE id = ? LIMIT 1", entityId)) {
             throw new ApiException(HttpStatus.BAD_REQUEST, "Selected entity does not exist.");
         }
-    }
-
-    private boolean isPlatformAdmin(AuthenticatedUser user) {
-        return user.isMasterAdmin() || "ADMIN".equalsIgnoreCase(user.role());
     }
 
     private boolean isAdminRole(String raw) {
