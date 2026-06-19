@@ -859,7 +859,9 @@ public class PayrollService {
                 updateOperationRecord(definition, user, entityId, recordId, payload);
                 savedId = recordId;
             }
-            return map("success", true, "data", operationRow(definition, entityId, Objects.requireNonNull(savedId)), "message", definition.label() + " saved successfully.");
+            Map<String, Object> data = operationRow(definition, entityId, Objects.requireNonNull(savedId));
+            syncApprovedOperationSideEffects(definition, user, entityId, savedId, data);
+            return map("success", true, "data", data, "message", definition.label() + " saved successfully.");
         } catch (DataAccessException exc) {
             throw databaseUnavailable(exc);
         }
@@ -879,8 +881,10 @@ public class PayrollService {
                     UPDATE %s
                     SET status = ?, payload = payload || CAST(? AS jsonb), updated_by = ?, updated_at = now()
                     WHERE id = ? AND entity_id = ? AND deleted_at IS NULL
-                    """.formatted(definition.table()), status, json(map("status", status, "remarks", payload.get("remarks"))), user.id(), recordId, entityId);
-            return map("success", true, "data", operationRow(definition, entityId, recordId), "message", definition.label() + " status updated successfully.");
+                    """.formatted(definition.table()), status, json(map("status", status, "remarks", payload.get("remarks"), "approver_remarks", first(payload, "approver_remarks", "remarks"))), user.id(), recordId, entityId);
+            Map<String, Object> data = operationRow(definition, entityId, recordId);
+            syncApprovedOperationSideEffects(definition, user, entityId, recordId, data);
+            return map("success", true, "data", data, "message", definition.label() + " status updated successfully.");
         } catch (DataAccessException exc) {
             throw databaseUnavailable(exc);
         }
@@ -1599,6 +1603,296 @@ public class PayrollService {
             case "payouts/reimbursements" -> new OperationDefinition(normalized, "payroll_reimbursements", "Payout Reimbursement", "pending_payment", "claim_date", "claim_code", "approved_amount", false);
             default -> throw new ApiException(HttpStatus.NOT_FOUND, "Payroll operation route not found.");
         };
+    }
+
+    private void syncApprovedOperationSideEffects(OperationDefinition definition, AuthenticatedUser user, long entityId, long recordId, Map<String, Object> operationData) {
+        if (!"approved".equalsIgnoreCase(clean(operationData.get("status")))) {
+            return;
+        }
+        Map<String, Object> payload = operationPayloadForSideEffect(operationData);
+        switch (definition.route()) {
+            case "leave-applications" -> syncApprovedLeaveAttendance(entityId, user, recordId, payload);
+            case "approvals/missed-punch" -> syncApprovedMissedPunchAttendance(entityId, user, recordId, payload);
+            case "approvals/wfh-approval" -> syncApprovedWfhAttendance(entityId, user, recordId, payload);
+            default -> {
+            }
+        }
+    }
+
+    private Map<String, Object> operationPayloadForSideEffect(Map<String, Object> operationData) {
+        Map<String, Object> payload = new LinkedHashMap<>(jsonMap(operationData.get("payload")));
+        for (String key : List.of("employee_id", "employee_code", "employee_name", "payroll_month", "operation_date", "status", "amount")) {
+            if (operationData.containsKey(key) && operationData.get(key) != null) {
+                payload.putIfAbsent(key, operationData.get(key));
+            }
+        }
+        return payload;
+    }
+
+    private void syncApprovedLeaveAttendance(long entityId, AuthenticatedUser user, long recordId, Map<String, Object> payload) {
+        List<LocalDate> dates = dateRange(first(payload, "from_date", "operation_date"), first(payload, "to_date", "operation_date", "from_date"));
+        if (dates.isEmpty()) {
+            return;
+        }
+        String attendanceStatus = leaveAttendanceStatus(payload);
+        softDeleteGeneratedAttendance(entityId, user, "LEAVE-" + recordId + "-%", "leave_application");
+        for (LocalDate date : dates) {
+            String dateText = date.toString();
+            Map<String, Object> attendancePayload = map(
+                    "source", "leave_application",
+                    "leave_application_id", recordId,
+                    "employee_id", payload.get("employee_id"),
+                    "employee_code", first(payload, "employee_code", "employeeCode"),
+                    "employee_name", first(payload, "employee_name", "employeeName"),
+                    "attendance_date", dateText,
+                    "check_date", dateText,
+                    "payroll_month", payrollMonthFromPayloadOrDate(payload, date),
+                    "status", attendanceStatus,
+                    "final_status", attendanceStatus,
+                    "final_attendance_status", attendanceStatus,
+                    "attendance_status", attendanceStatus,
+                    "check_in_time", null,
+                    "check_out_time", null,
+                    "in_time", null,
+                    "out_time", null,
+                    "work_hours", "00:00",
+                    "ot_hours", "00:00",
+                    "late_by", "-",
+                    "early_exit", "-",
+                    "remarks", "lop".equals(attendanceStatus) ? "Approved unpaid leave marked as LOP." : "Approved paid leave marked as Leave."
+            );
+            upsertSideEffectAttendance(entityId, user, "LEAVE-" + recordId + "-" + dateText, date, attendanceStatus, attendancePayload);
+        }
+    }
+
+    private void syncApprovedMissedPunchAttendance(long entityId, AuthenticatedUser user, long recordId, Map<String, Object> payload) {
+        LocalDate punchDate = parseLocalDate(first(payload, "punch_date", "operation_date", "date"));
+        if (punchDate == null) {
+            return;
+        }
+        String dateText = punchDate.toString();
+        Object inTime = first(payload, "requested_in_time", "check_in_time", "in_time");
+        Object outTime = first(payload, "requested_out_time", "check_out_time", "out_time");
+        Map<String, Object> attendancePayload = map(
+                "source", "missed_punch_approval",
+                "correction_source", "missed_punch_approval",
+                "missed_punch_request_id", recordId,
+                "missed_punch_status", "approved",
+                "employee_id", payload.get("employee_id"),
+                "employee_code", first(payload, "employee_code", "employeeCode"),
+                "employee_name", first(payload, "employee_name", "employeeName"),
+                "attendance_date", dateText,
+                "check_date", dateText,
+                "payroll_month", payrollMonthFromPayloadOrDate(payload, punchDate),
+                "check_in_time", inTime,
+                "in_time", inTime,
+                "check_out_time", outTime,
+                "out_time", outTime,
+                "requested_in_time", inTime,
+                "requested_out_time", outTime,
+                "status", "present",
+                "final_status", "present",
+                "final_attendance_status", "present",
+                "attendance_status", "present",
+                "remarks", first(payload, "approver_remarks", "remarks")
+        );
+        upsertSideEffectAttendance(entityId, user, "MISSED-PUNCH-" + recordId + "-" + dateText, punchDate, "present", attendancePayload);
+    }
+
+    private void syncApprovedWfhAttendance(long entityId, AuthenticatedUser user, long recordId, Map<String, Object> payload) {
+        List<LocalDate> dates = dateRange(first(payload, "from_date", "operation_date"), first(payload, "to_date", "operation_date", "from_date"));
+        if (dates.isEmpty()) {
+            return;
+        }
+        softDeleteGeneratedAttendance(entityId, user, "WFH-" + recordId + "-%", "wfh_approval");
+        for (LocalDate date : dates) {
+            String dateText = date.toString();
+            Map<String, Object> attendancePayload = map(
+                    "source", "wfh_approval",
+                    "wfh_request_id", recordId,
+                    "employee_id", payload.get("employee_id"),
+                    "employee_code", first(payload, "employee_code", "employeeCode"),
+                    "employee_name", first(payload, "employee_name", "employeeName"),
+                    "attendance_date", dateText,
+                    "check_date", dateText,
+                    "payroll_month", payrollMonthFromPayloadOrDate(payload, date),
+                    "status", "wfh",
+                    "final_status", "wfh",
+                    "final_attendance_status", "wfh",
+                    "attendance_status", "wfh",
+                    "remarks", "Approved work-from-home request marked as WFH."
+            );
+            upsertSideEffectAttendance(entityId, user, "WFH-" + recordId + "-" + dateText, date, "wfh", attendancePayload);
+        }
+    }
+
+    private void upsertSideEffectAttendance(long entityId, AuthenticatedUser user, String operationKey, LocalDate attendanceDate, String status, Map<String, Object> payload) {
+        Map<String, Object> duplicate = findDuplicateAttendance(entityId, attendanceDate, payload);
+        if (duplicate.isEmpty()) {
+            jdbc().update("""
+                    INSERT INTO payroll_attendance_records (
+                      entity_id, employee_id, employee_code, employee_name, operation_key, payroll_month, operation_date,
+                      attendance_date, check_in_time, check_out_time, work_hours, ot_hours, late_by_minutes,
+                      early_exit_minutes, status, attendance_status, activity_status, final_attendance_status,
+                      payload, created_by, updated_by
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CAST(? AS jsonb), ?, ?)
+                    """,
+                    entityId,
+                    asLong(payload.get("employee_id")),
+                    blankToNull(clean(first(payload, "employee_code", "employeeCode"))),
+                    blankToNull(clean(first(payload, "employee_name", "employeeName"))),
+                    operationKey,
+                    payrollMonthFromPayloadOrDate(payload, attendanceDate),
+                    Date.valueOf(attendanceDate),
+                    Date.valueOf(attendanceDate),
+                    blankToNull(clean(first(payload, "check_in_time", "in_time"))),
+                    blankToNull(clean(first(payload, "check_out_time", "out_time"))),
+                    defaultText(first(payload, "work_hours", "total_hours"), "00:00"),
+                    defaultText(payload.get("ot_hours"), "00:00"),
+                    sideEffectMinuteValue(first(payload, "late_by_minutes", "late_by")),
+                    sideEffectMinuteValue(first(payload, "early_exit_minutes", "early_exit")),
+                    status,
+                    status,
+                    status,
+                    status,
+                    json(payload),
+                    user.id(),
+                    user.id());
+            return;
+        }
+        Map<String, Object> merged = new LinkedHashMap<>(jsonMap(duplicate.get("payload")));
+        merged.putAll(payload);
+        jdbc().update("""
+                UPDATE payroll_attendance_records
+                SET employee_id = COALESCE(?, employee_id),
+                    employee_code = COALESCE(?, employee_code),
+                    employee_name = COALESCE(?, employee_name),
+                    payroll_month = ?,
+                    operation_date = ?,
+                    attendance_date = ?,
+                    check_in_time = ?,
+                    check_out_time = ?,
+                    work_hours = ?,
+                    ot_hours = ?,
+                    late_by_minutes = ?,
+                    early_exit_minutes = ?,
+                    status = ?,
+                    attendance_status = ?,
+                    activity_status = ?,
+                    final_attendance_status = ?,
+                    payload = CAST(? AS jsonb),
+                    updated_by = ?,
+                    updated_at = now()
+                WHERE id = ? AND entity_id = ? AND deleted_at IS NULL
+                """,
+                asLong(merged.get("employee_id")),
+                blankToNull(clean(first(merged, "employee_code", "employeeCode"))),
+                blankToNull(clean(first(merged, "employee_name", "employeeName"))),
+                payrollMonthFromPayloadOrDate(merged, attendanceDate),
+                Date.valueOf(attendanceDate),
+                Date.valueOf(attendanceDate),
+                blankToNull(clean(first(merged, "check_in_time", "in_time"))),
+                blankToNull(clean(first(merged, "check_out_time", "out_time"))),
+                defaultText(first(merged, "work_hours", "total_hours"), "00:00"),
+                defaultText(merged.get("ot_hours"), "00:00"),
+                sideEffectMinuteValue(first(merged, "late_by_minutes", "late_by")),
+                sideEffectMinuteValue(first(merged, "early_exit_minutes", "early_exit")),
+                status,
+                status,
+                status,
+                status,
+                json(merged),
+                user.id(),
+                duplicate.get("id"),
+                entityId);
+    }
+
+    private Map<String, Object> findDuplicateAttendance(long entityId, LocalDate attendanceDate, Map<String, Object> payload) {
+        Long employeeId = asLong(payload.get("employee_id"));
+        String employeeCode = clean(first(payload, "employee_code", "employeeCode"));
+        String employeeName = clean(first(payload, "employee_name", "employeeName"));
+        if (employeeId == null && employeeCode.isBlank() && employeeName.isBlank()) {
+            return Map.of();
+        }
+        List<Map<String, Object>> rows = jdbc().queryForList("""
+                SELECT *
+                FROM payroll_attendance_records
+                WHERE entity_id = ?
+                  AND COALESCE(attendance_date, operation_date) = ?
+                  AND deleted_at IS NULL
+                  AND (
+                    (? IS NOT NULL AND employee_id = ?)
+                    OR (? <> '' AND upper(coalesce(employee_code, payload->>'employee_code', '')) = upper(?))
+                    OR (? <> '' AND lower(coalesce(employee_name, payload->>'employee_name', '')) = lower(?))
+                  )
+                ORDER BY updated_at DESC, id DESC
+                LIMIT 1
+                """, entityId, Date.valueOf(attendanceDate), employeeId, employeeId, employeeCode, employeeCode, employeeName, employeeName);
+        return rows.isEmpty() ? Map.of() : rowPayload(rows.get(0));
+    }
+
+    private void softDeleteGeneratedAttendance(long entityId, AuthenticatedUser user, String operationKeyLike, String source) {
+        jdbc().update("""
+                UPDATE payroll_attendance_records
+                SET deleted_at = now(), updated_by = ?, updated_at = now()
+                WHERE entity_id = ?
+                  AND operation_key LIKE ?
+                  AND payload->>'source' = ?
+                  AND deleted_at IS NULL
+                """, user.id(), entityId, operationKeyLike, source);
+    }
+
+    private String leaveAttendanceStatus(Map<String, Object> payload) {
+        String leaveType = clean(payload.get("leave_type")).toLowerCase(Locale.ROOT);
+        String paymentType = clean(first(payload, "paid_unpaid", "leave_payment_type")).toLowerCase(Locale.ROOT);
+        return leaveType.contains("lop") || leaveType.contains("unpaid") || paymentType.contains("unpaid") ? "lop" : "leave";
+    }
+
+    private int sideEffectMinuteValue(Object value) {
+        if ("-".equals(clean(value))) {
+            return 0;
+        }
+        Long number = asLong(value);
+        return number == null ? 0 : Math.toIntExact(number);
+    }
+
+    private String payrollMonthFromPayloadOrDate(Map<String, Object> payload, LocalDate date) {
+        String payrollMonth = clean(first(payload, "payroll_month", "month"));
+        return payrollMonth.isBlank() ? date.format(DateTimeFormatter.ofPattern("yyyy-MM")) : payrollMonth.substring(0, Math.min(7, payrollMonth.length()));
+    }
+
+    private List<LocalDate> dateRange(Object start, Object end) {
+        LocalDate startDate = parseLocalDate(start);
+        LocalDate endDate = parseLocalDate(end);
+        if (startDate == null) {
+            return List.of();
+        }
+        if (endDate == null || endDate.isBefore(startDate)) {
+            endDate = startDate;
+        }
+        List<LocalDate> dates = new ArrayList<>();
+        LocalDate current = startDate;
+        while (!current.isAfter(endDate)) {
+            dates.add(current);
+            current = current.plusDays(1);
+        }
+        return dates;
+    }
+
+    private LocalDate parseLocalDate(Object value) {
+        String text = clean(value);
+        if (text.isBlank()) {
+            return null;
+        }
+        if (text.length() < 10) {
+            return null;
+        }
+        try {
+            return LocalDate.parse(text.substring(0, 10));
+        } catch (java.time.format.DateTimeParseException exc) {
+            return null;
+        }
     }
 
     private Long insertOperationRecord(OperationDefinition definition, AuthenticatedUser user, long entityId, Map<String, Object> payload) {

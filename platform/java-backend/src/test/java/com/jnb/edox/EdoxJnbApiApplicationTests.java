@@ -474,6 +474,10 @@ class EdoxJnbApiApplicationTests {
                 .contains("/tickets/{ticketId}/comments");
         assertThat(service)
                 .contains("listOperationRecords")
+                .contains("syncApprovedOperationSideEffects")
+                .contains("syncApprovedLeaveAttendance")
+                .contains("syncApprovedMissedPunchAttendance")
+                .contains("syncApprovedWfhAttendance")
                 .contains("generateSalaryAdviceDraft")
                 .contains("generateMonthlyPayroll")
                 .contains("recordPayoutPayment")
