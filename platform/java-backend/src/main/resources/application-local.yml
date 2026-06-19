@@ -1,5 +1,9 @@
-# Database and Flyway are intentionally introduced in Go 3.
-# Go 2 must remain a runnable Java shell that does not touch the Edox database.
+# Local profile stays database-free by default. Use SPRING_PROFILES_ACTIVE=db
+# with EDOX_DB_* variables when explicitly verifying PostgreSQL/Flyway.
 spring:
+  autoconfigure:
+    exclude:
+      - org.springframework.boot.jdbc.autoconfigure.DataSourceAutoConfiguration
+      - org.springframework.boot.flyway.autoconfigure.FlywayAutoConfiguration
   main:
     banner-mode: console

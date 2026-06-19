@@ -40,6 +40,7 @@ public class SecurityConfig {
                         .requestMatchers(
                                 "/api/health",
                                 "/api/java-backend/health",
+                                "/api/java-backend/db-readiness",
                                 "/actuator/health",
                                 "/actuator/info"
                         ).permitAll()

@@ -4,12 +4,12 @@ This is the parallel Java Spring Boot backend for the Edox_JW migration.
 
 Current status:
 
-- Go 2 scaffold only.
+- Go 3 database/Flyway foundation only.
 - Runs separately from the Python backend.
 - Default local port: `8126`.
 - Current Python backend remains the source of truth on `8116`.
 - Current frontend remains the single browser app on `5513`.
-- Database and Flyway execution are intentionally introduced in Go 3.
+- Database and Flyway execution are opt-in through the `db` profile.
 
 ## Run
 
@@ -24,7 +24,30 @@ Health checks:
 
 - `http://127.0.0.1:8126/api/health`
 - `http://127.0.0.1:8126/api/java-backend/health`
+- `http://127.0.0.1:8126/api/java-backend/db-readiness`
 - `http://127.0.0.1:8126/actuator/health`
+
+## Database And Flyway
+
+The default `local` profile does not create a datasource and does not touch the Edox database.
+
+Use the `db` profile only when a safe database target is explicitly configured:
+
+```powershell
+$env:SPRING_PROFILES_ACTIVE = "db"
+$env:EDOX_DB_JDBC_URL = "jdbc:postgresql://127.0.0.1:15432/edox_java_smoke"
+$env:EDOX_DB_USERNAME = "postgres"
+$env:EDOX_DB_PASSWORD = "edox_test"
+mvn test
+```
+
+Flyway settings in the `db` profile:
+
+- `spring.flyway.baseline-on-migrate=true`
+- `spring.flyway.baseline-version=1`
+- `spring.flyway.baseline-description=Existing Edox Python schema`
+
+Do not point the `db` profile at the shared Edox database until the Java/Flyway baseline is approved for that environment.
 
 ## Build
 
@@ -36,7 +59,7 @@ cd platform/java-backend
 ## Migration Rules
 
 - Do not copy the starter `V1__init_schema.sql`.
-- Do not create new Edox database objects until Go 3.
+- Do not create new Edox database objects outside Flyway.
 - Preserve the current `/api/*` frontend contracts.
 - Keep Master Admin and normal Edox in the same frontend on `5513`.
 - Keep Collector Agent exe Python-based; Java will preserve only the backend API contracts.

@@ -190,30 +190,63 @@ Go 2 findings:
 
 ### Go 3 - Add Database And Flyway Foundation
 
-Status: `[ ]`
+Status: `[x]`
 
 Goal: Connect Java to PostgreSQL and make Flyway the Java-era migration owner.
 
 Checklist:
 
-- [ ] Add PostgreSQL driver.
-- [ ] Add Flyway dependency/config.
-- [ ] Configure `spring.flyway.baseline-on-migrate=true`.
-- [ ] Configure `spring.flyway.baseline-version=1`.
-- [ ] Point Java Flyway to migration files without moving Python migrations yet.
-- [ ] Copy or reference validated Flyway drafts only after deciding exact Java migration layout.
-- [ ] Add a read-only database connectivity check.
-- [ ] Document how Java reads DB config without committing secrets.
+- [x] Add PostgreSQL driver.
+- [x] Add Flyway dependency/config.
+- [x] Configure `spring.flyway.baseline-on-migrate=true`.
+- [x] Configure `spring.flyway.baseline-version=1`.
+- [x] Point Java Flyway to migration files without moving Python migrations yet.
+- [x] Copy or reference validated Flyway drafts only after deciding exact Java migration layout.
+- [x] Add a read-only database connectivity check.
+- [x] Document how Java reads DB config without committing secrets.
 
 Verification:
 
-- [ ] Java can connect to the configured database.
-- [ ] Flyway can baseline an existing database safely in a clone/scratch environment.
-- [ ] No runtime DDL is added to Java startup code.
+- [x] Java can connect to the configured database.
+- [x] Flyway can baseline an existing database safely in a clone/scratch environment.
+- [x] No runtime DDL is added to Java startup code.
 
 Deliverable:
 
-- Java DB and Flyway foundation.
+- Java DB and Flyway foundation completed on 2026-06-19.
+
+Go 3 findings:
+
+- Added JDBC/PostgreSQL/Flyway dependencies.
+- Added opt-in `db` profile in `platform/java-backend/src/main/resources/application-db.yml`.
+- Default `local` profile excludes datasource and Flyway auto-configuration, so Java does not touch the Edox database unless explicitly started with `SPRING_PROFILES_ACTIVE=db`.
+- Added environment-driven DB settings:
+  - `EDOX_DB_JDBC_URL`
+  - `EDOX_DB_USERNAME`
+  - `EDOX_DB_PASSWORD`
+  - optional Hikari sizing variables
+  - optional `EDOX_FLYWAY_ENABLED`
+- Added Java Flyway settings:
+  - `spring.flyway.baseline-on-migrate=true`
+  - `spring.flyway.baseline-version=1`
+  - `spring.flyway.baseline-description=Existing Edox Python schema`
+  - `spring.flyway.locations=classpath:db/migration`
+- Added `platform/java-backend/src/main/resources/db/migration/README.md` as the Java migration folder marker. No SQL migrations were moved into Java yet.
+- Added public readiness endpoint `/api/java-backend/db-readiness`.
+- Added profile-aware Java test coverage for DB readiness without requiring secrets in the default profile.
+- Replaced direct Flyway library-only wiring with Spring Boot 4 `spring-boot-starter-flyway` so Spring Boot creates and runs the managed Flyway bean.
+- Verified default Java tests with no DB configured:
+  - `..\..\.tmp\apache-maven-3.9.9\bin\mvn.cmd test`
+- Verified DB/Flyway profile against a disposable PostgreSQL container on `15432`, not the Edox database.
+- Disposable DB contained a dummy pre-existing table to simulate an existing Python-owned schema.
+- Spring Boot/Flyway created `flyway_schema_history` and baselined version `1`.
+- Read-only verification query returned:
+  - `installed_rank=1`
+  - `version=1`
+  - `description=Existing Edox Python schema`
+  - `type=BASELINE`
+  - `success=true`
+- Temporary PostgreSQL container was stopped after verification.
 
 ### Go 4 - Shared API, Error, And Request Context Foundation
 
@@ -720,3 +753,4 @@ Each domain go should satisfy this before being marked complete:
 | 2026-06-19 | Initial detailed Java execution checklist created. |
 | 2026-06-19 | Go 1 completed: starter cloned into ignored `.tmp/`, inspected, and clean-scaffold decision recorded. |
 | 2026-06-19 | Go 2 completed: clean `platform/java-backend` Spring Boot scaffold added and verified with Maven tests. |
+| 2026-06-19 | Go 3 completed: opt-in PostgreSQL/Flyway profile added and baseline verified against disposable PostgreSQL. |
