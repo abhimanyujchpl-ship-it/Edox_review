@@ -849,7 +849,7 @@ Go 13 findings:
   - `GET /api/compliance_26as/data-dock/books/export/{exportFormat}`
 - Books Data Dock uses the same Flyway-owned `compliance_26as_state` JSONB row as the foundation routes and preserves the Python state arrays `booksDataEntries`, `booksUploadDrafts`, and `auditLogs`.
 - Books Java parity tests now cover template, saved-db preview fallback, saved list/totals, patch, delete, CSV export, save-summary, commit-summary, draft-save, and CSV upload-preview draft storage.
-- CSV upload-preview is implemented in Java. 26AS ZIP text/CSV/HTML upload parsing is implemented in Java for the current Data Dock route contract. Full XLSX/parser fidelity across Books, 26AS, and TRACES remains tracked under the multipart parser checklist item.
+- CSV upload-preview is implemented in Java. 26AS ZIP text/CSV/HTML upload parsing is implemented in Java for the current Data Dock route contract. TRACES text parse/export is implemented in Java. Full XLSX/parser fidelity across Books and 26AS remains tracked under the multipart parser checklist item.
 - Live read-only Java-vs-Python Books smoke for user `sai` matched:
   - `/api/compliance_26as/data-dock/books/template?format=csv`: `200` / `200`, both `text/csv`, both 565 bytes.
   - `/api/compliance_26as/data-dock/books/saved`: `200` / `200`, both `total_rows=0`.
@@ -868,9 +868,16 @@ Go 13 findings:
   - `/api/compliance_26as/data-dock/26as/import-batches`: `200` / `200`, both with 1 row.
   - `/api/compliance_26as/data-dock/26as/preview`: `200` / `200`, both with 10 summary rows.
   - Scoped empty `/api/compliance_26as/data-dock/26as/preview?...`: `404` / `404`.
-- Remaining Go 13 work is the heavier TRACES/reconciliation surface: TRACES parser/export, Recon Hub, Credit Link, reconciliation/gaps, TDS Receivables, and portal Form 26AS sync state routes.
+- Added Java TRACES Data Dock route ownership:
+  - `POST /api/compliance_26as/data-dock/traces/parse`
+  - `POST /api/compliance_26as/data-dock/traces/export/xlsx`
+- TRACES Java parity tests now cover file header date normalization, batch/challan/deductee parsing, summary counts, export row mapping, xlsx-compatible response content type, filename, and CSV body content.
+- Live Java-vs-Python TRACES smoke for user `sai` matched:
+  - `/api/compliance_26as/data-dock/traces/parse`: `201` / `201`, both `challanCount=1`, `deducteeCount=1`, first export row `Customer One`.
+  - `/api/compliance_26as/data-dock/traces/export/xlsx`: `200` / `200`, both responses contained `Customer One`, both 334 bytes.
+- Remaining Go 13 work is the heavier reconciliation surface: Recon Hub, Credit Link, reconciliation/gaps, TDS Receivables, and portal Form 26AS sync state routes.
 - Verification command: `..\..\.tmp\apache-maven-3.9.9\bin\mvn.cmd test`
-- Result after 26AS Data Dock slice: `Tests run: 40, Failures: 0, Errors: 0, Skipped: 0`.
+- Result after TRACES Data Dock slice: `Tests run: 41, Failures: 0, Errors: 0, Skipped: 0`.
 
 ### Go 14 - GST Portal Module
 

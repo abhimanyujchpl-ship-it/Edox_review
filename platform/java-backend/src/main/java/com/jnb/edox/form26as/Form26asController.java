@@ -166,6 +166,17 @@ public class Form26asController {
         return fileResponse(file);
     }
 
+    @PostMapping(value = "/data-dock/traces/parse", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public ResponseEntity<Map<String, Object>> parseTracesTdsFile(@RequestPart(value = "file", required = false) MultipartFile file) {
+        return ResponseEntity.status(HttpStatus.CREATED).body(service.parseTracesTdsFile(file));
+    }
+
+    @PostMapping(value = "/data-dock/traces/export/xlsx", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public ResponseEntity<byte[]> exportTracesTdsFile(@RequestPart(value = "file", required = false) MultipartFile file) {
+        Form26asService.FileResponse response = service.exportTracesTdsFile(file);
+        return fileResponse(response);
+    }
+
     private ResponseEntity<byte[]> fileResponse(Form26asService.FileResponse file) {
         return ResponseEntity.ok()
                 .contentType(MediaType.parseMediaType(file.contentType()))

@@ -1203,6 +1203,22 @@ public class Form26asService {
         return response;
     }
 
+    public Map<String, Object> parseTracesTdsFile(MultipartFile file) {
+        if (file == null) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, map("error", "File is required"));
+        }
+        try {
+            return parseTracesText(decodeBytes(file.getBytes()));
+        } catch (IOException exc) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, map("error", "Unable to parse TRACES file"));
+        }
+    }
+
+    public FileResponse exportTracesTdsFile(MultipartFile file) {
+        Map<String, Object> parsed = parseTracesTdsFile(file);
+        return tracesExportResponse(parsed, file.getOriginalFilename());
+    }
+
     private record ClientYearScope(String clientId, String financialYear, Set<String> clientYearIds, boolean hasYearFilter) {
     }
 
@@ -1476,6 +1492,200 @@ public class Form26asService {
             ));
         }
         return summary;
+    }
+
+    private Map<String, Object> parseTracesText(String rawText) {
+        List<String> lines = new ArrayList<>();
+        for (String line : (rawText == null ? "" : rawText).split("\\R")) {
+            if (!booksText(line).isBlank()) {
+                lines.add(line);
+            }
+        }
+
+        List<Map<String, Object>> batches = new ArrayList<>();
+        List<Map<String, Object>> unlinkedDeductees = new ArrayList<>();
+        Map<String, Object> fileHeader = null;
+        Map<String, Object> currentBatch = null;
+        Map<String, Object> currentChallan = null;
+
+        for (int index = 0; index < lines.size(); index++) {
+            int lineNo = index + 1;
+            List<String> cells = new ArrayList<>();
+            for (String cell : lines.get(index).split("\\^", -1)) {
+                cells.add(booksText(cell));
+            }
+            String recordType = cells.isEmpty() ? "" : booksText(cells.getFirst()).toUpperCase(Locale.ROOT);
+            if ("FH".equals(recordType)) {
+                fileHeader = map(
+                        "lineNo", lineNo,
+                        "fileVersion", cell(cells, 1),
+                        "fileCreationDate", tracesDate(cell(cells, 2)),
+                        "raw", new ArrayList<>(cells)
+                );
+                continue;
+            }
+            if ("BH".equals(recordType)) {
+                currentBatch = map(
+                        "lineNo", lineNo,
+                        "tan", cell(cells, 1),
+                        "name", cell(cells, 2),
+                        "address", cell(cells, 3),
+                        "challans", new ArrayList<Map<String, Object>>()
+                );
+                batches.add(currentBatch);
+                currentChallan = null;
+                continue;
+            }
+            if ("CD".equals(recordType)) {
+                Map<String, Object> challan = map(
+                        "lineNo", lineNo,
+                        "challanNumber", cell(cells, 1),
+                        "bsrCode", cell(cells, 2),
+                        "challanDate", tracesDate(cell(cells, 3)),
+                        "totalAmount", number(cell(cells, 4)),
+                        "totalTds", number(cell(cells, 5)),
+                        "deductees", new ArrayList<Map<String, Object>>()
+                );
+                if (currentBatch == null) {
+                    currentBatch = map(
+                            "lineNo", lineNo,
+                            "tan", "",
+                            "name", "",
+                            "address", "",
+                            "challans", new ArrayList<Map<String, Object>>()
+                    );
+                    batches.add(currentBatch);
+                }
+                mapListRef(currentBatch, "challans").add(challan);
+                currentChallan = challan;
+                continue;
+            }
+            if ("DD".equals(recordType)) {
+                Map<String, Object> deductee = map(
+                        "lineNo", lineNo,
+                        "serialNo", cell(cells, 1),
+                        "name", cell(cells, 2),
+                        "pan", cell(cells, 3),
+                        "sectionCode", cell(cells, 4),
+                        "transactionDate", tracesDate(cell(cells, 5)),
+                        "amountPaid", number(cell(cells, 6)),
+                        "tdsDeducted", number(cell(cells, 7)),
+                        "tdsDeposited", number(cell(cells, 8))
+                );
+                if (currentChallan == null) {
+                    unlinkedDeductees.add(deductee);
+                } else {
+                    mapListRef(currentChallan, "deductees").add(deductee);
+                }
+            }
+        }
+
+        List<Map<String, Object>> exportRows = new ArrayList<>();
+        int challanCount = 0;
+        int deducteeCount = 0;
+        double totalTax = 0.0;
+        for (Map<String, Object> batch : batches) {
+            for (Map<String, Object> challan : mapList(batch.get("challans"))) {
+                challanCount += 1;
+                totalTax += number(challan.get("totalTds"));
+                List<Map<String, Object>> deductees = mapList(challan.get("deductees"));
+                if (deductees.isEmpty()) {
+                    exportRows.add(tracesExportRow(batch, challan, null));
+                    continue;
+                }
+                for (Map<String, Object> deductee : deductees) {
+                    deducteeCount += 1;
+                    exportRows.add(tracesExportRow(batch, challan, deductee));
+                }
+            }
+        }
+
+        return map(
+                "fileHeader", fileHeader,
+                "batches", batches,
+                "unlinkedDeductees", unlinkedDeductees,
+                "summary", map(
+                        "challanCount", challanCount,
+                        "deducteeCount", deducteeCount,
+                        "totalTax", totalTax,
+                        "unlinkedDeductees", unlinkedDeductees.size()
+                ),
+                "exportRows", exportRows
+        );
+    }
+
+    private Map<String, Object> tracesExportRow(Map<String, Object> batch, Map<String, Object> challan, Map<String, Object> deductee) {
+        return map(
+                "batch_tan", batch.get("tan"),
+                "batch_name", batch.get("name"),
+                "challan_number", challan.get("challanNumber"),
+                "challan_bsr_code", challan.get("bsrCode"),
+                "challan_date", challan.get("challanDate"),
+                "challan_total_amount", challan.get("totalAmount"),
+                "challan_total_tds", challan.get("totalTds"),
+                "deductee_name", deductee == null ? "" : deductee.get("name"),
+                "deductee_pan", deductee == null ? "" : deductee.get("pan"),
+                "section_code", deductee == null ? "" : deductee.get("sectionCode"),
+                "transaction_date", deductee == null ? "" : deductee.get("transactionDate"),
+                "amount_paid", deductee == null ? 0 : deductee.get("amountPaid"),
+                "tds_deducted", deductee == null ? 0 : deductee.get("tdsDeducted"),
+                "tds_deposited", deductee == null ? 0 : deductee.get("tdsDeposited")
+        );
+    }
+
+    private FileResponse tracesExportResponse(Map<String, Object> parsed, String filename) {
+        List<String> columns = List.of(
+                "batch_tan",
+                "batch_name",
+                "challan_number",
+                "challan_bsr_code",
+                "challan_date",
+                "challan_total_amount",
+                "challan_total_tds",
+                "deductee_name",
+                "deductee_pan",
+                "section_code",
+                "transaction_date",
+                "amount_paid",
+                "tds_deducted",
+                "tds_deposited"
+        );
+        List<String> csvRows = new ArrayList<>();
+        csvRows.add(String.join(",", columns));
+        for (Map<String, Object> row : mapList(parsed.get("exportRows"))) {
+            List<Object> values = new ArrayList<>();
+            for (String column : columns) {
+                values.add(row.get(column));
+            }
+            csvRows.add(csvLine(values));
+        }
+        return new FileResponse(
+                String.join("\n", csvRows).getBytes(StandardCharsets.UTF_8),
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                tracesBaseName(filename) + ".xlsx"
+        );
+    }
+
+    private String tracesBaseName(String filename) {
+        String baseName = clean(filename);
+        if (baseName.isBlank()) {
+            return "traces";
+        }
+        baseName = baseName.replaceAll("\\.[^.]+$", "");
+        return baseName.isBlank() ? "traces" : baseName;
+    }
+
+    private String tracesDate(Object value) {
+        String text = booksText(value);
+        String digits = text.replaceAll("\\D", "");
+        if (digits.matches("^\\d{8}$")) {
+            return digits.substring(4, 8) + "-" + digits.substring(2, 4) + "-" + digits.substring(0, 2);
+        }
+        return text;
+    }
+
+    private String cell(List<String> cells, int index) {
+        return index < cells.size() ? booksText(cells.get(index)) : "";
     }
 
     private List<Map<String, Object>> parsedSummary(Map<String, Object> parsed) {
@@ -2376,6 +2586,17 @@ public class Form26asService {
             }
         }
         return result;
+    }
+
+    @SuppressWarnings("unchecked")
+    private List<Map<String, Object>> mapListRef(Map<String, Object> source, String key) {
+        Object value = source.get(key);
+        if (value instanceof List<?>) {
+            return (List<Map<String, Object>>) value;
+        }
+        List<Map<String, Object>> rows = new ArrayList<>();
+        source.put(key, rows);
+        return rows;
     }
 
     private List<Object> objectList(Object value) {

@@ -156,6 +156,45 @@ class Form26asServiceDataDockTest {
         assertThat(row(preview, "summary", 0)).containsEntry("record_count", 1);
     }
 
+    @Test
+    void tracesParseAndExportMatchPythonContract() {
+        Form26asService service = service(stateReference(stateMap()));
+        String tracesText = """
+                FH^1^01042025
+                BH^ABCD12345E^ABC Deductor^Address
+                CD^CH1^BSR1^02042025^1000^100
+                DD^1^Customer One^ABCDE1234F^194J^03042025^1000^100^100
+                """;
+        MockMultipartFile file = new MockMultipartFile(
+                "file",
+                "traces.txt",
+                "text/plain",
+                tracesText.getBytes(StandardCharsets.UTF_8)
+        );
+
+        Map<String, Object> parsed = service.parseTracesTdsFile(file);
+
+        assertThat(map(parsed, "fileHeader"))
+                .containsEntry("fileVersion", "1")
+                .containsEntry("fileCreationDate", "2025-04-01");
+        assertThat(row(parsed, "batches", 0)).containsEntry("tan", "ABCD12345E");
+        assertThat(map(parsed, "summary"))
+                .containsEntry("challanCount", 1)
+                .containsEntry("deducteeCount", 1)
+                .containsEntry("totalTax", 100.0);
+        assertThat(row(parsed, "exportRows", 0))
+                .containsEntry("deductee_name", "Customer One")
+                .containsEntry("transaction_date", "2025-04-03");
+
+        Form26asService.FileResponse exported = service.exportTracesTdsFile(file);
+        String body = new String(exported.content(), StandardCharsets.UTF_8);
+        assertThat(exported.contentType()).contains("spreadsheetml");
+        assertThat(exported.filename()).isEqualTo("traces.xlsx");
+        assertThat(body)
+                .contains("batch_tan,batch_name,challan_number")
+                .contains("\"Customer One\"");
+    }
+
     @SuppressWarnings("unchecked")
     private Form26asService service(AtomicReference<Map<String, Object>> state) {
         JdbcTemplate jdbcTemplate = new JdbcTemplate() {

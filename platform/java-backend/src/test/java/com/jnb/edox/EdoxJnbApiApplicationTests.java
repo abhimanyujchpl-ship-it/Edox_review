@@ -536,7 +536,9 @@ class EdoxJnbApiApplicationTests {
                 .contains("/data-dock/26as/preview/{importBatchId}")
                 .contains("/data-dock/26as/save")
                 .contains("/data-dock/26as/import-batches")
-                .contains("/data-dock/26as/download/{importBatchId}/excel");
+                .contains("/data-dock/26as/download/{importBatchId}/excel")
+                .contains("/data-dock/traces/parse")
+                .contains("/data-dock/traces/export/xlsx");
         assertThat(service)
                 .contains("compliance_26as_state")
                 .contains("TaxLens 26AS")
@@ -554,6 +556,9 @@ class EdoxJnbApiApplicationTests {
                 .contains("saveForm26asPreview")
                 .contains("form26asImportBatches")
                 .contains("downloadForm26asExcel")
+                .contains("parseTracesTdsFile")
+                .contains("exportTracesTdsFile")
+                .contains("parseTracesText")
                 .contains("FORM26AS_FILE_PARSED")
                 .contains("FORM26AS_RECORDS_SAVED")
                 .contains("FORM26AS_DOWNLOAD_EXCEL")
