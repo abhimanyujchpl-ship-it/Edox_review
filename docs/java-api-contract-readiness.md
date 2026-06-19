@@ -94,7 +94,7 @@ These tests are the current contract locks Spring Boot must preserve or intentio
 
 ## First Java Contract Slice
 
-The safest first Spring Boot foundation slice is infrastructure only:
+The safest first Spring Boot foundation slice is infrastructure only. The final start plan is tracked in `docs/java-spring-boot-handoff.md`.
 
 - Boot Spring Security and request context around the existing `/api` boundary.
 - Configure Flyway with the accepted `baselineOnMigrate` decision.

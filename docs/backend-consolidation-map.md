@@ -15,7 +15,7 @@ The later target is:
 
 The cleanup sequence before Java work is tracked in `docs/java-spring-boot-readiness-cleanup.md`.
 
-The Flyway schema ownership inventory is tracked in `docs/flyway-schema-ownership-inventory.md`. Runtime DDL cleanup sequencing is tracked in `docs/runtime-ddl-cleanup-plan.md`. The Spring Boot API handoff index is tracked in `docs/java-api-contract-readiness.md`.
+The Flyway schema ownership inventory is tracked in `docs/flyway-schema-ownership-inventory.md`. Runtime DDL cleanup sequencing is tracked in `docs/runtime-ddl-cleanup-plan.md`. The Spring Boot API handoff index is tracked in `docs/java-api-contract-readiness.md`, and the final Java start plan is tracked in `docs/java-spring-boot-handoff.md`.
 
 ## Classification Rules
 
@@ -105,13 +105,13 @@ Tracker and Payroll Flyway validation is complete. Details are in `docs/flyway-v
 
 Flyway baseline decision is complete. Use Flyway `baselineOnMigrate` with baseline version `1` for the existing database instead of creating a large `V1__baseline_existing_schema.sql` snapshot right now. Details are in `docs/flyway-baseline-decision.md`.
 
-The next implementation slice is Go 9 of the Java readiness cleanup:
+The Java readiness cleanup is complete. The next implementation slice is the Java Spring Boot foundation described in `docs/java-spring-boot-handoff.md`:
 
-1. Produce the final Java migration checklist, domain order, open risks, and first Spring Boot foundation scope.
-2. Use `docs/java-api-contract-readiness.md` as the route-contract handoff index.
-3. Keep `docs/runtime-ddl-cleanup-plan.md` as the guardrail while drafting new Flyway migrations.
-4. Use the Compliance GST validation result in `docs/flyway-validation-compliance-gst.md` while planning the Java/Spring Boot Flyway runner.
-5. Keep Payroll hard-FK enforcement blocked until `docs/payroll-data-cleanup-before-constraints.md` is executed and the audit exits cleanly.
+1. Scaffold Java in parallel without changing frontend API URLs.
+2. Use a non-conflicting local development port such as `8126`; final cutover still targets the current `8116` `/api/*` surface.
+3. Configure Flyway with the accepted `baselineOnMigrate` and baseline version `1` decision.
+4. Add Java request context, auth/license/workspace filters, response/error parity helpers, and health readiness checks before moving domain controllers.
+5. Keep FastAPI as the source of truth and rollback path until each Java route group passes parity tests.
 
 ## Current Guard Coverage
 
@@ -125,3 +125,4 @@ The next implementation slice is Go 9 of the Java readiness cleanup:
 | GST Portal | Runtime consolidation is complete for the top-level GST Portal module; source is platform-owned under `external_portals`; route registration lock tracks native groups, no Compliance GST catch-all fallback, and the legacy backend shim-only status. |
 | External Connector workstation agents | Correctly separate by design; remaining work is documentation/config cleanup and contract hardening. Single-surface frontend guards block direct browser calls to TRACES `4105`; Go 3 made the server-side TRACES local adapter explicit/config-gated before Java. |
 | Java API handoff | Go 8 route-contract index is in `docs/java-api-contract-readiness.md`; static backend guard locks the Spring Boot route prefixes, current router mounts, guard matrix, not-found behavior, sidecar-port boundary, and no implicit Node/Playwright automation startup. |
+| Java Spring Boot handoff | Go 9 final handoff is in `docs/java-spring-boot-handoff.md`; static backend guard locks the handoff inputs, foundation scope, domain order, open risks, and cutover rules. |

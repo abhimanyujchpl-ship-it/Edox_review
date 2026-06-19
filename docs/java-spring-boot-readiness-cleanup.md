@@ -21,7 +21,7 @@ The target remains:
 | 6 | Runtime DDL cleanup plan | Identify remaining `CREATE TABLE`, `ALTER TABLE`, and `CREATE INDEX` startup code that must move to Flyway before Java owns each domain. | Completed |
 | 7 | Data cleanup before constraints | Prepare cleanup/remap plan for known data integrity risks, starting with the 10 orphan `payroll_master_records` rows. | Completed |
 | 8 | API contract locking | Add or document contract locks for routes Spring Boot must preserve, including request/response shape and not-found behavior. | Completed |
-| 9 | Java-readiness handoff | Produce the final migration checklist, domain order, open risks, and first Spring Boot foundation scope. | Pending |
+| 9 | Java-readiness handoff | Produce the final migration checklist, domain order, open risks, and first Spring Boot foundation scope. | Completed |
 
 ## Go 1 Result
 
@@ -147,6 +147,23 @@ Java readiness decision:
 - Spring Boot should start by preserving the platform `/api/*` contract and introducing Flyway/security/request-context infrastructure before replacing domain implementations.
 - Domain-by-domain Java migration should keep the existing backend and frontend guards green or replace them with equivalent Java-side contract tests.
 - Go 9 should produce the final Java handoff checklist, domain order, and first Spring Boot foundation scope.
+
+## Go 9 Result
+
+The final Java Spring Boot handoff is recorded in `docs/java-spring-boot-handoff.md`.
+
+Code and docs changes:
+
+- Added `platform/backend/tests/test_java_spring_boot_handoff.py` to keep the final handoff inputs, first Java foundation scope, domain migration order, open risks, and cutover rules aligned.
+- Recorded the Java foundation as a parallel backend first, using a non-conflicting local development port such as `8126` while preserving the final `8116` `/api/*` target.
+- Listed the domain order: foundation, core/auth/tenancy/Master Admin, Tracker, Accounting/Books/KYC/Reports/Finance Reporting, 26AS, GST Portal, Payroll, Compliance TDS, External Connectors, Automation Agent/Sync/Collector APIs, and Compliance GST.
+- Kept Payroll cleanup, runtime DDL, pending 26AS/GST Portal Flyway drafts, TRACES automation, file storage, auth/license parity, and existing database baseline as explicit open risks.
+
+Java readiness decision:
+
+- The 9-go readiness cleanup is complete.
+- The next work is the Java Spring Boot foundation slice, not another consolidation cleanup slice.
+- FastAPI remains the source of truth and rollback path until Java route groups pass parity tests.
 
 ## Verification
 
