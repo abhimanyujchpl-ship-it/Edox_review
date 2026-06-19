@@ -43,7 +43,7 @@ Migration numbering caution: `V4` and `V5` were previously used as conceptual sl
 
 ## Runtime DDL Still Present
 
-These are not fixed in Go 5. Go 6 should turn this inventory into a removal/migration plan.
+These are not fixed in Go 5. Go 6 turned this inventory into the source-by-source cleanup plan in `docs/runtime-ddl-cleanup-plan.md`.
 
 | Source file | Current DDL behavior | Owner bucket |
 | --- | --- | --- |
@@ -55,9 +55,9 @@ These are not fixed in Go 5. Go 6 should turn this inventory into a removal/migr
 | `platform/backend/app/modules/finance_reporting/api/retail_mis.py` | Retail MIS ordering audit table/index and display-order alter | Accounting/Books/Finance Reporting |
 | Legacy sidecar schema files | Tracker, Payroll, and Compliance GST sidecar schema code remains as parity/reference source | Do not run as production schema owner after Java/Flyway starts |
 
-## Go 6 Input
+## Go 6 Output
 
-Go 6 should classify each runtime DDL source as one of:
+Go 6 classified each runtime DDL source as one of:
 
 - Keep temporarily until its Flyway draft exists.
 - Move into an existing validated Flyway draft before Java starts.

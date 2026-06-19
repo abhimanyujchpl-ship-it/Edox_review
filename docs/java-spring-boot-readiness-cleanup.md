@@ -18,7 +18,7 @@ The target remains:
 | 3 | External Connectors/TRACES cleanup | Remove, replace, or explicitly classify the platform backend `4105` handoff so the public backend boundary is clear before Java. | Completed |
 | 4 | Master Admin parity | Compare platform Master Admin routes with `master_admin/backend`, then mark the standalone backend/frontend as reference-only if parity is accepted. | Completed |
 | 5 | Flyway schema ownership inventory | Map current tables/indexes/startup DDL to owning domains: core/auth, tracker, payroll, 26AS, GST Portal, Compliance GST, TDS, external connectors, automation agent, and sync/collector. | Completed |
-| 6 | Runtime DDL cleanup plan | Identify remaining `CREATE TABLE`, `ALTER TABLE`, and `CREATE INDEX` startup code that must move to Flyway before Java owns each domain. | Pending |
+| 6 | Runtime DDL cleanup plan | Identify remaining `CREATE TABLE`, `ALTER TABLE`, and `CREATE INDEX` startup code that must move to Flyway before Java owns each domain. | Completed |
 | 7 | Data cleanup before constraints | Prepare cleanup/remap plan for known data integrity risks, starting with the 10 orphan `payroll_master_records` rows. | Pending |
 | 8 | API contract locking | Add or document contract locks for routes Spring Boot must preserve, including request/response shape and not-found behavior. | Pending |
 | 9 | Java-readiness handoff | Produce the final migration checklist, domain order, open risks, and first Spring Boot foundation scope. | Pending |
@@ -98,6 +98,22 @@ Java readiness decision:
 - `baselineOnMigrate=true` with baseline version `1` remains the current existing-database plan.
 - Go 6 should convert this inventory into a concrete runtime-DDL cleanup plan.
 - No Java Spring Boot table should be created from application startup code once its domain is under Flyway ownership.
+
+## Go 6 Result
+
+The runtime DDL cleanup plan is recorded in `docs/runtime-ddl-cleanup-plan.md`.
+
+Code and docs changes:
+
+- Added `platform/backend/tests/test_runtime_ddl_cleanup_plan.py` to scan `platform/backend/app` and `platform/backend/scripts` for runtime DDL source files and require each one to be listed in the cleanup plan.
+- Classified the six current platform runtime-DDL source files: `app/main.py`, `scripts/init_db_schema.py`, TRACES persistence, Income Tax persistence, 26AS JSONB state, and Retail MIS ordering.
+- Recorded cleanup sequencing for core platform, TEAM, External Connectors, TDS, 26AS state, and finance/accounting migrations.
+
+Java readiness decision:
+
+- Do not remove `Base.metadata.create_all` globally until the core platform Flyway migration covers all SQLAlchemy tables still created by metadata.
+- Use `V7+` for new migrations unless all target environments are confirmed to have not run Flyway yet and lower-number drafts can still be inserted before first migrate.
+- Go 7 should focus on data cleanup before constraints, starting with orphan Payroll entity references.
 
 ## Verification
 

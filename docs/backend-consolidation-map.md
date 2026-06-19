@@ -15,7 +15,7 @@ The later target is:
 
 The cleanup sequence before Java work is tracked in `docs/java-spring-boot-readiness-cleanup.md`.
 
-The Flyway schema ownership inventory is tracked in `docs/flyway-schema-ownership-inventory.md`.
+The Flyway schema ownership inventory is tracked in `docs/flyway-schema-ownership-inventory.md`. Runtime DDL cleanup sequencing is tracked in `docs/runtime-ddl-cleanup-plan.md`.
 
 ## Classification Rules
 
@@ -105,10 +105,10 @@ Tracker and Payroll Flyway validation is complete. Details are in `docs/flyway-v
 
 Flyway baseline decision is complete. Use Flyway `baselineOnMigrate` with baseline version `1` for the existing database instead of creating a large `V1__baseline_existing_schema.sql` snapshot right now. Details are in `docs/flyway-baseline-decision.md`.
 
-The next implementation slice is Go 6 of the Java readiness cleanup:
+The next implementation slice is Go 7 of the Java readiness cleanup:
 
-1. Turn `docs/flyway-schema-ownership-inventory.md` into a runtime-DDL cleanup plan for each startup schema source.
-2. Clean or remap the 10 orphan `payroll_master_records` rows that reference missing company IDs before adding hard Payroll foreign keys.
+1. Clean or remap the 10 orphan `payroll_master_records` rows that reference missing company IDs before adding hard Payroll foreign keys.
+2. Keep `docs/runtime-ddl-cleanup-plan.md` as the guardrail while drafting new Flyway migrations.
 3. Use the Compliance GST validation result in `docs/flyway-validation-compliance-gst.md` while planning the Java/Spring Boot Flyway runner.
 4. Keep 26AS database normalization/Flyway table split as a later design task; the runtime backend surface is now platform-native.
 
