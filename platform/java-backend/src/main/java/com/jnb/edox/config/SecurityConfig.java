@@ -54,6 +54,8 @@ public class SecurityConfig {
                                 "/api/java-backend/health",
                                 "/api/java-backend/db-readiness",
                                 "/api/java-backend/request-context",
+                                "/api/tracker/health",
+                                "/api/tracker/ping",
                                 "/actuator/health",
                                 "/actuator/info"
                         ).permitAll()
@@ -79,7 +81,7 @@ public class SecurityConfig {
         configuration.setAllowedOrigins(List.of(allowedOrigin));
         configuration.setAllowedMethods(List.of("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"));
         configuration.setAllowedHeaders(List.of("Authorization", "Content-Type", "X-License-Id", "X-Workspace-Id", "X-Request-Id"));
-        configuration.setExposedHeaders(List.of("Authorization", "X-Request-Id"));
+        configuration.setExposedHeaders(List.of("Authorization", "X-Request-Id", "x-entity-can-manage"));
         configuration.setAllowCredentials(true);
         configuration.setMaxAge(3600L);
 

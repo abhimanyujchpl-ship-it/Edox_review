@@ -18,10 +18,12 @@ import com.jnb.edox.health.DatabaseReadinessController;
 import com.jnb.edox.masteradmin.MasterAdminService;
 import com.jnb.edox.platform.CorePlatformService;
 import com.jnb.edox.platform.TeamAttachmentService;
+import com.jnb.edox.tracker.TrackerService;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.core.io.ClassPathResource;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -75,6 +77,9 @@ class EdoxJnbApiApplicationTests {
 
     @Autowired
     private TeamAttachmentService teamAttachmentService;
+
+    @Autowired
+    private TrackerService trackerService;
 
     @Autowired
     private ObjectProvider<JdbcTemplate> jdbcTemplateProvider;
@@ -418,6 +423,47 @@ class EdoxJnbApiApplicationTests {
         );
 
         assertThatThrownBy(() -> teamAttachmentService.listByEntity(new UsernamePasswordAuthenticationToken(user, null), null, "task", 1L))
+                .isInstanceOf(ApiException.class)
+                .extracting("status")
+                .isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
+    }
+
+    @Test
+    void trackerHealthAndPingMatchPlatformContract() {
+        assertThat(trackerService.health())
+                .containsEntry("status", "ok")
+                .containsEntry("module", "tracker")
+                .containsEntry("port", 8126);
+        assertThat(trackerService.ping())
+                .containsEntry("message", "Tracker backend reachable via platform backend.");
+    }
+
+    @Test
+    void trackerFlywayMigrationIsOwnedByJavaPath() {
+        assertThat(new ClassPathResource("db/migration/V2__tracker_tables.sql").exists()).isTrue();
+    }
+
+    @Test
+    void trackerRoutesFailSafelyWhenDatabaseIsNotConfigured() {
+        if (Boolean.TRUE.equals(databaseReadinessController.dbReadiness().getBody().get("configured"))) {
+            return;
+        }
+
+        AuthenticatedUser user = new AuthenticatedUser(
+                9L,
+                "tracker_user",
+                "tracker_user@example.test",
+                "Tracker User",
+                "ADMIN",
+                true,
+                101,
+                101,
+                List.of(),
+                List.of("tracker"),
+                Map.of()
+        );
+
+        assertThatThrownBy(() -> trackerService.listEntities(new UsernamePasswordAuthenticationToken(user, null), null, "all"))
                 .isInstanceOf(ApiException.class)
                 .extracting("status")
                 .isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);

@@ -4,7 +4,7 @@ This is the parallel Java Spring Boot backend for the Edox_JW migration.
 
 Current status:
 
-- Go 8 shared files/report route foundation.
+- Go 9 Tracker route ownership foundation.
 - Runs separately from the Python backend.
 - Default local port: `8126`.
 - Current Python backend remains the source of truth on `8116`.
@@ -151,6 +151,24 @@ Go 8 adds reusable Java services for safe file storage and report responses:
 
 For side-by-side migration, point `EDOX_UPLOAD_ROOT` to the parent upload folder that contains the existing Python `team` upload directory. With the current Python default, that parent is usually `platform/backend/uploads`; Java will then write Team uploads under its `team` child folder and can read existing Python `platform/backend/uploads/team/...` attachment paths.
 
+## Tracker Foundation
+
+Go 9 adds Java route ownership for `/api/tracker/*`.
+
+Implemented route groups:
+
+- `GET /api/tracker/health`
+- `GET /api/tracker/ping`
+- entity list/create/update/deactivate
+- dashboard and validation TB mock
+- rent CRUD, attachment append, import preview/import, upload batches
+- generic module CRUD, attachment append, import preview/import, upload batches
+- fixed-assets assets, master data, tracker status/history, exports/templates/reports
+
+The validated Tracker migration is now in Java's Flyway path as `db/migration/V2__tracker_tables.sql`.
+
+Tracker cutover is not approved yet. Before pointing the frontend to Java for Tracker permanently, run a cloned DB smoke and compare fixed-asset import/report/depreciation behavior against the current FastAPI routes.
+
 ## Database And Flyway
 
 The default `local` profile does not create a datasource and does not touch the Edox database.
@@ -170,6 +188,7 @@ Flyway settings in the `db` profile:
 - `spring.flyway.baseline-on-migrate=true`
 - `spring.flyway.baseline-version=1`
 - `spring.flyway.baseline-description=Existing Edox Python schema`
+- `db/migration/V2__tracker_tables.sql` is present for Java-owned Tracker schema migration.
 
 Do not point the `db` profile at the shared Edox database until the Java/Flyway baseline is approved for that environment.
 

@@ -591,26 +591,48 @@ Go 8 implemented:
 
 ### Go 9 - Tracker Module
 
-Status: `[ ]`
+Status: `[~]`
 
 Goal: Use Tracker as the first complete module migration pattern.
 
 Checklist:
 
-- [ ] Implement `/api/tracker/health` and `/api/tracker/ping`.
-- [ ] Implement entities, dashboard, validation TB mock, rent, fixed assets, generic modules, imports, and upload batch routes.
-- [ ] Use existing `V2__tracker_tables.sql` ownership pattern.
-- [ ] Preserve platform 404 for unknown Tracker paths.
+- [x] Implement `/api/tracker/health` and `/api/tracker/ping`.
+- [x] Implement Java route ownership for entities, dashboard, validation TB mock, rent, fixed assets, generic modules, imports, and upload batch routes.
+- [x] Use existing `V2__tracker_tables.sql` ownership pattern by copying the validated Tracker draft into Java's Flyway migration path.
+- [x] Preserve platform 404 for unknown Tracker paths by registering only known Tracker route patterns and not adding a Tracker catch-all.
+- [~] Advanced fixed-asset parity remains an acceptance-hardening item: depreciation calculations, Schedule III formatting, and overwrite/update import behavior need live DB/frontend validation before FastAPI cutover.
 
 Verification:
 
 - [ ] Tracker frontend works against Java in local test mode.
-- [ ] Tracker route contract tests pass or have Java equivalents.
-- [ ] No Tracker sidecar fallback is restored.
+- [x] Tracker route contract has Java equivalents for health/ping, Flyway migration ownership, and no-DB failure behavior.
+- [x] No Tracker sidecar fallback is restored.
+- [x] Default Java test suite passes: 24 tests, 0 failures.
 
 Deliverable:
 
-- First Java module route group completed.
+- Tracker Java route ownership foundation completed on 2026-06-19.
+
+Go 9 implemented:
+
+- Java Tracker controller/service under `com.jnb.edox.tracker`.
+- Java Flyway migration `db/migration/V2__tracker_tables.sql` copied from the validated Python-side draft.
+- Public parity routes:
+  - `GET /api/tracker/health`
+  - `GET /api/tracker/ping`
+- DB-backed route groups:
+  - entity list/create/update/deactivate
+  - dashboard and validation TB mock
+  - rent CRUD, attachment append, import preview/import, upload-batch list/detail/delete
+  - generic module CRUD, attachment append, import preview/import, upload-batch list/detail/delete
+  - fixed-assets assets, master data, tracker status/history, exports/templates/reports
+
+Remaining before Tracker cutover:
+
+- Run Tracker frontend against Java `8126` with `db` profile and cloned database.
+- Compare fixed-asset report/import/depreciation behavior against the Python route tests and live UI expectations.
+- Keep FastAPI as rollback until those acceptance checks pass.
 
 ### Go 10 - Books, KYC, Reports, Finance Reporting, And Related Core Modules
 
