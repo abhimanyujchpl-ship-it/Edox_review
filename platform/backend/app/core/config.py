@@ -36,9 +36,6 @@ class Settings(BaseSettings):
     MASTER_ADMIN_EMAIL: str = ""
     MASTER_ADMIN_PASSWORD: str = ""
     CONNECTOR_SECRET_KEY: str = ""
-    COMPLIANCE_GST_BASE_URL: str = "http://127.0.0.1:5102/api"
-    COMPLIANCE_GST_TIMEOUT_SECONDS: float = 120.0
-    COMPLIANCE_GST_GATEWAY_TOKEN: str = "change-me-gst-gateway-token"
     COMPLIANCE_26AS_STATE_TABLE: str = "compliance_26as_state"
     STARTUP_SCHEMA_MIGRATIONS_ENABLED: bool = True
     STARTUP_SCHEMA_MIGRATIONS_MAX_SECONDS: int = 25

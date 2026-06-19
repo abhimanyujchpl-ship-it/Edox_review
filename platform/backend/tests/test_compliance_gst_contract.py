@@ -88,7 +88,6 @@ def route_methods_by_path() -> dict[str, set[str]]:
 class ComplianceGstContractTests(unittest.TestCase):
     def test_native_master_routes_are_explicit_before_catch_all(self):
         routes = route_methods_by_path()
-        catch_all_methods = {"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"}
         expected = {
             "/api/compliance/gst/platform/context": {"GET"},
             "/api/compliance/gst/platform/entities": {"GET"},
@@ -289,8 +288,6 @@ class ComplianceGstContractTests(unittest.TestCase):
             "/api/compliance/gst/einvoice/client/{client_id}": {"GET"},
             "/api/compliance/gst/einvoice/client/{client_id}/period/{return_period}": {"DELETE"},
             "/api/compliance/gst/einvoice/{record_id}": {"DELETE"},
-            "/api/compliance/gst": catch_all_methods,
-            "/api/compliance/gst/{target_path:path}": catch_all_methods,
         }
 
         self.assertEqual(set(routes), set(expected))
@@ -298,7 +295,8 @@ class ComplianceGstContractTests(unittest.TestCase):
             self.assertEqual(routes[path], methods, path)
 
         route_paths = [getattr(route, "path", "") for route in gst_proxy.router.routes]
-        self.assertEqual(route_paths[-2:], ["/api/compliance/gst", "/api/compliance/gst/{target_path:path}"])
+        self.assertNotIn("/api/compliance/gst", route_paths)
+        self.assertNotIn("/api/compliance/gst/{target_path:path}", route_paths)
 
     def test_sidecar_mounts_are_inventoried(self):
         index_source = COMPLIANCE_GST_INDEX.read_text(encoding="utf-8")
@@ -344,6 +342,51 @@ class ComplianceGstContractTests(unittest.TestCase):
         self.assertIn("ensureGatewayTenantContext(req)", auth_source)
         self.assertIn("x-platform-gateway-token", gateway_source)
         self.assertIn("COMPLIANCE_GST_GATEWAY_TOKEN", gateway_source)
+
+    def test_platform_runtime_no_longer_launches_compliance_gst_sidecar(self):
+        start_script = (REPO_ROOT / "start-backends.ps1").read_text(encoding="utf-8")
+        stop_script = (REPO_ROOT / "stop-backends.ps1").read_text(encoding="utf-8")
+        config_source = (REPO_ROOT / "platform" / "backend" / "app" / "core" / "config.py").read_text(encoding="utf-8")
+        env_example = (REPO_ROOT / "platform" / "backend" / ".env.example").read_text(encoding="utf-8")
+
+        for content in (start_script, stop_script, config_source, env_example):
+            self.assertNotIn("COMPLIANCE_GST_BASE_URL", content)
+            self.assertNotIn("COMPLIANCE_GST_TIMEOUT_SECONDS", content)
+            self.assertNotIn("COMPLIANCE_GST_GATEWAY_TOKEN", content)
+            self.assertNotIn("5102", content)
+
+        self.assertIn("Compliance GST routes are served by the platform backend", start_script)
+
+    def test_compliance_gst_flyway_draft_covers_native_tables(self):
+        migration = REPO_ROOT / "platform" / "backend" / "db" / "migration" / "V6__compliance_gst_tables.sql"
+        source = migration.read_text(encoding="utf-8")
+
+        required_tables = {
+            "clients",
+            "financial_years",
+            "client_gstins",
+            "uploads",
+            "gstr1_data",
+            "gstr2b_data",
+            "gstr3b_data",
+            "e_invoice_data",
+            "books_sales",
+            "books_purchases",
+            "gst_portal_download_files",
+            "books_import_batches",
+            "ims_actions",
+            "credit_ledger",
+            "cash_ledger",
+            "liability_ledger",
+            "gst_month_close_status",
+        }
+        for table in required_tables:
+            self.assertIn(f"CREATE TABLE IF NOT EXISTS {table}", source)
+
+        self.assertIn(
+            "UNIQUE (client_id, gstin, financial_year, return_type, return_period, file_name, sha256)",
+            source,
+        )
 
 
 if __name__ == "__main__":

@@ -5,7 +5,6 @@ import csv
 from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal
-import gzip
 import hashlib
 import io
 import json
@@ -15,16 +14,13 @@ import threading
 import time
 from typing import Any, Dict
 import zipfile
-import zlib
 
-import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from sqlalchemy import func as sqlfunc, text
 from sqlalchemy.orm import Session
 
-from app.core.config import get_settings
 from app.core.database import get_db
 from app.core.gstn_credentials import decrypt_gstn_password
 from app.core.license_access import resolve_user_workspace
@@ -48,31 +44,8 @@ from app.services.kyc_party import assert_kyc_parties_usable, seed_kyc_party
 
 router = APIRouter(prefix="/api/compliance/gst", tags=["Compliance - GST"])
 
-HOP_BY_HOP_HEADERS = {
-    "connection",
-    "keep-alive",
-    "proxy-authenticate",
-    "proxy-authorization",
-    "te",
-    "trailer",
-    "transfer-encoding",
-    "upgrade",
-    "host",
-    "content-length",
-}
-
-FORWARDED_RESPONSE_HEADERS = {
-    "content-type",
-    "content-disposition",
-    "cache-control",
-    "etag",
-    "last-modified",
-}
-
 SCOPE_CACHE_TTL_SECONDS = 15.0
 SCOPE_CACHE_MAX_ITEMS = 1024
-RESPONSE_CACHE_TTL_SECONDS = 5.0
-RESPONSE_CACHE_MAX_ITEMS = 2048
 GENERATED_RECONCILIATION_PARTY_RE = re.compile(
     r"^\s*\d+\s*(?:books|gstr\s*-?\s*1)\s+row\(s\)\s*$",
     re.IGNORECASE,
@@ -138,9 +111,6 @@ class GstinScope:
 
 _scope_cache_lock = threading.Lock()
 _scope_cache: dict[str, tuple[float, ScopeSnapshot]] = {}
-
-_response_cache_lock = threading.Lock()
-_response_cache: dict[str, tuple[float, Response]] = {}
 
 
 def _parse_positive_int(raw: str | None) -> int | None:
@@ -18544,53 +18514,6 @@ def _cache_set_scope(key: str, snapshot: ScopeSnapshot) -> None:
         _scope_cache[key] = (now + SCOPE_CACHE_TTL_SECONDS, snapshot)
 
 
-def _should_cache_response(method: str, target_path: str) -> bool:
-    if method.upper() != "GET":
-        return False
-    cleaned = target_path.strip("/").lower()
-    return cleaned.startswith("reports/dashboard/") or cleaned.startswith("reports/dashboard-overall/")
-
-
-def _cache_get_response(key: str) -> Response | None:
-    now = time.monotonic()
-    with _response_cache_lock:
-        cached = _response_cache.get(key)
-        if not cached:
-            return None
-        expires_at, response = cached
-        if expires_at <= now:
-            _response_cache.pop(key, None)
-            return None
-        return Response(
-            content=response.body,
-            status_code=response.status_code,
-            headers=dict(response.headers),
-            media_type=response.media_type,
-        )
-
-
-def _cache_set_response(key: str, response: Response) -> None:
-    if response.status_code >= 500:
-        return
-    now = time.monotonic()
-    with _response_cache_lock:
-        if len(_response_cache) >= RESPONSE_CACHE_MAX_ITEMS:
-            expired = [cache_key for cache_key, (expires_at, _) in _response_cache.items() if expires_at <= now]
-            for cache_key in expired:
-                _response_cache.pop(cache_key, None)
-            if len(_response_cache) >= RESPONSE_CACHE_MAX_ITEMS:
-                _response_cache.clear()
-        _response_cache[key] = (
-            now + RESPONSE_CACHE_TTL_SECONDS,
-            Response(
-                content=response.body,
-                status_code=response.status_code,
-                headers=dict(response.headers),
-                media_type=response.media_type,
-            ),
-        )
-
-
 def _resolve_scope(db: Session, request: Request, user: LocalAuthUser, *, use_cache: bool = True) -> ScopeSnapshot:
     company_id = (
         _parse_positive_int(request.query_params.get("company_id"))
@@ -18760,137 +18683,6 @@ def _normalize_company_role(role: str | None) -> str:
     if txt in {"accountant", "finance", "manager"}:
         return "editor"
     return "viewer"
-
-
-def _build_forward_headers(
-    request: Request,
-    user: LocalAuthUser,
-    scope: ScopeSnapshot,
-) -> Dict[str, str]:
-    blocked = HOP_BY_HOP_HEADERS.union(
-        {
-            "accept-encoding",
-            "authorization",
-            "x-platform-gateway-token",
-            "x-workspace-id",
-            "x-workspace-name",
-            "x-company-id",
-            "x-company-name",
-            "x-company-gstin",
-            "x-company-role",
-            "x-entity-gstin-id",
-            "x-selected-entity-gstin-id",
-            "x-selected-gstin",
-            "x-user-id",
-            "x-user-name",
-            "x-user-email",
-            "x-user-role",
-            "x-gstn-username",
-            "x-gstn-password",
-        }
-    )
-    forwarded: Dict[str, str] = {}
-    for key, value in request.headers.items():
-        lk = key.lower()
-        if lk in blocked:
-            continue
-        forwarded[key] = value
-
-    settings = get_settings()
-    forwarded["x-platform-gateway-token"] = settings.COMPLIANCE_GST_GATEWAY_TOKEN
-    forwarded["accept-encoding"] = "identity"
-    forwarded["x-workspace-id"] = str(scope.workspace_id)
-    forwarded["x-workspace-name"] = scope.workspace_name
-    forwarded["x-company-id"] = str(scope.company_id)
-    forwarded["x-company-name"] = scope.company_name
-    if scope.company_gstin:
-        forwarded["x-company-gstin"] = scope.company_gstin
-    forwarded["x-company-role"] = _normalize_company_role(user.role)
-    if scope.entity_gstin_id:
-        forwarded["x-entity-gstin-id"] = str(scope.entity_gstin_id)
-    if scope.entity_gstin or scope.company_gstin:
-        forwarded["x-selected-gstin"] = scope.entity_gstin or scope.company_gstin
-    if scope.gstn_username:
-        forwarded["x-gstn-username"] = scope.gstn_username
-    if scope.gstn_password:
-        forwarded["x-gstn-password"] = scope.gstn_password
-    forwarded["x-user-id"] = f"platform-user-{user.username}"
-    forwarded["x-user-name"] = user.full_name or user.username
-    forwarded["x-user-email"] = user.email
-    forwarded["x-user-role"] = _normalize_company_role(user.role)
-    return forwarded
-
-
-def _build_workspace_forward_headers(
-    request: Request,
-    user: LocalAuthUser,
-    workspace_id: int,
-    workspace_name: str,
-) -> Dict[str, str]:
-    blocked = HOP_BY_HOP_HEADERS.union(
-        {
-            "accept-encoding",
-            "authorization",
-            "x-platform-gateway-token",
-            "x-workspace-id",
-            "x-workspace-name",
-            "x-company-id",
-            "x-company-name",
-            "x-company-gstin",
-            "x-company-role",
-            "x-entity-gstin-id",
-            "x-selected-entity-gstin-id",
-            "x-selected-gstin",
-            "x-user-id",
-            "x-user-name",
-            "x-user-email",
-            "x-user-role",
-            "x-gstn-username",
-            "x-gstn-password",
-        }
-    )
-    forwarded: Dict[str, str] = {}
-    for key, value in request.headers.items():
-        lk = key.lower()
-        if lk in blocked:
-            continue
-        forwarded[key] = value
-
-    settings = get_settings()
-    forwarded["x-platform-gateway-token"] = settings.COMPLIANCE_GST_GATEWAY_TOKEN
-    forwarded["accept-encoding"] = "identity"
-    forwarded["x-workspace-id"] = str(workspace_id)
-    forwarded["x-workspace-name"] = workspace_name
-    forwarded["x-company-role"] = _normalize_company_role(user.role)
-    forwarded["x-user-id"] = f"platform-user-{user.username}"
-    forwarded["x-user-name"] = user.full_name or user.username
-    forwarded["x-user-email"] = user.email
-    forwarded["x-user-role"] = _normalize_company_role(user.role)
-    return forwarded
-
-
-def _filter_query_params(request: Request) -> list[tuple[str, str]]:
-    return [(key, value) for key, value in request.query_params.multi_items() if key.lower() != "company_id"]
-
-
-def _decode_upstream_content(content: bytes, encoding: str | None) -> bytes:
-    enc = (encoding or "").strip().lower()
-    if not enc:
-        return content
-    if enc in {"gzip", "x-gzip"}:
-        try:
-            return gzip.decompress(content)
-        except Exception:
-            return content
-    if enc == "deflate":
-        try:
-            return zlib.decompress(content)
-        except Exception:
-            try:
-                return zlib.decompress(content, -zlib.MAX_WBITS)
-            except Exception:
-                return content
-    return content
 
 
 def _financial_year_token(value: str | None) -> str:
@@ -20938,117 +20730,6 @@ def _kyc_seed_from_gst_response(
         block_usage=block_usage,
         usage_label=usage_label,
     )
-
-
-async def _forward_request(
-    request: Request,
-    target_path: str,
-    db: Session,
-    user: LocalAuthUser,
-) -> Response:
-    settings = get_settings()
-    # Resolve DB-backed scope in worker thread to keep event loop responsive.
-    scope = await run_in_threadpool(_resolve_scope, db, request, user)
-    normalized_target_path = target_path.strip("/").lower()
-    context_admin_years: list[AdminFinancialYear] | None = None
-    if request.method.upper() == "GET" and normalized_target_path == "platform/context":
-        context_admin_years = await run_in_threadpool(
-            lambda: (
-                db.query(AdminFinancialYear)
-                .filter(AdminFinancialYear.workspace_id == scope.workspace_id)
-                .order_by(AdminFinancialYear.start_date.desc(), AdminFinancialYear.id.desc())
-                .all()
-            )
-        )
-    # Release DB connection before waiting on potentially slow upstream GST requests.
-    await run_in_threadpool(db.close)
-
-    headers = _build_forward_headers(request, user, scope)
-    params = _filter_query_params(request)
-    body = await request.body()
-    _kyc_seed_from_gst_request(
-        db,
-        scope=scope,
-        target_path=target_path,
-        body=body,
-        content_type=request.headers.get("content-type"),
-    )
-
-    response_cache_key = ""
-    if _should_cache_response(request.method, target_path):
-        params_key = "&".join(f"{key}={value}" for key, value in params)
-        response_cache_key = (
-            f"{user.id}:{scope.workspace_id}:{scope.company_id}:{scope.entity_gstin_id or 0}:{target_path}:{params_key}"
-        )
-        cached_response = _cache_get_response(response_cache_key)
-        if cached_response is not None:
-            return cached_response
-
-    base_url = settings.COMPLIANCE_GST_BASE_URL.rstrip("/")
-    relative = target_path.strip("/")
-    upstream_url = f"{base_url}/{relative}" if relative else base_url
-
-    is_interactive = "fetch-portal-interactive" in target_path or "push-portal-interactive" in target_path
-    timeout = httpx.Timeout(900.0 if is_interactive else settings.COMPLIANCE_GST_TIMEOUT_SECONDS)
-    try:
-        async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
-            upstream = await client.request(
-                method=request.method,
-                url=upstream_url,
-                headers=headers,
-                params=params,
-                content=body if body else None,
-            )
-    except httpx.TimeoutException as exc:
-        raise HTTPException(
-            status_code=status.HTTP_504_GATEWAY_TIMEOUT,
-            detail=f"GST sidecar timeout: {exc}",
-        ) from exc
-    except httpx.HTTPError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=f"GST sidecar request failed: {exc}",
-        ) from exc
-
-    response_headers = {
-        key: value
-        for key, value in upstream.headers.items()
-        if key.lower() in FORWARDED_RESPONSE_HEADERS
-    }
-    response_headers["cache-control"] = "no-store"
-    response_headers.pop("etag", None)
-    response_headers.pop("last-modified", None)
-    decoded_content = await run_in_threadpool(
-        _decode_upstream_content,
-        upstream.content,
-        upstream.headers.get("content-encoding"),
-    )
-    if (
-        upstream.status_code < 400
-        and request.method.upper() == "GET"
-        and normalized_target_path == "platform/context"
-    ):
-        decoded_content = await run_in_threadpool(
-            _filter_platform_context_financial_years,
-            admin_years=context_admin_years,
-            content=decoded_content,
-        )
-    _kyc_seed_from_gst_response(
-        db,
-        scope=scope,
-        target_path=target_path,
-        content=decoded_content,
-        status_code=upstream.status_code,
-    )
-    response_headers["content-encoding"] = "identity"
-    response = Response(
-        content=decoded_content,
-        status_code=upstream.status_code,
-        headers=response_headers,
-    )
-    if response_cache_key:
-        _cache_set_response(response_cache_key, response)
-    return response
 
 
 @router.get("/platform/context")
@@ -28427,28 +28108,3 @@ async def gst_tagging_b2c_tagged(
 
 
 router.include_router(gst_ledgers_month_close_router)
-
-
-@router.api_route(
-    "",
-    methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-)
-async def proxy_gst_root(
-    request: Request,
-    db: Session = Depends(get_db),
-    user: LocalAuthUser = Depends(get_current_user),
-) -> Response:
-    return await _forward_request(request, "", db, user)
-
-
-@router.api_route(
-    "/{target_path:path}",
-    methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-)
-async def proxy_gst(
-    target_path: str,
-    request: Request,
-    db: Session = Depends(get_db),
-    user: LocalAuthUser = Depends(get_current_user),
-) -> Response:
-    return await _forward_request(request, target_path, db, user)

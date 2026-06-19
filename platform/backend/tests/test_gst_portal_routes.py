@@ -55,78 +55,11 @@ class GstPortalRouteRegistrationTests(unittest.TestCase):
         self.assertIn("backend", source_path.parts)
         self.assertIn("external_portals", source_path.parts)
 
-    def test_current_catch_all_fallback_is_last_for_compatibility(self):
+    def test_gst_portal_has_no_compliance_gst_catch_all_fallback(self):
         route_paths = [getattr(route, "path", "") for route in gst_proxy.router.routes]
-        self.assertEqual(route_paths[-2:], ["/api/gst-portal", "/api/gst-portal/{target_path:path}"])
-
-    def test_compliance_gst_compatibility_fallback_is_allowlisted(self):
-        allowed = [
-            "reports/dashboard/123",
-            "gstr1/client/123",
-            "gstr2b/client/123/supplier-summary",
-            "books-import/batch/b1",
-            "portal-import/files",
-            "reconciliation/sales/123",
-            "tagging/gstr1-books/summary/123",
-            "uploads/client/123",
-            "ledgers/credit/123/2025",
-        ]
-        blocked = [
-            "",
-            "unknown/path",
-            "../reports/dashboard/123",
-            "%2e%2e/reports/dashboard/123",
-            "automation/not-registered",
-            "session/not-registered",
-            "platform/not-registered",
-            "notices/not-registered",
-            "payments/not-registered",
-            "ledgers/electronic-liability-register/not-registered",
-        ]
-
-        for path in allowed:
-            self.assertTrue(gst_portal_source._is_compliance_gst_compatibility_path(path), path)
-        for path in blocked:
-            self.assertFalse(gst_portal_source._is_compliance_gst_compatibility_path(path), path)
-
-    def test_compliance_gst_compatibility_prefixes_stay_narrow(self):
-        prefixes = list(gst_portal_source.COMPLIANCE_GST_COMPATIBILITY_PREFIXES)
-
-        expected_prefixes = {
-            "advanced-reports/",
-            "books/",
-            "books-import/",
-            "clients/",
-            "core-reports/",
-            "einvoice/",
-            "gstr1/",
-            "gstr2b/",
-            "gstr3b/",
-            "ims/",
-            "ledgers/",
-            "operational-reports/",
-            "portal-import/",
-            "reconciliation/",
-            "reports/",
-            "tagging/",
-            "uploads/",
-        }
-        self.assertEqual(set(prefixes), expected_prefixes)
-        self.assertEqual(len(prefixes), len(expected_prefixes))
-        for prefix in prefixes:
-            self.assertTrue(prefix.endswith("/"), prefix)
-            self.assertFalse(prefix.startswith("/"), prefix)
-            self.assertEqual(prefix, prefix.lower())
-            self.assertNotIn("..", prefix)
-
-        native_prefixes = {
-            "automation/",
-            "notices/",
-            "payments/",
-            "platform/",
-            "session/",
-        }
-        self.assertTrue(native_prefixes.isdisjoint(prefixes))
+        self.assertNotIn("/api/gst-portal", route_paths)
+        self.assertNotIn("/api/gst-portal/{target_path:path}", route_paths)
+        self.assertFalse(hasattr(gst_portal_source, "COMPLIANCE_GST_COMPATIBILITY_PREFIXES"))
 
     def test_legacy_gst_portal_backend_source_is_shim_only(self):
         repo_root = Path(__file__).resolve().parents[3]

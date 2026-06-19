@@ -1,6 +1,7 @@
 param(
     [int]$PlatformPort = 8116,
-    [int]$GstPort = 5102,
+    # Retained for command-line compatibility; Compliance GST now runs inside platform/backend.
+    [int]$GstPort = 0,
     [int]$TrackerPort = 5201,
     [int]$Compliance26AsPort = 3310
 )
@@ -115,19 +116,18 @@ $platformPidFile = Join-Path $runtimeDir "platform_backend.pid"
 $trackerPidFile = Join-Path $runtimeDir "tracker_backend.pid"
 $gstPidFile = Join-Path $runtimeDir "gst_backend.pid"
 $compliance26AsPidFile = Join-Path $runtimeDir "compliance_26as_backend.pid"
+$null = $GstPort
 
 Stop-ByPidFile -PidFile $trackerPidFile -Label "legacy Tracker sidecar"
-Stop-ByPidFile -PidFile $gstPidFile -Label "GST backend"
+Stop-ByPidFile -PidFile $gstPidFile -Label "legacy GST sidecar"
 Stop-ByPidFile -PidFile $compliance26AsPidFile -Label "legacy 26AS sidecar"
 Stop-ByPidFile -PidFile $platformPidFile -Label "Platform backend"
 
 # Safety fallback in case PID files were missing/stale.
-Stop-ByPort -Port $GstPort -Label "GST backend"
 Stop-ByPort -Port $TrackerPort -Label "legacy Tracker sidecar"
 Stop-ByPort -Port $Compliance26AsPort -Label "legacy 26AS sidecar"
 Stop-ByPort -Port $PlatformPort -Label "Platform backend"
 
-Wait-ForPortFree -Port $GstPort -TimeoutSeconds 10 -Label "GST backend"
 Wait-ForPortFree -Port $TrackerPort -TimeoutSeconds 10 -Label "legacy Tracker sidecar"
 Wait-ForPortFree -Port $Compliance26AsPort -TimeoutSeconds 10 -Label "legacy 26AS sidecar"
 Wait-ForPortFree -Port $PlatformPort -TimeoutSeconds 10 -Label "Platform backend"

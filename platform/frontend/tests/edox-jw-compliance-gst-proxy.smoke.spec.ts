@@ -8,13 +8,6 @@ test("Compliance GST is reachable through the platform backend API", async ({ re
     throw new Error("Set PLAYWRIGHT_USERNAME and PLAYWRIGHT_PASSWORD before running this smoke test.");
   }
 
-  const directSidecarResponse = await request.get("http://127.0.0.1:5102/api/platform/entities");
-  expect(directSidecarResponse.status()).toBe(401);
-  await expect(await directSidecarResponse.json()).toMatchObject({
-    success: false,
-    message: "Access denied. No token provided.",
-  });
-
   const loginResponse = await request.post("/api/auth/login", {
     data: {
       username: LOGIN_USERNAME,

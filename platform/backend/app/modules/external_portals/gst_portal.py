@@ -25,7 +25,6 @@ from urllib.parse import unquote, urlencode, urljoin, urlparse
 from uuid import uuid4
 import zlib
 
-import httpx
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, Response, UploadFile, status
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, StreamingResponse
@@ -33,7 +32,6 @@ from pydantic import BaseModel, Field
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from app.core.config import get_settings
 from app.core.database import SessionLocal, get_db
 from app.core.gstn_credentials import decrypt_gstn_password
 from app.core.license_access import resolve_user_workspace
@@ -80,25 +78,6 @@ SCOPE_CACHE_TTL_SECONDS = 15.0
 SCOPE_CACHE_MAX_ITEMS = 1024
 RESPONSE_CACHE_TTL_SECONDS = 5.0
 RESPONSE_CACHE_MAX_ITEMS = 2048
-COMPLIANCE_GST_COMPATIBILITY_PREFIXES: tuple[str, ...] = (
-    "advanced-reports/",
-    "books/",
-    "books-import/",
-    "clients/",
-    "core-reports/",
-    "einvoice/",
-    "gstr1/",
-    "gstr2b/",
-    "gstr3b/",
-    "ims/",
-    "ledgers/",
-    "operational-reports/",
-    "portal-import/",
-    "reconciliation/",
-    "reports/",
-    "tagging/",
-    "uploads/",
-)
 GST_PORTAL_URL = "https://services.gst.gov.in/"
 GST_PORTAL_LOGIN_URL = "https://services.gst.gov.in/services/login"
 GST_PORTAL_WELCOME_URL = "https://services.gst.gov.in/services/auth/fowelcome"
@@ -488,17 +467,6 @@ def _should_cache_response(method: str, target_path: str) -> bool:
     return cleaned.startswith("reports/dashboard/") or cleaned.startswith("reports/dashboard-overall/")
 
 
-def _is_compliance_gst_compatibility_path(target_path: str) -> bool:
-    cleaned = unquote(target_path).strip("/").replace("\\", "/").lower()
-    parts = [part for part in cleaned.split("/") if part]
-    if not parts or ".." in parts:
-        return False
-    if cleaned.startswith("ledgers/electronic-liability-register/"):
-        return False
-    normalized = f"{cleaned}/" if "/" not in cleaned else cleaned
-    return any(normalized.startswith(prefix) for prefix in COMPLIANCE_GST_COMPATIBILITY_PREFIXES)
-
-
 def _cache_get_response(key: str) -> Response | None:
     now = time.monotonic()
     with _response_cache_lock:
@@ -822,8 +790,6 @@ def _build_forward_headers(
             continue
         forwarded[key] = value
 
-    settings = get_settings()
-    forwarded["x-platform-gateway-token"] = settings.COMPLIANCE_GST_GATEWAY_TOKEN
     forwarded["accept-encoding"] = "identity"
     forwarded["x-workspace-id"] = str(scope.workspace_id)
     forwarded["x-workspace-name"] = scope.workspace_name
@@ -879,8 +845,6 @@ def _build_workspace_forward_headers(
             continue
         forwarded[key] = value
 
-    settings = get_settings()
-    forwarded["x-platform-gateway-token"] = settings.COMPLIANCE_GST_GATEWAY_TOKEN
     forwarded["accept-encoding"] = "identity"
     forwarded["x-workspace-id"] = str(workspace_id)
     forwarded["x-workspace-name"] = workspace_name
@@ -2717,42 +2681,6 @@ def _return_period_from_month_label(month: str, financial_year: str) -> str:
         if re.fullmatch(r"\d{6}", token):
             return token
     return ""
-
-
-def _compliance_gateway_headers_for_run(run: dict) -> dict[str, str] | None:
-    settings = get_settings()
-    token = str(getattr(settings, "COMPLIANCE_GST_GATEWAY_TOKEN", "") or "").strip()
-    workspace_id = _parse_positive_int(str(run.get("workspace_id") or "")) if run.get("workspace_id") else None
-    company_id = _parse_positive_int(str(run.get("company_id") or "")) if run.get("company_id") else None
-    if not token or not workspace_id or not company_id:
-        return None
-
-    created_by = str(run.get("created_by") or "platform-user").strip() or "platform-user"
-    user_email = created_by if "@" in created_by else f"{re.sub(r'[^a-zA-Z0-9_.-]+', '-', created_by).strip('-') or 'platform-user'}@edox.local"
-    headers = {
-        "x-platform-gateway-token": token,
-        "x-workspace-id": str(workspace_id),
-        "x-workspace-name": str(run.get("workspace_name") or f"Workspace {workspace_id}"),
-        "x-company-id": str(company_id),
-        "x-company-name": str(run.get("company_name") or f"Entity {company_id}"),
-        "x-user-id": f"platform-user-{created_by}",
-        "x-user-name": created_by,
-        "x-user-email": user_email,
-        "x-user-role": "admin",
-        "x-company-role": "admin",
-    }
-    selected_gstin = _normalize_scope_gstin(
-        run.get("entity_gstin") or run.get("selected_gstin") or run.get("gstin") or run.get("company_gstin")
-    )
-    company_gstin = _normalize_scope_gstin(run.get("company_gstin") or selected_gstin)
-    if company_gstin:
-        headers["x-company-gstin"] = company_gstin
-    if selected_gstin:
-        headers["x-selected-gstin"] = selected_gstin
-    entity_gstin_id = _parse_positive_int(str(run.get("entity_gstin_id") or "")) if run.get("entity_gstin_id") else None
-    if entity_gstin_id:
-        headers["x-entity-gstin-id"] = str(entity_gstin_id)
-    return headers
 
 
 def _store_portal_download_file_in_compliance_db(run_id: str, run: dict, record: dict) -> dict[str, Any]:
@@ -6279,19 +6207,6 @@ def _portal_cloud_file_cache_path(file_id: int, file_name: str) -> Path:
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid GST Portal cloud file name.") from exc
     return target
-
-
-def _decode_upstream_error(response: httpx.Response) -> str:
-    try:
-        payload = response.json()
-    except Exception:
-        payload = None
-    if isinstance(payload, dict):
-        detail = payload.get("detail") or payload.get("message")
-        if detail:
-            return str(detail)
-    text = (response.text or "").strip()
-    return text[:500] if text else f"HTTP {response.status_code}"
 
 
 def _download_portal_db_file(file_path: str, headers: dict[str, str] | None) -> Path:
@@ -20230,86 +20145,6 @@ def _run_gst_einvoice_automation(run_id: str, payload: GstEinvoiceAutomationRequ
         _update_automation_run(run_id, status="failed", progress=100, message=message, error=message)
 
 
-async def _forward_request(
-    request: Request,
-    target_path: str,
-    db: Session,
-    user: LocalAuthUser,
-) -> Response:
-    if not _is_compliance_gst_compatibility_path(target_path):
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="GST Portal route is not registered.",
-        )
-
-    settings = get_settings()
-    # Resolve DB-backed scope in worker thread to keep event loop responsive.
-    scope = await run_in_threadpool(_resolve_scope, db, request, user)
-    # Release DB connection before waiting on potentially slow upstream GST requests.
-    await run_in_threadpool(db.close)
-    headers = _build_forward_headers(request, user, scope)
-    params = _filter_query_params(request)
-    body = await request.body()
-
-    response_cache_key = ""
-    if _should_cache_response(request.method, target_path):
-        params_key = "&".join(f"{key}={value}" for key, value in params)
-        response_cache_key = (
-            f"{user.id}:{scope.workspace_id}:{scope.company_id}:{scope.entity_gstin_id or 0}:{target_path}:{params_key}"
-        )
-        cached_response = _cache_get_response(response_cache_key)
-        if cached_response is not None:
-            return cached_response
-
-    base_url = settings.COMPLIANCE_GST_BASE_URL.rstrip("/")
-    relative = target_path.strip("/")
-    upstream_url = f"{base_url}/{relative}" if relative else base_url
-
-    timeout = httpx.Timeout(settings.COMPLIANCE_GST_TIMEOUT_SECONDS)
-    try:
-        async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
-            upstream = await client.request(
-                method=request.method,
-                url=upstream_url,
-                headers=headers,
-                params=params,
-                content=body if body else None,
-            )
-    except httpx.TimeoutException as exc:
-        raise HTTPException(
-            status_code=status.HTTP_504_GATEWAY_TIMEOUT,
-            detail=f"GST sidecar timeout: {exc}",
-        ) from exc
-    except httpx.HTTPError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=f"GST sidecar request failed: {exc}",
-        ) from exc
-
-    response_headers = {
-        key: value
-        for key, value in upstream.headers.items()
-        if key.lower() in FORWARDED_RESPONSE_HEADERS
-    }
-    response_headers["cache-control"] = "no-store"
-    response_headers.pop("etag", None)
-    response_headers.pop("last-modified", None)
-    decoded_content = await run_in_threadpool(
-        _decode_upstream_content,
-        upstream.content,
-        upstream.headers.get("content-encoding"),
-    )
-    response_headers["content-encoding"] = "identity"
-    response = Response(
-        content=decoded_content,
-        status_code=upstream.status_code,
-        headers=response_headers,
-    )
-    if response_cache_key:
-        _cache_set_response(response_cache_key, response)
-    return response
-
-
 def _notices_store_path() -> Path:
     return _repo_root() / "GSTDownloads" / "_gst_notices_orders.json"
 
@@ -32436,26 +32271,3 @@ async def gst_payment_module_excel_import(
         "created_request_ids": created_request_ids,
     }
 
-@router.api_route(
-    "",
-    methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-)
-async def proxy_gst_root(
-    request: Request,
-    db: Session = Depends(get_db),
-    user: LocalAuthUser = Depends(get_current_user),
-) -> Response:
-    return await _forward_request(request, "", db, user)
-
-
-@router.api_route(
-    "/{target_path:path}",
-    methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-)
-async def proxy_gst(
-    target_path: str,
-    request: Request,
-    db: Session = Depends(get_db),
-    user: LocalAuthUser = Depends(get_current_user),
-) -> Response:
-    return await _forward_request(request, target_path, db, user)

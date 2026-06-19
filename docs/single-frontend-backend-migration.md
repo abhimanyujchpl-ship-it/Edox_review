@@ -4,8 +4,7 @@
 
 - Canonical frontend: `platform/frontend` on `http://127.0.0.1:5513`.
 - Canonical backend surface today: `platform/backend` on `http://127.0.0.1:8116`.
-- Internal module services still running during migration:
-  - GST Finance backend: `5102` only for final catch-all/schema cleanup until Flyway handoff
+- Internal module services still running during migration: none for Tracker, Payroll, 26AS, GST Portal, or Compliance GST.
 - Local env files remain ignored and must not be committed.
 
 ## Frontend Consolidation Status
@@ -25,7 +24,7 @@
 | Area | Current state | Target before Java rewrite |
 | --- | --- | --- |
 | Platform backend | Main API and auth on `8116` | Keep as single public API entry point |
-| GST backend | All audited Compliance GST public route groups now run in `platform/backend`, including context, clients/GSTINs, financial years, uploads, database cloud-file handoff, portal candidate file listing, portal preview/apply, GSTR-1/GSTR-2B/GSTR-3B/E-invoice imports, direct books sales/purchases routes/exports/imports, generated GSTR-1 downloads, Books Sales GSTR-1 JSON, File GSTR-1 helpers, all books-import routes, optimized reconciliation-v2 reads, all standard reconciliation routes, all tagging review/manual/auto-tag/restore/all/B2C workflows, foundational reconciliation report reads, compliance/filing-summary data report reads, base dashboard/settings/control/quality/audit report routes, filing report views, advanced/core/operational report groups, IMS summary/records/export/actions/approvals/fetch-history routes, and ledgers/month-close workflows; filing-summary portal fetch and IMS portal browser operations are platform browser-automation boundary responses. The Node service on `5102` remains only for final catch-all/schema cleanup until Flyway handoff | Continue Compliance GST separately from the top-level GST Portal module; next focus is Flyway plus final `5102` removal |
+| GST backend | All audited Compliance GST public route groups now run in `platform/backend`, including context, clients/GSTINs, financial years, uploads, database cloud-file handoff, portal candidate file listing, portal preview/apply, GSTR-1/GSTR-2B/GSTR-3B/E-invoice imports, direct books sales/purchases routes/exports/imports, generated GSTR-1 downloads, Books Sales GSTR-1 JSON, File GSTR-1 helpers, all books-import routes, optimized reconciliation-v2 reads, all standard reconciliation routes, all tagging review/manual/auto-tag/restore/all/B2C workflows, foundational reconciliation report reads, compliance/filing-summary data report reads, base dashboard/settings/control/quality/audit report routes, filing report views, advanced/core/operational report groups, IMS summary/records/export/actions/approvals/fetch-history routes, and ledgers/month-close workflows; filing-summary portal fetch and IMS portal browser operations are platform browser-automation boundary responses. The catch-all proxy and legacy sidecar launch/watch dependency are removed, and the first Flyway draft exists at `platform/backend/db/migration/V6__compliance_gst_tables.sql` | Validate Compliance GST Flyway ownership, then keep Node source reference-only until parity acceptance |
 | Payroll backend | All known Payroll routes run inside `platform/backend`; the `5106` sidecar proxy/auto-start dependency was removed; first Flyway draft exists at `platform/backend/db/migration/V3__payroll_tables.sql` | Validate Payroll Flyway ownership, then keep Node source reference-only until parity acceptance |
 | Tracker backend | Tracker routes run inside `platform/backend`; legacy Node source is not launched by platform scripts; first Flyway draft exists at `platform/backend/db/migration/V2__tracker_tables.sql` | Validate Tracker Flyway ownership and retire legacy source after parity acceptance |
 | 26AS backend | Known 26AS public route groups now run in `platform/backend`, including profile, generic data/import/demo, Data Dock upload/preview/save/export, Recon Hub, Credit Link, reconciliation, gaps, TDS Receivables, and Form 26AS portal sync state routes; the proxy fallback and `3310` launch dependency were removed | Keep legacy Node source reference-only until parity acceptance and plan Flyway-owned table split later |
@@ -49,7 +48,7 @@ These folders are retained for reference or bridge parity while the app is conso
 
 1. Keep tightening guards around legacy standalone folders without deleting them prematurely.
 2. Clean or remap the 10 orphan `payroll_master_records` rows found by the Payroll entity audit before hard Payroll foreign keys are added.
-3. Continue Compliance GST consolidation using `docs/compliance-gst-consolidation-prep.md`; next compressed slice is the Compliance GST Flyway draft plus final `5102` catch-all/launch removal.
+3. Validate the Compliance GST Flyway draft against a disposable database and current app database shape.
 4. Create Spring Boot/Flyway foundation only after the single public frontend/backend surface and first sidecar merge pattern are stable.
 
 ## Completed Slices
@@ -78,10 +77,10 @@ These folders are retained for reference or bridge parity while the app is conso
 - 26AS phase 1 moved health, dashboard, clients/years, client-room, documents, users, and notifications into `platform/backend`; phase 2 moved profile upload-config and customer profile routes into `platform/backend`; phase 3 moved non-upload Books Data Dock routes into `platform/backend`; phase 4 moved non-upload 26AS Data Dock routes into `platform/backend`; phase 5 moved Recon Hub, Credit Link, reconciliation, and gaps routes into `platform/backend`; phase 6 moved TDS Receivables saved-state routes into `platform/backend`; phase 7 moved Form 26AS portal sync state routes into `platform/backend`; phase 8 moved generic data/import/demo routes into `platform/backend`; phase 9 moved multipart Books/26AS/TRACES parser routes into `platform/backend`; phase 10 removed the sidecar proxy fallback, sidecar env defaults, and platform launch/watch dependency. Details are in `docs/26as-consolidation-prep.md`.
 - GST Portal consolidation prep now has route inventory, current sidecar handoff notes, and a 4-go plan in `docs/gst-portal-consolidation-prep.md`.
 - GST Portal backend source now lives under `platform/backend/app/modules/external_portals/gst_portal.py`; the legacy `modules/gst portal/backend/gst_proxy.py` is only a compatibility shim.
-- GST Portal catch-all fallback is narrowed to audited Compliance GST compatibility prefixes; unknown `/api/gst-portal/*` paths now return platform 404.
-- GST Portal runtime consolidation completed in 4 goes with final backend guards for native route groups, Compatibility GST allowlist scope, and legacy shim-only status.
+- GST Portal no longer has a Compliance GST compatibility catch-all; unknown `/api/gst-portal/*` paths return platform 404.
+- GST Portal runtime consolidation completed in 4 goes with final backend guards for native route groups, no catch-all fallback, and legacy shim-only status.
 - Compliance GST Go 1 added route/schema/proxy contract guards and the 8 to 10 go plan in `docs/compliance-gst-consolidation-prep.md`.
-- Compliance GST Go 2 moved platform context, entities, clients/GSTINs, and financial years into `platform/backend`; the later Compliance GST goes moved the remaining audited route groups native, leaving `5102` only for final cleanup.
+- Compliance GST Go 2 moved platform context, entities, clients/GSTINs, and financial years into `platform/backend`; the later Compliance GST goes moved the remaining audited route groups native.
 - Compliance GST Go 3 moved uploads and database-backed GST Portal cloud-file handoff into `platform/backend`; the remaining `portal-import` parser routes move with return imports.
 - Compliance GST Go 4 completed return-data consolidation: GSTR-1 import/listing/filing/delete, GSTR-2B import/list/delete/summary, GSTR-3B PDF import/data/freeze/monthly/export routes, E-invoice import/list/delete routes, portal candidate file listing, and portal preview/apply routes now run in `platform/backend`.
 - Compliance GST Go 5 phase 1 moved direct books sales/purchases list, manual add/update/delete, and client/period/range delete routes into `platform/backend`.
@@ -106,3 +105,4 @@ These folders are retained for reference or bridge parity while the app is conso
 - Compliance GST Go 7 phase 4 moved filing report views plus advanced/core/operational report groups into `platform/backend` and replaced filing-summary portal fetch sidecar forwarding with a platform browser-automation boundary response.
 - Compliance GST Go 8 moved IMS summary, records, export, local actions, approval queue/decision, and portal fetch-history list/download into `platform/backend`; IMS portal browser operations now return explicit platform browser-automation boundary responses.
 - Compliance GST Go 9 moved ledgers and month-close workflows into `platform/backend`; all audited public Compliance GST route groups are now platform-native.
+- Compliance GST Go 10 added the first Flyway draft at `platform/backend/db/migration/V6__compliance_gst_tables.sql`, removed the catch-all proxy fallback, removed the Compliance GST sidecar env defaults, and removed the legacy GST sidecar launch/watch dependency from platform scripts.

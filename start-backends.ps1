@@ -1,7 +1,8 @@
 param(
     [string]$BindHost = "127.0.0.1",
     [int]$PlatformPort = 8116,
-    [int]$GstPort = 5102,
+    # Retained for command-line compatibility; Compliance GST now runs inside platform/backend.
+    [int]$GstPort = 0,
     [int]$TrackerPort = 5201,
     [int]$Compliance26AsPort = 3310,
     [int]$StartupTimeoutSeconds = 180,
@@ -16,6 +17,7 @@ param(
     [int]$RestartRetryDelaySeconds = 20,
     [int]$RestartTimeoutSeconds = 90,
     [switch]$Watch,
+    # Retained for command-line compatibility; Compliance GST now runs inside platform/backend.
     [ValidateSet("start", "dev")]
     [string]$GstMode = "start",
     # Retained for command-line compatibility; 26AS now runs inside platform/backend.
@@ -277,18 +279,17 @@ $repoRoot = $PSScriptRoot
 $runtimeDir = Join-Path $repoRoot ".runtime"
 $logsDir = Join-Path $runtimeDir "logs"
 $platformPidFile = Join-Path $runtimeDir "platform_backend.pid"
-$gstPidFile = Join-Path $runtimeDir "gst_backend.pid"
 $trackerPidFile = Join-Path $runtimeDir "tracker_backend.pid"
 $compliance26AsPidFile = Join-Path $runtimeDir "compliance_26as_backend.pid"
 
 $platformDir = Join-Path $repoRoot "platform\backend"
-$gstDir = Join-Path $repoRoot "modules\compliance_gst\Finance Tool\server"
-$gstPackageJson = Join-Path $gstDir "package.json"
 $platformEnvFile = Join-Path $platformDir ".env"
 $platformEnvExampleFile = Join-Path $platformDir ".env.example"
 $platformPython = Join-Path $platformDir ".venv\Scripts\python.exe"
 $platformEnvPath = Join-Path $platformDir ".env"
 $platformEnv = Read-DotEnvFile -Path $platformEnvPath
+$null = $GstPort
+$null = $GstMode
 $null = $AllowTrackerFailure
 $null = $StartCompliance26As
 $null = $Compliance26AsMode
@@ -300,7 +301,6 @@ if (-not (Test-Path $platformEnvFile) -and (Test-Path $platformEnvExampleFile)) 
     Write-Warning "Platform backend .env not found. Creating it from .env.example. Review DATABASE_URL and secrets before production use."
     Copy-Item -LiteralPath $platformEnvExampleFile -Destination $platformEnvFile
 }
-$hasGstBackend = (Test-Path $gstDir) -and (Test-Path $gstPackageJson)
 $platformDbUrl = Get-EnvValueFromFile -FilePath $platformEnvFile -Key "DATABASE_URL"
 if ([string]::IsNullOrWhiteSpace($platformDbUrl)) {
     $platformDbUrl = Get-EnvValueFromFile -FilePath $platformEnvExampleFile -Key "DATABASE_URL"
@@ -313,9 +313,6 @@ New-Item -ItemType Directory -Path $runtimeDir -Force | Out-Null
 New-Item -ItemType Directory -Path $logsDir -Force | Out-Null
 
 if ($StopExisting) {
-    if ($hasGstBackend) {
-        Stop-PortProcessIfRunning -Port $GstPort -Reason "GST backend restart"
-    }
     Stop-PortProcessIfRunning -Port $TrackerPort -Reason "legacy Tracker sidecar cleanup"
     Remove-Item -LiteralPath $trackerPidFile -Force -ErrorAction SilentlyContinue
     Stop-PortProcessIfRunning -Port $Compliance26AsPort -Reason "legacy 26AS sidecar cleanup"
@@ -326,18 +323,11 @@ if ($StopExisting) {
         Stop-PortProcessIfRunning -Port $PlatformPort -Reason "platform backend restart"
     }
 
-    if ($hasGstBackend) {
-        Wait-ForPortFree -Port $GstPort -TimeoutSeconds 10 -Name "GST backend"
-    }
     Wait-ForPortFree -Port $Compliance26AsPort -TimeoutSeconds 10 -Name "legacy 26AS sidecar"
     Wait-ForPortFree -Port $TrackerPort -TimeoutSeconds 10 -Name "legacy Tracker sidecar"
     if (-not $ReuseRunningPlatform) {
         Wait-ForPortFree -Port $PlatformPort -TimeoutSeconds 10 -Name "Platform backend"
     }
-}
-
-if ($hasGstBackend) {
-    Assert-PortFree -Port $GstPort -Label "GST backend"
 }
 if ($ReuseRunningPlatform) {
     if (@(Get-PidsByPort -Port $PlatformPort).Count -gt 0) {
@@ -347,69 +337,10 @@ if ($ReuseRunningPlatform) {
     Assert-PortFree -Port $PlatformPort -Label "Platform backend"
 }
 
-$gstOutLog = Join-Path $logsDir "gst_backend.out.log"
-$gstErrLog = Join-Path $logsDir "gst_backend.err.log"
 $platformOutLog = Join-Path $logsDir "platform_backend.out.log"
 $platformErrLog = Join-Path $logsDir "platform_backend.err.log"
 
-if ($hasGstBackend) {
-    $gstNodeModulesPath = Join-Path $gstDir "node_modules"
-    if (-not (Test-Path $gstNodeModulesPath)) {
-        Write-Host "Installing GST backend dependencies (npm install) ..."
-        Push-Location $gstDir
-        try {
-            Invoke-StepWithRetry `
-                -StepName "GST dependency install" `
-                -FailureMessage "GST npm install failed" `
-                -Action { & npm.cmd install }
-        } finally {
-            Pop-Location
-        }
-    }
-
-    $gstDbUrl = Get-EnvValueFromFile -FilePath $platformEnvFile -Key "DATABASE_URL"
-    if ([string]::IsNullOrWhiteSpace($gstDbUrl)) {
-        $gstDbUrl = $env:DATABASE_URL
-    }
-    if ([string]::IsNullOrWhiteSpace($gstDbUrl)) {
-        throw "DATABASE_URL not found in platform backend env file: $platformEnvFile or current process environment. GST backend requires DB connectivity."
-    }
-
-    $gstGatewayToken = Get-EnvValueFromFile -FilePath $platformEnvFile -Key "COMPLIANCE_GST_GATEWAY_TOKEN"
-    if ([string]::IsNullOrWhiteSpace($gstGatewayToken)) {
-        $gstGatewayToken = $env:COMPLIANCE_GST_GATEWAY_TOKEN
-    }
-    if ([string]::IsNullOrWhiteSpace($gstGatewayToken)) {
-        $gstGatewayToken = "change-me-gst-gateway-token"
-    }
-
-    Write-Host "Starting GST backend from $gstDir ..."
-    $escapedGstDb = $gstDbUrl.Replace("'", "''")
-    $escapedGstToken = $gstGatewayToken.Replace("'", "''")
-    $gstStartCommand = if ($GstMode -eq "dev") {
-        "`$env:DATABASE_URL='$escapedGstDb'; `$env:TRUSTED_GATEWAY_TOKEN='$escapedGstToken'; `$env:COMPLIANCE_GST_GATEWAY_TOKEN='$escapedGstToken'; `$env:DISABLE_REDIS='1'; `$env:DISABLE_BULLMQ='1'; `$env:PORT='$GstPort'; npm.cmd run dev"
-    } else {
-        "`$env:DATABASE_URL='$escapedGstDb'; `$env:TRUSTED_GATEWAY_TOKEN='$escapedGstToken'; `$env:COMPLIANCE_GST_GATEWAY_TOKEN='$escapedGstToken'; `$env:DISABLE_REDIS='1'; `$env:DISABLE_BULLMQ='1'; `$env:PORT='$GstPort'; node index.js"
-    }
-    $gstProc = Start-Process `
-        -FilePath "powershell" `
-        -ArgumentList @(
-            "-NoProfile",
-            "-Command",
-            $gstStartCommand
-        ) `
-        -WorkingDirectory $gstDir `
-        -WindowStyle Hidden `
-        -RedirectStandardOutput $gstOutLog `
-        -RedirectStandardError $gstErrLog `
-        -PassThru
-
-    Wait-ForPort -Port $GstPort -TimeoutSeconds $StartupTimeoutSeconds -Name "GST backend" -ErrorLogPath $gstErrLog
-    (@(Get-PidsByPort -Port $GstPort) -join ",") | Set-Content -Path $gstPidFile
-} else {
-    Write-Warning "GST backend path not found, skipping GST startup: $gstDir"
-}
-
+Write-Host "Compliance GST routes are served by the platform backend; skipping legacy GST sidecar startup."
 Write-Host "Tracker routes are served by the platform backend; skipping legacy Tracker sidecar startup."
 Write-Host "26AS routes are served by the platform backend; skipping legacy 26AS sidecar startup."
 
@@ -435,24 +366,15 @@ if ($reuseRunningPlatformNow) {
 
 Write-Host ""
 Write-Host "Backends are running:"
-if ($hasGstBackend) {
-    Write-Host "- GST backend:      http://$BindHost`:$GstPort"
-}
+Write-Host "- Compliance GST:   served by platform backend"
 Write-Host "- Tracker API:      served by platform backend"
 Write-Host "- 26AS API:         served by platform backend"
 Write-Host "- Platform backend: http://$BindHost`:$PlatformPort"
 Write-Host ""
 Write-Host "PID files:"
-if ($hasGstBackend) {
-    Write-Host "- $gstPidFile"
-}
 Write-Host "- $platformPidFile"
 Write-Host ""
 Write-Host "Logs:"
-if ($hasGstBackend) {
-    Write-Host "- $gstOutLog"
-    Write-Host "- $gstErrLog"
-}
 Write-Host "- $platformOutLog"
 Write-Host "- $platformErrLog"
 Write-Host ""
@@ -474,27 +396,6 @@ if ($Watch) {
 
     $retryAfterByBackend = @{}
 
-    $restartGstAction = {
-        $escapedGstDb = $gstDbUrl.Replace("'", "''")
-        $escapedGstToken = $gstGatewayToken.Replace("'", "''")
-        $restartGstCommand = if ($GstMode -eq "dev") {
-            "`$env:DATABASE_URL='$escapedGstDb'; `$env:TRUSTED_GATEWAY_TOKEN='$escapedGstToken'; `$env:COMPLIANCE_GST_GATEWAY_TOKEN='$escapedGstToken'; `$env:DISABLE_REDIS='1'; `$env:DISABLE_BULLMQ='1'; `$env:PORT='$GstPort'; npm.cmd run dev"
-        } else {
-            "`$env:DATABASE_URL='$escapedGstDb'; `$env:TRUSTED_GATEWAY_TOKEN='$escapedGstToken'; `$env:COMPLIANCE_GST_GATEWAY_TOKEN='$escapedGstToken'; `$env:DISABLE_REDIS='1'; `$env:DISABLE_BULLMQ='1'; `$env:PORT='$GstPort'; node index.js"
-        }
-        Start-Process `
-            -FilePath "powershell" `
-            -ArgumentList @(
-                "-NoProfile",
-                "-Command",
-                $restartGstCommand
-            ) `
-            -WorkingDirectory $gstDir `
-            -WindowStyle Hidden `
-            -RedirectStandardOutput $gstOutLog `
-            -RedirectStandardError $gstErrLog `
-            -PassThru | Out-Null
-    }
     $restartPlatformAction = {
         $pythonCommand = if (Test-Path $platformPython) { $platformPython } else { "python" }
         Start-Process `
@@ -515,24 +416,9 @@ if ($Watch) {
         Write-Host "Auto-restart is disabled; watch mode will only report status."
     }
     while ($true) {
-        $gstUp = $true
-        if ($hasGstBackend) {
-            $gstUp = (@(Get-PidsByPort -Port $GstPort).Count -gt 0)
-        }
         $platformUp = (@(Get-PidsByPort -Port $PlatformPort).Count -gt 0)
 
         if ($AutoRestartOnFailure) {
-            if ($hasGstBackend -and -not $gstUp) {
-                Restart-BackendIfDown `
-                    -Name "GST backend" `
-                    -Port $GstPort `
-                    -ErrorLogPath $gstErrLog `
-                    -PidFilePath $gstPidFile `
-                    -RetryAfterByBackend $retryAfterByBackend `
-                    -RetryDelaySeconds $RestartRetryDelaySeconds `
-                    -TimeoutSeconds $RestartTimeoutSeconds `
-                    -StartAction $restartGstAction | Out-Null
-            }
             if (-not $platformUp) {
                 Restart-BackendIfDown `
                     -Name "Platform backend" `
@@ -545,15 +431,12 @@ if ($Watch) {
                     -StartAction $restartPlatformAction | Out-Null
             }
 
-            if ($hasGstBackend) {
-                $gstUp = (@(Get-PidsByPort -Port $GstPort).Count -gt 0)
-            }
             $platformUp = (@(Get-PidsByPort -Port $PlatformPort).Count -gt 0)
         }
 
         $statusLine = "[{0}] GST:{1} Tracker:{2} 26AS:{3} Platform:{4}" -f `
             (Get-Date -Format "HH:mm:ss"), `
-            $(if ($hasGstBackend) { if ($gstUp) { "UP" } else { "DOWN" } } else { "N/A" }), `
+            "PLATFORM", `
             "PLATFORM", `
             "PLATFORM", `
             $(if ($platformUp) { "UP" } else { "DOWN" })
