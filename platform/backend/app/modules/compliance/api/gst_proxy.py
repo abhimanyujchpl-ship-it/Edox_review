@@ -13059,6 +13059,1226 @@ def _reports_dashboard_overall_response(db: Session, *, workspace_id: int) -> di
     )
 
 
+IMS_ACTION_STATUSES = {"ACCEPTED", "REJECTED", "PENDING", "NO_ACTION"}
+IMS_STATUS_FILTERS = {"ALL", "ACCEPTED", "REJECTED", "PENDING", "NO_ACTION", "DEEMED_ACCEPTED"}
+IMS_APPROVAL_STATUS_FILTERS = {"ALL", "PENDING", "APPROVED", "REJECTED"}
+
+
+def _ims_normalize_status_filter(value: Any) -> str:
+    normalized = re.sub(r"[\s-]+", "_", _clean_text(value or "ALL", uppercase=True))
+    return normalized if normalized in IMS_STATUS_FILTERS else "ALL"
+
+
+def _ims_normalize_action_status(value: Any) -> str | None:
+    normalized = re.sub(r"[\s-]+", "_", _clean_text(value, uppercase=True))
+    return normalized if normalized in IMS_ACTION_STATUSES else None
+
+
+def _ims_normalize_approval_status(value: Any, default: str = "PENDING") -> str:
+    normalized = re.sub(r"[\s-]+", "_", _clean_text(value or default, uppercase=True))
+    return normalized if normalized in IMS_APPROVAL_STATUS_FILTERS else default
+
+
+def _ims_parse_bool_filter(value: Any) -> bool | None:
+    normalized = _clean_text(value).lower()
+    if normalized == "true":
+        return True
+    if normalized == "false":
+        return False
+    return None
+
+
+def _ims_parse_filters(source: Any) -> dict[str, Any]:
+    query = source or {}
+    return_period = _einvoice_normalize_return_period(
+        query.get("returnPeriod") or query.get("return_period")
+    )
+    start_date = _books_parse_filter_date(query.get("start_date") or query.get("startDate"))
+    end_date = _books_parse_filter_date(query.get("end_date") or query.get("endDate"))
+    _books_validate_date_range(start_date, end_date)
+    document_type = _clean_text(query.get("document_type") or query.get("documentType"), uppercase=True)
+    search = _clean_text(query.get("search"))
+    gstin = _clean_text(query.get("gstin") or query.get("supplier_gstin") or query.get("supplierGstin"), uppercase=True)
+    return {
+        "returnPeriod": return_period,
+        "startDate": start_date,
+        "endDate": end_date,
+        "documentType": document_type or None,
+        "search": search or None,
+        "gstin": gstin or None,
+        "isRejected": _ims_parse_bool_filter(query.get("is_rejected") or query.get("isRejected")),
+    }
+
+
+def _ims_client_context(
+    db: Session,
+    request: Request,
+    user: LocalAuthUser,
+    *,
+    client_id: int,
+    payload: dict[str, Any] | None = None,
+    require_financial_year: bool = True,
+) -> tuple[int | None, Company, GstinScope]:
+    source = payload or request.query_params
+    financial_year_id = _parse_positive_int(str(source.get("financialYearId") or source.get("financial_year_id") or ""))
+    if require_financial_year and not financial_year_id:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="clientId and financialYearId are required.")
+    workspace = _resolve_workspace_for_compliance_gst(db, request, user)
+    company = _company_or_404(db, workspace.id, client_id)
+    scope = _resolve_return_gstin_scope(
+        db,
+        company,
+        request,
+        payload,
+        requested_gstin_id=_parse_positive_int(str((payload or {}).get("gstinId") or (payload or {}).get("gstin_id") or "")),
+        gstin=(payload or {}).get("gstin"),
+        fallback_to_primary=False,
+    )
+    return financial_year_id, company, scope
+
+
+def _ims_client_id_from_request(request: Request, payload: dict[str, Any] | None = None) -> int | None:
+    payload = payload or {}
+    return _parse_positive_int(
+        str(
+            request.path_params.get("client_id")
+            or request.path_params.get("clientId")
+            or request.query_params.get("clientId")
+            or request.query_params.get("client_id")
+            or payload.get("clientId")
+            or payload.get("client_id")
+            or ""
+        )
+    )
+
+
+def _ims_append_record_filters(filters: list[str], params: dict[str, Any], parsed: dict[str, Any], *, alias: str = "g") -> None:
+    date_expr = f"COALESCE({alias}.invoice_date, to_date({alias}.return_period, 'MMYYYY'))"
+    if parsed.get("returnPeriod"):
+        filters.append(f"{alias}.return_period = :return_period")
+        params["return_period"] = parsed["returnPeriod"]
+    if parsed.get("startDate"):
+        filters.append(f"{date_expr} >= CAST(:start_date AS date)")
+        params["start_date"] = parsed["startDate"]
+    if parsed.get("endDate"):
+        filters.append(f"{date_expr} <= CAST(:end_date AS date)")
+        params["end_date"] = parsed["endDate"]
+    if parsed.get("documentType"):
+        filters.append(f"UPPER(COALESCE({alias}.document_type, '')) = :document_type")
+        params["document_type"] = parsed["documentType"]
+    if parsed.get("gstin"):
+        filters.append(f"UPPER(COALESCE({alias}.supplier_gstin, '')) = :supplier_gstin")
+        params["supplier_gstin"] = parsed["gstin"]
+    if parsed.get("isRejected") is not None:
+        filters.append(f"{alias}.is_rejected = :is_rejected")
+        params["is_rejected"] = parsed["isRejected"]
+    if parsed.get("search"):
+        filters.append(
+            f"""(
+                UPPER(COALESCE({alias}.invoice_number, '')) LIKE :search
+                OR UPPER(COALESCE({alias}.supplier_gstin, '')) LIKE :search
+                OR UPPER(COALESCE({alias}.supplier_name, '')) LIKE :search
+                OR UPPER(COALESCE({alias}.trade_name, '')) LIKE :search
+            )"""
+        )
+        params["search"] = f"%{parsed['search'].upper()}%"
+
+
+def _ims_gstr3b_filed_expr(alias: str = "g") -> str:
+    return f"""
+        EXISTS (
+            SELECT 1
+              FROM gstr3b_data g3
+              LEFT JOIN client_gstins cg ON cg.id = {alias}.gstin_id
+             WHERE g3.client_id = {alias}.client_id
+               AND g3.financial_year_id = {alias}.financial_year_id
+               AND g3.return_period = {alias}.return_period
+               AND (
+                   {alias}.gstin_id IS NULL
+                   OR g3.gstin_id = {alias}.gstin_id
+                   OR (
+                       g3.gstin_id IS NULL
+                       AND cg.gstin IS NOT NULL
+                       AND UPPER(COALESCE(g3.gstin, '')) = UPPER(cg.gstin)
+                   )
+               )
+               AND (
+                   LOWER(COALESCE(g3.filing_status, '')) = 'filed'
+                   OR g3.filing_date IS NOT NULL
+                   OR g3.arn IS NOT NULL
+               )
+        )
+    """
+
+
+def _ims_base_cte(parsed_filters: dict[str, Any], params: dict[str, Any], scope: GstinScope) -> str:
+    filters = ["g.client_id = :client_id", "g.financial_year_id = :financial_year_id"]
+    _ims_append_record_filters(filters, params, parsed_filters, alias="g")
+    _append_return_gstin_scope(filters, params, scope, alias="g")
+    gstr3b_filed = _ims_gstr3b_filed_expr("g")
+    return f"""
+        WITH raw AS (
+            SELECT
+                g.id,
+                g.client_id,
+                g.financial_year_id,
+                g.return_period,
+                g.generated_date,
+                g.document_type,
+                g.is_rejected,
+                g.supplier_gstin,
+                g.supplier_name,
+                g.trade_name,
+                g.supplier_filing_period,
+                g.supplier_filing_date,
+                g.invoice_number,
+                g.invoice_date,
+                g.place_of_supply,
+                g.reverse_charge,
+                g.taxable_value,
+                g.igst,
+                g.cgst,
+                g.sgst,
+                g.cess,
+                g.invoice_value,
+                g.itc_availability,
+                g.reason,
+                g.irn,
+                g.irn_date,
+                g.source_type,
+                g.note_type,
+                g.note_number,
+                g.note_date,
+                g.original_invoice_number,
+                g.original_invoice_date,
+                g.port_code,
+                g.boe_number,
+                g.boe_date,
+                g.isd_doc_number,
+                g.isd_doc_date,
+                g.isd_doc_type,
+                g.raw_data,
+                g.gstin_id,
+                g.fingerprint,
+                g.ims_status AS source_ims_status,
+                ia.action_status AS manual_action_status,
+                ia.action_source,
+                ia.notes AS action_notes,
+                ia.acted_at,
+                ({gstr3b_filed}) AS gstr3b_filed,
+                CASE
+                    WHEN ia.action_status IS NOT NULL THEN ia.action_status
+                    WHEN LOWER(REGEXP_REPLACE(COALESCE(g.ims_status, ''), '[^a-z]', '', 'g')) IN ('accepted', 'accept', 'a') THEN 'ACCEPTED'
+                    WHEN LOWER(REGEXP_REPLACE(COALESCE(g.ims_status, ''), '[^a-z]', '', 'g')) IN ('rejected', 'reject', 'r') THEN 'REJECTED'
+                    WHEN LOWER(REGEXP_REPLACE(COALESCE(g.ims_status, ''), '[^a-z]', '', 'g')) IN ('pending', 'p') THEN 'PENDING'
+                    WHEN LOWER(REGEXP_REPLACE(COALESCE(g.ims_status, ''), '[^a-z]', '', 'g')) IN ('noaction', 'none', 'na', 'noresponse') THEN 'NO_ACTION'
+                    ELSE 'NO_ACTION'
+                END AS normalized_status
+              FROM gstr2b_data g
+              LEFT JOIN ims_actions ia
+                ON ia.gstr2b_id = g.id
+               AND ia.client_id = g.client_id
+               AND ia.financial_year_id = g.financial_year_id
+             WHERE {' AND '.join(filters)}
+        ),
+        base AS (
+            SELECT raw.*,
+                   CASE
+                       WHEN raw.normalized_status IN ('NO_ACTION', 'PENDING') AND raw.gstr3b_filed THEN 'DEEMED_ACCEPTED'
+                       ELSE raw.normalized_status
+                   END AS effective_status
+              FROM raw
+        )
+    """
+
+
+def _ims_status_where(status_filter: str, params: dict[str, Any]) -> str:
+    if status_filter == "ALL":
+        return ""
+    params["status_filter"] = status_filter
+    return " WHERE effective_status = :status_filter"
+
+
+def _ims_summary_response(
+    db: Session,
+    *,
+    client_id: int,
+    financial_year_id: int,
+    parsed_filters: dict[str, Any],
+    status_filter: str,
+    scope: GstinScope,
+) -> dict[str, Any]:
+    params: dict[str, Any] = {"client_id": client_id, "financial_year_id": financial_year_id}
+    base_cte = _ims_base_cte(parsed_filters, params, scope)
+    where_sql = _ims_status_where(status_filter, params)
+    summary = _reports_single_row(
+        db,
+        f"""
+        {base_cte}
+        SELECT COUNT(*)::int AS total_records,
+               COALESCE(SUM(taxable_value), 0) AS total_taxable_value,
+               COALESCE(SUM(COALESCE(igst, 0) + COALESCE(cgst, 0) + COALESCE(sgst, 0) + COALESCE(cess, 0)), 0) AS total_tax
+          FROM base{where_sql}
+        """,
+        params,
+    )
+    status_rows = _reports_rows(
+        db,
+        f"""
+        {base_cte}
+        SELECT effective_status AS status, COUNT(*)::int AS count
+          FROM base{where_sql}
+         GROUP BY effective_status
+         ORDER BY effective_status
+        """,
+        params,
+    )
+    doc_rows = _reports_rows(
+        db,
+        f"""
+        {base_cte}
+        SELECT COALESCE(document_type, 'UNKNOWN') AS document_type,
+               is_rejected,
+               COUNT(*)::int AS count
+          FROM base{where_sql}
+         GROUP BY document_type, is_rejected
+         ORDER BY document_type, is_rejected
+        """,
+        params,
+    )
+    return _http_success(
+        {
+            "summary": summary or {"total_records": 0, "total_taxable_value": 0, "total_tax": 0},
+            "statusBreakdown": status_rows,
+            "docTypeBreakdown": doc_rows,
+        }
+    )
+
+
+def _ims_records_response(
+    db: Session,
+    *,
+    client_id: int,
+    financial_year_id: int,
+    parsed_filters: dict[str, Any],
+    status_filter: str,
+    scope: GstinScope,
+    page: int,
+    limit: int,
+) -> dict[str, Any]:
+    params: dict[str, Any] = {"client_id": client_id, "financial_year_id": financial_year_id}
+    base_cte = _ims_base_cte(parsed_filters, params, scope)
+    where_sql = _ims_status_where(status_filter, params)
+    total = _reports_count_value(
+        _reports_single_row(
+            db,
+            f"{base_cte} SELECT COUNT(*)::int AS count FROM base{where_sql}",
+            params,
+        )
+    )
+    data_params = {**params, "limit": limit, "offset": (max(1, page) - 1) * limit}
+    rows = _reports_rows(
+        db,
+        f"""
+        {base_cte}
+        SELECT *
+          FROM base{where_sql}
+         ORDER BY COALESCE(invoice_date, to_date(return_period, 'MMYYYY')) DESC, id DESC
+         LIMIT :limit OFFSET :offset
+        """,
+        data_params,
+    )
+    return _http_success(
+        {
+            "records": rows,
+            "total": total,
+            "paging": {
+                "page": page,
+                "limit": limit,
+                "totalRecords": total,
+                "totalPages": max(1, (total + limit - 1) // limit),
+            },
+        }
+    )
+
+
+def _ims_export_rows(
+    db: Session,
+    *,
+    client_id: int,
+    financial_year_id: int,
+    parsed_filters: dict[str, Any],
+    status_filter: str,
+    scope: GstinScope,
+    ids: list[int] | None = None,
+) -> list[dict[str, Any]]:
+    params: dict[str, Any] = {"client_id": client_id, "financial_year_id": financial_year_id}
+    base_cte = _ims_base_cte(parsed_filters, params, scope)
+    where_clauses: list[str] = []
+    if status_filter != "ALL":
+        where_clauses.append("effective_status = :status_filter")
+        params["status_filter"] = status_filter
+    if ids:
+        where_clauses.append("id = ANY(:record_ids)")
+        params["record_ids"] = ids
+    where_sql = f" WHERE {' AND '.join(where_clauses)}" if where_clauses else ""
+    rows = _reports_rows(
+        db,
+        f"""
+        {base_cte}
+        SELECT id,
+               return_period,
+               document_type,
+               is_rejected,
+               supplier_gstin,
+               supplier_name,
+               trade_name,
+               invoice_number,
+               invoice_date,
+               place_of_supply,
+               taxable_value,
+               igst,
+               cgst,
+               sgst,
+               cess,
+               invoice_value,
+               itc_availability,
+               reason,
+               source_ims_status,
+               manual_action_status,
+               action_source,
+               action_notes,
+               acted_at,
+               gstr3b_filed,
+               effective_status
+          FROM base{where_sql}
+         ORDER BY COALESCE(invoice_date, to_date(return_period, 'MMYYYY')) DESC, id DESC
+        """,
+        params,
+    )
+    return _ordered_export_rows(
+        rows,
+        [
+            "id",
+            "return_period",
+            "document_type",
+            "is_rejected",
+            "supplier_gstin",
+            "supplier_name",
+            "invoice_number",
+            "invoice_date",
+            "taxable_value",
+            "igst",
+            "cgst",
+            "sgst",
+            "cess",
+            "invoice_value",
+            "itc_availability",
+            "source_ims_status",
+            "manual_action_status",
+            "effective_status",
+        ],
+    )
+
+
+def _ims_filtered_record_ids(
+    db: Session,
+    *,
+    client_id: int,
+    financial_year_id: int,
+    parsed_filters: dict[str, Any],
+    status_filter: str,
+    scope: GstinScope,
+) -> list[int]:
+    params: dict[str, Any] = {"client_id": client_id, "financial_year_id": financial_year_id}
+    base_cte = _ims_base_cte(parsed_filters, params, scope)
+    where_sql = _ims_status_where(status_filter, params)
+    rows = _reports_rows(
+        db,
+        f"""
+        {base_cte}
+        SELECT id
+          FROM base{where_sql}
+         ORDER BY COALESCE(invoice_date, to_date(return_period, 'MMYYYY')) DESC, id DESC
+        """,
+        params,
+    )
+    return [int(row["id"]) for row in rows if row.get("id") is not None]
+
+
+def _ims_append_action_history(
+    db: Session,
+    *,
+    client_id: int,
+    financial_year_id: int,
+    actor_id: int | None,
+    action_source: str,
+    notes: str | None,
+    action_status: str,
+    record_ids: list[int],
+    previous_status_map: dict[int, str | None],
+    context: dict[str, Any] | None = None,
+) -> None:
+    for record_id in record_ids:
+        db.execute(
+            text(
+                """
+                INSERT INTO ims_action_history (
+                    client_id,
+                    financial_year_id,
+                    gstr2b_id,
+                    previous_action_status,
+                    new_action_status,
+                    action_source,
+                    notes,
+                    acted_by,
+                    context
+                ) VALUES (
+                    :client_id,
+                    :financial_year_id,
+                    :gstr2b_id,
+                    :previous_action_status,
+                    :new_action_status,
+                    :action_source,
+                    :notes,
+                    :acted_by,
+                    CAST(:context AS jsonb)
+                )
+                """
+            ),
+            {
+                "client_id": client_id,
+                "financial_year_id": financial_year_id,
+                "gstr2b_id": record_id,
+                "previous_action_status": previous_status_map.get(record_id),
+                "new_action_status": action_status,
+                "action_source": action_source,
+                "notes": notes,
+                "acted_by": actor_id,
+                "context": json.dumps(_einvoice_json_safe(context), default=str) if context is not None else None,
+            },
+        )
+
+
+def _ims_valid_record_ids(
+    db: Session,
+    *,
+    client_id: int,
+    financial_year_id: int,
+    record_ids: list[int],
+    scope: GstinScope,
+) -> list[int]:
+    if not record_ids:
+        return []
+    filters = ["g.client_id = :client_id", "g.financial_year_id = :financial_year_id", "g.id = ANY(:record_ids)"]
+    params: dict[str, Any] = {"client_id": client_id, "financial_year_id": financial_year_id, "record_ids": record_ids}
+    _append_return_gstin_scope(filters, params, scope, alias="g")
+    rows = _reports_rows(
+        db,
+        f"SELECT g.id FROM gstr2b_data g WHERE {' AND '.join(filters)}",
+        params,
+    )
+    return [int(row["id"]) for row in rows if row.get("id") is not None]
+
+
+def _ims_apply_action(
+    db: Session,
+    *,
+    client_id: int,
+    financial_year_id: int,
+    record_ids: list[int],
+    action_status: str,
+    notes: str | None,
+    actor_id: int | None,
+    action_source: str = "manual",
+    context: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    valid_ids = _ims_valid_record_ids(
+        db,
+        client_id=client_id,
+        financial_year_id=financial_year_id,
+        record_ids=record_ids,
+        scope=GstinScope(gstin_id=None, gstin="", requested=False),
+    )
+    if not valid_ids:
+        return {"updated": 0, "recordIds": [], "lockedRecordIds": []}
+
+    locked_rows = _reports_rows(
+        db,
+        f"""
+        SELECT g.id
+          FROM gstr2b_data g
+         WHERE g.client_id = :client_id
+           AND g.financial_year_id = :financial_year_id
+           AND g.id = ANY(:record_ids)
+           AND ({_ims_gstr3b_filed_expr('g')})
+        """,
+        {"client_id": client_id, "financial_year_id": financial_year_id, "record_ids": valid_ids},
+    )
+    locked_set = {int(row["id"]) for row in locked_rows if row.get("id") is not None}
+    target_ids = [record_id for record_id in valid_ids if record_id not in locked_set]
+    locked_ids = [record_id for record_id in valid_ids if record_id in locked_set]
+    if not target_ids:
+        return {"updated": 0, "recordIds": [], "lockedRecordIds": locked_ids}
+
+    previous_rows = _reports_rows(
+        db,
+        """
+        SELECT gstr2b_id, action_status
+          FROM ims_actions
+         WHERE client_id = :client_id
+           AND financial_year_id = :financial_year_id
+           AND gstr2b_id = ANY(:record_ids)
+        """,
+        {"client_id": client_id, "financial_year_id": financial_year_id, "record_ids": target_ids},
+    )
+    previous_status_map = {int(row["gstr2b_id"]): row.get("action_status") for row in previous_rows if row.get("gstr2b_id") is not None}
+
+    if action_status == "NO_ACTION":
+        result = db.execute(
+            text(
+                """
+                DELETE FROM ims_actions
+                 WHERE client_id = :client_id
+                   AND financial_year_id = :financial_year_id
+                   AND gstr2b_id = ANY(:record_ids)
+                """
+            ),
+            {"client_id": client_id, "financial_year_id": financial_year_id, "record_ids": target_ids},
+        )
+        _ims_append_action_history(
+            db,
+            client_id=client_id,
+            financial_year_id=financial_year_id,
+            actor_id=actor_id,
+            action_source=action_source,
+            notes=notes,
+            action_status=action_status,
+            record_ids=target_ids,
+            previous_status_map=previous_status_map,
+            context=context,
+        )
+        return {"updated": int(result.rowcount or 0), "recordIds": target_ids, "lockedRecordIds": locked_ids}
+
+    updated_rows: list[int] = []
+    for record_id in target_ids:
+        row = db.execute(
+            text(
+                """
+                INSERT INTO ims_actions (
+                    client_id,
+                    financial_year_id,
+                    gstr2b_id,
+                    action_status,
+                    action_source,
+                    notes,
+                    acted_by,
+                    acted_at,
+                    updated_at
+                ) VALUES (
+                    :client_id,
+                    :financial_year_id,
+                    :gstr2b_id,
+                    :action_status,
+                    :action_source,
+                    :notes,
+                    :acted_by,
+                    CURRENT_TIMESTAMP,
+                    CURRENT_TIMESTAMP
+                )
+                ON CONFLICT (client_id, financial_year_id, gstr2b_id)
+                DO UPDATE SET
+                    action_status = EXCLUDED.action_status,
+                    action_source = EXCLUDED.action_source,
+                    notes = EXCLUDED.notes,
+                    acted_by = EXCLUDED.acted_by,
+                    acted_at = CURRENT_TIMESTAMP,
+                    updated_at = CURRENT_TIMESTAMP
+                RETURNING gstr2b_id
+                """
+            ),
+            {
+                "client_id": client_id,
+                "financial_year_id": financial_year_id,
+                "gstr2b_id": record_id,
+                "action_status": action_status,
+                "action_source": action_source,
+                "notes": notes,
+                "acted_by": actor_id,
+            },
+        ).mappings().first()
+        if row and row.get("gstr2b_id") is not None:
+            updated_rows.append(int(row["gstr2b_id"]))
+
+    _ims_append_action_history(
+        db,
+        client_id=client_id,
+        financial_year_id=financial_year_id,
+        actor_id=actor_id,
+        action_source=action_source,
+        notes=notes,
+        action_status=action_status,
+        record_ids=target_ids,
+        previous_status_map=previous_status_map,
+        context=context,
+    )
+    return {"updated": len(updated_rows), "recordIds": target_ids, "lockedRecordIds": locked_ids}
+
+
+def _ims_apply_action_response(
+    db: Session,
+    request: Request,
+    user: LocalAuthUser,
+    *,
+    client_id: int,
+    payload: dict[str, Any],
+) -> dict[str, Any]:
+    financial_year_id, _company, scope = _ims_client_context(db, request, user, client_id=client_id, payload=payload)
+    assert financial_year_id is not None
+    action_status = _ims_normalize_action_status(payload.get("actionStatus") or payload.get("action_status"))
+    notes = _clean_text(payload.get("notes"))[:1000] or None
+    record_ids_source = payload.get("recordIds")
+    if not isinstance(record_ids_source, list):
+        record_ids_source = []
+    direct_ids = sorted({_parse_positive_int(str(item)) for item in record_ids_source if _parse_positive_int(str(item))})
+    apply_all_filtered = payload.get("applyAllFiltered") is True
+    filters_input = payload.get("filters") if isinstance(payload.get("filters"), dict) else {}
+    status_filter = _ims_normalize_status_filter(filters_input.get("status"))
+    actor_id = _tagging_user_id(user)
+    if not action_status:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Valid actionStatus is required.")
+    if not apply_all_filtered and not direct_ids:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="At least one record id is required.")
+
+    if apply_all_filtered:
+        parsed_filters = _ims_parse_filters(filters_input)
+        record_ids = _ims_filtered_record_ids(
+            db,
+            client_id=client_id,
+            financial_year_id=financial_year_id,
+            parsed_filters=parsed_filters,
+            status_filter=status_filter,
+            scope=scope,
+        )
+        resolved_by_filter_count = len(record_ids)
+    else:
+        record_ids = _ims_valid_record_ids(
+            db,
+            client_id=client_id,
+            financial_year_id=financial_year_id,
+            record_ids=direct_ids,
+            scope=scope,
+        )
+        resolved_by_filter_count = len(record_ids)
+    if not record_ids:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No valid GSTR-2B records found for update.")
+
+    settings = _reports_compliance_settings(db, client_id)
+    approval_settings = _reports_dict(settings.get("imsApprovalWorkflow"))
+    should_queue_approval = bool(
+        approval_settings.get("enabled")
+        and (action_status != "NO_ACTION" or approval_settings.get("autoApplyNoAction") is False)
+    )
+    try:
+        if should_queue_approval:
+            duplicate = db.execute(
+                text(
+                    """
+                    SELECT id
+                      FROM ims_action_approval_requests
+                     WHERE client_id = :client_id
+                       AND financial_year_id = :financial_year_id
+                       AND approval_status = 'PENDING'
+                       AND record_ids && CAST(:record_ids AS integer[])
+                     ORDER BY requested_at DESC, id DESC
+                     LIMIT 1
+                    """
+                ),
+                {"client_id": client_id, "financial_year_id": financial_year_id, "record_ids": record_ids},
+            ).mappings().first()
+            if duplicate:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=f"A pending approval request already exists for part of this selection (request #{duplicate['id']}).",
+                )
+            queued = db.execute(
+                text(
+                    """
+                    INSERT INTO ims_action_approval_requests (
+                        client_id,
+                        financial_year_id,
+                        action_status,
+                        record_ids,
+                        request_notes,
+                        requested_by,
+                        requested_at,
+                        approval_status,
+                        updated_at
+                    ) VALUES (
+                        :client_id,
+                        :financial_year_id,
+                        :action_status,
+                        :record_ids,
+                        :request_notes,
+                        :requested_by,
+                        CURRENT_TIMESTAMP,
+                        'PENDING',
+                        CURRENT_TIMESTAMP
+                    )
+                    RETURNING id
+                    """
+                ),
+                {
+                    "client_id": client_id,
+                    "financial_year_id": financial_year_id,
+                    "action_status": action_status,
+                    "record_ids": record_ids,
+                    "request_notes": notes,
+                    "requested_by": actor_id,
+                },
+            ).mappings().first()
+            approval_id = int(queued["id"]) if queued and queued.get("id") is not None else None
+            _books_log_gst_activity(
+                db,
+                client_id=client_id,
+                financial_year_id=financial_year_id,
+                module_key="ims",
+                action_type="ims_action_submitted_for_approval",
+                severity="info",
+                entity_type="gstr2b_record",
+                entity_ids={"recordIds": record_ids},
+                details={"approvalRequestId": approval_id, "actionStatus": action_status, "count": len(record_ids)},
+                created_by=actor_id,
+            )
+            db.commit()
+            return _http_success(
+                {
+                    "queued": True,
+                    "approvalRequestId": approval_id,
+                    "recordIds": record_ids,
+                    "selectedByFilter": apply_all_filtered,
+                    "matchedCount": resolved_by_filter_count or len(record_ids),
+                    "actionStatus": action_status,
+                },
+                message=f"Submitted IMS action request for approval ({len(record_ids)} record(s)).",
+            )
+
+        applied = _ims_apply_action(
+            db,
+            client_id=client_id,
+            financial_year_id=financial_year_id,
+            record_ids=record_ids,
+            action_status=action_status,
+            notes=notes,
+            actor_id=actor_id,
+            action_source="manual",
+        )
+        _books_log_gst_activity(
+            db,
+            client_id=client_id,
+            financial_year_id=financial_year_id,
+            module_key="ims",
+            action_type="ims_action_applied",
+            severity="info",
+            entity_type="gstr2b_record",
+            entity_ids={"recordIds": applied["recordIds"]},
+            details={
+                "actionStatus": action_status,
+                "count": len(applied["recordIds"]),
+                "selectedByFilter": apply_all_filtered,
+                "requestedCount": resolved_by_filter_count if apply_all_filtered else len(direct_ids),
+                "lockedCount": len(applied["lockedRecordIds"]),
+            },
+            created_by=actor_id,
+        )
+        db.commit()
+    except HTTPException:
+        db.rollback()
+        raise
+    except Exception:
+        db.rollback()
+        raise
+
+    updated_count = len(applied["recordIds"])
+    locked_count = len(applied["lockedRecordIds"])
+    prefix = (
+        f"Cleared IMS action for {updated_count} record(s)."
+        if action_status == "NO_ACTION"
+        else f"Updated IMS action to {action_status} for {updated_count} record(s)."
+    )
+    return _http_success(
+        {
+            "updated": applied["updated"],
+            "recordIds": applied["recordIds"],
+            "lockedRecordIds": applied["lockedRecordIds"],
+            "queued": False,
+            "selectedByFilter": apply_all_filtered,
+        },
+        message=f"{prefix} Skipped {locked_count} locked record(s)." if locked_count else prefix,
+    )
+
+
+def _ims_approvals_response(
+    db: Session,
+    *,
+    client_id: int,
+    financial_year_id: int,
+    status_filter: str,
+    scope: GstinScope,
+    page: int,
+    limit: int,
+) -> dict[str, Any]:
+    filters = ["ar.client_id = :client_id", "ar.financial_year_id = :financial_year_id"]
+    params: dict[str, Any] = {"client_id": client_id, "financial_year_id": financial_year_id}
+    if status_filter != "ALL":
+        filters.append("ar.approval_status = :approval_status")
+        params["approval_status"] = status_filter
+    if scope.gstin_id:
+        filters.append(
+            """
+            EXISTS (
+                SELECT 1 FROM gstr2b_data gs
+                 WHERE gs.id = ANY(ar.record_ids)
+                   AND gs.gstin_id = :gstin_id
+            )
+            """
+        )
+        params["gstin_id"] = scope.gstin_id
+    elif scope.requested:
+        filters.append("1 = 0")
+    where_sql = " AND ".join(filters)
+    total = _reports_count_value(
+        _reports_single_row(
+            db,
+            f"SELECT COUNT(*)::int AS count FROM ims_action_approval_requests ar WHERE {where_sql}",
+            params,
+        )
+    )
+    data_params = {**params, "limit": limit, "offset": (max(1, page) - 1) * limit}
+    rows = _reports_rows(
+        db,
+        f"""
+        SELECT ar.id,
+               ar.client_id,
+               ar.financial_year_id,
+               ar.action_status,
+               ar.record_ids,
+               ar.request_notes,
+               ar.requested_by,
+               ar.requested_at,
+               ar.approval_status,
+               ar.reviewed_by,
+               ar.reviewed_at,
+               ar.reviewer_notes,
+               ar.applied_count,
+               COALESCE(ur.name, ur.email, CONCAT('User #', ar.requested_by::text)) AS requested_by_name,
+               COALESCE(rv.name, rv.email, CONCAT('User #', ar.reviewed_by::text)) AS reviewed_by_name,
+               stats.record_count,
+               stats.periods
+          FROM ims_action_approval_requests ar
+          LEFT JOIN users ur ON ur.id = ar.requested_by
+          LEFT JOIN users rv ON rv.id = ar.reviewed_by
+          LEFT JOIN LATERAL (
+              SELECT COUNT(*)::int AS record_count,
+                     array_agg(DISTINCT g.return_period ORDER BY g.return_period) AS periods
+                FROM gstr2b_data g
+               WHERE g.id = ANY(ar.record_ids)
+          ) AS stats ON TRUE
+         WHERE {where_sql}
+         ORDER BY ar.requested_at DESC, ar.id DESC
+         LIMIT :limit OFFSET :offset
+        """,
+        data_params,
+    )
+    return _http_success(
+        {
+            "rows": rows,
+            "total": total,
+            "paging": {
+                "page": page,
+                "limit": limit,
+                "totalRecords": total,
+                "totalPages": max(1, (total + limit - 1) // limit),
+            },
+        }
+    )
+
+
+def _ims_approval_decision_response(
+    db: Session,
+    request: Request,
+    user: LocalAuthUser,
+    *,
+    client_id: int,
+    approval_id: int,
+    payload: dict[str, Any],
+) -> dict[str, Any]:
+    decision_raw = _clean_text(payload.get("decision"), uppercase=True)
+    decision = "APPROVED" if decision_raw == "APPROVE" else "REJECTED" if decision_raw == "REJECT" else None
+    reviewer_notes = _clean_text(payload.get("reviewerNotes") or payload.get("reviewer_notes"))[:1000] or None
+    if not approval_id:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="clientId and approvalId are required.")
+    if not decision:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="decision must be APPROVE or REJECT.")
+    actor_id = _tagging_user_id(user)
+    workspace = _resolve_workspace_for_compliance_gst(db, request, user)
+    _company_or_404(db, workspace.id, client_id)
+    try:
+        existing = db.execute(
+            text(
+                """
+                SELECT *
+                  FROM ims_action_approval_requests
+                 WHERE id = :approval_id
+                   AND client_id = :client_id
+                 FOR UPDATE
+                """
+            ),
+            {"approval_id": approval_id, "client_id": client_id},
+        ).mappings().first()
+        if not existing:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Approval request not found.")
+        request_row = _sql_row_dict(existing)
+        if request_row.get("approval_status") != "PENDING":
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Request is already {request_row.get('approval_status')}.")
+        settings = _reports_compliance_settings(db, client_id)
+        allow_self_approval = bool(_reports_dict(settings.get("imsApprovalWorkflow")).get("allowSelfApproval"))
+        if not allow_self_approval and actor_id and request_row.get("requested_by") and actor_id == int(request_row["requested_by"]):
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Self-approval is disabled by IMS workflow settings.")
+
+        if decision == "REJECTED":
+            db.execute(
+                text(
+                    """
+                    UPDATE ims_action_approval_requests
+                       SET approval_status = 'REJECTED',
+                           reviewed_by = :actor_id,
+                           reviewed_at = CURRENT_TIMESTAMP,
+                           reviewer_notes = :reviewer_notes,
+                           updated_at = CURRENT_TIMESTAMP
+                     WHERE id = :approval_id
+                    """
+                ),
+                {"actor_id": actor_id, "reviewer_notes": reviewer_notes, "approval_id": approval_id},
+            )
+            _books_log_gst_activity(
+                db,
+                client_id=client_id,
+                financial_year_id=int(request_row.get("financial_year_id") or 0) or None,
+                module_key="ims",
+                action_type="ims_action_rejected",
+                severity="warning",
+                entity_type="ims_action_approval_request",
+                entity_ids={"approvalId": approval_id},
+                details={"actionStatus": request_row.get("action_status"), "reviewerNotes": reviewer_notes},
+                created_by=actor_id,
+            )
+            db.commit()
+            return _http_success({"approvalId": approval_id, "status": "REJECTED"}, message="IMS action request rejected.")
+
+        record_ids = sorted({_parse_positive_int(str(item)) for item in (request_row.get("record_ids") or []) if _parse_positive_int(str(item))})
+        approved_action_status = _ims_normalize_action_status(request_row.get("action_status"))
+        if not approved_action_status:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Request has invalid action status.")
+        financial_year_id = int(request_row.get("financial_year_id") or 0)
+        company = _company_or_404(db, workspace.id, client_id)
+        scope = _resolve_return_gstin_scope(
+            db,
+            company,
+            request,
+            payload,
+            requested_gstin_id=_parse_positive_int(str(payload.get("gstinId") or payload.get("gstin_id") or "")),
+            fallback_to_primary=False,
+        )
+        if scope.requested:
+            scoped_ids = _ims_valid_record_ids(
+                db,
+                client_id=client_id,
+                financial_year_id=financial_year_id,
+                record_ids=record_ids,
+                scope=scope,
+            )
+            if len(scoped_ids) != len(record_ids):
+                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Approval request contains records outside selected GSTIN.")
+        applied = _ims_apply_action(
+            db,
+            client_id=client_id,
+            financial_year_id=financial_year_id,
+            record_ids=record_ids,
+            action_status=approved_action_status,
+            notes=request_row.get("request_notes"),
+            actor_id=actor_id,
+            action_source="approval",
+        )
+        db.execute(
+            text(
+                """
+                UPDATE ims_action_approval_requests
+                   SET approval_status = 'APPROVED',
+                       reviewed_by = :actor_id,
+                       reviewed_at = CURRENT_TIMESTAMP,
+                       reviewer_notes = :reviewer_notes,
+                       applied_count = :applied_count,
+                       updated_at = CURRENT_TIMESTAMP
+                 WHERE id = :approval_id
+                """
+            ),
+            {
+                "actor_id": actor_id,
+                "reviewer_notes": reviewer_notes,
+                "applied_count": applied["updated"],
+                "approval_id": approval_id,
+            },
+        )
+        _books_log_gst_activity(
+            db,
+            client_id=client_id,
+            financial_year_id=financial_year_id,
+            module_key="ims",
+            action_type="ims_action_approved",
+            severity="info",
+            entity_type="gstr2b_record",
+            entity_ids={"recordIds": applied["recordIds"]},
+            details={
+                "approvalId": approval_id,
+                "actionStatus": request_row.get("action_status"),
+                "reviewerNotes": reviewer_notes,
+                "appliedCount": applied["updated"],
+                "lockedCount": len(applied["lockedRecordIds"]),
+            },
+            created_by=actor_id,
+        )
+        db.commit()
+    except HTTPException:
+        db.rollback()
+        raise
+    except Exception:
+        db.rollback()
+        raise
+
+    locked_count = len(applied["lockedRecordIds"])
+    return _http_success(
+        {
+            "approvalId": approval_id,
+            "status": "APPROVED",
+            "appliedCount": applied["updated"],
+            "recordIds": applied["recordIds"],
+            "lockedRecordIds": applied["lockedRecordIds"],
+        },
+        message=(
+            f"Approved IMS action request and applied to {applied['updated']} record(s). Skipped {locked_count} locked record(s)."
+            if locked_count
+            else f"Approved IMS action request and applied to {applied['updated']} record(s)."
+        ),
+    )
+
+
+def _ims_portal_boundary_response(message: str) -> JSONResponse:
+    return JSONResponse(
+        status_code=status.HTTP_501_NOT_IMPLEMENTED,
+        content={
+            "success": False,
+            "message": message,
+            "data": {"code": "IMS_PORTAL_BROWSER_AUTOMATION_BOUNDARY", "logs": []},
+        },
+    )
+
+
+def _ims_portal_fetch_file_path(stored_path: Any) -> Path | None:
+    normalized = str(stored_path or "").replace("\\", "/").strip()
+    if not normalized or "\x00" in normalized or normalized.startswith("/") or re.match(r"^[A-Za-z]:", normalized):
+        return None
+    if not normalized.startswith("portal-fetch/ims/"):
+        return None
+    uploads_root = _compliance_uploads_root().resolve()
+    portal_root = (uploads_root / "portal-fetch" / "ims").resolve()
+    target = (uploads_root / normalized).resolve()
+    try:
+        target.relative_to(portal_root)
+    except ValueError:
+        return None
+    return target
+
+
+def _ims_portal_fetch_content_type(filename: str) -> str:
+    lower = filename.lower()
+    if lower.endswith(".xlsx"):
+        return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    if lower.endswith(".xls"):
+        return "application/vnd.ms-excel"
+    if lower.endswith(".zip"):
+        return "application/zip"
+    if lower.endswith(".json"):
+        return "application/json; charset=utf-8"
+    return "application/octet-stream"
+
+
+def _ims_portal_fetch_requests_response(
+    db: Session,
+    *,
+    client_id: int,
+    financial_year_id: int | None,
+    page: int,
+    page_size: int,
+) -> dict[str, Any]:
+    filters = [
+        "a.client_id = :client_id",
+        "a.module_key = 'ims'",
+        "a.action_type IN ('ims_portal_fetch', 'ims_portal_fetch_interactive')",
+    ]
+    params: dict[str, Any] = {"client_id": client_id}
+    if financial_year_id:
+        filters.append("a.financial_year_id = :financial_year_id")
+        params["financial_year_id"] = financial_year_id
+    where_sql = " AND ".join(filters)
+    summary = _reports_single_row(
+        db,
+        f"""
+        SELECT COUNT(*)::int AS total,
+               COALESCE(SUM(CASE WHEN a.severity = 'info' THEN 1 ELSE 0 END), 0)::int AS completed,
+               COALESCE(SUM(CASE WHEN a.severity IN ('warning', 'error') THEN 1 ELSE 0 END), 0)::int AS warnings
+          FROM gst_activity_log a
+         WHERE {where_sql}
+        """,
+        params,
+    )
+    total = _reports_count_value(summary, "total")
+    rows = _reports_rows(
+        db,
+        f"""
+        SELECT a.id,
+               a.client_id,
+               a.financial_year_id,
+               fy.name AS financial_year_name,
+               a.action_type,
+               a.severity,
+               a.details,
+               a.created_by,
+               COALESCE(u.name, u.email, CONCAT('User #', a.created_by::text)) AS actor_name,
+               a.created_at
+          FROM gst_activity_log a
+          LEFT JOIN users u ON u.id = a.created_by
+          LEFT JOIN financial_years fy ON fy.id = a.financial_year_id
+         WHERE {where_sql}
+         ORDER BY a.created_at DESC, a.id DESC
+         LIMIT :limit OFFSET :offset
+        """,
+        {**params, "limit": page_size, "offset": (max(1, page) - 1) * page_size},
+    )
+    return _http_success(
+        {
+            "rows": rows,
+            "summary": summary or {"total": 0, "completed": 0, "warnings": 0},
+            "pagination": {
+                "page": page,
+                "pageSize": page_size,
+                "total": total,
+                "totalPages": max(1, (total + page_size - 1) // page_size),
+            },
+        }
+    )
+
+
 def _reports_client_report_context(
     db: Session,
     request: Request,
@@ -26249,6 +27469,327 @@ async def gst_reports_dashboard_overall(
 ) -> dict[str, Any]:
     workspace = _resolve_workspace_for_compliance_gst(db, request, user, explicit_workspace_id=workspace_id)
     return _reports_dashboard_overall_response(db, workspace_id=int(workspace.id))
+
+
+@router.get("/ims/portal-captcha/{client_id}")
+async def gst_ims_portal_captcha(
+    client_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> JSONResponse:
+    _ims_client_context(db, request, user, client_id=client_id, require_financial_year=True)
+    return _ims_portal_boundary_response(
+        "GST IMS captcha loading is a workstation/browser automation boundary and is not served by the retired Compliance GST sidecar path."
+    )
+
+
+@router.get("/ims/portal-captcha")
+async def gst_ims_portal_captcha_root(
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> JSONResponse:
+    client_id = _ims_client_id_from_request(request)
+    if not client_id:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Valid clientId is required.")
+    _ims_client_context(db, request, user, client_id=client_id, require_financial_year=True)
+    return _ims_portal_boundary_response(
+        "GST IMS captcha loading is a workstation/browser automation boundary and is not served by the retired Compliance GST sidecar path."
+    )
+
+
+@router.get("/ims/portal-debug/{client_id}")
+async def gst_ims_portal_debug(
+    client_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    workspace = _resolve_workspace_for_compliance_gst(db, request, user)
+    _company_or_404(db, workspace.id, client_id)
+    return _http_success(
+        {
+            "clientId": client_id,
+            "gstin": _clean_text(request.query_params.get("gstin") or request.headers.get("x-selected-gstin"), uppercase=True) or None,
+            "generatedAt": datetime.utcnow().isoformat() + "Z",
+            "logs": [],
+        },
+        message="IMS portal debug logs are available only from the workstation/browser automation boundary.",
+    )
+
+
+@router.get("/ims/portal-debug")
+async def gst_ims_portal_debug_root(
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    client_id = _ims_client_id_from_request(request)
+    if not client_id:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Valid clientId is required.")
+    return await gst_ims_portal_debug(client_id, request, db, user)
+
+
+@router.post("/ims/fetch-portal/{client_id}")
+async def gst_ims_fetch_portal(
+    client_id: int,
+    payload: Dict[str, Any] | None,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> JSONResponse:
+    _ims_client_context(db, request, user, client_id=client_id, payload=payload or {}, require_financial_year=True)
+    return _ims_portal_boundary_response(
+        "GST IMS portal fetch is a workstation/browser automation boundary and is not served by the retired Compliance GST sidecar path."
+    )
+
+
+@router.post("/ims/fetch-portal")
+async def gst_ims_fetch_portal_root(
+    payload: Dict[str, Any] | None,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> JSONResponse:
+    client_id = _ims_client_id_from_request(request, payload or {})
+    if not client_id:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="clientId and financialYearId are required.")
+    return await gst_ims_fetch_portal(client_id, payload or {}, request, db, user)
+
+
+@router.post("/ims/fetch-portal-interactive/{client_id}")
+async def gst_ims_fetch_portal_interactive(
+    client_id: int,
+    payload: Dict[str, Any] | None,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> JSONResponse:
+    _ims_client_context(db, request, user, client_id=client_id, payload=payload or {}, require_financial_year=True)
+    return _ims_portal_boundary_response(
+        "GST IMS interactive portal fetch is a workstation/browser automation boundary and is not served by the retired Compliance GST sidecar path."
+    )
+
+
+@router.post("/ims/fetch-portal-interactive")
+async def gst_ims_fetch_portal_interactive_root(
+    payload: Dict[str, Any] | None,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> JSONResponse:
+    client_id = _ims_client_id_from_request(request, payload or {})
+    if not client_id:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="clientId and financialYearId are required.")
+    return await gst_ims_fetch_portal_interactive(client_id, payload or {}, request, db, user)
+
+
+@router.get("/ims/portal-fetch-requests/{client_id}/{request_id}/download")
+async def gst_ims_portal_fetch_request_download(
+    client_id: int,
+    request_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> FileResponse:
+    workspace = _resolve_workspace_for_compliance_gst(db, request, user)
+    _company_or_404(db, workspace.id, client_id)
+    row = db.execute(
+        text(
+            """
+            SELECT id, client_id, financial_year_id, action_type, entity_ids, details, created_at
+              FROM gst_activity_log
+             WHERE id = :request_id
+               AND client_id = :client_id
+               AND module_key = 'ims'
+               AND action_type IN ('ims_portal_fetch', 'ims_portal_fetch_interactive')
+             LIMIT 1
+            """
+        ),
+        {"request_id": request_id, "client_id": client_id},
+    ).mappings().first()
+    if not row:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="GST portal fetch request not found.")
+    details = _reports_dict(_sql_row_dict(row).get("details"))
+    file_info = _reports_dict(details.get("portalDownloadFile"))
+    file_path = _ims_portal_fetch_file_path(file_info.get("path"))
+    if not file_path:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="GST portal fetch file is not available for this request.")
+    if not file_path.exists():
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="GST portal fetch file not found on server.")
+    raw_name = file_info.get("filename") or details.get("portalFilename") or file_path.name
+    download_name = _books_gstr1_safe_download_filename(raw_name, fallback=file_path.name)
+    return FileResponse(
+        str(file_path),
+        media_type=file_info.get("contentType") or _ims_portal_fetch_content_type(download_name),
+        filename=download_name,
+    )
+
+
+@router.get("/ims/portal-fetch-requests/{client_id}")
+async def gst_ims_portal_fetch_requests(
+    client_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    workspace = _resolve_workspace_for_compliance_gst(db, request, user)
+    _company_or_404(db, workspace.id, client_id)
+    financial_year_id = _query_financial_year_id(request.query_params)
+    page = _parse_page(str(request.query_params.get("page") or "1"))
+    page_size = _parse_page_size(str(request.query_params.get("pageSize") or request.query_params.get("limit") or "50"), default=50, maximum=200)
+    return _ims_portal_fetch_requests_response(
+        db,
+        client_id=client_id,
+        financial_year_id=financial_year_id,
+        page=page,
+        page_size=page_size,
+    )
+
+
+@router.get("/ims/summary/{client_id}")
+async def gst_ims_summary(
+    client_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    financial_year_id, _company, scope = _ims_client_context(db, request, user, client_id=client_id, require_financial_year=True)
+    assert financial_year_id is not None
+    return _ims_summary_response(
+        db,
+        client_id=client_id,
+        financial_year_id=financial_year_id,
+        parsed_filters=_ims_parse_filters(request.query_params),
+        status_filter=_ims_normalize_status_filter(request.query_params.get("status")),
+        scope=scope,
+    )
+
+
+@router.get("/ims/records/{client_id}")
+async def gst_ims_records(
+    client_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    financial_year_id, _company, scope = _ims_client_context(db, request, user, client_id=client_id, require_financial_year=True)
+    assert financial_year_id is not None
+    page = _parse_page(str(request.query_params.get("page") or "1"))
+    limit = _parse_page_size(str(request.query_params.get("limit") or "25"), default=25, maximum=500)
+    return _ims_records_response(
+        db,
+        client_id=client_id,
+        financial_year_id=financial_year_id,
+        parsed_filters=_ims_parse_filters(request.query_params),
+        status_filter=_ims_normalize_status_filter(request.query_params.get("status")),
+        scope=scope,
+        page=page,
+        limit=limit,
+    )
+
+
+@router.get("/ims/export/{client_id}")
+async def gst_ims_export(
+    client_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> StreamingResponse:
+    financial_year_id, _company, scope = _ims_client_context(db, request, user, client_id=client_id, require_financial_year=True)
+    assert financial_year_id is not None
+    raw_ids = _clean_text(request.query_params.get("ids"))
+    ids = sorted({_parse_positive_int(item) for item in raw_ids.split(",") if _parse_positive_int(item)}) if raw_ids else None
+    export_rows = _ims_export_rows(
+        db,
+        client_id=client_id,
+        financial_year_id=financial_year_id,
+        parsed_filters=_ims_parse_filters(request.query_params),
+        status_filter=_ims_normalize_status_filter(request.query_params.get("status")),
+        scope=scope,
+        ids=ids,
+    )
+    export_format = _clean_text(request.query_params.get("format") or "csv").lower()
+    if export_format not in {"csv", "xlsx"}:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Unsupported export format. Use csv or xlsx.")
+    return_period = _einvoice_normalize_return_period(request.query_params.get("returnPeriod") or request.query_params.get("return_period")) or "all"
+    filename = f"ims_{financial_year_id}_{return_period}_{_ims_normalize_status_filter(request.query_params.get('status')).lower()}.{export_format}"
+    if export_format == "xlsx":
+        return _rows_to_xlsx_response(export_rows, "ims_records", filename)
+    return _rows_to_csv_response(export_rows, filename)
+
+
+@router.post("/ims/records/{client_id}/actions")
+async def gst_ims_record_actions(
+    client_id: int,
+    payload: Dict[str, Any],
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return _ims_apply_action_response(db, request, user, client_id=client_id, payload=payload or {})
+
+
+@router.post("/ims/push-portal-interactive/{client_id}")
+async def gst_ims_push_portal_interactive(
+    client_id: int,
+    payload: Dict[str, Any] | None,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> JSONResponse:
+    _ims_client_context(db, request, user, client_id=client_id, payload=payload or {}, require_financial_year=True)
+    return _ims_portal_boundary_response(
+        "GST IMS portal push is a workstation/browser automation boundary and is not served by the retired Compliance GST sidecar path."
+    )
+
+
+@router.post("/ims/push-portal-interactive")
+async def gst_ims_push_portal_interactive_root(
+    payload: Dict[str, Any] | None,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> JSONResponse:
+    client_id = _ims_client_id_from_request(request, payload or {})
+    if not client_id:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="clientId and financialYearId are required.")
+    return await gst_ims_push_portal_interactive(client_id, payload or {}, request, db, user)
+
+
+@router.get("/ims/approvals/{client_id}")
+async def gst_ims_approvals(
+    client_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    financial_year_id, _company, scope = _ims_client_context(db, request, user, client_id=client_id, require_financial_year=True)
+    assert financial_year_id is not None
+    page = _parse_page(str(request.query_params.get("page") or "1"))
+    limit = _parse_page_size(str(request.query_params.get("limit") or "25"), default=25, maximum=250)
+    return _ims_approvals_response(
+        db,
+        client_id=client_id,
+        financial_year_id=financial_year_id,
+        status_filter=_ims_normalize_approval_status(request.query_params.get("status") or "PENDING"),
+        scope=scope,
+        page=page,
+        limit=limit,
+    )
+
+
+@router.post("/ims/approvals/{client_id}/{approval_id}/decision")
+async def gst_ims_approval_decision(
+    client_id: int,
+    approval_id: int,
+    payload: Dict[str, Any],
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return _ims_approval_decision_response(db, request, user, client_id=client_id, approval_id=approval_id, payload=payload or {})
 
 
 @router.get("/advanced-reports/{group}/{report}/{client_id}")
