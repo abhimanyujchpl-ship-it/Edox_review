@@ -8485,6 +8485,9 @@ TAGGING_B2C_TAGGED_CONDITION = f"""(
     g.invoice_type IN ('B2CS', 'B2CL')
     OR {TAGGING_BOOKS_SALES_B2C_CONDITION.format(alias='b')}
 )"""
+REPORTS_PERIOD_DATE_EXPR = "to_date({alias}.return_period, 'MMYYYY')"
+REPORTS_NORMALIZED_INVOICE_EXPR = "UPPER(REGEXP_REPLACE(COALESCE({column}, ''), '[^A-Z0-9]', '', 'g'))"
+REPORTS_NORMALIZED_GSTIN_EXPR = "UPPER(REPLACE(COALESCE({column}, ''), ' ', ''))"
 TAGGING_EINVOICE_DOCUMENT_CONDITION = """COALESCE(
     NULLIF(UPPER(TRIM({alias}.document_type)), ''),
     NULLIF(UPPER(TRIM({alias}.invoice_type)), '')
@@ -10248,6 +10251,558 @@ def _tagging_b2c_tagged_response(
         records.append(_tagging_b2c_add_diff_fields(record, strict_tax_match=True))
     records.sort(key=lambda item: str(item.get("pos_label") or item.get("pos") or ""))
     return _http_success({"records": records})
+
+
+def _reports_context_from_query(
+    db: Session,
+    request: Request,
+    user: LocalAuthUser,
+    *,
+    client_id: int,
+) -> tuple[int, GstinScope, dict[str, Any]]:
+    return _tagging_context_from_query(db, request, user, client_id=client_id)
+
+
+def _reports_normalized_invoice_sql(column: str) -> str:
+    return REPORTS_NORMALIZED_INVOICE_EXPR.format(column=column)
+
+
+def _reports_normalized_gstin_sql(column: str) -> str:
+    return REPORTS_NORMALIZED_GSTIN_EXPR.format(column=column)
+
+
+def _reports_period_date_expr(alias: str) -> str:
+    return REPORTS_PERIOD_DATE_EXPR.format(alias=alias)
+
+
+def _reports_append_period_scope(filters: list[str], params: dict[str, Any], period_scope: dict[str, Any], *, alias: str) -> None:
+    _recon_append_period_filters(
+        filters,
+        params,
+        period_scope,
+        alias=alias,
+        date_expr=_reports_period_date_expr(alias),
+    )
+
+
+def _reports_rows(db: Session, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+    return [_sql_row_dict(row) for row in db.execute(text(sql), params).mappings().all()]
+
+
+def _reports_map_by_period(rows: list[dict[str, Any]]) -> dict[Any, dict[str, Any]]:
+    by_period: dict[Any, dict[str, Any]] = {}
+    for row in rows:
+        by_period[row.get("return_period")] = row
+    return by_period
+
+
+def _reports_report_type(request: Request) -> str | None:
+    report_type = str(request.query_params.get("type") or "").strip().lower()
+    return report_type or None
+
+
+def _reports_missing_source(request: Request) -> str | None:
+    source = str(request.query_params.get("source") or "").strip().lower()
+    return source or None
+
+
+def _reports_gstin_id_scope_sql(alias: str, scope: GstinScope) -> str:
+    if scope.gstin_id:
+        return f"AND {alias}.gstin_id = :gstin_id"
+    if scope.requested:
+        return "AND 1 = 0"
+    return ""
+
+
+def _reports_reconciliation_summary_response(
+    db: Session,
+    *,
+    client_id: int,
+    financial_year_id: int,
+    period_scope: dict[str, Any],
+    scope: GstinScope,
+) -> dict[str, Any]:
+    period_params: dict[str, Any] = {"client_id": client_id, "financial_year_id": financial_year_id}
+    gstr1_period_filters = ["g.client_id = :client_id", "g.financial_year_id = :financial_year_id"]
+    gstr2b_period_filters = ["p.client_id = :client_id", "p.financial_year_id = :financial_year_id"]
+    _append_return_gstin_scope(gstr1_period_filters, period_params, scope, alias="g")
+    _append_return_gstin_scope(gstr2b_period_filters, period_params, scope, alias="p")
+    _reports_append_period_scope(gstr1_period_filters, period_params, period_scope, alias="g")
+    _reports_append_period_scope(gstr2b_period_filters, period_params, period_scope, alias="p")
+    periods = _reports_rows(
+        db,
+        f"""
+        SELECT DISTINCT return_period
+          FROM (
+            SELECT g.return_period
+              FROM gstr1_data g
+             WHERE {' AND '.join(gstr1_period_filters)}
+            UNION
+            SELECT p.return_period
+              FROM gstr2b_data p
+             WHERE {' AND '.join(gstr2b_period_filters)}
+          ) periods
+         ORDER BY return_period
+        """,
+        period_params,
+    )
+
+    aggregate_params: dict[str, Any] = {"client_id": client_id, "financial_year_id": financial_year_id}
+    gstr1_filters = ["g.client_id = :client_id", "g.financial_year_id = :financial_year_id"]
+    books_sales_filters = ["b.client_id = :client_id", "b.financial_year_id = :financial_year_id"]
+    gstr2b_filters = ["g.client_id = :client_id", "g.financial_year_id = :financial_year_id"]
+    books_purchase_filters = ["b.client_id = :client_id", "b.financial_year_id = :financial_year_id"]
+    gstr3b_filters = ["g.client_id = :client_id", "g.financial_year_id = :financial_year_id"]
+    _append_return_gstin_scope(gstr1_filters, aggregate_params, scope, alias="g")
+    _append_return_gstin_scope(books_sales_filters, aggregate_params, scope, alias="b")
+    _append_return_gstin_scope(gstr2b_filters, aggregate_params, scope, alias="g")
+    _append_return_gstin_scope(books_purchase_filters, aggregate_params, scope, alias="b")
+    _append_return_gstin_text_scope(gstr3b_filters, aggregate_params, scope, alias="g")
+
+    gstr1_map = _reports_map_by_period(
+        _reports_rows(
+            db,
+            f"""
+            SELECT g.return_period, COUNT(*)::int AS count, COALESCE(SUM(g.taxable_value), 0) AS total
+              FROM gstr1_data g
+             WHERE {' AND '.join(gstr1_filters)}
+             GROUP BY g.return_period
+            """,
+            aggregate_params,
+        )
+    )
+    books_sales_map = _reports_map_by_period(
+        _reports_rows(
+            db,
+            f"""
+            SELECT b.return_period, COUNT(*)::int AS count, COALESCE(SUM(b.taxable_value), 0) AS total
+              FROM books_sales b
+             WHERE {' AND '.join(books_sales_filters)}
+             GROUP BY b.return_period
+            """,
+            aggregate_params,
+        )
+    )
+    gstr2b_map = _reports_map_by_period(
+        _reports_rows(
+            db,
+            f"""
+            SELECT g.return_period,
+                   COUNT(*)::int AS count,
+                   COALESCE(SUM(g.taxable_value), 0) AS total,
+                   COALESCE(SUM(CASE WHEN g.itc_availability IN ('Y', 'Yes', 'Available') THEN COALESCE(g.igst, 0) + COALESCE(g.cgst, 0) + COALESCE(g.sgst, 0) ELSE 0 END), 0) AS itc_available
+              FROM gstr2b_data g
+             WHERE {' AND '.join(gstr2b_filters)}
+             GROUP BY g.return_period
+            """,
+            aggregate_params,
+        )
+    )
+    books_purchases_map = _reports_map_by_period(
+        _reports_rows(
+            db,
+            f"""
+            SELECT b.return_period,
+                   COUNT(*)::int AS count,
+                   COALESCE(SUM(b.taxable_value), 0) AS total,
+                   COALESCE(SUM(CASE WHEN COALESCE(b.itc_eligible, false) = true THEN COALESCE(b.igst, 0) + COALESCE(b.cgst, 0) + COALESCE(b.sgst, 0) ELSE 0 END), 0) AS itc_claimed
+              FROM books_purchases b
+             WHERE {' AND '.join(books_purchase_filters)}
+             GROUP BY b.return_period
+            """,
+            aggregate_params,
+        )
+    )
+    gstr3b_map = _reports_map_by_period(
+        _reports_rows(
+            db,
+            f"SELECT g.* FROM gstr3b_data g WHERE {' AND '.join(gstr3b_filters)}",
+            aggregate_params,
+        )
+    )
+
+    summary_by_period: list[dict[str, Any]] = []
+    for period in periods:
+        return_period = period.get("return_period")
+        gstr1 = gstr1_map.get(return_period) or {}
+        books_sales = books_sales_map.get(return_period) or {}
+        gstr2b = gstr2b_map.get(return_period) or {}
+        books_purchases = books_purchases_map.get(return_period) or {}
+        gstr1_total = _recon_amount(gstr1.get("total"))
+        books_total = _recon_amount(books_sales.get("total"))
+        summary_by_period.append(
+            {
+                "returnPeriod": return_period,
+                "sales": {
+                    "gstr1Count": int(gstr1.get("count") or 0),
+                    "gstr1Total": gstr1_total,
+                    "booksCount": int(books_sales.get("count") or 0),
+                    "booksTotal": books_total,
+                    "difference": gstr1_total - books_total,
+                },
+                "purchases": {
+                    "gstr2bCount": int(gstr2b.get("count") or 0),
+                    "gstr2bTotal": _recon_amount(gstr2b.get("total")),
+                    "itcAvailable": _recon_amount(gstr2b.get("itc_available")),
+                    "booksCount": int(books_purchases.get("count") or 0),
+                    "booksTotal": _recon_amount(books_purchases.get("total")),
+                    "itcClaimed": _recon_amount(books_purchases.get("itc_claimed")),
+                },
+                "gstr3b": gstr3b_map.get(return_period),
+            }
+        )
+
+    totals = {
+        "gstr1Total": sum(period["sales"]["gstr1Total"] for period in summary_by_period),
+        "booksTotal": sum(period["sales"]["booksTotal"] for period in summary_by_period),
+        "gstr2bTotal": sum(period["purchases"]["gstr2bTotal"] for period in summary_by_period),
+        "purchasesTotal": sum(period["purchases"]["booksTotal"] for period in summary_by_period),
+        "itcAvailable": sum(period["purchases"]["itcAvailable"] for period in summary_by_period),
+        "itcClaimed": sum(period["purchases"]["itcClaimed"] for period in summary_by_period),
+    }
+    return {"data": {"periods": summary_by_period, "totals": totals}}
+
+
+def _reports_matched_response(
+    db: Session,
+    *,
+    client_id: int,
+    financial_year_id: int,
+    period_scope: dict[str, Any],
+    scope: GstinScope,
+    report_type: str | None,
+) -> dict[str, Any]:
+    rows: list[dict[str, Any]] = []
+    if report_type in {None, "sales"}:
+        params: dict[str, Any] = {"client_id": client_id, "financial_year_id": financial_year_id}
+        filters = [
+            "g.client_id = :client_id",
+            "g.financial_year_id = :financial_year_id",
+            "b.client_id = g.client_id",
+            "b.financial_year_id = g.financial_year_id",
+            f"{_reports_normalized_invoice_sql('g.invoice_number')} = {_reports_normalized_invoice_sql('b.invoice_number')}",
+            "ABS(COALESCE(g.taxable_value, 0) - COALESCE(b.taxable_value, 0)) <= 1",
+        ]
+        _append_return_gstin_scope(filters, params, scope, alias="g")
+        _append_return_gstin_scope(filters, params, scope, alias="b")
+        _reports_append_period_scope(filters, params, period_scope, alias="g")
+        rows.extend(
+            _reports_rows(
+                db,
+                f"""
+                SELECT g.invoice_number,
+                       g.invoice_date,
+                       g.receiver_gstin,
+                       g.taxable_value,
+                       g.igst,
+                       g.cgst,
+                       g.sgst,
+                       g.return_period,
+                       'sales' AS type
+                  FROM gstr1_data g
+                  JOIN books_sales b ON {' AND '.join(filters[2:6])}
+                 WHERE {' AND '.join(filters[:2] + filters[6:])}
+                """,
+                params,
+            )
+        )
+
+    if report_type in {None, "purchases"}:
+        params = {"client_id": client_id, "financial_year_id": financial_year_id}
+        filters = [
+            "g.client_id = :client_id",
+            "g.financial_year_id = :financial_year_id",
+            "b.client_id = g.client_id",
+            "b.financial_year_id = g.financial_year_id",
+            f"{_reports_normalized_gstin_sql('g.supplier_gstin')} = {_reports_normalized_gstin_sql('b.supplier_gstin')}",
+            f"{_reports_normalized_invoice_sql('g.invoice_number')} = {_reports_normalized_invoice_sql('b.invoice_number')}",
+            "ABS(COALESCE(g.taxable_value, 0) - COALESCE(b.taxable_value, 0)) <= 1",
+        ]
+        _append_return_gstin_scope(filters, params, scope, alias="g")
+        _append_return_gstin_scope(filters, params, scope, alias="b")
+        _reports_append_period_scope(filters, params, period_scope, alias="g")
+        rows.extend(
+            _reports_rows(
+                db,
+                f"""
+                SELECT g.supplier_gstin,
+                       g.invoice_number,
+                       g.invoice_date,
+                       g.taxable_value,
+                       g.igst,
+                       g.cgst,
+                       g.sgst,
+                       g.itc_availability,
+                       g.return_period,
+                       'purchases' AS type
+                  FROM gstr2b_data g
+                  JOIN books_purchases b ON {' AND '.join(filters[2:7])}
+                 WHERE {' AND '.join(filters[:2] + filters[7:])}
+                """,
+                params,
+            )
+        )
+
+    return {"data": rows, "count": len(rows)}
+
+
+def _reports_mismatched_response(
+    db: Session,
+    *,
+    client_id: int,
+    financial_year_id: int,
+    period_scope: dict[str, Any],
+    scope: GstinScope,
+    report_type: str | None,
+) -> dict[str, Any]:
+    rows: list[dict[str, Any]] = []
+    if report_type in {None, "sales"}:
+        params: dict[str, Any] = {"client_id": client_id, "financial_year_id": financial_year_id}
+        filters = [
+            "g.client_id = :client_id",
+            "g.financial_year_id = :financial_year_id",
+            "b.client_id = g.client_id",
+            "b.financial_year_id = g.financial_year_id",
+            f"{_reports_normalized_invoice_sql('g.invoice_number')} = {_reports_normalized_invoice_sql('b.invoice_number')}",
+            """(
+                ABS(COALESCE(g.taxable_value, 0) - COALESCE(b.taxable_value, 0)) > 1
+                OR ABS(COALESCE(g.igst, 0) - COALESCE(b.igst, 0)) > 1
+                OR ABS(COALESCE(g.cgst, 0) - COALESCE(b.cgst, 0)) > 1
+                OR ABS(COALESCE(g.sgst, 0) - COALESCE(b.sgst, 0)) > 1
+            )""",
+        ]
+        _append_return_gstin_scope(filters, params, scope, alias="g")
+        _append_return_gstin_scope(filters, params, scope, alias="b")
+        _reports_append_period_scope(filters, params, period_scope, alias="g")
+        rows.extend(
+            _reports_rows(
+                db,
+                f"""
+                SELECT g.invoice_number,
+                       g.invoice_date,
+                       g.receiver_gstin,
+                       g.taxable_value AS gstr1_taxable,
+                       b.taxable_value AS books_taxable,
+                       g.igst AS gstr1_igst,
+                       b.igst AS books_igst,
+                       g.cgst AS gstr1_cgst,
+                       b.cgst AS books_cgst,
+                       g.sgst AS gstr1_sgst,
+                       b.sgst AS books_sgst,
+                       g.return_period,
+                       'sales' AS type
+                  FROM gstr1_data g
+                  JOIN books_sales b ON {' AND '.join(filters[2:5])}
+                 WHERE {' AND '.join(filters[:2] + filters[5:])}
+                """,
+                params,
+            )
+        )
+
+    if report_type in {None, "purchases"}:
+        params = {"client_id": client_id, "financial_year_id": financial_year_id}
+        filters = [
+            "g.client_id = :client_id",
+            "g.financial_year_id = :financial_year_id",
+            "b.client_id = g.client_id",
+            "b.financial_year_id = g.financial_year_id",
+            f"{_reports_normalized_gstin_sql('g.supplier_gstin')} = {_reports_normalized_gstin_sql('b.supplier_gstin')}",
+            f"{_reports_normalized_invoice_sql('g.invoice_number')} = {_reports_normalized_invoice_sql('b.invoice_number')}",
+            """(
+                ABS(COALESCE(g.taxable_value, 0) - COALESCE(b.taxable_value, 0)) > 1
+                OR ABS(COALESCE(g.igst, 0) - COALESCE(b.igst, 0)) > 1
+                OR ABS(COALESCE(g.cgst, 0) - COALESCE(b.cgst, 0)) > 1
+                OR ABS(COALESCE(g.sgst, 0) - COALESCE(b.sgst, 0)) > 1
+            )""",
+        ]
+        _append_return_gstin_scope(filters, params, scope, alias="g")
+        _append_return_gstin_scope(filters, params, scope, alias="b")
+        _reports_append_period_scope(filters, params, period_scope, alias="g")
+        rows.extend(
+            _reports_rows(
+                db,
+                f"""
+                SELECT g.supplier_gstin,
+                       g.invoice_number,
+                       g.invoice_date,
+                       g.taxable_value AS gstr2b_taxable,
+                       b.taxable_value AS books_taxable,
+                       g.igst AS gstr2b_igst,
+                       b.igst AS books_igst,
+                       g.cgst AS gstr2b_cgst,
+                       b.cgst AS books_cgst,
+                       g.sgst AS gstr2b_sgst,
+                       b.sgst AS books_sgst,
+                       g.itc_availability,
+                       b.itc_eligible,
+                       g.return_period,
+                       'purchases' AS type
+                  FROM gstr2b_data g
+                  JOIN books_purchases b ON {' AND '.join(filters[2:6])}
+                 WHERE {' AND '.join(filters[:2] + filters[6:])}
+                """,
+                params,
+            )
+        )
+
+    return {"data": rows, "count": len(rows)}
+
+
+def _reports_missing_response(
+    db: Session,
+    *,
+    client_id: int,
+    financial_year_id: int,
+    period_scope: dict[str, Any],
+    scope: GstinScope,
+    report_type: str | None,
+    source: str | None,
+) -> dict[str, Any]:
+    rows: list[dict[str, Any]] = []
+    if report_type in {None, "sales"}:
+        if source in {None, "gstr1"}:
+            params: dict[str, Any] = {"client_id": client_id, "financial_year_id": financial_year_id}
+            filters = ["b.client_id = :client_id", "b.financial_year_id = :financial_year_id"]
+            _append_return_gstin_scope(filters, params, scope, alias="b")
+            _reports_append_period_scope(filters, params, period_scope, alias="b")
+            rows.extend(
+                _reports_rows(
+                    db,
+                    f"""
+                    SELECT b.invoice_number,
+                           COALESCE(b.book_date, b.invoice_date) AS invoice_date,
+                           b.customer_gstin,
+                           b.customer_name,
+                           b.taxable_value,
+                           b.igst,
+                           b.cgst,
+                           b.sgst,
+                           b.return_period,
+                           'sales' AS type,
+                           'missing_in_gstr1' AS issue
+                      FROM books_sales b
+                     WHERE {' AND '.join(filters)}
+                       AND NOT EXISTS (
+                            SELECT 1
+                              FROM gstr1_data g
+                             WHERE g.client_id = b.client_id
+                               AND g.financial_year_id = b.financial_year_id
+                               {_reports_gstin_id_scope_sql('g', scope)}
+                               AND {_reports_normalized_invoice_sql('g.invoice_number')} = {_reports_normalized_invoice_sql('b.invoice_number')}
+                       )
+                    """,
+                    params,
+                )
+            )
+        if source in {None, "books"}:
+            params = {"client_id": client_id, "financial_year_id": financial_year_id}
+            filters = ["g.client_id = :client_id", "g.financial_year_id = :financial_year_id"]
+            _append_return_gstin_scope(filters, params, scope, alias="g")
+            _reports_append_period_scope(filters, params, period_scope, alias="g")
+            rows.extend(
+                _reports_rows(
+                    db,
+                    f"""
+                    SELECT g.invoice_number,
+                           g.invoice_date,
+                           g.receiver_gstin,
+                           g.taxable_value,
+                           g.igst,
+                           g.cgst,
+                           g.sgst,
+                           g.return_period,
+                           g.invoice_type,
+                           'sales' AS type,
+                           'missing_in_books' AS issue
+                      FROM gstr1_data g
+                     WHERE {' AND '.join(filters)}
+                       AND NOT EXISTS (
+                            SELECT 1
+                              FROM books_sales b
+                             WHERE b.client_id = g.client_id
+                               AND b.financial_year_id = g.financial_year_id
+                               {_reports_gstin_id_scope_sql('b', scope)}
+                               AND {_reports_normalized_invoice_sql('b.invoice_number')} = {_reports_normalized_invoice_sql('g.invoice_number')}
+                       )
+                    """,
+                    params,
+                )
+            )
+
+    if report_type in {None, "purchases"}:
+        if source in {None, "gstr2b"}:
+            params = {"client_id": client_id, "financial_year_id": financial_year_id}
+            filters = ["b.client_id = :client_id", "b.financial_year_id = :financial_year_id"]
+            _append_return_gstin_scope(filters, params, scope, alias="b")
+            _reports_append_period_scope(filters, params, period_scope, alias="b")
+            rows.extend(
+                _reports_rows(
+                    db,
+                    f"""
+                    SELECT b.invoice_number,
+                           COALESCE(b.book_voucher_date, b.invoice_date) AS invoice_date,
+                           b.supplier_gstin,
+                           b.supplier_name,
+                           b.taxable_value,
+                           b.igst,
+                           b.cgst,
+                           b.sgst,
+                           b.itc_eligible,
+                           b.return_period,
+                           'purchases' AS type,
+                           'missing_in_gstr2b' AS issue
+                      FROM books_purchases b
+                     WHERE {' AND '.join(filters)}
+                       AND NOT EXISTS (
+                            SELECT 1
+                              FROM gstr2b_data g
+                             WHERE g.client_id = b.client_id
+                               AND g.financial_year_id = b.financial_year_id
+                               {_reports_gstin_id_scope_sql('g', scope)}
+                               AND {_reports_normalized_gstin_sql('g.supplier_gstin')} = {_reports_normalized_gstin_sql('b.supplier_gstin')}
+                               AND {_reports_normalized_invoice_sql('g.invoice_number')} = {_reports_normalized_invoice_sql('b.invoice_number')}
+                       )
+                    """,
+                    params,
+                )
+            )
+        if source in {None, "books"}:
+            params = {"client_id": client_id, "financial_year_id": financial_year_id}
+            filters = ["g.client_id = :client_id", "g.financial_year_id = :financial_year_id"]
+            _append_return_gstin_scope(filters, params, scope, alias="g")
+            _reports_append_period_scope(filters, params, period_scope, alias="g")
+            rows.extend(
+                _reports_rows(
+                    db,
+                    f"""
+                    SELECT g.invoice_number,
+                           g.invoice_date,
+                           g.supplier_gstin,
+                           g.taxable_value,
+                           g.igst,
+                           g.cgst,
+                           g.sgst,
+                           g.itc_availability,
+                           g.return_period,
+                           'purchases' AS type,
+                           'missing_in_books' AS issue
+                      FROM gstr2b_data g
+                     WHERE {' AND '.join(filters)}
+                       AND NOT EXISTS (
+                            SELECT 1
+                              FROM books_purchases b
+                             WHERE b.client_id = g.client_id
+                               AND b.financial_year_id = g.financial_year_id
+                               {_reports_gstin_id_scope_sql('b', scope)}
+                               AND {_reports_normalized_gstin_sql('b.supplier_gstin')} = {_reports_normalized_gstin_sql('g.supplier_gstin')}
+                               AND {_reports_normalized_invoice_sql('b.invoice_number')} = {_reports_normalized_invoice_sql('g.invoice_number')}
+                       )
+                    """,
+                    params,
+                )
+            )
+
+    return {"data": rows, "count": len(rows)}
 
 
 def _tagging_ignore_books_sales(
@@ -22087,6 +22642,78 @@ async def gst_reconciliation_gstr3b(
             period_scope=period_scope,
             scope=scope,
         )
+    )
+
+
+@router.get("/reports/reconciliation-summary/{client_id}")
+async def gst_reports_reconciliation_summary(
+    client_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    financial_year_id, scope, period_scope = _reports_context_from_query(db, request, user, client_id=client_id)
+    return _reports_reconciliation_summary_response(
+        db,
+        client_id=client_id,
+        financial_year_id=financial_year_id,
+        period_scope=period_scope,
+        scope=scope,
+    )
+
+
+@router.get("/reports/matched/{client_id}")
+async def gst_reports_matched(
+    client_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    financial_year_id, scope, period_scope = _reports_context_from_query(db, request, user, client_id=client_id)
+    return _reports_matched_response(
+        db,
+        client_id=client_id,
+        financial_year_id=financial_year_id,
+        period_scope=period_scope,
+        scope=scope,
+        report_type=_reports_report_type(request),
+    )
+
+
+@router.get("/reports/mismatched/{client_id}")
+async def gst_reports_mismatched(
+    client_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    financial_year_id, scope, period_scope = _reports_context_from_query(db, request, user, client_id=client_id)
+    return _reports_mismatched_response(
+        db,
+        client_id=client_id,
+        financial_year_id=financial_year_id,
+        period_scope=period_scope,
+        scope=scope,
+        report_type=_reports_report_type(request),
+    )
+
+
+@router.get("/reports/missing/{client_id}")
+async def gst_reports_missing(
+    client_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    financial_year_id, scope, period_scope = _reports_context_from_query(db, request, user, client_id=client_id)
+    return _reports_missing_response(
+        db,
+        client_id=client_id,
+        financial_year_id=financial_year_id,
+        period_scope=period_scope,
+        scope=scope,
+        report_type=_reports_report_type(request),
+        source=_reports_missing_source(request),
     )
 
 
