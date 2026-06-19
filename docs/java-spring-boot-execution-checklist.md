@@ -792,11 +792,11 @@ Checklist:
 
 - [~] Implement `/api/compliance_26as/*`.
 - [x] Implement health/dashboard/client/year/profile foundation routes.
-- [ ] Implement Books Data Dock routes.
+- [x] Implement Books Data Dock routes.
 - [ ] Implement 26AS Data Dock routes.
 - [ ] Implement Recon Hub, Credit Link, reconciliation, gaps, and TDS Receivables routes.
 - [ ] Implement Form 26AS portal sync state routes.
-- [ ] Implement multipart parser routes for Books/26AS/TRACES uploads.
+- [~] Implement multipart parser routes for Books/26AS/TRACES uploads.
 - [x] Draft or move Flyway ownership for 26AS state tables before Java owns writes.
 
 Verification:
@@ -836,9 +836,28 @@ Go 13 findings:
   - `/api/compliance_26as/years`: `200` / `200`, both with 19 rows.
   - `/api/compliance_26as/profile/upload-config?entity_id=20`: `200` / `200`.
   - `/api/compliance_26as/profile/customers?entity_id=20`: `200` / `200`.
-- Remaining Go 13 work is the heavier write/parser surface: Books Data Dock, 26AS ZIP/parser/save/export, TRACES parser, Recon Hub, Credit Link, reconciliation/gaps, TDS Receivables, and portal Form 26AS sync state routes.
+- Added Java Books Data Dock route ownership:
+  - `GET /api/compliance_26as/data-dock/books/template`
+  - `POST /api/compliance_26as/data-dock/books/upload-preview`
+  - `GET /api/compliance_26as/data-dock/books/preview`
+  - `POST /api/compliance_26as/data-dock/books/save-summary`
+  - `POST /api/compliance_26as/data-dock/books/commit-summary`
+  - `POST /api/compliance_26as/data-dock/books/save`
+  - `GET /api/compliance_26as/data-dock/books/saved`
+  - `PATCH /api/compliance_26as/data-dock/books/saved/{rowId}`
+  - `DELETE /api/compliance_26as/data-dock/books/saved/{rowId}`
+  - `GET /api/compliance_26as/data-dock/books/export/{exportFormat}`
+- Books Data Dock uses the same Flyway-owned `compliance_26as_state` JSONB row as the foundation routes and preserves the Python state arrays `booksDataEntries`, `booksUploadDrafts`, and `auditLogs`.
+- Books Java parity tests now cover template, saved-db preview fallback, saved list/totals, patch, delete, CSV export, save-summary, commit-summary, draft-save, and CSV upload-preview draft storage.
+- CSV upload-preview is implemented in Java. Full XLSX/parser fidelity across Books, 26AS, and TRACES remains tracked under the multipart parser checklist item.
+- Live read-only Java-vs-Python Books smoke for user `sai` matched:
+  - `/api/compliance_26as/data-dock/books/template?format=csv`: `200` / `200`, both `text/csv`, both 565 bytes.
+  - `/api/compliance_26as/data-dock/books/saved`: `200` / `200`, both `total_rows=0`.
+  - `/api/compliance_26as/data-dock/books/preview`: `404` / `404` for the current empty live scope.
+  - `/api/compliance_26as/data-dock/books/export/csv`: `200` / `200`, both `text/csv`, both 319 bytes.
+- Remaining Go 13 work is the heavier 26AS/TRACES/reconciliation surface: 26AS ZIP/parser/save/export, TRACES parser, Recon Hub, Credit Link, reconciliation/gaps, TDS Receivables, and portal Form 26AS sync state routes.
 - Verification command: `..\..\.tmp\apache-maven-3.9.9\bin\mvn.cmd test`
-- Result: `Tests run: 34, Failures: 0, Errors: 0, Skipped: 0`.
+- Result after Books Data Dock slice: `Tests run: 37, Failures: 0, Errors: 0, Skipped: 0`.
 
 ### Go 14 - GST Portal Module
 

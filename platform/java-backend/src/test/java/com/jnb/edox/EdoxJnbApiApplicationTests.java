@@ -522,12 +522,27 @@ class EdoxJnbApiApplicationTests {
                 .contains("/clients")
                 .contains("/years")
                 .contains("/profile/upload-config")
-                .contains("/profile/customers");
+                .contains("/profile/customers")
+                .contains("/data-dock/books/template")
+                .contains("/data-dock/books/upload-preview")
+                .contains("/data-dock/books/preview")
+                .contains("/data-dock/books/save-summary")
+                .contains("/data-dock/books/commit-summary")
+                .contains("/data-dock/books/save")
+                .contains("/data-dock/books/saved")
+                .contains("/data-dock/books/export/{exportFormat}");
         assertThat(service)
                 .contains("compliance_26as_state")
                 .contains("TaxLens 26AS")
                 .contains("profileUploadConfig")
                 .contains("profileCustomers")
+                .contains("booksPreview")
+                .contains("booksSaveSummary")
+                .contains("commitBooksSummary")
+                .contains("saveBooksDraft")
+                .contains("savedBooks")
+                .contains("BOOKS_DATA_COMMIT_SUMMARY")
+                .contains("BOOKS_UPLOAD_PREVIEW")
                 .contains("ADD_CLIENT")
                 .contains("ADD_YEAR");
     }

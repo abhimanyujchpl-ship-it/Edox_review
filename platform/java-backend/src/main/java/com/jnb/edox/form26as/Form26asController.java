@@ -1,8 +1,11 @@
 package com.jnb.edox.form26as;
 
 import org.springframework.http.HttpStatus;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.Authentication;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -10,7 +13,9 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RequestPart;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.multipart.MultipartFile;
 
 import java.util.List;
 import java.util.Map;
@@ -68,5 +73,68 @@ public class Form26asController {
     @GetMapping("/profile/customers")
     public Map<String, Object> profileCustomers(@RequestParam Map<String, String> params) {
         return service.profileCustomers(params);
+    }
+
+    @GetMapping("/data-dock/books/template")
+    public ResponseEntity<byte[]> booksTemplate(@RequestParam(defaultValue = "csv") String format) {
+        Form26asService.FileResponse file = service.booksTemplate(format);
+        return fileResponse(file);
+    }
+
+    @PostMapping(value = "/data-dock/books/upload-preview", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public ResponseEntity<Map<String, Object>> uploadBooksPreview(
+            Authentication authentication,
+            @RequestPart(value = "file", required = false) MultipartFile file,
+            @RequestParam Map<String, String> params
+    ) {
+        return ResponseEntity.status(HttpStatus.CREATED).body(service.uploadBooksPreview(authentication, file, params));
+    }
+
+    @GetMapping("/data-dock/books/preview")
+    public Map<String, Object> booksPreview(@RequestParam Map<String, String> params) {
+        return service.booksPreview(params);
+    }
+
+    @PostMapping("/data-dock/books/save-summary")
+    public Map<String, Object> booksSaveSummary(@RequestBody(required = false) Map<String, Object> payload) {
+        return service.booksSaveSummary(payload);
+    }
+
+    @PostMapping("/data-dock/books/commit-summary")
+    public ResponseEntity<Map<String, Object>> commitBooksSummary(Authentication authentication, @RequestBody(required = false) Map<String, Object> payload) {
+        return ResponseEntity.status(HttpStatus.CREATED).body(service.commitBooksSummary(authentication, payload));
+    }
+
+    @PostMapping("/data-dock/books/save")
+    public ResponseEntity<Map<String, Object>> saveBooksDraft(Authentication authentication, @RequestBody(required = false) Map<String, Object> payload) {
+        return ResponseEntity.status(HttpStatus.CREATED).body(service.saveBooksDraft(authentication, payload));
+    }
+
+    @GetMapping("/data-dock/books/saved")
+    public Map<String, Object> savedBooks(@RequestParam Map<String, String> params) {
+        return service.savedBooks(params);
+    }
+
+    @PatchMapping("/data-dock/books/saved/{rowId}")
+    public Map<String, Object> updateSavedBooksRow(@PathVariable String rowId, @RequestBody(required = false) Map<String, Object> payload) {
+        return service.updateSavedBooksRow(rowId, payload);
+    }
+
+    @DeleteMapping("/data-dock/books/saved/{rowId}")
+    public Map<String, Object> deleteSavedBooksRow(@PathVariable String rowId) {
+        return service.deleteSavedBooksRow(rowId);
+    }
+
+    @GetMapping("/data-dock/books/export/{exportFormat}")
+    public ResponseEntity<byte[]> exportSavedBooks(@PathVariable String exportFormat, @RequestParam Map<String, String> params) {
+        Form26asService.FileResponse file = service.exportSavedBooks(exportFormat, params);
+        return fileResponse(file);
+    }
+
+    private ResponseEntity<byte[]> fileResponse(Form26asService.FileResponse file) {
+        return ResponseEntity.ok()
+                .contentType(MediaType.parseMediaType(file.contentType()))
+                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + file.filename() + "\"")
+                .body(file.content());
     }
 }
