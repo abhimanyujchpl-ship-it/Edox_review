@@ -80,7 +80,7 @@ Recommended initial Java dependencies:
 | 26AS and GST Portal Flyway drafts are still pending | Add migrations before Java owns those domains. |
 | TRACES automation is a workstation/browser boundary | Spring Boot must not auto-start Node/Playwright or absorb CAPTCHA/OTP browser automation. |
 | Compliance GST is large | Split by existing route groups and keep the current contract guard as the acceptance baseline. |
-| File/download storage paths | Map portal, 26AS, GST, TRACES, and report file storage before moving file-serving routes. |
+| Domain-specific file/download storage paths | Go 8 added the shared Java file/report baseline. Portal, 26AS, GST, and TRACES must still map their own storage roots before those domain file-serving routes move. |
 | Auth and license context parity | Do not cut over protected routes until JWT, role, license, workspace, and module-permission behavior match FastAPI. |
 | Error and not-found shape drift | Keep platform 404 behavior and domain-specific error payloads locked by tests. |
 | Existing database baseline | Run Flyway first on a cloned database with backup and baseline verification before any production cutover. |

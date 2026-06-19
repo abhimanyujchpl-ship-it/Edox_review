@@ -91,6 +91,11 @@ public class CorePlatformService {
         return authService.requireAuthenticated(authentication);
     }
 
+    public long currentWorkspaceId(Authentication authentication, Long workspaceHint) {
+        AuthenticatedUser user = requireAuthenticated(authentication);
+        return resolveWorkspace(user, workspaceHint).id();
+    }
+
     public AuthenticatedUser requireWorkspaceAdmin(Authentication authentication, Long workspaceHint) {
         AuthenticatedUser user = requireAuthenticated(authentication);
         if (user.isMasterAdmin() || "ADMIN".equalsIgnoreCase(user.role())) {

@@ -10,24 +10,34 @@ import com.jnb.edox.context.EdoxRequestContextFilter;
 import com.jnb.edox.context.RequestContext;
 import com.jnb.edox.context.RequestContextController;
 import com.jnb.edox.context.RequestContextHolder;
+import com.jnb.edox.files.FileStorageService;
+import com.jnb.edox.files.ReportExportService;
+import com.jnb.edox.files.StoredUpload;
 import com.jnb.edox.health.JavaBackendHealthController;
 import com.jnb.edox.health.DatabaseReadinessController;
 import com.jnb.edox.masteradmin.MasterAdminService;
 import com.jnb.edox.platform.CorePlatformService;
+import com.jnb.edox.platform.TeamAttachmentService;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
+import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -56,6 +66,15 @@ class EdoxJnbApiApplicationTests {
 
     @Autowired
     private CorePlatformService corePlatformService;
+
+    @Autowired
+    private FileStorageService fileStorageService;
+
+    @Autowired
+    private ReportExportService reportExportService;
+
+    @Autowired
+    private TeamAttachmentService teamAttachmentService;
 
     @Autowired
     private ObjectProvider<JdbcTemplate> jdbcTemplateProvider;
@@ -324,6 +343,81 @@ class EdoxJnbApiApplicationTests {
         );
 
         assertThatThrownBy(() -> corePlatformService.license(new UsernamePasswordAuthenticationToken(user, null), null))
+                .isInstanceOf(ApiException.class)
+                .extracting("status")
+                .isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
+    }
+
+    @Test
+    void fileStorageSanitizesAndStoresUploadsInsideConfiguredRoot() throws Exception {
+        StoredUpload stored = fileStorageService.storeUpload(
+                "team",
+                new MockMultipartFile("files", "..\\Unsafe Name!.txt", "text/plain", "hello".getBytes(StandardCharsets.UTF_8)),
+                Set.of(".txt"),
+                Set.of("text/plain"),
+                1024
+        );
+
+        try {
+            assertThat(stored.originalFileName())
+                    .doesNotContain("..")
+                    .contains("Unsafe Name_")
+                    .endsWith(".txt");
+            assertThat(stored.path().normalize()).startsWith(fileStorageService.uploadRoot());
+            assertThat(Files.readString(stored.path(), StandardCharsets.UTF_8)).isEqualTo("hello");
+        } finally {
+            Files.deleteIfExists(stored.path());
+        }
+    }
+
+    @Test
+    void fileStorageRejectsTraversalDownloadPaths() {
+        assertThatThrownBy(() -> fileStorageService.resolveStoredPath("..\\outside.txt"))
+                .isInstanceOf(ApiException.class)
+                .extracting("status")
+                .isEqualTo(HttpStatus.NOT_FOUND);
+    }
+
+    @Test
+    void reportExportBuildsCsvAttachmentResponse() {
+        Map<String, Object> row = new LinkedHashMap<>();
+        row.put("Name", "Task A");
+        row.put("Status", "Open");
+
+        ResponseEntity<byte[]> response = reportExportService.csv("team-analytics.csv", List.of(row));
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(response.getHeaders().getFirst(HttpHeaders.CONTENT_DISPOSITION))
+                .contains("attachment")
+                .contains("team-analytics.csv");
+        assertThat(response.getHeaders().getContentType()).isNotNull();
+        assertThat(response.getHeaders().getContentType().toString()).contains("text/csv");
+        assertThat(new String(response.getBody(), StandardCharsets.UTF_8))
+                .contains("Name,Status")
+                .contains("Task A,Open");
+    }
+
+    @Test
+    void teamAttachmentRoutesFailSafelyWhenDatabaseIsNotConfigured() {
+        if (Boolean.TRUE.equals(databaseReadinessController.dbReadiness().getBody().get("configured"))) {
+            return;
+        }
+
+        AuthenticatedUser user = new AuthenticatedUser(
+                8L,
+                "team_user",
+                "team_user@example.test",
+                "Team User",
+                "USER",
+                true,
+                null,
+                null,
+                List.of(),
+                List.of("team"),
+                Map.of()
+        );
+
+        assertThatThrownBy(() -> teamAttachmentService.listByEntity(new UsernamePasswordAuthenticationToken(user, null), null, "task", 1L))
                 .isInstanceOf(ApiException.class)
                 .extracting("status")
                 .isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);

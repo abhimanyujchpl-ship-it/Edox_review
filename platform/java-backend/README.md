@@ -4,7 +4,7 @@ This is the parallel Java Spring Boot backend for the Edox_JW migration.
 
 Current status:
 
-- Go 7 core platform route-group foundation.
+- Go 8 shared files/report route foundation.
 - Runs separately from the Python backend.
 - Default local port: `8126`.
 - Current Python backend remains the source of truth on `8116`.
@@ -107,7 +107,17 @@ Implemented route groups:
   - activity, notifications, settings, analytics shells
   - empty-row compatibility for large Team subsections not yet migrated
 
-This is not the full Team migration. Approvals, checklist, recurring tasks, chat, attachments, saved views, share links, public share routes, exports, and advanced workflow rules still need dedicated route-group passes.
+Go 8 adds the first Team shared-file/export routes:
+
+- `POST /api/team/attachments/upload`
+- `GET /api/team/attachments/by-entity`
+- `GET /api/team/attachments/{attachmentId}/download`
+- `DELETE /api/team/attachments/{attachmentId}`
+- `GET /api/team/analytics/export/csv`
+- `GET /api/team/checklist/export/csv`
+- `GET /api/team/checklist/export/pdf`
+
+This is still not the full Team workflow migration. Approvals, checklist item/monthly-grid workflows, recurring tasks, chat threads/messages, saved views, share links, public share routes, and full-text search still need dedicated route-group passes.
 
 ## Shared API Foundation
 
@@ -127,6 +137,19 @@ File handling placeholders:
 - `EDOX_UPLOAD_ROOT`
 - `EDOX_EXPORT_ROOT`
 - `EDOX_DOWNLOAD_ROOT`
+
+## Shared Files And Reports
+
+Go 8 adds reusable Java services for safe file storage and report responses:
+
+- Upload filename sanitization.
+- Allowed extension and MIME-prefix checks for Team attachments.
+- 10MB Team attachment limit and 5-file upload batch limit.
+- Stored-path containment checks before download.
+- Attachment `Content-Disposition` filenames for browser downloads.
+- CSV and lightweight PDF response helpers.
+
+For side-by-side migration, point `EDOX_UPLOAD_ROOT` to the parent upload folder that contains the existing Python `team` upload directory. With the current Python default, that parent is usually `platform/backend/uploads`; Java will then write Team uploads under its `team` child folder and can read existing Python `platform/backend/uploads/team/...` attachment paths.
 
 ## Database And Flyway
 

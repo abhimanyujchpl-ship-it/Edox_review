@@ -1,6 +1,8 @@
 package com.jnb.edox.platform;
 
+import org.springframework.core.io.Resource;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.DeleteMapping;
@@ -14,6 +16,7 @@ import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.multipart.MultipartFile;
 
 import java.util.Map;
 
@@ -22,9 +25,11 @@ import java.util.Map;
 public class TeamController {
 
     private final CorePlatformService service;
+    private final TeamAttachmentService attachmentService;
 
-    public TeamController(CorePlatformService service) {
+    public TeamController(CorePlatformService service, TeamAttachmentService attachmentService) {
         this.service = service;
+        this.attachmentService = attachmentService;
     }
 
     @GetMapping("/health")
@@ -197,13 +202,18 @@ public class TeamController {
         return service.teamAnalytics(authentication, CorePlatformService.workspaceHint(workspaceId, licenseHeader, workspaceHeader));
     }
 
+    @GetMapping("/analytics/export/csv")
+    public ResponseEntity<byte[]> analyticsCsv(Authentication authentication, @RequestParam(required = false) String table, @RequestParam(name = "workspace_id", required = false) Long workspaceId, @RequestHeader(name = "X-License-Id", required = false) Long licenseHeader, @RequestHeader(name = "X-Workspace-Id", required = false) Long workspaceHeader) {
+        return attachmentService.analyticsCsv(authentication, CorePlatformService.workspaceHint(workspaceId, licenseHeader, workspaceHeader), table);
+    }
+
     @GetMapping("/chat/unread-count")
     public Map<String, Object> chatUnreadCount(Authentication authentication) {
         service.requireAuthenticated(authentication);
         return Map.of("count", 0);
     }
 
-    @GetMapping({"/chat/mentionables", "/chat/mentionables/all", "/attachments/by-entity", "/checklist/categories"})
+    @GetMapping({"/chat/mentionables", "/chat/mentionables/all", "/checklist/categories"})
     public Map<String, Object> emptySupportRows(Authentication authentication) {
         return service.emptyRows(authentication);
     }
@@ -223,6 +233,45 @@ public class TeamController {
     public Map<String, Object> updateChecklistSettings(Authentication authentication, @RequestBody Map<String, Object> payload) {
         service.requireAuthenticated(authentication);
         return Map.of("settings", payload);
+    }
+
+    @GetMapping("/checklist/export/csv")
+    public ResponseEntity<byte[]> checklistCsv(Authentication authentication) {
+        return attachmentService.checklistCsv(authentication);
+    }
+
+    @GetMapping("/checklist/export/pdf")
+    public ResponseEntity<byte[]> checklistPdf(Authentication authentication) {
+        return attachmentService.checklistPdf(authentication);
+    }
+
+    @PostMapping(value = "/attachments/upload", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public ResponseEntity<Map<String, Object>> uploadAttachment(
+            Authentication authentication,
+            @RequestParam("entity_type") String entityType,
+            @RequestParam("entity_id") Long entityId,
+            @RequestParam(required = false) String description,
+            @RequestParam("files") MultipartFile[] files,
+            @RequestParam(name = "workspace_id", required = false) Long workspaceId,
+            @RequestHeader(name = "X-License-Id", required = false) Long licenseHeader,
+            @RequestHeader(name = "X-Workspace-Id", required = false) Long workspaceHeader
+    ) {
+        return ResponseEntity.status(HttpStatus.CREATED).body(attachmentService.upload(authentication, CorePlatformService.workspaceHint(workspaceId, licenseHeader, workspaceHeader), entityType, entityId, description, files));
+    }
+
+    @GetMapping("/attachments/by-entity")
+    public Map<String, Object> attachmentsByEntity(Authentication authentication, @RequestParam("entity_type") String entityType, @RequestParam("entity_id") Long entityId, @RequestParam(name = "workspace_id", required = false) Long workspaceId, @RequestHeader(name = "X-License-Id", required = false) Long licenseHeader, @RequestHeader(name = "X-Workspace-Id", required = false) Long workspaceHeader) {
+        return attachmentService.listByEntity(authentication, CorePlatformService.workspaceHint(workspaceId, licenseHeader, workspaceHeader), entityType, entityId);
+    }
+
+    @GetMapping("/attachments/{attachmentId}/download")
+    public ResponseEntity<Resource> downloadAttachment(Authentication authentication, @PathVariable Long attachmentId, @RequestParam(name = "workspace_id", required = false) Long workspaceId, @RequestHeader(name = "X-License-Id", required = false) Long licenseHeader, @RequestHeader(name = "X-Workspace-Id", required = false) Long workspaceHeader) {
+        return attachmentService.download(authentication, CorePlatformService.workspaceHint(workspaceId, licenseHeader, workspaceHeader), attachmentId);
+    }
+
+    @DeleteMapping("/attachments/{attachmentId}")
+    public Map<String, Object> deleteAttachment(Authentication authentication, @PathVariable Long attachmentId, @RequestParam(name = "workspace_id", required = false) Long workspaceId, @RequestHeader(name = "X-License-Id", required = false) Long licenseHeader, @RequestHeader(name = "X-Workspace-Id", required = false) Long workspaceHeader) {
+        return attachmentService.delete(authentication, CorePlatformService.workspaceHint(workspaceId, licenseHeader, workspaceHeader), attachmentId);
     }
 
     @PostMapping("/saved-views")
