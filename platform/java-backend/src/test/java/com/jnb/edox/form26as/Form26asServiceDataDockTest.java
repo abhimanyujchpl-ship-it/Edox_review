@@ -195,6 +195,93 @@ class Form26asServiceDataDockTest {
                 .contains("\"Customer One\"");
     }
 
+    @Test
+    void reconHubSavedTableMatchesPythonContract() {
+        AtomicReference<Map<String, Object>> state = stateReference(stateMap());
+        Form26asService service = service(state);
+
+        Map<String, Object> saved = service.saveReconHubSavedTable(null, stateMap(
+                "entity_id", "E1",
+                "entity_name", "Acme Ltd",
+                "client_id", "C1",
+                "client_year_id", "Y1",
+                "financial_year", "2025-26",
+                "assessment_year", "2026-27",
+                "visible_columns", List.of("partyName", "tdsAmount"),
+                "table", stateMap("rows", List.of(stateMap("id", "ROW1", "partyName", "Customer One", "tdsAmount", 100))),
+                "dashboard", stateMap("totalRows", 1)
+        ));
+
+        assertThat(saved)
+                .containsEntry("saved", true)
+                .containsEntry("persisted", true);
+        assertThat(map(saved, "record")).containsEntry("entity_id", "E1");
+        assertThat(lastAuditAction(state.get())).isEqualTo("RECONHUB_TABLE_SAVE");
+
+        Map<String, Object> latest = service.reconHubSavedTable(Map.of(
+                "entity_id", "E1",
+                "client_year_id", "Y1",
+                "financial_year", "2025-26"
+        ));
+        assertThat(latest).containsEntry("found", true);
+        List<?> visibleColumns = (List<?>) map(latest, "record").get("visible_columns");
+        assertThat(visibleColumns.stream().map(String::valueOf).toList()).contains("partyName");
+        assertThat(row(map(map(latest, "record"), "table"), "rows", 0)).containsEntry("partyName", "Customer One");
+    }
+
+    @Test
+    void credilinkReadRoutesMatchPythonContract() {
+        AtomicReference<Map<String, Object>> state = stateReference(stateMap(
+                "clientYears", List.of(Map.of("id", "Y1", "clientId", "C1", "financialYear", "2025-26", "assessmentYear", "2026-27")),
+                "booksDataEntries", List.of(creditLinkBookRow()),
+                "form26ASData", List.of(creditLinkDockRow()),
+                "taxBridgeMappings", List.of(creditLinkMapping()),
+                "auditLogs", List.of(stateMap(
+                        "id", "AUD1",
+                        "entityName", "TaxBridgeMapping",
+                        "entityId", "MAP1",
+                        "action", "TAXBRIDGE_MAPPING_SAVE",
+                        "timestamp", "2026-01-02T00:00:00Z"
+                ))
+        ));
+        Form26asService service = service(state);
+        Map<String, String> params = Map.of(
+                "entity_id", "E1",
+                "client_id", "C1",
+                "client_year_id", "Y1",
+                "financial_year", "2025-26",
+                "books_source", "edox_connector"
+        );
+
+        Map<String, Object> workspace = service.credilinkWorkspace(params);
+
+        assertThat(map(workspace, "scope")).containsEntry("financialYear", "2025-26");
+        assertThat(map(workspace, "dashboard"))
+                .containsEntry("connectedAmount", 100.0)
+                .containsEntry("progress", 100.0);
+        assertThat(row(map(workspace, "books"), "rows", 0)).containsEntry("status", "Connected");
+        assertThat(row(map(workspace, "dataDock"), "rows", 0)).containsEntry("status", "Linked");
+        assertThat(row(workspace, "mappings", 0)).containsEntry("id", "MAP1");
+
+        Map<String, Object> report = service.credilinkReport(params);
+        assertThat(map(report, "summary"))
+                .containsEntry("booksMapped", 1)
+                .containsEntry("dataDockMapped", 1)
+                .containsEntry("booksMappedTds", 100.0);
+
+        Map<String, Object> audit = service.credilinkAudit(params);
+        assertThat(row(audit, "audit", 0)).containsEntry("entityId", "MAP1");
+
+        Form26asService.FileResponse exported = service.exportCredilink(params);
+        String body = new String(exported.content(), StandardCharsets.UTF_8);
+        assertThat(exported.contentType()).isEqualTo("text/csv; charset=utf-8");
+        assertThat(exported.filename()).isEqualTo("taxbridge-creditlink-2025-26.csv");
+        assertThat(body)
+                .contains("\"Date\",\"Branch\",\"EDOX ID\",\"Vch Type\"")
+                .contains("\"Customer One\"")
+                .contains("\"Connected\"");
+    }
+
     @SuppressWarnings("unchecked")
     private Form26asService service(AtomicReference<Map<String, Object>> state) {
         JdbcTemplate jdbcTemplate = new JdbcTemplate() {
@@ -259,6 +346,74 @@ class Form26asServiceDataDockTest {
 
     private Map<String, Object> existingTdsRow() {
         return existingTdsRow("OLD_BATCH");
+    }
+
+    private Map<String, Object> creditLinkBookRow() {
+        return stateMap(
+                "id", "BOOK1",
+                "entity_id", "E1",
+                "clientId", "C1",
+                "clientYearId", "Y1",
+                "financial_year", "2025-26",
+                "assessment_year", "2026-27",
+                "accounting_date", "2025-04-10",
+                "party_name", "Customer One",
+                "party_pan", "ABCDE1234F",
+                "party_tan", "ABCD12345E",
+                "section", "194J",
+                "taxable_value", 1000,
+                "tds_receivable_amount", 100,
+                "voucher_type", "Journal",
+                "voucher_no", "JV-1",
+                "ref_type", "Invoice",
+                "ref_no", "INV-1",
+                "edox_id", "EDOX-1",
+                "branch", "Bengaluru",
+                "data_source", "edox_connector"
+        );
+    }
+
+    private Map<String, Object> creditLinkDockRow() {
+        return stateMap(
+                "id", "DOCK1",
+                "entity_id", "E1",
+                "client_id", "C1",
+                "client_year_id", "Y1",
+                "financial_year", "2025-26",
+                "assessment_year", "2026-27",
+                "pan", "ABCDE1234F",
+                "deductor_name", "Customer One",
+                "tan", "ABCD12345E",
+                "section_code", "194J",
+                "transaction_date", "2025-04-10",
+                "amount_paid_or_credited", 1000,
+                "tds_deducted", 100,
+                "tds_deposited", 100,
+                "import_batch_id", "BATCH1"
+        );
+    }
+
+    private Map<String, Object> creditLinkMapping() {
+        return stateMap(
+                "id", "MAP1",
+                "entity_id", "E1",
+                "client_id", "C1",
+                "client_year_id", "Y1",
+                "financial_year", "2025-26",
+                "assessment_year", "2026-27",
+                "books_source", "edox_connector",
+                "action", "connect",
+                "status", "Connected",
+                "mapping_type", "One-to-one",
+                "confidence", 100,
+                "books_ids", List.of("BOOK1"),
+                "data_dock_ids", List.of("DOCK1"),
+                "books_amount", 100,
+                "data_dock_amount", 100,
+                "variance", 0,
+                "createdAt", "2026-01-01T00:00:00Z",
+                "updatedAt", "2026-01-01T00:00:00Z"
+        );
     }
 
     private Map<String, Object> existingTdsRow(String batchId) {

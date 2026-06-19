@@ -98,6 +98,7 @@ public class Form26asService {
     private static final Pattern SHORT_FY = Pattern.compile("(20\\d{2})[-/:](\\d{2})");
     private static final Pattern PAN_RE = Pattern.compile("^[A-Z]{5}[0-9]{4}[A-Z]$");
     private static final Pattern TAN_RE = Pattern.compile("^[A-Z]{4}[0-9]{5}[A-Z]$");
+    private static final Set<String> TAXBRIDGE_CONNECT_ACTIONS = Set.of("connect", "auto_connect", "split_connect", "bulk_connect");
     private static final List<String> BOOKS_COLUMNS = List.of(
             "Accounting date",
             "Vch type",
@@ -1219,6 +1220,230 @@ public class Form26asService {
         return tracesExportResponse(parsed, file.getOriginalFilename());
     }
 
+    public Map<String, Object> reconHubSavedTable(Map<String, String> params) {
+        Map<String, List<Map<String, Object>>> state = loadState();
+        Map<String, String> scope = reconHubScope(params);
+        if (scope.get("entityId").isBlank()) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "entity_id is required");
+        }
+        Map<String, Object> record = latestReconHubSnapshot(state, scope);
+        return map("found", record != null, "record", record);
+    }
+
+    public Map<String, Object> saveReconHubSavedTable(Authentication authentication, Map<String, Object> payload) {
+        Map<String, Object> input = payloadOrEmpty(payload);
+        Map<String, List<Map<String, Object>>> state = loadState();
+        Map<String, String> scope = reconHubScope(input);
+        if (scope.get("entityId").isBlank()) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "entity_id is required");
+        }
+        Map<String, Object> table = firstMap(input, "table");
+        if (!(table.get("rows") instanceof List<?>)) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "table.rows is required");
+        }
+        String actor = actorId(authentication);
+        String timestamp = nowIso();
+        Map<String, Object> snapshot = map(
+                "entity_id", scope.get("entityId"),
+                "entity_name", defaultText(input.get("entity_name"), input.get("entityName")),
+                "entity_pan", defaultText(input.get("entity_pan"), input.get("entityPan")),
+                "client_id", defaultText(input.get("client_id"), input.get("clientId")),
+                "client_year_id", scope.get("clientYearId"),
+                "financial_year", scope.get("financialYear"),
+                "assessment_year", defaultText(input.get("assessment_year"), input.get("assessmentYear")),
+                "books_source", defaultText(input.get("books_source"), input.get("booksSource")),
+                "period", firstMap(input, "period"),
+                "grouping", firstMap(input, "grouping"),
+                "filters", firstMap(input, "filters"),
+                "sort", firstMap(input, "sort"),
+                "visible_columns", input.containsKey("visible_columns") ? objectList(input.get("visible_columns")) : objectList(input.get("visibleColumns")),
+                "table", table,
+                "dashboard", firstMap(input, "dashboard"),
+                "snapshot", firstMap(input, "snapshot"),
+                "saved_at", timestamp,
+                "saved_by", actor
+        );
+
+        List<Map<String, Object>> snapshots = state.get("reconHubSavedSnapshots");
+        Map<String, Object> before = null;
+        Map<String, Object> record = null;
+        for (int index = 0; index < snapshots.size(); index++) {
+            Map<String, Object> row = snapshots.get(index);
+            if (!matchesReconHubScope(row, scope)) {
+                continue;
+            }
+            before = new LinkedHashMap<>(row);
+            record = new LinkedHashMap<>(row);
+            record.putAll(snapshot);
+            record.put("id", row.get("id"));
+            record.put("createdAt", row.get("createdAt"));
+            record.put("updatedAt", timestamp);
+            snapshots.set(index, record);
+            break;
+        }
+        if (record == null) {
+            record = createEntity(snapshot);
+            snapshots.add(record);
+        }
+        pushAudit(
+                state,
+                actor,
+                "RECONHUB_TABLE_SAVE",
+                "ReconHubSavedSnapshot",
+                clean(record.get("id")),
+                before,
+                record,
+                map("clientId", scope.get("entityId"), "clientYearId", scope.get("clientYearId"))
+        );
+        saveState(state);
+        return map("saved", true, "persisted", true, "record", record);
+    }
+
+    public Map<String, Object> credilinkWorkspace(Map<String, String> params) {
+        Map<String, List<Map<String, Object>>> state = loadState();
+        Map<String, String> scope = taxbridgeScope(state, params);
+        Map<String, Object> workspace = taxbridgeWorkspace(state, scope, periodFromParams(params));
+        List<Map<String, Object>> booksFiltered = taxbridgeFilterRows(
+                mapList(workspace.get("booksRows")),
+                map(
+                        "search", params.get("books_search"),
+                        "section", params.get("books_section"),
+                        "party", params.get("books_party"),
+                        "status", params.get("books_status"),
+                        "amount_min", params.get("amount_min"),
+                        "amount_max", params.get("amount_max"),
+                        "date_from", params.get("books_date_from"),
+                        "date_to", params.get("books_date_to"),
+                        "voucher_no", params.get("books_voucher_no"),
+                        "voucher_type", params.get("books_voucher_type"),
+                        "ref_no", params.get("books_ref_no"),
+                        "ref_type", params.get("books_ref_type"),
+                        "edox_id", params.get("books_edox_id"),
+                        "branch", params.get("books_branch")
+                ),
+                "books"
+        );
+        List<Map<String, Object>> dockFiltered = taxbridgeSortDockRows(
+                taxbridgeFilterRows(
+                        mapList(workspace.get("dataDockRows")),
+                        map("search", params.get("dock_search"), "section", params.get("dock_section")),
+                        "dock"
+                ),
+                defaultText(params.get("dock_sort"), "date-desc")
+        );
+        return map(
+                "scope", scope,
+                "dashboard", workspace.get("dashboard"),
+                "books", withTotalUnfiltered(taxbridgePaginate(booksFiltered, params.get("books_page"), params.get("books_page_size")), mapList(workspace.get("booksRows")).size()),
+                "dataDock", withTotalUnfiltered(taxbridgePaginate(dockFiltered, params.get("dock_page"), params.get("dock_page_size")), mapList(workspace.get("dataDockRows")).size()),
+                "suggestions", workspace.get("suggestions"),
+                "mappings", workspace.get("mappings"),
+                "filters", map(
+                        "books_sections", uniqueSorted(mapList(workspace.get("booksRows")), "section"),
+                        "books_parties", uniqueSorted(mapList(workspace.get("booksRows")), "partyName"),
+                        "books_branches", uniqueSorted(mapList(workspace.get("booksRows")), "branch"),
+                        "books_voucher_types", uniqueSorted(mapList(workspace.get("booksRows")), "voucherType"),
+                        "books_ref_types", uniqueSorted(mapList(workspace.get("booksRows")), "refType"),
+                        "dock_sections", uniqueSorted(mapList(workspace.get("dataDockRows")), "section")
+                )
+        );
+    }
+
+    public Map<String, Object> credilinkReport(Map<String, String> params) {
+        Map<String, List<Map<String, Object>>> state = loadState();
+        Map<String, String> scope = taxbridgeScope(state, params);
+        Map<String, Object> workspace = taxbridgeWorkspace(state, scope, periodFromParams(params));
+        List<Map<String, Object>> booksRows = mapList(workspace.get("booksRows"));
+        List<Map<String, Object>> dockRows = mapList(workspace.get("dataDockRows"));
+        List<Map<String, Object>> booksMapped = statusIn(booksRows, Set.of("Connected", "Partial"));
+        List<Map<String, Object>> booksUnmapped = statusIn(booksRows, Set.of("Unlinked"));
+        List<Map<String, Object>> booksExceptions = statusIn(booksRows, Set.of("Review Required", "Ignored"));
+        List<Map<String, Object>> dockMapped = statusIn(dockRows, Set.of("Linked"));
+        List<Map<String, Object>> dockUnmapped = statusIn(dockRows, Set.of("Available"));
+        List<Map<String, Object>> dockExceptions = statusIn(dockRows, Set.of("Exception", "Ignored"));
+        return map(
+                "scope", scope,
+                "summary", map(
+                        "booksMapped", booksMapped.size(),
+                        "booksUnmapped", booksUnmapped.size(),
+                        "booksExceptions", booksExceptions.size(),
+                        "dataDockMapped", dockMapped.size(),
+                        "dataDockUnmapped", dockUnmapped.size(),
+                        "dataDockExceptions", dockExceptions.size(),
+                        "booksMappedTds", sumTds(booksMapped),
+                        "booksUnmappedTds", sumTds(booksUnmapped),
+                        "dataDockMappedTds", sumTds(dockMapped),
+                        "dataDockUnmappedTds", sumTds(dockUnmapped)
+                ),
+                "books", map("mapped", booksMapped, "unmapped", booksUnmapped, "exceptions", booksExceptions),
+                "dataDock", map("mapped", dockMapped, "unmapped", dockUnmapped, "exceptions", dockExceptions),
+                "mappings", workspace.get("mappings")
+        );
+    }
+
+    public Map<String, Object> credilinkAudit(Map<String, String> params) {
+        Map<String, List<Map<String, Object>>> state = loadState();
+        Map<String, String> scope = taxbridgeScope(state, params);
+        List<Map<String, Object>> mappings = taxbridgeMappings(state, scope);
+        Set<String> mappingIds = new LinkedHashSet<>();
+        for (Map<String, Object> mapping : mappings) {
+            String id = clean(mapping.get("id"));
+            if (!id.isBlank()) {
+                mappingIds.add(id);
+            }
+        }
+        List<Map<String, Object>> audit = new ArrayList<>();
+        for (Map<String, Object> row : state.get("auditLogs")) {
+            if (!"TaxBridgeMapping".equals(clean(first(row, "entityName", "entityType")))) {
+                continue;
+            }
+            if (!mappingIds.isEmpty() && !mappingIds.contains(clean(row.get("entityId")))) {
+                continue;
+            }
+            audit.add(new LinkedHashMap<>(row));
+        }
+        audit.sort(Comparator.comparing((Map<String, Object> row) -> defaultText(row.get("timestamp"), row.get("createdAt"))).reversed());
+        int limit = intValue(params.get("limit"), 100);
+        return map("audit", audit.subList(0, Math.min(Math.max(limit, 0), audit.size())), "mappings", mappings);
+    }
+
+    public FileResponse exportCredilink(Map<String, String> params) {
+        Map<String, List<Map<String, Object>>> state = loadState();
+        Map<String, String> scope = taxbridgeScope(state, params);
+        Map<String, Object> workspace = taxbridgeWorkspace(state, scope, periodFromParams(params));
+        Map<String, Map<String, Map<String, String>>> statusMaps = taxbridgeStatusMaps(mapList(workspace.get("mappings")));
+        List<String> csvRows = new ArrayList<>();
+        csvRows.add(csvLine(List.of("Date", "Branch", "EDOX ID", "Vch Type", "Vch No", "Ref Type", "Ref No", "Party Name", "TAN", "Section", "Gross Amount", "Books TDS", "Status", "Mapping Type", "Confidence", "Mapped 26AS IDs", "Variance")));
+        for (Map<String, Object> book : mapList(workspace.get("booksRows"))) {
+            Map<String, String> mappingState = statusMaps.get("books").get(clean(book.get("id")));
+            Map<String, Object> mapping = mappingById(mapList(workspace.get("mappings")), mappingState == null ? "" : mappingState.get("mapping_id"));
+            List<Object> values = new ArrayList<>();
+            values.add(clean(book.get("date")));
+            values.add(clean(book.get("branch")));
+            values.add(clean(book.get("edoxId")));
+            values.add(clean(book.get("voucherType")));
+            values.add(clean(book.get("voucherNo")));
+            values.add(clean(book.get("refType")));
+            values.add(clean(book.get("refNo")));
+            values.add(clean(book.get("partyName")));
+            values.add(clean(book.get("tan")));
+            values.add(clean(book.get("section")));
+            values.add(book.get("grossAmount"));
+            values.add(book.get("tdsAmount"));
+            values.add(clean(book.get("status")));
+            values.add(mapping == null ? "" : mapping.get("mapping_type"));
+            values.add(mapping == null ? "" : mapping.get("confidence"));
+            values.add(mapping == null ? "" : String.join("|", stringList(mapping.get("data_dock_ids"))));
+            values.add(mapping == null ? "" : mapping.get("variance"));
+            csvRows.add(csvLine(values));
+        }
+        return new FileResponse(
+                String.join("\n", csvRows).getBytes(StandardCharsets.UTF_8),
+                "text/csv; charset=utf-8",
+                "taxbridge-creditlink-" + defaultText(scope.get("financialYear"), "export") + ".csv"
+        );
+    }
+
     private record ClientYearScope(String clientId, String financialYear, Set<String> clientYearIds, boolean hasYearFilter) {
     }
 
@@ -1686,6 +1911,608 @@ public class Form26asService {
 
     private String cell(List<String> cells, int index) {
         return index < cells.size() ? booksText(cells.get(index)) : "";
+    }
+
+    private Map<String, String> reconHubScope(Map<?, ?> input) {
+        return Map.of(
+                "entityId", firstInput(input, "entity_id", "entityId", "client_id", "clientId"),
+                "clientYearId", firstInput(input, "client_year_id", "clientYearId"),
+                "financialYear", normalizeFinancialYear(firstInput(input, "financial_year", "financialYear"))
+        );
+    }
+
+    private boolean matchesReconHubScope(Map<String, Object> row, Map<String, String> scope) {
+        if (!scope.get("entityId").isBlank() && !clean(first(row, "entity_id", "entityId")).equals(scope.get("entityId"))) {
+            return false;
+        }
+        if (!scope.get("clientYearId").isBlank() && !clean(first(row, "client_year_id", "clientYearId")).equals(scope.get("clientYearId"))) {
+            return false;
+        }
+        return scope.get("financialYear").isBlank()
+                || normalizeFinancialYear(first(row, "financial_year", "financialYear")).equals(scope.get("financialYear"));
+    }
+
+    private Map<String, Object> latestReconHubSnapshot(Map<String, List<Map<String, Object>>> state, Map<String, String> scope) {
+        List<Map<String, Object>> rows = new ArrayList<>();
+        for (Map<String, Object> row : state.get("reconHubSavedSnapshots")) {
+            if (matchesReconHubScope(row, scope)) {
+                rows.add(new LinkedHashMap<>(row));
+            }
+        }
+        rows.sort(Comparator.comparing((Map<String, Object> row) -> defaultText(row.get("saved_at"), defaultText(row.get("updatedAt"), row.get("createdAt")))).reversed());
+        return rows.isEmpty() ? null : rows.getFirst();
+    }
+
+    private Map<String, String> taxbridgeScope(Map<String, List<Map<String, Object>>> state, Map<?, ?> input) {
+        String requestedYearId = firstInput(input, "client_year_id", "clientYearId");
+        Map<String, Object> selectedYear = findById(state.get("clientYears"), requestedYearId);
+        String requestedEntityId = firstNonBlank(
+                firstInput(input, "entity_id", "entityId", "client_id", "clientId"),
+                selectedYear == null ? "" : clean(first(selectedYear, "clientId", "client_id"))
+        );
+        Map<String, Object> selectedClient = taxbridgeFindClient(
+                state,
+                requestedEntityId,
+                firstInput(input, "pan", "entity_pan", "entityPan")
+        );
+        String externalEntityId = selectedClient == null ? "" : clean(first(selectedClient, "externalEntityId", "external_entity_id"));
+        String entityId = firstNonBlank(externalEntityId, requestedEntityId);
+        String clientId = firstNonBlank(
+                firstInput(input, "client_id", "clientId"),
+                selectedYear == null ? "" : clean(first(selectedYear, "clientId", "client_id")),
+                selectedClient == null ? "" : clean(selectedClient.get("id")),
+                entityId
+        );
+        String clientYearId = firstNonBlank(requestedYearId, selectedYear == null ? "" : clean(selectedYear.get("id")));
+        String financialYear = normalizeFinancialYear(firstNonBlank(
+                firstInput(input, "financial_year", "financialYear"),
+                selectedYear == null ? "" : clean(first(selectedYear, "financialYear", "financial_year"))
+        ));
+        String assessmentYear = firstNonBlank(firstInput(input, "assessment_year", "assessmentYear"), assessmentYearFromFy(financialYear));
+        String booksSource = normalizeBooksSource(firstNonBlank(firstInput(input, "books_source", "booksSource"), "edox_connector"));
+        return Map.of(
+                "entityId", entityId,
+                "clientId", clientId,
+                "clientYearId", clientYearId,
+                "financialYear", financialYear,
+                "assessmentYear", assessmentYear,
+                "booksSource", booksSource
+        );
+    }
+
+    private Map<String, Object> taxbridgeFindClient(Map<String, List<Map<String, Object>>> state, String... values) {
+        Set<String> candidates = new LinkedHashSet<>();
+        Set<String> panCandidates = new LinkedHashSet<>();
+        for (String value : values) {
+            String cleaned = clean(value);
+            if (!cleaned.isBlank()) {
+                candidates.add(cleaned);
+            }
+            String pan = profilePan(cleaned);
+            if (!pan.isBlank()) {
+                panCandidates.add(pan);
+            }
+        }
+        if (candidates.isEmpty() && panCandidates.isEmpty()) {
+            return null;
+        }
+        for (Map<String, Object> row : state.get("clients")) {
+            if (candidates.contains(clean(row.get("id"))) || candidates.contains(clean(first(row, "externalEntityId", "external_entity_id")))) {
+                return row;
+            }
+            String pan = profilePan(defaultText(row.get("pan"), row.get("entity_pan")));
+            if (!pan.isBlank() && panCandidates.contains(pan)) {
+                return row;
+            }
+        }
+        return null;
+    }
+
+    private boolean taxbridgeMappingMatchesScope(Map<String, Object> row, Map<String, String> scope) {
+        String rowEntity = clean(first(row, "entity_id", "entityId", "client_id", "clientId"));
+        String rowClient = clean(first(row, "client_id", "clientId"));
+        if (!scope.get("entityId").isBlank() && !Set.of(scope.get("entityId"), scope.get("clientId")).contains(rowEntity)) {
+            return false;
+        }
+        if (!scope.get("clientId").isBlank() && !rowClient.isBlank() && !rowClient.equals(scope.get("clientId")) && !rowClient.equals(scope.get("entityId"))) {
+            return false;
+        }
+        String rowClientYear = clean(first(row, "client_year_id", "clientYearId"));
+        if (!scope.get("clientYearId").isBlank() && !rowClientYear.isBlank() && !rowClientYear.equals(scope.get("clientYearId"))) {
+            return false;
+        }
+        String rowFinancialYear = normalizeFinancialYear(first(row, "financial_year", "financialYear"));
+        if (!scope.get("financialYear").isBlank() && !rowFinancialYear.isBlank() && !rowFinancialYear.equals(scope.get("financialYear"))) {
+            return false;
+        }
+        String rowSource = normalizeBooksSource(defaultText(row.get("books_source"), row.get("booksSource")));
+        return scope.get("booksSource").isBlank() || rowSource.isBlank() || rowSource.equals(scope.get("booksSource"));
+    }
+
+    private List<Map<String, Object>> taxbridgeMappings(Map<String, List<Map<String, Object>>> state, Map<String, String> scope) {
+        List<Map<String, Object>> rows = new ArrayList<>();
+        for (Map<String, Object> row : state.get("taxBridgeMappings")) {
+            if (taxbridgeMappingMatchesScope(row, scope)) {
+                rows.add(new LinkedHashMap<>(row));
+            }
+        }
+        rows.sort(Comparator.comparing((Map<String, Object> row) -> defaultText(row.get("updatedAt"), row.get("createdAt"))).reversed());
+        return rows;
+    }
+
+    private Map<String, Map<String, Map<String, String>>> taxbridgeStatusMaps(List<Map<String, Object>> mappings) {
+        Map<String, Map<String, String>> books = new LinkedHashMap<>();
+        Map<String, Map<String, String>> dock = new LinkedHashMap<>();
+        for (Map<String, Object> mapping : mappings) {
+            Map<String, String> state = Map.of(
+                    "status", clean(mapping.get("status")),
+                    "action", clean(mapping.get("action")),
+                    "mapping_id", clean(mapping.get("id")),
+                    "mappedAt", defaultText(mapping.get("updatedAt"), mapping.get("createdAt"))
+            );
+            for (String id : stringList(mapping.get("books_ids"))) {
+                if (!id.isBlank()) {
+                    books.putIfAbsent(id, state);
+                }
+            }
+            for (String id : stringList(mapping.get("data_dock_ids"))) {
+                if (!id.isBlank()) {
+                    dock.putIfAbsent(id, state);
+                }
+            }
+        }
+        return Map.of("books", books, "dock", dock);
+    }
+
+    private Map<String, Object> taxbridgeWorkspace(Map<String, List<Map<String, Object>>> state, Map<String, String> scope, Map<String, Object> period) {
+        Map<String, List<Map<String, Object>>> sourceRows = taxbridgeSourceRows(state, scope, period);
+        List<Map<String, Object>> mappings = taxbridgeMappings(state, scope);
+        Map<String, Map<String, Map<String, String>>> statusMaps = taxbridgeStatusMaps(mappings);
+        List<Map<String, Object>> booksRows = new ArrayList<>();
+        for (Map<String, Object> row : sourceRows.get("booksRows")) {
+            Map<String, Object> decorated = new LinkedHashMap<>(row);
+            Map<String, String> status = statusMaps.get("books").get(clean(row.get("id")));
+            decorated.put("status", taxbridgeBookStatus(status));
+            decorated.put("mappingId", status == null ? null : status.get("mapping_id"));
+            booksRows.add(decorated);
+        }
+        List<Map<String, Object>> dockRows = new ArrayList<>();
+        for (Map<String, Object> row : sourceRows.get("dataDockRows")) {
+            Map<String, Object> decorated = new LinkedHashMap<>(row);
+            Map<String, String> status = statusMaps.get("dock").get(clean(row.get("id")));
+            decorated.put("status", taxbridgeDockStatus(status));
+            decorated.put("mappingId", status == null ? null : status.get("mapping_id"));
+            dockRows.add(decorated);
+        }
+        return map(
+                "booksRows", booksRows,
+                "dataDockRows", dockRows,
+                "mappings", mappings,
+                "suggestions", taxbridgeSuggestions(booksRows, dockRows, mappings),
+                "dashboard", taxbridgeDashboard(booksRows, dockRows, mappings)
+        );
+    }
+
+    private Map<String, List<Map<String, Object>>> taxbridgeSourceRows(Map<String, List<Map<String, Object>>> state, Map<String, String> scope, Map<String, Object> period) {
+        ClientYearScope backendScope = resolveClientYearScope(state, scope.get("clientId"), scope.get("clientYearId"), scope.get("financialYear"));
+        String entityId = scope.get("entityId");
+        List<Map<String, Object>> booksRows = new ArrayList<>();
+        for (Map<String, Object> row : state.get("booksDataEntries")) {
+            if (!matchesBooksScope(row, backendScope, entityId)) {
+                continue;
+            }
+            String rowSource = normalizeBooksSource(defaultText(first(row, "books_source", "data_source"), row.get("source")));
+            if (!scope.get("booksSource").isBlank() && !rowSource.isBlank() && !rowSource.equals(scope.get("booksSource"))) {
+                continue;
+            }
+            Map<String, Object> taxbridgeRow = taxbridgeBookRow(row, scope);
+            if (number(taxbridgeRow.get("tdsAmount")) > 0 && taxbridgeDateInPeriod(clean(taxbridgeRow.get("date")), period)) {
+                booksRows.add(taxbridgeRow);
+            }
+        }
+        List<Map<String, Object>> dockRows = new ArrayList<>();
+        for (Map<String, Object> row : state.get("form26ASData")) {
+            if (matchesForm26asScope(row, backendScope, entityId, "")) {
+                Map<String, Object> taxbridgeRow = taxbridgeDockRow(row, scope, "PART-I");
+                if (number(taxbridgeRow.get("tdsAmount")) > 0 && taxbridgeDateInPeriod(clean(taxbridgeRow.get("transactionDate")), period)) {
+                    dockRows.add(taxbridgeRow);
+                }
+            }
+        }
+        for (Map<String, Object> row : state.get("form26ASTCSData")) {
+            if (matchesForm26asScope(row, backendScope, entityId, "")) {
+                Map<String, Object> taxbridgeRow = taxbridgeDockRow(row, scope, "PART-VI");
+                if (number(taxbridgeRow.get("tdsAmount")) > 0 && taxbridgeDateInPeriod(clean(taxbridgeRow.get("transactionDate")), period)) {
+                    dockRows.add(taxbridgeRow);
+                }
+            }
+        }
+        return Map.of("booksRows", booksRows, "dataDockRows", dockRows);
+    }
+
+    private Map<String, Object> taxbridgeBookRow(Map<String, Object> row, Map<String, String> scope) {
+        String dateValue = dateKey(first(row, "accounting_date", "transaction_date", "invoice_date", "date"));
+        double tdsAmount = firstAmount(row, "tds_receivable_amount", "tds_accounted", "tds_tcs_accounted", "tdsDeducted", "tds_amount");
+        double grossAmount = firstAmount(row, "taxable_value", "taxableAmount", "total_invoice_amount", "amount_paid_or_credited", "grossAmount");
+        String fallbackId = clean(row.get("party_tan")) + "-" + dateValue + "-" + tdsAmount;
+        return map(
+                "id", defaultText(first(row, "id", "record_key", "receivable_record_key"), fallbackId),
+                "source_id", clean(row.get("id")),
+                "date", dateValue,
+                "partyName", defaultText(first(row, "party_name", "deductorName", "deductor_name"), "-"),
+                "tan", clean(first(row, "party_tan", "tan")).toUpperCase(Locale.ROOT),
+                "pan", clean(first(row, "party_pan", "pan")).toUpperCase(Locale.ROOT),
+                "section", defaultText(first(row, "section", "section_code"), "-").toUpperCase(Locale.ROOT),
+                "grossAmount", round2(grossAmount),
+                "tdsAmount", round2(tdsAmount),
+                "status", "Unlinked",
+                "voucherNo", clean(first(row, "voucher_no", "voucherNo", "ref_no", "invoice_no")),
+                "voucherType", clean(first(row, "voucher_type", "voucherType", "manual_voucher_type")),
+                "refNo", clean(first(row, "ref_no", "refNo", "reference_no", "referenceNo")),
+                "refType", clean(first(row, "ref_type", "refType", "reference_type", "referenceType")),
+                "edoxId", clean(first(row, "edox_id", "edoxId", "EDOX ID")),
+                "branch", clean(first(row, "branch", "Branch")),
+                "financialYear", normalizeFinancialYear(defaultText(first(row, "financial_year", "financialYear"), scope.get("financialYear"))),
+                "assessmentYear", defaultText(first(row, "assessment_year", "assessmentYear"), scope.get("assessmentYear")),
+                "booksSource", normalizeBooksSource(defaultText(first(row, "books_source", "data_source", "source"), scope.get("booksSource"))),
+                "raw", row
+        );
+    }
+
+    private Map<String, Object> taxbridgeDockRow(Map<String, Object> row, Map<String, String> scope, String sourceType) {
+        boolean isTcs = "PART-VI".equals(sourceType) || !clean(row.get("collector_name")).isBlank() || !clean(row.get("tax_collected")).isBlank() || !clean(row.get("amount_paid_or_debited")).isBlank();
+        String dateValue = dateKey(first(row, "transaction_date", "date"));
+        double tdsAmount = firstAmount(row, "tax_collected", "tds_deducted", "tdsDeducted", "tax", "tds_amount");
+        double grossAmount = firstAmount(row, "amount_paid_or_debited", "amount_paid_or_credited", "taxableAmount", "amountPaidCredited", "grossAmount");
+        String fallbackId = clean(row.get("tan")) + "-" + dateValue + "-" + tdsAmount;
+        return map(
+                "id", defaultText(first(row, "id", "record_key", "raw_row"), fallbackId),
+                "source_id", clean(row.get("id")),
+                "source_type", isTcs ? "PART-VI" : "PART-I",
+                "deductorName", defaultText(first(row, "collector_name", "deductor_name", "name_of_collector", "name_of_deductor", "deductorName"), "-"),
+                "tan", clean(first(row, "tan", "collector_tan", "deductor_tan")).toUpperCase(Locale.ROOT),
+                "section", defaultText(first(row, "section_code", "section"), "-").toUpperCase(Locale.ROOT),
+                "transactionDate", dateValue,
+                "grossAmount", round2(grossAmount),
+                "tdsAmount", round2(tdsAmount),
+                "assessmentYear", defaultText(first(row, "assessment_year", "assessmentYear"), scope.get("assessmentYear")),
+                "financialYear", normalizeFinancialYear(defaultText(first(row, "financial_year", "financialYear"), scope.get("financialYear"))),
+                "importBatch", clean(first(row, "import_batch_id", "importBatchId")),
+                "pan", clean(row.get("pan")).toUpperCase(Locale.ROOT),
+                "raw", row
+        );
+    }
+
+    private boolean taxbridgeDateInPeriod(String dateValue, Map<String, Object> period) {
+        if (period == null || period.isEmpty()) {
+            return true;
+        }
+        String fromDate = dateKey(defaultText(period.get("from_date"), period.get("fromDate")));
+        String toDate = dateKey(defaultText(period.get("to_date"), period.get("toDate")));
+        if (!fromDate.isBlank() && (dateValue.isBlank() || dateValue.compareTo(fromDate) < 0)) {
+            return false;
+        }
+        return toDate.isBlank() || (!dateValue.isBlank() && dateValue.compareTo(toDate) <= 0);
+    }
+
+    private String taxbridgeBookStatus(Map<String, String> mappingState) {
+        if (mappingState == null) {
+            return "Unlinked";
+        }
+        if ("review".equals(mappingState.get("action"))) {
+            return "Review Required";
+        }
+        if ("ignore".equals(mappingState.get("action"))) {
+            return "Ignored";
+        }
+        if ("split_connect".equals(mappingState.get("action"))) {
+            return "Partial";
+        }
+        return "Connected";
+    }
+
+    private String taxbridgeDockStatus(Map<String, String> mappingState) {
+        if (mappingState == null) {
+            return "Available";
+        }
+        if ("review".equals(mappingState.get("action"))) {
+            return "Exception";
+        }
+        if ("ignore".equals(mappingState.get("action"))) {
+            return "Ignored";
+        }
+        return "Linked";
+    }
+
+    private List<Map<String, Object>> taxbridgeSuggestions(List<Map<String, Object>> booksRows, List<Map<String, Object>> dockRows, List<Map<String, Object>> mappings) {
+        Map<String, Map<String, Map<String, String>>> statusMaps = taxbridgeStatusMaps(mappings);
+        List<Map<String, Object>> suggestions = new ArrayList<>();
+        Set<String> usedDock = new LinkedHashSet<>();
+        for (Map<String, Object> book : booksRows) {
+            if (statusMaps.get("books").containsKey(clean(book.get("id")))) {
+                continue;
+            }
+            List<Map<String, Object>> candidates = new ArrayList<>();
+            for (Map<String, Object> dock : dockRows) {
+                String dockId = clean(dock.get("id"));
+                if (statusMaps.get("dock").containsKey(dockId) || usedDock.contains(dockId)) {
+                    continue;
+                }
+                if (clean(dock.get("tan")).equalsIgnoreCase(clean(book.get("tan"))) && clean(dock.get("section")).equalsIgnoreCase(clean(book.get("section")))) {
+                    candidates.add(dock);
+                }
+            }
+            if (candidates.isEmpty()) {
+                continue;
+            }
+            candidates.sort(Comparator.comparingDouble(dock -> Math.abs(number(dock.get("tdsAmount")) - number(book.get("tdsAmount")))));
+            Map<String, Object> dock = candidates.getFirst();
+            usedDock.add(clean(dock.get("id")));
+            Map<String, Boolean> indicators = taxbridgeIndicators(List.of(book), List.of(dock));
+            suggestions.add(map(
+                    "books_ids", List.of(book.get("id")),
+                    "data_dock_ids", List.of(dock.get("id")),
+                    "mappingType", "One-to-one",
+                    "confidence", taxbridgeConfidence(indicators, List.of(book), List.of(dock)),
+                    "variance", round2(Math.abs(number(book.get("tdsAmount")) - number(dock.get("tdsAmount")))),
+                    "indicators", indicators
+            ));
+        }
+        return suggestions.subList(0, Math.min(100, suggestions.size()));
+    }
+
+    private Map<String, Object> taxbridgeDashboard(List<Map<String, Object>> booksRows, List<Map<String, Object>> dockRows, List<Map<String, Object>> mappings) {
+        Set<String> connectedBookIds = new LinkedHashSet<>();
+        Set<String> reviewedBookIds = new LinkedHashSet<>();
+        for (Map<String, Object> mapping : mappings) {
+            String action = clean(mapping.get("action"));
+            if (TAXBRIDGE_CONNECT_ACTIONS.contains(action)) {
+                connectedBookIds.addAll(stringList(mapping.get("books_ids")));
+            }
+            if ("review".equals(action)) {
+                reviewedBookIds.addAll(stringList(mapping.get("books_ids")));
+            }
+        }
+        double totalBooksTds = sumTds(booksRows);
+        double total26asTds = sumTds(dockRows);
+        double connectedAmount = 0.0;
+        int exceptions = 0;
+        for (Map<String, Object> row : booksRows) {
+            if (connectedBookIds.contains(clean(row.get("id")))) {
+                connectedAmount += number(row.get("tdsAmount"));
+            }
+            if (Set.of("Partial", "Review Required").contains(clean(row.get("status"))) || reviewedBookIds.contains(clean(row.get("id")))) {
+                exceptions += 1;
+            }
+        }
+        double pendingAmount = Math.max(0.0, totalBooksTds - connectedAmount);
+        return map(
+                "totalBooksTds", round2(totalBooksTds),
+                "total26asTds", round2(total26asTds),
+                "connectedAmount", round2(connectedAmount),
+                "pendingAmount", round2(pendingAmount),
+                "exceptions", exceptions,
+                "progress", totalBooksTds == 0 ? 0 : round2((connectedAmount / totalBooksTds) * 100)
+        );
+    }
+
+    private Map<String, Boolean> taxbridgeIndicators(List<Map<String, Object>> booksRows, List<Map<String, Object>> dockRows) {
+        double booksTds = sumTds(booksRows);
+        double dockTds = sumTds(dockRows);
+        double booksGross = sumAmount(booksRows, "grossAmount");
+        double dockGross = sumAmount(dockRows, "grossAmount");
+        Set<String> bookSections = upperValues(booksRows, "section");
+        Set<String> dockSections = upperValues(dockRows, "section");
+        Set<String> bookTans = upperValues(booksRows, "tan");
+        Set<String> dockTans = upperValues(dockRows, "tan");
+        Set<String> bookDates = stringValues(booksRows, "date");
+        Set<String> dockDates = stringValues(dockRows, "transactionDate");
+        return Map.of(
+                "amountMatch", Math.abs(booksGross - dockGross) <= 1,
+                "taxableAmountMatch", Math.abs(booksGross - dockGross) <= 1,
+                "tdsAmountMatch", Math.abs(booksTds - dockTds) <= 1,
+                "sectionMatch", intersects(bookSections, dockSections),
+                "tanMatch", intersects(bookTans, dockTans),
+                "dateMatch", intersects(bookDates, dockDates)
+        );
+    }
+
+    private int taxbridgeConfidence(Map<String, Boolean> indicators, List<Map<String, Object>> booksRows, List<Map<String, Object>> dockRows) {
+        if (booksRows.isEmpty() || dockRows.isEmpty()) {
+            return 0;
+        }
+        int score = 20;
+        score += Boolean.TRUE.equals(indicators.get("tdsAmountMatch")) ? 30 : 0;
+        score += Boolean.TRUE.equals(indicators.get("tanMatch")) ? 20 : 0;
+        score += Boolean.TRUE.equals(indicators.get("sectionMatch")) ? 15 : 0;
+        score += Boolean.TRUE.equals(indicators.get("dateMatch")) ? 10 : 0;
+        score += Boolean.TRUE.equals(indicators.get("taxableAmountMatch")) ? 5 : 0;
+        return Math.min(100, score);
+    }
+
+    private List<Map<String, Object>> taxbridgeFilterRows(List<Map<String, Object>> rows, Map<String, Object> filters, String rowType) {
+        List<Map<String, Object>> result = new ArrayList<>(rows);
+        String search = clean(filters.get("search"));
+        if (!search.isBlank()) {
+            result.removeIf(row -> !(contains(row.get("partyName"), search) || contains(row.get("deductorName"), search) || contains(row.get("tan"), search) || contains(row.get("section"), search) || contains(row.get("voucherNo"), search) || contains(row.get("refNo"), search) || contains(row.get("edoxId"), search)));
+        }
+        if (!clean(filters.get("section")).isBlank()) {
+            result.removeIf(row -> !contains(row.get("section"), filters.get("section")));
+        }
+        if ("books".equals(rowType)) {
+            if (!clean(filters.get("party")).isBlank()) {
+                result.removeIf(row -> !contains(row.get("partyName"), filters.get("party")));
+            }
+            if (!clean(filters.get("status")).isBlank()) {
+                result.removeIf(row -> !clean(row.get("status")).equals(clean(filters.get("status"))));
+            }
+            for (Map.Entry<String, String> entry : Map.of(
+                    "voucher_no", "voucherNo",
+                    "voucher_type", "voucherType",
+                    "ref_no", "refNo",
+                    "ref_type", "refType",
+                    "edox_id", "edoxId",
+                    "branch", "branch"
+            ).entrySet()) {
+                if (!clean(filters.get(entry.getKey())).isBlank()) {
+                    result.removeIf(row -> !contains(row.get(entry.getValue()), filters.get(entry.getKey())));
+                }
+            }
+            String dateFrom = dateKey(filters.get("date_from"));
+            String dateTo = dateKey(filters.get("date_to"));
+            if (!dateFrom.isBlank()) {
+                result.removeIf(row -> clean(row.get("date")).compareTo(dateFrom) < 0);
+            }
+            if (!dateTo.isBlank()) {
+                result.removeIf(row -> clean(row.get("date")).compareTo(dateTo) > 0);
+            }
+        }
+        if (!clean(filters.get("amount_min")).isBlank()) {
+            result.removeIf(row -> number(row.get("tdsAmount")) < number(filters.get("amount_min")));
+        }
+        if (!clean(filters.get("amount_max")).isBlank()) {
+            result.removeIf(row -> number(row.get("tdsAmount")) > number(filters.get("amount_max")));
+        }
+        return result;
+    }
+
+    private List<Map<String, Object>> taxbridgeSortDockRows(List<Map<String, Object>> rows, String sortValue) {
+        List<Map<String, Object>> result = new ArrayList<>(rows);
+        boolean reverse = !clean(sortValue).endsWith("-asc");
+        Comparator<Map<String, Object>> comparator = clean(sortValue).startsWith("amount")
+                ? Comparator.comparingDouble(row -> number(row.get("tdsAmount")))
+                : Comparator.comparing(row -> defaultText(dateKey(row.get("transactionDate")), row.get("transactionDate")));
+        result.sort(reverse ? comparator.reversed() : comparator);
+        return result;
+    }
+
+    private Map<String, Object> taxbridgePaginate(List<Map<String, Object>> rows, Object pageRaw, Object pageSizeRaw) {
+        int page = Math.max(1, intValue(pageRaw, 1));
+        int pageSize = Math.min(500, Math.max(10, intValue(pageSizeRaw, 100)));
+        int start = Math.min(rows.size(), (page - 1) * pageSize);
+        int end = Math.min(rows.size(), start + pageSize);
+        return map(
+                "rows", rows.subList(start, end),
+                "page", page,
+                "page_size", pageSize,
+                "total", rows.size(),
+                "total_pages", Math.max(1, (rows.size() + pageSize - 1) / pageSize)
+        );
+    }
+
+    private Map<String, Object> withTotalUnfiltered(Map<String, Object> payload, int total) {
+        Map<String, Object> result = new LinkedHashMap<>(payload);
+        result.put("total_unfiltered", total);
+        return result;
+    }
+
+    private Map<String, Object> periodFromParams(Map<String, String> params) {
+        return map("from_date", params.get("from_date"), "to_date", params.get("to_date"));
+    }
+
+    private List<String> uniqueSorted(List<Map<String, Object>> rows, String key) {
+        Set<String> values = new java.util.TreeSet<>();
+        for (Map<String, Object> row : rows) {
+            String value = clean(row.get(key));
+            if (!value.isBlank()) {
+                values.add(value);
+            }
+        }
+        return new ArrayList<>(values);
+    }
+
+    private List<Map<String, Object>> statusIn(List<Map<String, Object>> rows, Set<String> statuses) {
+        List<Map<String, Object>> result = new ArrayList<>();
+        for (Map<String, Object> row : rows) {
+            if (statuses.contains(clean(row.get("status")))) {
+                result.add(row);
+            }
+        }
+        return result;
+    }
+
+    private Map<String, Object> mappingById(List<Map<String, Object>> mappings, String mappingId) {
+        for (Map<String, Object> mapping : mappings) {
+            if (clean(mapping.get("id")).equals(clean(mappingId))) {
+                return mapping;
+            }
+        }
+        return null;
+    }
+
+    private boolean contains(Object value, Object needle) {
+        return clean(value).toLowerCase(Locale.ROOT).contains(clean(needle).toLowerCase(Locale.ROOT));
+    }
+
+    private double sumTds(List<Map<String, Object>> rows) {
+        return round2(sumAmount(rows, "tdsAmount"));
+    }
+
+    private double sumAmount(List<Map<String, Object>> rows, String key) {
+        double total = 0.0;
+        for (Map<String, Object> row : rows) {
+            total += number(row.get(key));
+        }
+        return total;
+    }
+
+    private Set<String> upperValues(List<Map<String, Object>> rows, String key) {
+        Set<String> values = new LinkedHashSet<>();
+        for (Map<String, Object> row : rows) {
+            String value = clean(row.get(key)).toUpperCase(Locale.ROOT);
+            if (!value.isBlank()) {
+                values.add(value);
+            }
+        }
+        return values;
+    }
+
+    private Set<String> stringValues(List<Map<String, Object>> rows, String key) {
+        Set<String> values = new LinkedHashSet<>();
+        for (Map<String, Object> row : rows) {
+            String value = clean(row.get(key));
+            if (!value.isBlank()) {
+                values.add(value);
+            }
+        }
+        return values;
+    }
+
+    private boolean intersects(Set<String> left, Set<String> right) {
+        for (String value : left) {
+            if (right.contains(value)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private String profilePan(Object value) {
+        String pan = clean(value).toUpperCase(Locale.ROOT);
+        return PAN_RE.matcher(pan).matches() ? pan : "";
+    }
+
+    private String firstInput(Map<?, ?> input, String... keys) {
+        for (String key : keys) {
+            Object value = input.get(key);
+            if (value != null && !clean(value).isBlank()) {
+                return clean(value);
+            }
+        }
+        return "";
+    }
+
+    private String firstNonBlank(String... values) {
+        for (String value : values) {
+            if (!clean(value).isBlank()) {
+                return clean(value);
+            }
+        }
+        return "";
+    }
+
+    private double round2(double value) {
+        return Math.round(value * 100.0) / 100.0;
     }
 
     private List<Map<String, Object>> parsedSummary(Map<String, Object> parsed) {

@@ -177,6 +177,37 @@ public class Form26asController {
         return fileResponse(response);
     }
 
+    @GetMapping("/recon-hub/saved-table")
+    public Map<String, Object> reconHubSavedTable(@RequestParam Map<String, String> params) {
+        return service.reconHubSavedTable(params);
+    }
+
+    @PostMapping("/recon-hub/saved-table")
+    public ResponseEntity<Map<String, Object>> saveReconHubSavedTable(Authentication authentication, @RequestBody(required = false) Map<String, Object> payload) {
+        return ResponseEntity.status(HttpStatus.CREATED).body(service.saveReconHubSavedTable(authentication, payload));
+    }
+
+    @GetMapping("/credilink/workspace")
+    public Map<String, Object> credilinkWorkspace(@RequestParam Map<String, String> params) {
+        return service.credilinkWorkspace(params);
+    }
+
+    @GetMapping("/credilink/report")
+    public Map<String, Object> credilinkReport(@RequestParam Map<String, String> params) {
+        return service.credilinkReport(params);
+    }
+
+    @GetMapping("/credilink/audit")
+    public Map<String, Object> credilinkAudit(@RequestParam Map<String, String> params) {
+        return service.credilinkAudit(params);
+    }
+
+    @GetMapping("/credilink/export")
+    public ResponseEntity<byte[]> exportCredilink(@RequestParam Map<String, String> params) {
+        Form26asService.FileResponse response = service.exportCredilink(params);
+        return fileResponse(response);
+    }
+
     private ResponseEntity<byte[]> fileResponse(Form26asService.FileResponse file) {
         return ResponseEntity.ok()
                 .contentType(MediaType.parseMediaType(file.contentType()))

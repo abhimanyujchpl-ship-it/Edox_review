@@ -794,7 +794,7 @@ Checklist:
 - [x] Implement health/dashboard/client/year/profile foundation routes.
 - [x] Implement Books Data Dock routes.
 - [x] Implement 26AS Data Dock routes.
-- [ ] Implement Recon Hub, Credit Link, reconciliation, gaps, and TDS Receivables routes.
+- [~] Implement Recon Hub, Credit Link, reconciliation, gaps, and TDS Receivables routes.
 - [ ] Implement Form 26AS portal sync state routes.
 - [~] Implement multipart parser routes for Books/26AS/TRACES uploads.
 - [x] Draft or move Flyway ownership for 26AS state tables before Java owns writes.
@@ -875,9 +875,24 @@ Go 13 findings:
 - Live Java-vs-Python TRACES smoke for user `sai` matched:
   - `/api/compliance_26as/data-dock/traces/parse`: `201` / `201`, both `challanCount=1`, `deducteeCount=1`, first export row `Customer One`.
   - `/api/compliance_26as/data-dock/traces/export/xlsx`: `200` / `200`, both responses contained `Customer One`, both 334 bytes.
-- Remaining Go 13 work is the heavier reconciliation surface: Recon Hub, Credit Link, reconciliation/gaps, TDS Receivables, and portal Form 26AS sync state routes.
+- Added Java Recon Hub route ownership:
+  - `GET /api/compliance_26as/recon-hub/saved-table`
+  - `POST /api/compliance_26as/recon-hub/saved-table`
+- Added Java Credilink read/export route ownership:
+  - `GET /api/compliance_26as/credilink/workspace`
+  - `GET /api/compliance_26as/credilink/report`
+  - `GET /api/compliance_26as/credilink/audit`
+  - `GET /api/compliance_26as/credilink/export`
+- Recon Hub and Credilink Java parity tests now cover saved-table save/read, TaxBridge workspace shaping, mapped report summary, audit filtering, CSV export, route ownership, and Java-side state/audit writes.
+- Live Java-vs-Python Recon Hub and Credilink read smoke for user `sai` matched with Java on `8126`, Python on `8116`, DB profile enabled, Flyway disabled, and Java Hikari pool set to five for verification:
+  - `/api/compliance_26as/recon-hub/saved-table?...`: `200` / `200`, both `found=false`.
+  - `/api/compliance_26as/credilink/workspace?...`: `200` / `200`, both `books.total=0`, `dataDock.total=0`, `mappings=0`.
+  - `/api/compliance_26as/credilink/report?...`: `200` / `200`, both `booksMapped=0`, `dataDockMapped=0`.
+  - `/api/compliance_26as/credilink/audit?...&limit=5`: `200` / `200`, both with 5 audit rows.
+  - `/api/compliance_26as/credilink/export?...`: `200` / `200`, both 187 bytes, byte-for-byte same content.
+- Remaining Go 13 work is the heavier mutation and review surface: Credilink mapping save/delete, reconciliation run/results/manual match routes, gaps review/export routes, TDS Receivables routes, and portal Form 26AS sync state routes.
 - Verification command: `..\..\.tmp\apache-maven-3.9.9\bin\mvn.cmd test`
-- Result after TRACES Data Dock slice: `Tests run: 41, Failures: 0, Errors: 0, Skipped: 0`.
+- Result after Recon Hub and Credilink read/export slice: `Tests run: 43, Failures: 0, Errors: 0, Skipped: 0`.
 
 ### Go 14 - GST Portal Module
 
