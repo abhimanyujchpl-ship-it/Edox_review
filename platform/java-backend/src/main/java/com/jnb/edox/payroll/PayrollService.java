@@ -14,11 +14,13 @@ import org.springframework.security.core.Authentication;
 import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.sql.Date;
 import java.sql.Timestamp;
 import java.time.LocalDate;
 import java.time.LocalTime;
 import java.time.OffsetDateTime;
+import java.time.YearMonth;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
@@ -117,6 +119,20 @@ public class PayrollService {
             "professional_tax", "tds", "food_other_deduction", "advance_deduction", "loan_recovery",
             "other_deduction", "total_deductions", "payable_after_deduction", "total_earnings", "net_payable",
             "payment_status", "processing_status", "lop_calculation_basis", "remarks"
+    );
+    private static final List<String> MONTHLY_PROCESSING_WRITE_FIELDS = List.of(
+            "entity_id", "payroll_month", "employee_id",
+            "employee_code", "employee_name", "department_id", "department_name", "designation_id", "designation_name",
+            "salary_structure_id", "salary_structure_name", "employee_category", "calendar_days", "working_days",
+            "present_days", "half_day_count", "leave_days", "paid_leave_days", "unpaid_leave_days", "lop_days",
+            "holiday_days", "week_off_days", "absent_days", "missed_punch_days", "not_recorded_days", "payable_days",
+            "ot_hours", "fixed_monthly_salary", "gross_salary", "basic", "basic_da", "hra", "medical_allowance",
+            "travel_allowance", "conveyance", "special_allowance", "bonus_incentive", "ot_amount", "gross_earnings",
+            "worked_days", "basic_da_earned", "basic_da_for_pf", "per_day_salary", "gross_earned", "lop_deduction",
+            "pf_employee", "pf_employer", "employee_pf", "employer_pf", "esi_employee", "esi_employer",
+            "professional_tax", "tds", "food_other_deduction", "advance_deduction", "loan_recovery",
+            "other_deduction", "total_deductions", "payable_after_deduction", "total_earnings", "net_payable",
+            "payment_status", "processing_status", "lop_calculation_basis", "remarks", "payload"
     );
 
     private final ObjectProvider<JdbcTemplate> jdbcTemplateProvider;
@@ -1089,6 +1105,7 @@ public class PayrollService {
         AuthenticatedUser user = corePlatformService.requireAuthenticated(authentication);
         long entityId = requirePayrollAdmin(authentication, asLong(payload.get("entity_id")));
         String payrollMonth = defaultText(payload.get("payroll_month"), currentMonth());
+        payrollYearMonth(payrollMonth);
         try {
             Long batchId = jdbc().queryForObject("""
                     INSERT INTO payroll_salary_advice_batches (
@@ -1190,20 +1207,40 @@ public class PayrollService {
         long entityId = requirePayrollAdmin(authentication, asLong(payload.get("entity_id")));
         String payrollMonth = defaultText(payload.get("payroll_month"), currentMonth());
         try {
-            List<Map<String, Object>> assignments = jdbc().queryForList("""
-                    SELECT *
-                    FROM payroll_employee_salary_assignments
-                    WHERE entity_id = ? AND status = 'active' AND deleted_at IS NULL
-                    ORDER BY employee_name ASC, id ASC
-                    """, entityId);
+            Map<String, Object> settings = payrollGenerationSettings(entityId, payload);
+            String lopBasis = clean(settings.get("lop_calculation_basis"));
+            String missedPunchTreatment = clean(settings.get("missed_punch_payroll_treatment"));
+            List<Map<String, Object>> assignments = loadActivePayrollAssignments(
+                    entityId,
+                    payrollMonth,
+                    clean(payload.get("department")),
+                    clean(first(payload, "employee_category", "employee_group"))
+            );
+            Map<Long, List<Map<String, Object>>> componentsByStructure = loadPayrollComponentsByStructure(entityId, assignments.stream().map(row -> asLong(row.get("salary_structure_id"))).toList());
+            Map<Long, Map<String, BigDecimal>> recoveryByEmployee = loadPayrollRecoverySummary(entityId, payrollMonth);
+            Map<Long, List<Map<String, Object>>> attendanceByEmployee = loadPayrollAttendanceByEmployee(entityId, payrollMonth);
             List<Map<String, Object>> generated = new ArrayList<>();
             int skipped = 0;
             for (Map<String, Object> assignment : assignments) {
-                Long rowId = upsertMonthlyProcessingRow(user, entityId, payrollMonth, assignment, regenerate);
+                Long employeeId = asLong(assignment.get("employee_id"));
+                Long structureId = asLong(assignment.get("salary_structure_id"));
+                Map<String, Object> row = buildGeneratedMonthlyProcessingRow(
+                        entityId,
+                        payrollMonth,
+                        assignment,
+                        componentsByStructure.getOrDefault(structureId == null ? 0L : structureId, List.of()),
+                        recoveryByEmployee.getOrDefault(employeeId == null ? 0L : employeeId, Map.of("advance", BigDecimal.ZERO, "loan", BigDecimal.ZERO)),
+                        attendanceByEmployee.getOrDefault(employeeId == null ? 0L : employeeId, List.of()),
+                        lopBasis,
+                        missedPunchTreatment
+                );
+                Long rowId = upsertMonthlyProcessingRow(user, row, regenerate);
                 if (rowId == null) {
                     skipped++;
                 } else {
-                    generated.add(monthlyProcessingRow(entityId, rowId));
+                    Map<String, Object> saved = monthlyProcessingRow(entityId, rowId);
+                    generated.add(saved);
+                    insertMonthlyProcessingAudit(user, entityId, payrollMonth, rowId, employeeId, "generate_payroll", saved, "Payroll row generated or regenerated.");
                 }
             }
             return map("success", true, "data", map("generated", generated, "skipped_processed", skipped, "total_assignments", assignments.size()),
@@ -2631,39 +2668,662 @@ public class PayrollService {
         return rowPayload(rows.get(0));
     }
 
-    private Long upsertMonthlyProcessingRow(AuthenticatedUser user, long entityId, String payrollMonth, Map<String, Object> assignment, boolean regenerate) {
-        String conflict = regenerate ? """
-                DO UPDATE SET employee_code = EXCLUDED.employee_code, employee_name = EXCLUDED.employee_name,
-                  department_id = EXCLUDED.department_id, department_name = EXCLUDED.department_name,
-                  designation_id = EXCLUDED.designation_id, designation_name = EXCLUDED.designation_name,
-                  salary_structure_id = EXCLUDED.salary_structure_id, salary_structure_name = EXCLUDED.salary_structure_name,
-                  fixed_monthly_salary = EXCLUDED.fixed_monthly_salary, gross_salary = EXCLUDED.gross_salary,
-                  gross_earnings = EXCLUDED.gross_earnings, payable_after_deduction = EXCLUDED.payable_after_deduction,
-                  total_earnings = EXCLUDED.total_earnings, net_payable = EXCLUDED.net_payable,
-                  processing_status = 'regenerated', updated_by = EXCLUDED.updated_by, updated_at = now()
-                """ : "DO NOTHING";
+    private Map<String, Object> payrollGenerationSettings(long entityId, Map<String, Object> requestPayload) {
         List<Map<String, Object>> rows = jdbc().queryForList("""
-                INSERT INTO payroll_monthly_processing (
-                  entity_id, payroll_month, employee_id, employee_code, employee_name, department_id, department_name,
-                  designation_id, designation_name, salary_structure_id, salary_structure_name, fixed_monthly_salary,
-                  gross_salary, gross_earnings, payable_after_deduction, total_earnings, net_payable,
-                  payment_status, processing_status, lop_calculation_basis, payload, created_by, updated_by
+                SELECT payload
+                FROM payroll_master_records
+                WHERE entity_id = ? AND master_type = 'payroll_processing_settings'
+                  AND lower(record_code) = lower('DEFAULT') AND deleted_at IS NULL
+                ORDER BY id DESC
+                LIMIT 1
+                """, entityId);
+        Map<String, Object> stored = rows.isEmpty() ? Map.of() : jsonMap(rows.get(0).get("payload"));
+        String basis = clean(requestPayload.get("lop_calculation_basis"));
+        if (!Set.of("calendar_days", "working_days").contains(basis)) {
+            basis = clean(stored.get("lop_calculation_basis"));
+        }
+        if (!Set.of("calendar_days", "working_days").contains(basis)) {
+            basis = "calendar_days";
+        }
+        String treatment = clean(requestPayload.get("missed_punch_payroll_treatment"));
+        if (!Set.of("treat_as_lop", "hold", "present_until_approval").contains(treatment)) {
+            treatment = clean(stored.get("missed_punch_payroll_treatment"));
+        }
+        if (!Set.of("treat_as_lop", "hold", "present_until_approval").contains(treatment)) {
+            treatment = "treat_as_lop";
+        }
+        return map("lop_calculation_basis", basis, "missed_punch_payroll_treatment", treatment);
+    }
+
+    private List<Map<String, Object>> loadActivePayrollAssignments(long entityId, String payrollMonth, String department, String employeeCategory) {
+        List<Map<String, Object>> rows = rowPayloads(jdbc().queryForList("""
+                SELECT a.*,
+                       s.employee_category AS structure_employee_category,
+                       s.round_off_rule,
+                       s.decimal_precision,
+                       e.payload AS employee_payload
+                FROM payroll_employee_salary_assignments a
+                JOIN payroll_master_records e
+                  ON e.id = a.employee_id
+                 AND e.entity_id = a.entity_id
+                 AND e.master_type = 'employee'
+                 AND e.deleted_at IS NULL
+                 AND e.is_active IS TRUE
+                LEFT JOIN payroll_salary_structures s
+                  ON s.id = a.salary_structure_id
+                 AND s.entity_id = a.entity_id
+                 AND s.deleted_at IS NULL
+                WHERE a.entity_id = ?
+                  AND a.status = 'active'
+                  AND a.deleted_at IS NULL
+                  AND a.payroll_start_month <= ?
+                  AND a.effective_from <= ?
+                  AND COALESCE(a.effective_to, '9999-12') >= ?
+                ORDER BY a.employee_name ASC, a.id ASC
+                """, entityId, payrollMonth, payrollMonth, payrollMonth));
+        List<Map<String, Object>> filtered = new ArrayList<>();
+        String departmentToken = department.toLowerCase(Locale.ROOT);
+        String categoryToken = employeeCategory.toLowerCase(Locale.ROOT);
+        for (Map<String, Object> row : rows) {
+            if (!departmentToken.isBlank() && !clean(row.get("department_name")).toLowerCase(Locale.ROOT).contains(departmentToken)) {
+                continue;
+            }
+            Map<String, Object> employeePayload = jsonMap(row.get("employee_payload"));
+            String category = clean(first(row, "structure_employee_category"));
+            if (category.isBlank()) {
+                category = clean(employeePayload.get("employee_category"));
+            }
+            if (!categoryToken.isBlank() && !category.toLowerCase(Locale.ROOT).equals(categoryToken)) {
+                continue;
+            }
+            row.put("employee_payload", employeePayload);
+            filtered.add(row);
+        }
+        return filtered;
+    }
+
+    private Map<Long, List<Map<String, Object>>> loadPayrollComponentsByStructure(long entityId, List<Long> structureIds) {
+        List<Long> ids = structureIds.stream().filter(Objects::nonNull).distinct().sorted().toList();
+        if (ids.isEmpty()) {
+            return Map.of();
+        }
+        String placeholders = String.join(", ", java.util.Collections.nCopies(ids.size(), "?"));
+        List<Object> params = new ArrayList<>();
+        params.add(entityId);
+        params.addAll(ids);
+        List<Map<String, Object>> rows = rowPayloads(jdbc().queryForList("""
+                SELECT *
+                FROM payroll_salary_components
+                WHERE entity_id = ?
+                  AND salary_structure_id IN (%s)
+                  AND is_active IS TRUE
+                ORDER BY salary_structure_id ASC, display_order ASC, id ASC
+                """.formatted(placeholders), params.toArray()));
+        Map<Long, List<Map<String, Object>>> grouped = new LinkedHashMap<>();
+        for (Map<String, Object> row : rows) {
+            Long structureId = asLong(row.get("salary_structure_id"));
+            if (structureId != null) {
+                grouped.computeIfAbsent(structureId, ignored -> new ArrayList<>()).add(row);
+            }
+        }
+        return grouped;
+    }
+
+    private Map<Long, Map<String, BigDecimal>> loadPayrollRecoverySummary(long entityId, String payrollMonth) {
+        List<Map<String, Object>> rows = rowPayloads(jdbc().queryForList("""
+                SELECT *
+                FROM payroll_employee_loans_advances
+                WHERE entity_id = ?
+                  AND deleted_at IS NULL
+                  AND lower(status) IN ('approved', 'disbursed', 'recovery_in_progress', 'pending_recovery')
+                """, entityId));
+        Map<Long, Map<String, BigDecimal>> result = new LinkedHashMap<>();
+        for (Map<String, Object> row : rows) {
+            Long employeeId = asLong(row.get("employee_id"));
+            if (employeeId == null) {
+                continue;
+            }
+            Map<String, Object> payload = jsonMap(row.get("payload"));
+            String startMonth = clean(first(payload, "repayment_start_month", "recovery_start_month", "start_month"));
+            if (startMonth.isBlank()) {
+                startMonth = clean(row.get("payroll_month"));
+            }
+            String endMonth = clean(first(payload, "end_month", "repayment_end_month"));
+            if (!startMonth.isBlank() && startMonth.compareTo(payrollMonth) > 0) {
+                continue;
+            }
+            if (!endMonth.isBlank() && endMonth.compareTo(payrollMonth) < 0) {
+                continue;
+            }
+            String type = clean(first(payload, "request_type", "type", "operation_key")).toLowerCase(Locale.ROOT);
+            BigDecimal amount = number(first(payload, "monthly_recovery_amount", "emi_amount", "monthly_emi"));
+            if (amount.signum() == 0) {
+                amount = number(row.get("amount"));
+            }
+            Map<String, BigDecimal> current = result.computeIfAbsent(employeeId, ignored -> new LinkedHashMap<>(Map.of("advance", BigDecimal.ZERO, "loan", BigDecimal.ZERO)));
+            if (type.contains("loan")) {
+                current.put("loan", current.get("loan").add(amount));
+            } else {
+                current.put("advance", current.get("advance").add(amount));
+            }
+        }
+        return result;
+    }
+
+    private Map<Long, List<Map<String, Object>>> loadPayrollAttendanceByEmployee(long entityId, String payrollMonth) {
+        YearMonth month = payrollYearMonth(payrollMonth);
+        List<Map<String, Object>> rows = rowPayloads(jdbc().queryForList("""
+                SELECT *
+                FROM payroll_attendance_records
+                WHERE entity_id = ?
+                  AND deleted_at IS NULL
+                  AND (
+                    payroll_month = ?
+                    OR (attendance_date IS NOT NULL AND attendance_date BETWEEN ? AND ?)
+                  )
+                """, entityId, payrollMonth, Date.valueOf(month.atDay(1)), Date.valueOf(month.atEndOfMonth())));
+        Map<Long, List<Map<String, Object>>> grouped = new LinkedHashMap<>();
+        for (Map<String, Object> row : rows) {
+            Long employeeId = asLong(row.get("employee_id"));
+            if (employeeId == null) {
+                continue;
+            }
+            Map<String, Object> payload = jsonMap(row.get("payload"));
+            LocalDate attendanceDate = parseLocalDate(first(row, "attendance_date", "operation_date"));
+            if (attendanceDate == null) {
+                attendanceDate = parseLocalDate(first(payload, "attendance_date", "date"));
+            }
+            if (attendanceDate != null && (attendanceDate.isBefore(month.atDay(1)) || attendanceDate.isAfter(month.atEndOfMonth()))) {
+                continue;
+            }
+            row.put("payload", payload);
+            grouped.computeIfAbsent(employeeId, ignored -> new ArrayList<>()).add(row);
+        }
+        return grouped;
+    }
+
+    private Map<String, Object> buildGeneratedMonthlyProcessingRow(
+            long entityId,
+            String payrollMonth,
+            Map<String, Object> assignment,
+            List<Map<String, Object>> components,
+            Map<String, BigDecimal> recovery,
+            List<Map<String, Object>> attendanceRows,
+            String lopBasis,
+            String missedPunchTreatment
+    ) {
+        BigDecimal fixedMonthlySalary = money(number(assignment.get("fixed_monthly_salary")));
+        Map<String, Object> summary = payrollAttendanceSummary(payrollMonth, lopBasis, missedPunchTreatment, fixedMonthlySalary, attendanceRows);
+        Map<String, Object> earnings = payrollEarnings(assignment, components, number(summary.get("ot_hours")), number(summary.get("working_days")));
+        BigDecimal divisor = "working_days".equals(lopBasis) ? number(summary.get("working_days")) : number(summary.get("calendar_days"));
+        BigDecimal workedDays = money(divisor.subtract(number(summary.get("lop_days"))).max(BigDecimal.ZERO));
+        BigDecimal grossEarned = divisor.signum() > 0 ? money(number(summary.get("per_day_salary")).multiply(workedDays)) : BigDecimal.ZERO;
+        Map<String, Object> statutory = payrollStatutory(assignment, grossEarned, fixedMonthlySalary);
+        Map<String, Object> employeePayload = jsonMap(assignment.get("employee_payload"));
+        Map<String, Object> row = map(
+                "entity_id", entityId,
+                "payroll_month", payrollMonth,
+                "employee_id", assignment.get("employee_id"),
+                "employee_code", assignment.get("employee_code"),
+                "employee_name", assignment.get("employee_name"),
+                "department_id", assignment.get("department_id"),
+                "department_name", assignment.get("department_name"),
+                "designation_id", assignment.get("designation_id"),
+                "designation_name", assignment.get("designation_name"),
+                "salary_structure_id", assignment.get("salary_structure_id"),
+                "salary_structure_name", assignment.get("salary_structure_name"),
+                "employee_category", defaultText(first(assignment, "structure_employee_category"), clean(employeePayload.get("employee_category"))),
+                "calendar_days", summary.get("calendar_days"),
+                "working_days", summary.get("working_days"),
+                "present_days", summary.get("present_days"),
+                "half_day_count", summary.get("half_day_count"),
+                "leave_days", summary.get("leave_days"),
+                "paid_leave_days", summary.get("paid_leave_days"),
+                "unpaid_leave_days", summary.get("unpaid_leave_days"),
+                "lop_days", summary.get("lop_days"),
+                "holiday_days", summary.get("holiday_days"),
+                "week_off_days", summary.get("week_off_days"),
+                "absent_days", summary.get("absent_days"),
+                "missed_punch_days", summary.get("missed_punch_days"),
+                "not_recorded_days", summary.get("not_recorded_days"),
+                "payable_days", summary.get("payable_days"),
+                "ot_hours", summary.get("ot_hours"),
+                "fixed_monthly_salary", fixedMonthlySalary,
+                "gross_salary", fixedMonthlySalary,
+                "basic", earnings.get("basic"),
+                "basic_da", earnings.get("basic_da"),
+                "hra", earnings.get("hra"),
+                "medical_allowance", earnings.get("medical_allowance"),
+                "travel_allowance", earnings.get("travel_allowance"),
+                "conveyance", earnings.get("conveyance"),
+                "special_allowance", earnings.get("special_allowance"),
+                "bonus_incentive", earnings.get("bonus_incentive"),
+                "ot_amount", earnings.get("ot_amount"),
+                "gross_earnings", BigDecimal.ZERO,
+                "worked_days", workedDays,
+                "basic_da_earned", BigDecimal.ZERO,
+                "basic_da_for_pf", BigDecimal.ZERO,
+                "per_day_salary", summary.get("per_day_salary"),
+                "gross_earned", grossEarned,
+                "lop_deduction", summary.get("lop_deduction"),
+                "pf_employee", BigDecimal.ZERO,
+                "pf_employer", BigDecimal.ZERO,
+                "employee_pf", BigDecimal.ZERO,
+                "employer_pf", BigDecimal.ZERO,
+                "esi_employee", statutory.get("esi_employee"),
+                "esi_employer", statutory.get("esi_employer"),
+                "professional_tax", statutory.get("professional_tax"),
+                "tds", statutory.get("tds"),
+                "food_other_deduction", BigDecimal.ZERO,
+                "advance_deduction", money(recovery.getOrDefault("advance", BigDecimal.ZERO)),
+                "loan_recovery", money(recovery.getOrDefault("loan", BigDecimal.ZERO)),
+                "other_deduction", BigDecimal.ZERO,
+                "total_deductions", BigDecimal.ZERO,
+                "payable_after_deduction", BigDecimal.ZERO,
+                "total_earnings", BigDecimal.ZERO,
+                "net_payable", BigDecimal.ZERO,
+                "payment_status", summary.get("payment_status"),
+                "processing_status", summary.get("processing_status"),
+                "lop_calculation_basis", lopBasis,
+                "remarks", Boolean.TRUE.equals(summary.get("requires_attention")) ? "Missed punch attendance requires payroll review." : null,
+                "payload", map(
+                        "calculation_method", "platform_native",
+                        "source_assignment_id", assignment.get("id"),
+                        "lop_basis", lopBasis,
+                        "missed_punch_payroll_treatment", missedPunchTreatment,
+                        "per_day_salary", summary.get("per_day_salary"),
+                        "ot_rate", earnings.get("ot_rate"),
+                        "pf_applicable", asBoolean(assignment.get("pf_applicable"), false),
+                        "pf_deduct_on", defaultText(assignment.get("pf_deduct_on"), "wage_ceiling"),
+                        "pf_wage_limit", BigDecimal.valueOf(15000),
+                        "pf_employee_rate", BigDecimal.valueOf(12),
+                        "pf_employer_rate", BigDecimal.valueOf(12),
+                        "attendance_summary", summary,
+                        "recovery_summary", recovery
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 'generated', 'calendar_days', CAST(? AS jsonb), ?, ?)
+        );
+        return recalculateMonthlyValues(row);
+    }
+
+    private Long upsertMonthlyProcessingRow(AuthenticatedUser user, Map<String, Object> row, boolean regenerate) {
+        List<String> columns = new ArrayList<>(MONTHLY_PROCESSING_WRITE_FIELDS);
+        columns.add("created_by");
+        columns.add("updated_by");
+        List<Object> values = new ArrayList<>();
+        for (String column : MONTHLY_PROCESSING_WRITE_FIELDS) {
+            values.add("payload".equals(column) ? json(row.get(column)) : monthlyValue(column, row.get(column)));
+        }
+        values.add(user.id());
+        values.add(user.id());
+        List<String> updateFields = MONTHLY_PROCESSING_WRITE_FIELDS.stream()
+                .filter(field -> !Set.of("entity_id", "employee_id", "payroll_month").contains(field))
+                .toList();
+        String placeholders = columns.stream().map(column -> "payload".equals(column) ? "CAST(? AS jsonb)" : "?").reduce((left, right) -> left + ", " + right).orElse("");
+        String updates = String.join(", ", updateFields.stream().map(field -> field + " = EXCLUDED." + field).toList());
+        List<Map<String, Object>> rows = jdbc().queryForList("""
+                INSERT INTO payroll_monthly_processing (%s)
+                VALUES (%s)
                 ON CONFLICT (entity_id, employee_id, payroll_month)
-                %s
+                DO UPDATE SET %s,
+                  updated_by = EXCLUDED.updated_by,
+                  updated_at = now()
+                WHERE payroll_monthly_processing.payment_status <> 'processed'
                 RETURNING id
-                """.formatted(conflict), entityId, payrollMonth, assignment.get("employee_id"), assignment.get("employee_code"),
-                assignment.get("employee_name"), assignment.get("department_id"), assignment.get("department_name"),
-                assignment.get("designation_id"), assignment.get("designation_name"), assignment.get("salary_structure_id"),
-                assignment.get("salary_structure_name"), number(assignment.get("fixed_monthly_salary")),
-                number(assignment.get("fixed_monthly_salary")), number(assignment.get("fixed_monthly_salary")),
-                number(assignment.get("fixed_monthly_salary")), number(assignment.get("fixed_monthly_salary")),
-                number(assignment.get("fixed_monthly_salary")), json(map("source_assignment_id", assignment.get("id"))), user.id(), user.id());
+                """.formatted(String.join(", ", columns), placeholders, updates), values.toArray());
         if (rows.isEmpty()) {
             return null;
         }
         return asLong(rows.get(0).get("id"));
+    }
+
+    private Map<String, Object> payrollAttendanceSummary(String payrollMonth, String lopBasis, String missedPunchTreatment, BigDecimal fixedMonthlySalary, List<Map<String, Object>> attendanceRows) {
+        YearMonth month = payrollYearMonth(payrollMonth);
+        BigDecimal calendarDays = BigDecimal.valueOf(month.lengthOfMonth());
+        BigDecimal workingDays = BigDecimal.valueOf(defaultWorkingDays(month));
+        BigDecimal weekOffDays = calendarDays.subtract(workingDays);
+        BigDecimal presentDays = BigDecimal.ZERO;
+        BigDecimal halfDayCount = BigDecimal.ZERO;
+        BigDecimal leaveDays = BigDecimal.ZERO;
+        BigDecimal paidLeaveDays = BigDecimal.ZERO;
+        BigDecimal unpaidLeaveDays = BigDecimal.ZERO;
+        BigDecimal lopDays = BigDecimal.ZERO;
+        BigDecimal absentDays = BigDecimal.ZERO;
+        BigDecimal missedPunchDays = BigDecimal.ZERO;
+        BigDecimal otHours = BigDecimal.ZERO;
+        Set<String> seenDates = new java.util.LinkedHashSet<>();
+        if (attendanceRows.isEmpty()) {
+            presentDays = workingDays;
+        } else {
+            for (Map<String, Object> row : attendanceRows) {
+                Map<String, Object> payload = jsonMap(row.get("payload"));
+                LocalDate attendanceDate = parseLocalDate(first(row, "attendance_date", "operation_date"));
+                if (attendanceDate == null) {
+                    attendanceDate = parseLocalDate(first(payload, "attendance_date", "date"));
+                }
+                if (attendanceDate != null) {
+                    seenDates.add(attendanceDate.toString());
+                }
+                String status = normalizePayrollAttendanceStatus(first(row, "final_attendance_status", "attendance_status"));
+                if (status.isBlank()) {
+                    status = normalizePayrollAttendanceStatus(first(payload, "final_attendance_status", "attendance_status", "status"));
+                }
+                if (status.isBlank()) {
+                    status = normalizePayrollAttendanceStatus(row.get("status"));
+                }
+                otHours = otHours.add(parsePayrollHours(row.get("ot_hours")).max(parsePayrollHours(payload.get("ot_hours"))).max(parsePayrollHours(payload.get("ot_minutes")).divide(BigDecimal.valueOf(60), 6, RoundingMode.HALF_UP)));
+                switch (status) {
+                    case "half_day" -> {
+                        halfDayCount = halfDayCount.add(BigDecimal.ONE);
+                        presentDays = presentDays.add(BigDecimal.valueOf(0.5));
+                        lopDays = lopDays.add(BigDecimal.valueOf(0.5));
+                    }
+                    case "leave", "paid_leave" -> {
+                        leaveDays = leaveDays.add(BigDecimal.ONE);
+                        paidLeaveDays = paidLeaveDays.add(BigDecimal.ONE);
+                    }
+                    case "lop", "unpaid_leave" -> {
+                        BigDecimal payloadLop = number(payload.get("lop_days"));
+                        lopDays = lopDays.add(payloadLop.max(BigDecimal.ONE));
+                        unpaidLeaveDays = unpaidLeaveDays.add(BigDecimal.ONE);
+                    }
+                    case "absent" -> {
+                        absentDays = absentDays.add(BigDecimal.ONE);
+                        lopDays = lopDays.add(number(payload.get("lop_days")));
+                    }
+                    case "missed_punch" -> {
+                        missedPunchDays = missedPunchDays.add(BigDecimal.ONE);
+                        if ("treat_as_lop".equals(missedPunchTreatment)) {
+                            lopDays = lopDays.add(BigDecimal.ONE);
+                        } else if ("present_until_approval".equals(missedPunchTreatment)) {
+                            presentDays = presentDays.add(BigDecimal.ONE);
+                        }
+                    }
+                    case "holiday", "weekly_off" -> {
+                    }
+                    default -> presentDays = presentDays.add(BigDecimal.ONE);
+                }
+            }
+        }
+        BigDecimal notRecordedDays = attendanceRows.isEmpty() ? BigDecimal.ZERO : workingDays.subtract(BigDecimal.valueOf(seenDates.size())).max(BigDecimal.ZERO);
+        BigDecimal divisor = "working_days".equals(lopBasis) ? workingDays : calendarDays;
+        BigDecimal perDaySalary = divisor.signum() > 0 ? money(fixedMonthlySalary.divide(divisor, 6, RoundingMode.HALF_UP)) : BigDecimal.ZERO;
+        BigDecimal payableDays = workingDays.subtract(lopDays).max(BigDecimal.ZERO);
+        if ("calendar_days".equals(lopBasis)) {
+            payableDays = payableDays.add(weekOffDays);
+        }
+        if (payableDays.compareTo(calendarDays) > 0) {
+            payableDays = calendarDays;
+        }
+        boolean requiresAttention = missedPunchDays.signum() > 0 && "hold".equals(missedPunchTreatment);
+        return map(
+                "calendar_days", money(calendarDays),
+                "working_days", money(workingDays),
+                "present_days", money(presentDays),
+                "half_day_count", money(halfDayCount),
+                "leave_days", money(leaveDays),
+                "paid_leave_days", money(paidLeaveDays),
+                "unpaid_leave_days", money(unpaidLeaveDays),
+                "lop_days", money(lopDays),
+                "holiday_days", BigDecimal.ZERO,
+                "week_off_days", money(weekOffDays),
+                "absent_days", money(absentDays),
+                "missed_punch_days", money(missedPunchDays),
+                "not_recorded_days", money(notRecordedDays),
+                "payable_days", money(payableDays),
+                "ot_hours", money(otHours),
+                "per_day_salary", perDaySalary,
+                "lop_deduction", money(perDaySalary.multiply(lopDays)),
+                "payment_status", requiresAttention ? "hold" : "pending",
+                "processing_status", requiresAttention ? "attention_required" : "generated",
+                "requires_attention", requiresAttention
+        );
+    }
+
+    private String normalizePayrollAttendanceStatus(Object raw) {
+        String status = clean(raw).toLowerCase(Locale.ROOT);
+        if (Set.of("checked_in", "checked_out", "late", "wfh").contains(status)) {
+            return "present";
+        }
+        if (Set.of("halfday", "half_day_present").contains(status)) {
+            return "half_day";
+        }
+        if ("unpaid_leave".equals(status)) {
+            return "lop";
+        }
+        if ("week_off".equals(status)) {
+            return "weekly_off";
+        }
+        return status;
+    }
+
+    private BigDecimal parsePayrollHours(Object raw) {
+        String text = clean(raw);
+        if (text.isBlank()) {
+            return BigDecimal.ZERO;
+        }
+        if (text.matches("^\\d{1,3}:\\d{1,2}(:\\d{1,2})?$")) {
+            String[] parts = text.split(":");
+            return BigDecimal.valueOf(Long.parseLong(parts[0])).add(BigDecimal.valueOf(Long.parseLong(parts[1])).divide(BigDecimal.valueOf(60), 6, RoundingMode.HALF_UP));
+        }
+        return number(text);
+    }
+
+    private Map<String, Object> payrollEarnings(Map<String, Object> assignment, List<Map<String, Object>> components, BigDecimal otHours, BigDecimal workingDays) {
+        BigDecimal fixedMonthlySalary = number(assignment.get("fixed_monthly_salary"));
+        BigDecimal annualCtc = number(assignment.get("annual_ctc"));
+        if (annualCtc.signum() == 0) {
+            annualCtc = fixedMonthlySalary.multiply(BigDecimal.valueOf(12));
+        }
+        List<Map<String, Object>> earnings = components.stream()
+                .filter(component -> "earning".equals(clean(component.get("component_type"))))
+                .toList();
+        Map<String, Object> context = new LinkedHashMap<>();
+        context.put("fixed_monthly_salary", fixedMonthlySalary);
+        context.put("annual_ctc", annualCtc);
+        context.put("basic", BigDecimal.ZERO);
+        context.put("gross_so_far", BigDecimal.ZERO);
+        Map<String, Object> basicComponent = findEarningComponent(earnings, "basic");
+        Map<String, Object> daComponent = findEarningComponent(earnings, "da", "dearness", "dearness_allowance");
+        BigDecimal basic = basicComponent.isEmpty() ? fixedMonthlySalary.multiply(BigDecimal.valueOf(0.4)) : componentAmount(basicComponent, context);
+        context.put("basic", basic);
+        context.put("gross_so_far", number(context.get("gross_so_far")).add(basic));
+        BigDecimal da = daComponent.isEmpty() ? BigDecimal.ZERO : componentAmount(daComponent, context);
+        context.put("gross_so_far", number(context.get("gross_so_far")).add(da));
+        BigDecimal hra = componentOrDefault(earnings, context, basic.multiply(BigDecimal.valueOf(0.4)), "hra");
+        context.put("gross_so_far", number(context.get("gross_so_far")).add(hra));
+        BigDecimal medical = componentOrDefault(earnings, context, BigDecimal.ZERO, "medical");
+        context.put("gross_so_far", number(context.get("gross_so_far")).add(medical));
+        BigDecimal travel = componentOrDefault(earnings, context, BigDecimal.ZERO, "travel", "travelling");
+        context.put("gross_so_far", number(context.get("gross_so_far")).add(travel));
+        BigDecimal conveyance = componentOrDefault(earnings, context, BigDecimal.ZERO, "conveyance");
+        context.put("gross_so_far", number(context.get("gross_so_far")).add(conveyance));
+        BigDecimal special = componentOrDefault(earnings, context, BigDecimal.ZERO, "special");
+        context.put("gross_so_far", number(context.get("gross_so_far")).add(special));
+        BigDecimal bonus = componentOrDefault(earnings, context, BigDecimal.ZERO, "bonus", "incentive");
+        context.put("gross_so_far", number(context.get("gross_so_far")).add(bonus));
+        Map<String, Object> otComponent = findEarningComponent(earnings, "overtime", "ot");
+        BigDecimal baseWithoutSpecial = basic.add(da).add(hra).add(medical).add(travel).add(conveyance);
+        if (baseWithoutSpecial.add(special).compareTo(fixedMonthlySalary) < 0) {
+            special = special.add(fixedMonthlySalary.subtract(baseWithoutSpecial).subtract(special));
+        }
+        BigDecimal configuredOtRate = number(otComponent.get("calculation_value"));
+        BigDecimal fallbackOtRate = workingDays.signum() > 0 ? fixedMonthlySalary.divide(workingDays.multiply(BigDecimal.valueOf(8)), 6, RoundingMode.HALF_UP) : BigDecimal.ZERO;
+        BigDecimal otRate = configuredOtRate.signum() > 0 ? configuredOtRate : fallbackOtRate;
+        BigDecimal otAmount = asBoolean(assignment.get("ot_applicable"), false) ? otHours.multiply(otRate) : BigDecimal.ZERO;
+        return map(
+                "basic", money(basic),
+                "basic_da", money(basic.add(da)),
+                "hra", money(hra),
+                "medical_allowance", money(medical),
+                "travel_allowance", money(travel),
+                "conveyance", money(conveyance),
+                "special_allowance", money(special),
+                "bonus_incentive", money(bonus),
+                "ot_amount", money(otAmount),
+                "ot_rate", money(otRate)
+        );
+    }
+
+    private BigDecimal componentOrDefault(List<Map<String, Object>> components, Map<String, Object> context, BigDecimal fallback, String... needles) {
+        Map<String, Object> component = findEarningComponent(components, needles);
+        return component.isEmpty() ? fallback : componentAmount(component, context);
+    }
+
+    private Map<String, Object> findEarningComponent(List<Map<String, Object>> components, String... needles) {
+        for (Map<String, Object> component : components) {
+            String token = componentToken(component);
+            Set<String> parts = Set.of(token.split("_"));
+            for (String needle : needles) {
+                if (token.contains(needle) || parts.contains(needle)) {
+                    return component;
+                }
+            }
+        }
+        return Map.of();
+    }
+
+    private String componentToken(Map<String, Object> component) {
+        return clean(component.get("component_code") + " " + component.get("component_name")).toLowerCase(Locale.ROOT);
+    }
+
+    private BigDecimal componentAmount(Map<String, Object> component, Map<String, Object> context) {
+        BigDecimal value = number(component.get("calculation_value"));
+        String method = clean(component.get("calculation_method"));
+        return switch (method) {
+            case "fixed_amount" -> value;
+            case "percentage_of_fixed_monthly_salary" -> number(context.get("fixed_monthly_salary")).multiply(value).divide(BigDecimal.valueOf(100), 6, RoundingMode.HALF_UP);
+            case "percentage_of_basic" -> number(context.get("basic")).multiply(value).divide(BigDecimal.valueOf(100), 6, RoundingMode.HALF_UP);
+            case "percentage_of_ctc" -> number(context.get("annual_ctc")).divide(BigDecimal.valueOf(12), 6, RoundingMode.HALF_UP).multiply(value).divide(BigDecimal.valueOf(100), 6, RoundingMode.HALF_UP);
+            case "percentage_of_gross" -> {
+                BigDecimal gross = number(context.get("gross_so_far"));
+                yield (gross.signum() == 0 ? number(context.get("fixed_monthly_salary")) : gross).multiply(value).divide(BigDecimal.valueOf(100), 6, RoundingMode.HALF_UP);
+            }
+            default -> BigDecimal.ZERO;
+        };
+    }
+
+    private Map<String, Object> payrollStatutory(Map<String, Object> assignment, BigDecimal grossEarned, BigDecimal fixedMonthlySalary) {
+        BigDecimal grossForEsi = grossEarned.signum() == 0 ? fixedMonthlySalary : grossEarned;
+        boolean esiAllowed = asBoolean(assignment.get("esi_applicable"), false) && grossForEsi.compareTo(BigDecimal.valueOf(21000)) <= 0;
+        String workState = clean(assignment.get("work_state")).toLowerCase(Locale.ROOT);
+        return map(
+                "esi_employee", esiAllowed ? money(grossForEsi.multiply(BigDecimal.valueOf(0.0075))) : BigDecimal.ZERO,
+                "esi_employer", esiAllowed ? money(grossForEsi.multiply(BigDecimal.valueOf(0.0325))) : BigDecimal.ZERO,
+                "professional_tax", asBoolean(assignment.get("pt_applicable"), false) && "karnataka".equals(workState) && fixedMonthlySalary.compareTo(BigDecimal.valueOf(25000)) >= 0 ? BigDecimal.valueOf(200) : BigDecimal.ZERO,
+                "tds", BigDecimal.ZERO
+        );
+    }
+
+    private Map<String, Object> recalculateMonthlyValues(Map<String, Object> row) {
+        Map<String, Object> payload = jsonMap(row.get("payload"));
+        BigDecimal grossSalary = money(number(row.get("gross_salary")).signum() == 0 ? number(row.get("fixed_monthly_salary")) : number(row.get("gross_salary")));
+        BigDecimal calendarDays = number(row.get("calendar_days"));
+        BigDecimal workingDays = number(row.get("working_days"));
+        BigDecimal lopDays = number(row.get("lop_days"));
+        String lopBasis = "working_days".equals(row.get("lop_calculation_basis")) ? "working_days" : "calendar_days";
+        BigDecimal divisor = "working_days".equals(lopBasis) ? workingDays : calendarDays;
+        BigDecimal salaryWorkedDays = money(divisor.subtract(lopDays).max(BigDecimal.ZERO));
+        BigDecimal payableDays = salaryRegisterPayableDays(row, lopBasis);
+        BigDecimal basicDa = money(number(row.get("basic_da")).signum() == 0 ? number(row.get("basic")) : number(row.get("basic_da")));
+        BigDecimal perDaySalary = divisor.signum() > 0 ? money(grossSalary.divide(divisor, 6, RoundingMode.HALF_UP)) : money(row.get("per_day_salary"));
+        BigDecimal basicDaEarned = divisor.signum() > 0 ? money(basicDa.multiply(salaryWorkedDays).divide(divisor, 6, RoundingMode.HALF_UP)) : BigDecimal.ZERO;
+        BigDecimal pfEmployeeRate = numberOrDefault(payload.get("pf_employee_rate"), BigDecimal.valueOf(12)).divide(BigDecimal.valueOf(100), 6, RoundingMode.HALF_UP);
+        BigDecimal pfEmployerRate = numberOrDefault(payload.get("pf_employer_rate"), BigDecimal.valueOf(12)).divide(BigDecimal.valueOf(100), 6, RoundingMode.HALF_UP);
+        BigDecimal pfWageLimit = numberOrDefault(payload.get("pf_wage_limit"), BigDecimal.valueOf(15000));
+        String pfDeductOn = clean(first(payload, "pf_deduct_on"));
+        if (pfDeductOn.isBlank()) {
+            pfDeductOn = clean(row.get("pf_deduct_on"));
+        }
+        if (pfDeductOn.isBlank()) {
+            pfDeductOn = "wage_ceiling";
+        }
+        Object explicitPfApplicable = payload.containsKey("pf_applicable") ? payload.get("pf_applicable") : row.get("pf_applicable");
+        boolean pfApplicable = explicitPfApplicable == null ? number(first(row, "pf_employee", "employee_pf")).signum() > 0 : asBoolean(explicitPfApplicable, false);
+        BigDecimal wageCeilingBase = divisor.signum() > 0 ? money(pfWageLimit.multiply(salaryWorkedDays).divide(divisor, 6, RoundingMode.HALF_UP)) : BigDecimal.ZERO;
+        boolean actualSalaryPf = Set.of("actual_salary", "actual_basic_da").contains(pfDeductOn);
+        BigDecimal basicDaForPf = pfApplicable ? money(actualSalaryPf ? basicDaEarned : wageCeilingBase) : BigDecimal.ZERO;
+        BigDecimal employeePf = pfApplicable ? money(basicDaForPf.multiply(pfEmployeeRate)) : BigDecimal.ZERO;
+        BigDecimal employerPf = pfApplicable ? money(basicDaForPf.multiply(pfEmployerRate)) : BigDecimal.ZERO;
+        BigDecimal grossEarned = money(perDaySalary.multiply(salaryWorkedDays));
+        BigDecimal bonus = money(row.get("bonus_incentive"));
+        BigDecimal otAmount = money(row.get("ot_amount"));
+        BigDecimal foodDeduction = money(row.get("food_other_deduction"));
+        BigDecimal otherDeduction = money(row.get("other_deduction"));
+        BigDecimal totalDeductions = money(employeePf
+                .add(number(row.get("esi_employee")))
+                .add(number(row.get("professional_tax")))
+                .add(number(row.get("tds")))
+                .add(foodDeduction)
+                .add(number(row.get("advance_deduction")))
+                .add(number(row.get("loan_recovery"))));
+        BigDecimal payableAfterDeduction = money(grossEarned.subtract(totalDeductions));
+        BigDecimal netPayable = money(payableAfterDeduction.add(bonus).add(otAmount).subtract(otherDeduction));
+        Map<String, Object> data = new LinkedHashMap<>(row);
+        data.put("gross_salary", grossSalary);
+        data.put("basic_da", basicDa);
+        data.put("worked_days", payableDays);
+        data.put("basic_da_earned", basicDaEarned);
+        data.put("basic_da_for_pf", basicDaForPf);
+        data.put("per_day_salary", perDaySalary);
+        data.put("gross_earned", grossEarned);
+        data.put("gross_earnings", money(grossEarned.add(bonus).add(otAmount)));
+        data.put("pf_employee", employeePf);
+        data.put("pf_employer", employerPf);
+        data.put("employee_pf", employeePf);
+        data.put("employer_pf", employerPf);
+        data.put("food_other_deduction", foodDeduction);
+        data.put("other_deduction", otherDeduction);
+        data.put("total_deductions", totalDeductions);
+        data.put("payable_after_deduction", payableAfterDeduction);
+        data.put("total_earnings", grossEarned);
+        data.put("net_payable", netPayable);
+        return data;
+    }
+
+    private BigDecimal salaryRegisterPayableDays(Map<String, Object> row, String lopBasis) {
+        BigDecimal calendarDays = number(row.get("calendar_days"));
+        BigDecimal workedDays = number(row.get("working_days")).subtract(number(row.get("lop_days"))).max(BigDecimal.ZERO);
+        BigDecimal weekOffDays = number(row.get("week_off_days"));
+        BigDecimal payableDays = "calendar_days".equals(lopBasis) ? workedDays.add(weekOffDays) : workedDays;
+        return money(calendarDays.signum() > 0 ? payableDays.min(calendarDays) : payableDays);
+    }
+
+    private YearMonth payrollYearMonth(String payrollMonth) {
+        try {
+            return YearMonth.parse(payrollMonth);
+        } catch (RuntimeException exc) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "Payroll month must be in YYYY-MM format.");
+        }
+    }
+
+    private int defaultWorkingDays(YearMonth month) {
+        int days = 0;
+        for (int day = 1; day <= month.lengthOfMonth(); day++) {
+            if (month.atDay(day).getDayOfWeek().getValue() != 7) {
+                days++;
+            }
+        }
+        return days;
+    }
+
+    private BigDecimal money(Object value) {
+        return number(value).setScale(2, RoundingMode.HALF_UP);
+    }
+
+    private BigDecimal numberOrDefault(Object value, BigDecimal fallback) {
+        if (value == null || clean(value).isBlank()) {
+            return fallback;
+        }
+        return number(value);
+    }
+
+    private void insertMonthlyProcessingAudit(AuthenticatedUser user, long entityId, String payrollMonth, Long rowId, Long employeeId, String action, Map<String, Object> newValue, String remarks) {
+        jdbc().update("""
+                INSERT INTO payroll_processing_audit_logs (
+                  entity_id, payroll_month, monthly_processing_id, employee_id, action, previous_value, new_value, remarks, created_by
+                )
+                VALUES (?, ?, ?, ?, ?, '{}'::jsonb, CAST(? AS jsonb), ?, ?)
+                """, entityId, payrollMonth, rowId, employeeId, action, json(newValue), remarks, user.id());
     }
 
     private Object monthlyValue(String field, Object value) {
@@ -2681,21 +3341,24 @@ public class PayrollService {
     }
 
     private void recalculateMonthlyRow(long entityId, long rowId) {
+        Map<String, Object> recalculated = recalculateMonthlyValues(monthlyProcessingRow(entityId, rowId));
+        List<String> fields = List.of(
+                "gross_salary", "basic_da", "worked_days", "basic_da_earned", "basic_da_for_pf",
+                "per_day_salary", "gross_earned", "gross_earnings", "pf_employee", "pf_employer",
+                "employee_pf", "employer_pf", "food_other_deduction", "other_deduction",
+                "total_deductions", "payable_after_deduction", "total_earnings", "net_payable"
+        );
+        List<Object> values = new ArrayList<>();
+        for (String field : fields) {
+            values.add(monthlyValue(field, recalculated.get(field)));
+        }
+        values.add(rowId);
+        values.add(entityId);
         jdbc().update("""
                 UPDATE payroll_monthly_processing
-                SET gross_earnings = fixed_monthly_salary + bonus_incentive + ot_amount,
-                    total_earnings = fixed_monthly_salary + bonus_incentive + ot_amount,
-                    total_deductions = pf_employee + esi_employee + professional_tax + tds + food_other_deduction
-                      + advance_deduction + loan_recovery + other_deduction,
-                    payable_after_deduction = fixed_monthly_salary + bonus_incentive + ot_amount
-                      - (pf_employee + esi_employee + professional_tax + tds + food_other_deduction
-                      + advance_deduction + loan_recovery + other_deduction),
-                    net_payable = fixed_monthly_salary + bonus_incentive + ot_amount
-                      - (pf_employee + esi_employee + professional_tax + tds + food_other_deduction
-                      + advance_deduction + loan_recovery + other_deduction),
-                    updated_at = now()
+                SET %s, updated_at = now()
                 WHERE id = ? AND entity_id = ?
-                """, rowId, entityId);
+                """.formatted(String.join(", ", fields.stream().map(field -> field + " = ?").toList())), values.toArray());
     }
 
     private Long importMonthlyProcessingRow(AuthenticatedUser user, long entityId, Map<String, Object> row) {
@@ -2716,10 +3379,20 @@ public class PayrollService {
         if (employeeId == null) {
             throw new ApiException(HttpStatus.BAD_REQUEST, "Employee is required for payroll import row.");
         }
-        Map<String, Object> assignment = new LinkedHashMap<>(row);
-        assignment.put("employee_id", employeeId);
-        assignment.putIfAbsent("fixed_monthly_salary", row.get("net_payable"));
-        Long id = upsertMonthlyProcessingRow(user, entityId, payrollMonth, assignment, true);
+        Map<String, Object> imported = new LinkedHashMap<>();
+        for (String field : MONTHLY_PROCESSING_WRITE_FIELDS) {
+            imported.put(field, row.get(field));
+        }
+        imported.put("entity_id", entityId);
+        imported.put("payroll_month", payrollMonth);
+        imported.put("employee_id", employeeId);
+        imported.putIfAbsent("fixed_monthly_salary", row.get("net_payable"));
+        imported.putIfAbsent("gross_salary", row.get("fixed_monthly_salary"));
+        imported.putIfAbsent("payment_status", defaultText(row.get("payment_status"), "pending"));
+        imported.putIfAbsent("processing_status", defaultText(row.get("processing_status"), "imported"));
+        imported.putIfAbsent("lop_calculation_basis", defaultText(row.get("lop_calculation_basis"), "calendar_days"));
+        imported.put("payload", jsonMap(row.get("payload")));
+        Long id = upsertMonthlyProcessingRow(user, recalculateMonthlyValues(imported), true);
         return Objects.requireNonNull(id);
     }
 

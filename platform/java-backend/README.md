@@ -312,12 +312,13 @@ The Java backend has a Payroll route foundation for the current frontend contrac
 - Leave balances, leave ledger, leave dashboard, leave applications, attendance records, bulk attendance imports, self check-in/out, approvals, advances/loans, payout reimbursements, payout batches, salary advice, monthly processing, reports, notifications, and tickets.
 - Approved leave, approved WFH, and approved missed-punch now synchronize generated attendance rows from Java.
 - Leave applications now recalculate Java leave balances and write opening/application leave ledger rows.
+- Monthly payroll generation now calculates assignment, salary component, attendance, recovery, statutory, and net-pay values in Java.
 - Java-owned Flyway schema is in `src/main/resources/db/migration/V3__payroll_tables.sql`.
 
 The route foundation is ready for parity testing, but FastAPI remains the source of truth until these behavior checks pass:
 
 - Remaining attendance edge-case parity.
-- Monthly payroll calculation parity against Python.
+- Live monthly payroll data parity against Python.
 - Frontend Payroll critical-flow smoke against Java in local `db` mode.
 
 Latest default verification:

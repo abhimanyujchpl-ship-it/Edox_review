@@ -483,6 +483,11 @@ class EdoxJnbApiApplicationTests {
                 .contains("syncApprovedWfhAttendance")
                 .contains("generateSalaryAdviceDraft")
                 .contains("generateMonthlyPayroll")
+                .contains("buildGeneratedMonthlyProcessingRow")
+                .contains("payrollAttendanceSummary")
+                .contains("payrollEarnings")
+                .contains("payrollStatutory")
+                .contains("recalculateMonthlyValues")
                 .contains("recordPayoutPayment")
                 .contains("listPayrollTickets");
     }
