@@ -32,6 +32,7 @@ from app.core.security import LocalAuthUser, get_current_user
 from app.models.admin import AdminFinancialYear
 from app.models.company import Company
 from app.models.tenancy import EntityBook, EntityBranch, EntityGstin, WorkspaceLicense
+from app.modules.compliance.api.gst_ledgers_month_close import router as gst_ledgers_month_close_router
 from app.modules.compliance.services.gst_books_connector import build_tally_connector_books_stage
 from app.modules.compliance.services.gst_portal_cloud_files import (
     GstPortalCloudFileError,
@@ -28423,6 +28424,9 @@ async def gst_tagging_b2c_tagged(
         period_scope=period_scope,
         scope=scope,
     )
+
+
+router.include_router(gst_ledgers_month_close_router)
 
 
 @router.api_route(
