@@ -19,6 +19,7 @@ import java.sql.Timestamp;
 import java.time.LocalDate;
 import java.time.LocalTime;
 import java.time.OffsetDateTime;
+import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
@@ -34,6 +35,7 @@ public class PayrollService {
 
     private static final TypeReference<Object> JSON_VALUE = new TypeReference<>() {
     };
+    private static final ZoneId INDIA_ZONE = ZoneId.of("Asia/Kolkata");
     private static final List<String> MENU_ITEMS = List.of(
             "Onboarding Assistant",
             "Dashboard",
@@ -1606,12 +1608,18 @@ public class PayrollService {
     }
 
     private void syncApprovedOperationSideEffects(OperationDefinition definition, AuthenticatedUser user, long entityId, long recordId, Map<String, Object> operationData) {
+        Map<String, Object> payload = operationPayloadForSideEffect(operationData);
+        if ("leave-applications".equals(definition.route())) {
+            if ("approved".equalsIgnoreCase(clean(operationData.get("status")))) {
+                syncApprovedLeaveAttendance(entityId, user, recordId, payload);
+            }
+            syncLeaveBalancesForApplication(entityId, user, payload);
+            return;
+        }
         if (!"approved".equalsIgnoreCase(clean(operationData.get("status")))) {
             return;
         }
-        Map<String, Object> payload = operationPayloadForSideEffect(operationData);
         switch (definition.route()) {
-            case "leave-applications" -> syncApprovedLeaveAttendance(entityId, user, recordId, payload);
             case "approvals/missed-punch" -> syncApprovedMissedPunchAttendance(entityId, user, recordId, payload);
             case "approvals/wfh-approval" -> syncApprovedWfhAttendance(entityId, user, recordId, payload);
             default -> {
@@ -1663,6 +1671,484 @@ public class PayrollService {
             );
             upsertSideEffectAttendance(entityId, user, "LEAVE-" + recordId + "-" + dateText, date, attendanceStatus, attendancePayload);
         }
+    }
+
+    private void syncLeaveBalancesForApplication(long entityId, AuthenticatedUser user, Map<String, Object> payload) {
+        Map<String, Object> employeeRow = loadLeaveBalanceEmployee(entityId, payload);
+        if (employeeRow.isEmpty() || !isActiveEmployeeMasterRow(employeeRow)) {
+            return;
+        }
+        Map<String, Object> employee = leaveBalanceEmployee(employeeRow);
+        if (employee.get("id") == null) {
+            return;
+        }
+        recalculateLeaveBalancesForEmployee(entityId, user, employee);
+    }
+
+    private List<Map<String, Object>> recalculateLeaveBalancesForEmployee(long entityId, AuthenticatedUser user, Map<String, Object> employee) {
+        int year = LocalDate.now(INDIA_ZONE).getYear();
+        int monthNumber = LocalDate.now(INDIA_ZONE).getMonthValue();
+        List<Map<String, Object>> leaveTypes = loadActiveLeaveTypes(entityId);
+        List<Map<String, Object>> applications = loadEmployeeLeaveApplications(entityId, employee, year);
+        Map<String, BigDecimal> quotaMap = loadLeaveTemplateQuotaMap(entityId, clean(employee.get("leaveTemplate")));
+        Set<String> holidayDates = loadHolidayDates(entityId);
+        List<Map<String, Object>> balances = new ArrayList<>();
+
+        for (Map<String, Object> leaveType : leaveTypes) {
+            BigDecimal[] openingAndAccrual = resolveOpeningAndAccrual(leaveType, quotaMap, monthNumber);
+            BigDecimal openingBalance = openingAndAccrual[0];
+            BigDecimal accruedLeave = openingAndAccrual[1];
+            BigDecimal usedLeave = BigDecimal.ZERO;
+            BigDecimal pendingLeave = BigDecimal.ZERO;
+            BigDecimal lopDays = BigDecimal.ZERO;
+            List<Map<String, Object>> matchingApplications = applications.stream()
+                    .filter(row -> leaveTypeMatchesApplication(row, leaveType))
+                    .toList();
+
+            for (Map<String, Object> row : matchingApplications) {
+                Map<String, Object> rowPayload = jsonMap(row.get("payload"));
+                BigDecimal days = numberOrFallback(rowPayload.get("leave_days"), calculateLeaveDays(rowPayload, holidayDates));
+                String status = clean(first(row, "status")).toLowerCase(Locale.ROOT);
+                if (status.isBlank()) {
+                    status = clean(rowPayload.get("status")).toLowerCase(Locale.ROOT);
+                }
+                boolean unpaid = unpaidLeave(rowPayload, leaveType);
+                BigDecimal rowLopDays = numberOrFallback(rowPayload.get("lop_days"), unpaid ? days : BigDecimal.ZERO);
+                if ("pending".equals(status) && !unpaid) {
+                    pendingLeave = pendingLeave.add(days);
+                }
+                if ("approved".equals(status)) {
+                    lopDays = lopDays.add(rowLopDays);
+                    if (!unpaid) {
+                        usedLeave = usedLeave.add(days.subtract(rowLopDays).max(BigDecimal.ZERO));
+                    }
+                }
+            }
+
+            BigDecimal availableBalance = openingBalance.add(accruedLeave).subtract(usedLeave).subtract(pendingLeave).max(BigDecimal.ZERO);
+            Map<String, Object> balancePayload = map(
+                    "formula", "Opening + Accrued - Approved Used - Pending Blocked",
+                    "leave_template", employee.get("leaveTemplate")
+            );
+            List<Map<String, Object>> rows = jdbc().queryForList("""
+                    INSERT INTO payroll_leave_balances (
+                      entity_id, employee_id, employee_code, employee_name, leave_type_id, leave_type_code,
+                      leave_type_name, balance_year, opening_balance, accrued_leave, used_leave, pending_leave,
+                      available_balance, lop_days, payload, is_active, created_by, updated_by
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CAST(? AS jsonb), TRUE, ?, ?)
+                    ON CONFLICT (entity_id, employee_id, lower(leave_type_code), balance_year)
+                    WHERE leave_type_code IS NOT NULL
+                    DO UPDATE SET
+                      employee_code = EXCLUDED.employee_code,
+                      employee_name = EXCLUDED.employee_name,
+                      leave_type_id = EXCLUDED.leave_type_id,
+                      leave_type_name = EXCLUDED.leave_type_name,
+                      opening_balance = EXCLUDED.opening_balance,
+                      accrued_leave = EXCLUDED.accrued_leave,
+                      used_leave = EXCLUDED.used_leave,
+                      pending_leave = EXCLUDED.pending_leave,
+                      available_balance = EXCLUDED.available_balance,
+                      lop_days = EXCLUDED.lop_days,
+                      payload = EXCLUDED.payload,
+                      is_active = TRUE,
+                      updated_by = EXCLUDED.updated_by,
+                      updated_at = now()
+                    RETURNING *
+                    """,
+                    entityId,
+                    asLong(employee.get("id")),
+                    blankToNull(clean(employee.get("employeeCode"))),
+                    blankToNull(clean(employee.get("employeeName"))),
+                    asLong(leaveType.get("id")),
+                    blankToNull(clean(leaveType.get("leaveTypeCode"))),
+                    blankToNull(clean(leaveType.get("leaveTypeName"))),
+                    year,
+                    openingBalance,
+                    accruedLeave,
+                    usedLeave,
+                    pendingLeave,
+                    availableBalance,
+                    lopDays,
+                    json(balancePayload),
+                    user.id(),
+                    user.id());
+            if (rows.isEmpty()) {
+                continue;
+            }
+            Map<String, Object> balanceRow = rowPayload(rows.get(0));
+            balances.add(balanceRow);
+            BigDecimal currentBalance = number(balanceRow.get("available_balance"));
+            upsertOpeningLeaveLedger(entityId, user, employee, leaveType, openingBalance, currentBalance);
+            for (Map<String, Object> row : matchingApplications) {
+                Map<String, Object> rowPayload = jsonMap(row.get("payload"));
+                BigDecimal days = numberOrFallback(rowPayload.get("leave_days"), calculateLeaveDays(rowPayload, holidayDates));
+                writeLeaveApplicationLedger(entityId, user, employee, leaveType, row, days, currentBalance);
+            }
+        }
+        return balances;
+    }
+
+    private Map<String, Object> loadLeaveBalanceEmployee(long entityId, Map<String, Object> payload) {
+        Long employeeId = asLong(payload.get("employee_id"));
+        String employeeCode = clean(first(payload, "employee_code", "employeeCode"));
+        String employeeName = clean(first(payload, "employee_name", "employeeName"));
+        if (employeeId == null && employeeCode.isBlank() && employeeName.isBlank()) {
+            return Map.of();
+        }
+        List<Map<String, Object>> rows;
+        if (employeeId != null) {
+            rows = jdbc().queryForList("""
+                    SELECT id, record_code, display_name, payload, is_active
+                    FROM payroll_master_records
+                    WHERE id = ? AND entity_id = ? AND master_type = 'employee' AND deleted_at IS NULL
+                    ORDER BY updated_at DESC, id DESC
+                    LIMIT 1
+                    """, employeeId, entityId);
+        } else if (!employeeCode.isBlank()) {
+            rows = jdbc().queryForList("""
+                    SELECT id, record_code, display_name, payload, is_active
+                    FROM payroll_master_records
+                    WHERE entity_id = ? AND master_type = 'employee' AND deleted_at IS NULL
+                      AND upper(coalesce(payload->>'employee_code', record_code, '')) = upper(?)
+                    ORDER BY updated_at DESC, id DESC
+                    LIMIT 1
+                    """, entityId, employeeCode);
+        } else {
+            rows = jdbc().queryForList("""
+                    SELECT id, record_code, display_name, payload, is_active
+                    FROM payroll_master_records
+                    WHERE entity_id = ? AND master_type = 'employee' AND deleted_at IS NULL
+                      AND lower(coalesce(payload->>'display_name', payload->>'employee_name', display_name, '')) = lower(?)
+                    ORDER BY updated_at DESC, id DESC
+                    LIMIT 1
+                    """, entityId, employeeName);
+        }
+        return rows.isEmpty() ? Map.of() : rowPayload(rows.get(0));
+    }
+
+    private Map<String, Object> leaveBalanceEmployee(Map<String, Object> row) {
+        Map<String, Object> payload = jsonMap(row.get("payload"));
+        String employeeCode = clean(first(payload, "employee_code", "employeeCode"));
+        if (employeeCode.isBlank()) {
+            employeeCode = clean(row.get("record_code"));
+        }
+        String employeeName = clean(first(payload, "display_name", "employee_name", "employeeName"));
+        if (employeeName.isBlank()) {
+            employeeName = clean(row.get("display_name"));
+        }
+        return map(
+                "id", asLong(row.get("id")),
+                "employeeCode", employeeCode.isBlank() ? null : employeeCode.toUpperCase(Locale.ROOT),
+                "employeeName", blankToNull(employeeName),
+                "leaveTemplate", blankToNull(clean(first(payload, "leave_template_mapping", "leave_template", "leave_template_name")))
+        );
+    }
+
+    private boolean isActiveEmployeeMasterRow(Map<String, Object> row) {
+        if (Boolean.FALSE.equals(row.get("is_active"))) {
+            return false;
+        }
+        return !inactiveStatus(jsonMap(row.get("payload")).get("employee_status"));
+    }
+
+    private List<Map<String, Object>> loadActiveLeaveTypes(long entityId) {
+        List<Map<String, Object>> rows = rowPayloads(jdbc().queryForList("""
+                SELECT id, record_code, display_name, payload, is_active
+                FROM payroll_master_records
+                WHERE entity_id = ? AND master_type = 'leave_type' AND deleted_at IS NULL
+                ORDER BY display_name ASC, id ASC
+                """, entityId));
+        List<Map<String, Object>> leaveTypes = new ArrayList<>();
+        for (Map<String, Object> row : rows) {
+            if (!isActiveLeaveTypeRow(row)) {
+                continue;
+            }
+            Map<String, Object> leaveType = leaveTypeFromRow(row);
+            if (!leaveType.isEmpty()) {
+                leaveTypes.add(leaveType);
+            }
+        }
+        return leaveTypes;
+    }
+
+    private boolean isActiveLeaveTypeRow(Map<String, Object> row) {
+        if (Boolean.FALSE.equals(row.get("is_active"))) {
+            return false;
+        }
+        return !inactiveStatus(jsonMap(row.get("payload")).get("status"));
+    }
+
+    private Map<String, Object> leaveTypeFromRow(Map<String, Object> row) {
+        Map<String, Object> payload = jsonMap(row.get("payload"));
+        String leaveTypeName = clean(first(payload, "leave_type_name", "leaveTypeName"));
+        if (leaveTypeName.isBlank()) {
+            leaveTypeName = clean(row.get("display_name"));
+        }
+        String leaveTypeCode = clean(first(payload, "leave_type_code", "leaveTypeCode"));
+        if (leaveTypeCode.isBlank()) {
+            leaveTypeCode = clean(row.get("record_code"));
+        }
+        if (leaveTypeName.isBlank() && leaveTypeCode.isBlank()) {
+            return Map.of();
+        }
+        return map(
+                "id", asLong(row.get("id")),
+                "leaveTypeName", blankToNull(leaveTypeName),
+                "leaveTypeCode", leaveTypeCode.isBlank() ? null : leaveTypeCode.toUpperCase(Locale.ROOT),
+                "paidUnpaid", defaultText(first(payload, "paid_unpaid", "paidUnpaid"), "Paid"),
+                "annualQuota", number(first(payload, "annual_quota", "annualQuota")),
+                "monthlyAccrual", number(first(payload, "monthly_accrual", "monthlyAccrual")),
+                "payload", payload
+        );
+    }
+
+    private Set<String> loadHolidayDates(long entityId) {
+        Set<String> dates = new java.util.LinkedHashSet<>();
+        List<Map<String, Object>> rows = jdbc().queryForList("""
+                SELECT payload
+                FROM payroll_master_records
+                WHERE entity_id = ? AND master_type = 'holiday' AND is_active IS TRUE AND deleted_at IS NULL
+                """, entityId);
+        for (Map<String, Object> row : rows) {
+            String holidayDate = clean(jsonMap(row.get("payload")).get("holiday_date"));
+            if (holidayDate.length() >= 10) {
+                dates.add(holidayDate.substring(0, 10));
+            }
+        }
+        return dates;
+    }
+
+    private Map<String, BigDecimal> loadLeaveTemplateQuotaMap(long entityId, String templateValue) {
+        if (templateValue.isBlank()) {
+            return Map.of();
+        }
+        List<Map<String, Object>> rows = jdbc().queryForList("""
+                SELECT payload
+                FROM payroll_master_records
+                WHERE entity_id = ? AND master_type = 'leave_template' AND deleted_at IS NULL
+                  AND (
+                    lower(display_name) = lower(?)
+                    OR lower(record_code) = lower(?)
+                    OR lower(payload->>'template_name') = lower(?)
+                    OR lower(payload->>'template_code') = lower(?)
+                  )
+                ORDER BY is_active DESC, updated_at DESC, id DESC
+                LIMIT 1
+                """, entityId, templateValue, templateValue, templateValue, templateValue);
+        if (rows.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, Object> payload = jsonMap(rows.get(0).get("payload"));
+        Object quotas = first(payload, "leave_type_quotas", "leave_types");
+        Object parsed = quotas instanceof String string ? parseJson(string) : quotas;
+        Map<String, BigDecimal> quotaMap = new LinkedHashMap<>();
+        if (parsed instanceof List<?> list) {
+            for (Object item : list) {
+                Map<String, Object> quota = jsonMap(item);
+                putLeaveQuota(quotaMap, first(quota, "leave_type", "leave_type_code", "code", "name"), first(quota, "quota", "annual_quota", "days"));
+            }
+        } else if (parsed instanceof Map<?, ?> raw) {
+            raw.forEach((key, value) -> putLeaveQuota(quotaMap, key, value));
+        }
+        return quotaMap;
+    }
+
+    private void putLeaveQuota(Map<String, BigDecimal> quotaMap, Object key, Object value) {
+        String token = leaveBalanceToken(key);
+        if (!token.isBlank()) {
+            quotaMap.put(token, number(value));
+        }
+    }
+
+    private BigDecimal[] resolveOpeningAndAccrual(Map<String, Object> leaveType, Map<String, BigDecimal> quotaMap, int monthNumber) {
+        BigDecimal templateQuota = quotaMap.get(leaveBalanceToken(leaveType.get("leaveTypeCode")));
+        if (templateQuota == null) {
+            templateQuota = quotaMap.get(leaveBalanceToken(leaveType.get("leaveTypeName")));
+        }
+        if (templateQuota != null) {
+            return new BigDecimal[]{templateQuota, BigDecimal.ZERO};
+        }
+        BigDecimal annualQuota = number(leaveType.get("annualQuota"));
+        if (annualQuota.signum() > 0) {
+            return new BigDecimal[]{annualQuota, BigDecimal.ZERO};
+        }
+        BigDecimal monthlyAccrual = number(leaveType.get("monthlyAccrual"));
+        if (monthlyAccrual.signum() > 0) {
+            return new BigDecimal[]{BigDecimal.ZERO, monthlyAccrual.multiply(BigDecimal.valueOf(monthNumber))};
+        }
+        return new BigDecimal[]{BigDecimal.ZERO, BigDecimal.ZERO};
+    }
+
+    private List<Map<String, Object>> loadEmployeeLeaveApplications(long entityId, Map<String, Object> employee, int year) {
+        Long employeeId = asLong(employee.get("id"));
+        String employeeCode = clean(employee.get("employeeCode"));
+        String employeeName = clean(employee.get("employeeName"));
+        if (employeeId == null && employeeCode.isBlank() && employeeName.isBlank()) {
+            return List.of();
+        }
+        return rowPayloads(jdbc().queryForList("""
+                SELECT *
+                FROM payroll_leave_applications
+                WHERE entity_id = ?
+                  AND deleted_at IS NULL
+                  AND (
+                    (? IS NOT NULL AND employee_id = ?)
+                    OR (? <> '' AND upper(coalesce(employee_code, payload->>'employee_code', '')) = upper(?))
+                    OR (? <> '' AND lower(coalesce(employee_name, payload->>'employee_name', '')) = lower(?))
+                  )
+                  AND coalesce(payload->>'from_date', to_char(operation_date, 'YYYY-MM-DD'), '') LIKE ?
+                ORDER BY created_at ASC, id ASC
+                """, entityId, employeeId, employeeId, employeeCode, employeeCode, employeeName, employeeName, year + "-%"));
+    }
+
+    private boolean leaveTypeMatchesApplication(Map<String, Object> row, Map<String, Object> leaveType) {
+        Map<String, Object> payload = jsonMap(row.get("payload"));
+        String token = leaveBalanceToken(payload.get("leave_type"));
+        String code = leaveBalanceToken(leaveType.get("leaveTypeCode"));
+        String name = leaveBalanceToken(leaveType.get("leaveTypeName"));
+        return !token.isBlank() && (token.equals(code) || token.equals(name) || (!code.isBlank() && token.contains(code)) || (!name.isBlank() && token.contains(name)));
+    }
+
+    private boolean unpaidLeave(Map<String, Object> payload, Map<String, Object> leaveType) {
+        String text = String.join(" ",
+                leaveBalanceToken(payload.get("leave_type")),
+                leaveBalanceToken(payload.get("paid_unpaid")),
+                leaveBalanceToken(payload.get("leave_payment_type")),
+                leaveBalanceToken(leaveType.get("paidUnpaid")),
+                leaveBalanceToken(leaveType.get("leaveTypeName")),
+                leaveBalanceToken(leaveType.get("leaveTypeCode"))
+        );
+        List<String> tokens = List.of(text.split("\\s+"));
+        return text.contains("unpaid") || text.contains("loss of pay") || tokens.contains("lop") || tokens.contains("lwp");
+    }
+
+    private BigDecimal calculateLeaveDays(Map<String, Object> payload, Set<String> holidayDates) {
+        List<LocalDate> dates = dateRange(payload.get("from_date"), payload.get("to_date"));
+        if (dates.isEmpty()) {
+            return BigDecimal.ZERO;
+        }
+        if (asBoolean(payload.get("half_day"), false) && Objects.equals(clean(payload.get("from_date")), clean(payload.get("to_date")))) {
+            return BigDecimal.valueOf(0.5);
+        }
+        long days = dates.stream()
+                .filter(date -> date.getDayOfWeek().getValue() != 7)
+                .filter(date -> !holidayDates.contains(date.toString()))
+                .count();
+        return BigDecimal.valueOf(days);
+    }
+
+    private BigDecimal numberOrFallback(Object value, BigDecimal fallback) {
+        if (value == null || clean(value).isBlank()) {
+            return fallback;
+        }
+        return number(value);
+    }
+
+    private void upsertOpeningLeaveLedger(long entityId, AuthenticatedUser user, Map<String, Object> employee, Map<String, Object> leaveType, BigDecimal openingBalance, BigDecimal balance) {
+        if (openingBalance.signum() <= 0) {
+            return;
+        }
+        Long employeeId = asLong(employee.get("id"));
+        if (employeeId == null) {
+            return;
+        }
+        String leaveTypeCode = clean(leaveType.get("leaveTypeCode"));
+        boolean exists = exists("""
+                SELECT 1
+                FROM payroll_leave_ledger
+                WHERE entity_id = ?
+                  AND employee_id = ?
+                  AND lower(coalesce(leave_type_code, '')) = lower(?)
+                  AND transaction_type = 'Opening Balance'
+                  AND reference_type = 'leave_balance'
+                LIMIT 1
+                """, entityId, employeeId, leaveTypeCode);
+        if (exists) {
+            return;
+        }
+        jdbc().update("""
+                INSERT INTO payroll_leave_ledger (
+                  entity_id, employee_id, employee_code, employee_name, leave_type_id, leave_type_code,
+                  leave_type_name, transaction_type, credit, debit, balance, reference_type, remarks, created_by, updated_by
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, 'Opening Balance', ?, 0, ?, 'leave_balance', 'Opening balance initialized from leave setup.', ?, ?)
+                """,
+                entityId,
+                employeeId,
+                blankToNull(clean(employee.get("employeeCode"))),
+                blankToNull(clean(employee.get("employeeName"))),
+                asLong(leaveType.get("id")),
+                blankToNull(leaveTypeCode),
+                blankToNull(clean(leaveType.get("leaveTypeName"))),
+                openingBalance,
+                balance,
+                user.id(),
+                user.id());
+    }
+
+    private void writeLeaveApplicationLedger(long entityId, AuthenticatedUser user, Map<String, Object> employee, Map<String, Object> leaveType, Map<String, Object> applicationRow, BigDecimal days, BigDecimal balance) {
+        String status = clean(first(applicationRow, "status")).toLowerCase(Locale.ROOT);
+        Map<String, Object> payload = jsonMap(applicationRow.get("payload"));
+        if (status.isBlank()) {
+            status = clean(payload.get("status")).toLowerCase(Locale.ROOT);
+        }
+        String transactionType = switch (status) {
+            case "pending" -> "Leave Applied";
+            case "approved" -> "Leave Approved";
+            case "rejected" -> "Leave Rejected";
+            case "cancelled" -> "Leave Cancelled";
+            default -> "";
+        };
+        Long applicationId = asLong(applicationRow.get("id"));
+        if (transactionType.isBlank() || applicationId == null) {
+            return;
+        }
+        boolean exists = exists("""
+                SELECT 1
+                FROM payroll_leave_ledger
+                WHERE entity_id = ?
+                  AND reference_type = 'leave_application'
+                  AND reference_id = ?
+                  AND transaction_type = ?
+                LIMIT 1
+                """, entityId, applicationId, transactionType);
+        if (exists) {
+            return;
+        }
+        BigDecimal credit = Set.of("rejected", "cancelled").contains(status) ? days : BigDecimal.ZERO;
+        BigDecimal debit = Set.of("pending", "approved").contains(status) ? days : BigDecimal.ZERO;
+        jdbc().update("""
+                INSERT INTO payroll_leave_ledger (
+                  entity_id, employee_id, employee_code, employee_name, leave_type_id, leave_type_code,
+                  leave_type_name, transaction_type, credit, debit, balance, reference_type, reference_id,
+                  remarks, created_by, updated_by
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'leave_application', ?, ?, ?, ?)
+                """,
+                entityId,
+                asLong(employee.get("id")),
+                blankToNull(clean(employee.get("employeeCode"))),
+                blankToNull(clean(employee.get("employeeName"))),
+                asLong(leaveType.get("id")),
+                blankToNull(clean(leaveType.get("leaveTypeCode"))),
+                blankToNull(clean(leaveType.get("leaveTypeName"))),
+                transactionType,
+                credit,
+                debit,
+                balance,
+                applicationId,
+                transactionType + " for " + leaveDaysText(days) + " day(s).",
+                user.id(),
+                user.id());
+    }
+
+    private String leaveDaysText(BigDecimal days) {
+        return days.stripTrailingZeros().toPlainString();
+    }
+
+    private String leaveBalanceToken(Object value) {
+        return clean(value).toLowerCase(Locale.ROOT);
     }
 
     private void syncApprovedMissedPunchAttendance(long entityId, AuthenticatedUser user, long recordId, Map<String, Object> payload) {
@@ -1873,7 +2359,7 @@ public class PayrollService {
         }
         List<LocalDate> dates = new ArrayList<>();
         LocalDate current = startDate;
-        while (!current.isAfter(endDate)) {
+        while (!current.isAfter(endDate) && dates.size() < 370) {
             dates.add(current);
             current = current.plusDays(1);
         }
