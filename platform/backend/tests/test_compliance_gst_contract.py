@@ -387,6 +387,9 @@ class ComplianceGstContractTests(unittest.TestCase):
             "UNIQUE (client_id, gstin, financial_year, return_type, return_period, file_name, sha256)",
             source,
         )
+        self.assertIn("ALTER TABLE public.%I ADD COLUMN %I %s", source)
+        self.assertIn("('gstr1_data', 'workspace_id', 'BIGINT')", source)
+        self.assertIn("('gst_month_close_status', 'metadata', 'JSONB NOT NULL DEFAULT ''{}''::jsonb')", source)
 
 
 if __name__ == "__main__":
