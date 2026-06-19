@@ -47,7 +47,7 @@ Future Flyway work should split this state into reviewed tables only after the r
 
 26AS route migration is complete for the known public route contracts. The platform backend no longer mounts `form26as_proxy`, and platform launch scripts no longer start or watch the legacy Node sidecar on `3310`.
 
-The remaining 26AS work is database design: decide when to split the current JSONB state row into reviewed Flyway-owned relational tables during the Java/Spring Boot migration.
+The Java/Spring Boot migration added `V7__compliance_26as_state.sql` for the current JSONB state table. The remaining database design work is deciding when to split the JSONB state row into reviewed relational Flyway tables after route-level parity is accepted.
 
 ## Current Test Coverage
 

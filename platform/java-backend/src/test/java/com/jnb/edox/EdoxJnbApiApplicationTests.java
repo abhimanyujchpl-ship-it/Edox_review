@@ -14,6 +14,7 @@ import com.jnb.edox.context.RequestContextHolder;
 import com.jnb.edox.files.FileStorageService;
 import com.jnb.edox.files.ReportExportService;
 import com.jnb.edox.files.StoredUpload;
+import com.jnb.edox.form26as.Form26asService;
 import com.jnb.edox.health.JavaBackendHealthController;
 import com.jnb.edox.health.DatabaseReadinessController;
 import com.jnb.edox.masteradmin.MasterAdminService;
@@ -89,6 +90,9 @@ class EdoxJnbApiApplicationTests {
 
     @Autowired
     private PayrollService payrollService;
+
+    @Autowired
+    private Form26asService form26asService;
 
     @Autowired
     private ObjectProvider<JdbcTemplate> jdbcTemplateProvider;
@@ -458,6 +462,11 @@ class EdoxJnbApiApplicationTests {
     }
 
     @Test
+    void form26asFlywayMigrationIsOwnedByJavaPath() {
+        assertThat(new ClassPathResource("db/migration/V7__compliance_26as_state.sql").exists()).isTrue();
+    }
+
+    @Test
     void payrollOperationsRoutesAreOwnedByJavaController() throws Exception {
         String controller = Files.readString(java.nio.file.Path.of("src/main/java/com/jnb/edox/payroll/PayrollOperationsController.java"));
         String service = Files.readString(java.nio.file.Path.of("src/main/java/com/jnb/edox/payroll/PayrollService.java"));
@@ -499,6 +508,44 @@ class EdoxJnbApiApplicationTests {
                 .contains("recalculateMonthlyValues")
                 .contains("recordPayoutPayment")
                 .contains("listPayrollTickets");
+    }
+
+    @Test
+    void form26asFoundationRoutesAreOwnedByJavaController() throws Exception {
+        String controller = Files.readString(java.nio.file.Path.of("src/main/java/com/jnb/edox/form26as/Form26asController.java"));
+        String service = Files.readString(java.nio.file.Path.of("src/main/java/com/jnb/edox/form26as/Form26asService.java"));
+
+        assertThat(controller)
+                .contains("/api/compliance_26as")
+                .contains("/health")
+                .contains("/dashboard")
+                .contains("/clients")
+                .contains("/years")
+                .contains("/profile/upload-config")
+                .contains("/profile/customers");
+        assertThat(service)
+                .contains("compliance_26as_state")
+                .contains("TaxLens 26AS")
+                .contains("profileUploadConfig")
+                .contains("profileCustomers")
+                .contains("ADD_CLIENT")
+                .contains("ADD_YEAR");
+    }
+
+    @Test
+    void form26asRoutesFailSafelyWhenDatabaseIsNotConfigured() {
+        if (Boolean.TRUE.equals(databaseReadinessController.dbReadiness().getBody().get("configured"))) {
+            return;
+        }
+
+        assertThat(form26asService.health())
+                .containsEntry("module", "TaxLens 26AS")
+                .containsEntry("ok", true)
+                .containsEntry("backend", "platform");
+        assertThatThrownBy(() -> form26asService.clients())
+                .isInstanceOf(ApiException.class)
+                .extracting("status")
+                .isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
     }
 
     @Test

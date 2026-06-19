@@ -91,9 +91,9 @@ Required preparation:
   - `V1__baseline_existing_schema.sql`
   - `V2__tracker_tables.sql`
   - `V3__payroll_tables.sql`
-  - `V4__compliance_26as_tables.sql`
-  - `V5__gst_portal_tables.sql`
   - `V6__compliance_gst_tables.sql`
+  - `V7__compliance_26as_state.sql`
+  - `V8__gst_portal_tables.sql`
 
 ## Immediate Next Slice
 

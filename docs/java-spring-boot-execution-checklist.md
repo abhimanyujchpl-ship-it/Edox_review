@@ -784,30 +784,61 @@ Notes:
 
 ### Go 13 - 26AS Module
 
-Status: `[ ]`
+Status: `[~]`
 
 Goal: Move 26AS APIs while preserving embedded frontend behavior.
 
 Checklist:
 
-- [ ] Implement `/api/compliance_26as/*`.
-- [ ] Implement health/dashboard/client/year/profile routes.
+- [~] Implement `/api/compliance_26as/*`.
+- [x] Implement health/dashboard/client/year/profile foundation routes.
 - [ ] Implement Books Data Dock routes.
 - [ ] Implement 26AS Data Dock routes.
 - [ ] Implement Recon Hub, Credit Link, reconciliation, gaps, and TDS Receivables routes.
 - [ ] Implement Form 26AS portal sync state routes.
 - [ ] Implement multipart parser routes for Books/26AS/TRACES uploads.
-- [ ] Draft or move Flyway ownership for 26AS state tables before Java owns writes.
+- [x] Draft or move Flyway ownership for 26AS state tables before Java owns writes.
 
 Verification:
 
 - [ ] Embedded 26AS frontend works through Java in local mode.
 - [ ] Upload/preview/save/export behavior matches Python.
-- [ ] No `3310` dependency is restored.
+- [x] No `3310` dependency is restored in this Java slice.
+- [x] Java tests pass with 26AS foundation route ownership and no-DB safe-failure coverage.
+- [x] Live Java-vs-Python read smoke for `sai` matches status/count behavior on health, dashboard, clients, years, profile upload-config, and profile customers.
 
 Deliverable:
 
-- Java 26AS route group.
+- Java 26AS route group foundation.
+
+Go 13 findings:
+
+- Added `V7__compliance_26as_state.sql` to Java Flyway. This keeps the current Python-native 26AS persistence shape: one `compliance_26as_state` JSONB row with `id`, `version`, `saved_at`, and `data`.
+- Used `V7` instead of the earlier conceptual `V4` slot because the schema ownership inventory already has a Compliance GST `V6` draft; this avoids lower-number migration ambiguity in environments that may have seen later migrations.
+- Added Java `Form26asController` and `Form26asService` under `platform/java-backend/src/main/java/com/jnb/edox/form26as`.
+- Implemented Java routes:
+  - `GET /api/compliance_26as/health`
+  - `GET /api/compliance_26as/dashboard`
+  - `GET /api/compliance_26as/clients`
+  - `POST /api/compliance_26as/clients`
+  - `PATCH /api/compliance_26as/clients/{clientId}`
+  - `GET /api/compliance_26as/years`
+  - `POST /api/compliance_26as/years`
+  - `GET /api/compliance_26as/profile/upload-config`
+  - `GET /api/compliance_26as/profile/customers`
+- The Java service mirrors the Python JSONB state-array names and dashboard calculations for the implemented read routes. It does not add Java runtime DDL; schema ownership is through Flyway.
+- Live smoke was run with Java on `8126`, Python on `8116`, DB profile enabled, Flyway disabled, and Hikari capped at two connections.
+- Live Java-vs-Python 26AS read smoke for user `sai` matched:
+  - Login: `200` / `200`.
+  - `/api/compliance_26as/health`: `200` / `200`.
+  - `/api/compliance_26as/dashboard`: `200` / `200`, both with 10 top-level dashboard keys.
+  - `/api/compliance_26as/clients`: `200` / `200`, both with 17 rows.
+  - `/api/compliance_26as/years`: `200` / `200`, both with 19 rows.
+  - `/api/compliance_26as/profile/upload-config?entity_id=20`: `200` / `200`.
+  - `/api/compliance_26as/profile/customers?entity_id=20`: `200` / `200`.
+- Remaining Go 13 work is the heavier write/parser surface: Books Data Dock, 26AS ZIP/parser/save/export, TRACES parser, Recon Hub, Credit Link, reconciliation/gaps, TDS Receivables, and portal Form 26AS sync state routes.
+- Verification command: `..\..\.tmp\apache-maven-3.9.9\bin\mvn.cmd test`
+- Result: `Tests run: 34, Failures: 0, Errors: 0, Skipped: 0`.
 
 ### Go 14 - GST Portal Module
 
@@ -1070,3 +1101,4 @@ Each domain go should satisfy this before being marked complete:
 | 2026-06-19 | Go 12 Payroll parity follow-up added Java self check-in/out edge guards and manual attendance duplicate merge/block policy; default Java tests pass, live Payroll parity remains pending. |
 | 2026-06-19 | Go 12 live Payroll smoke found and fixed Java platform-admin Payroll access bypass; Java now matches Python denial behavior for unmapped user `sai`, and positive Payroll smoke remains blocked until a mapped Payroll user is available. |
 | 2026-06-19 | Go 12 live Payroll positive smoke added Payroll User Management mapping `95` for `sai`, confirmed Java/Python `200` parity on critical Payroll Admin read routes, and aligned salary-advice monthly-processing validation for required month and payment status. |
+| 2026-06-19 | Go 13 26AS foundation added Java-owned `V7__compliance_26as_state.sql`, Java health/dashboard/client/year/profile routes, no-DB safe-failure coverage, and live Java/Python read smoke parity for `sai`. |

@@ -11,9 +11,9 @@ Current baseline decision:
 - Tracker moved in Go 9, so the validated `V2__tracker_tables.sql` draft is now copied into this Java migration folder.
 - Payroll foundation moved in Go 11, so the validated `V3__payroll_tables.sql` draft is now copied into this Java migration folder.
 - `V3__payroll_tables.sql` intentionally avoids hard Payroll `entity_id -> companies(id)` foreign keys until the documented orphan `payroll_master_records` cleanup is complete.
+- 26AS foundation moved in Go 13 as `V7__compliance_26as_state.sql`. This intentionally keeps the current JSONB state table shape. It uses `V7` instead of the earlier conceptual `V4` slot because a Compliance GST `V6` draft already exists in the Python-side migration inventory.
 
 Expected later Java migrations:
 
-- `V4__compliance_26as_tables.sql`
-- `V5__gst_portal_tables.sql`
-- `V6__compliance_gst_tables.sql`
+- `V8__gst_portal_tables.sql`
+- `V9__compliance_gst_tables.sql` or a reviewed copy of the existing Compliance GST draft if Flyway ordering is still clean in the target environment

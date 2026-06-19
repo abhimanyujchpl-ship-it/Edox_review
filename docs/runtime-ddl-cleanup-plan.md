@@ -20,7 +20,7 @@ This list is guarded by `platform/backend/tests/test_runtime_ddl_cleanup_plan.py
 | `platform/backend/scripts/init_db_schema.py` | Manual SQLAlchemy metadata bootstrap script. | Existing Python bootstrap | Retire after Java/Flyway foundation can initialize the database. Do not use as Java production schema owner. |
 | `platform/backend/app/modules/external-connectors/services/traces_service.py` | Creates and alters TRACES persistence/cache/history/download/session tables and indexes on demand. | External Connectors | Move server-owned persistence to an External Connectors Flyway migration. Keep browser automation outside Java. |
 | `platform/backend/app/modules/external-connectors/services/income_tax_service.py` | Creates Income Tax saved-file and e-pay rows tables/indexes on demand. | External Connectors | Move to the same External Connectors Flyway migration family as TRACES persistence. |
-| `platform/backend/app/modules/compliance/services/form26as_state.py` | Creates the configured 26AS JSONB state table on first use. | 26AS | Keep temporarily for the current single-backend milestone. Add a minimal Flyway migration for the JSONB state table before Java owns 26AS; design relational split later. |
+| `platform/backend/app/modules/compliance/services/form26as_state.py` | Creates the configured 26AS JSONB state table on first use. | 26AS | Java Go 13 added `V7__compliance_26as_state.sql` for the JSONB state table. Keep the Python runtime DDL temporarily until Python 26AS writes are retired; design relational split later. |
 | `platform/backend/app/modules/finance_reporting/api/retail_mis.py` | Creates retail MIS ordering audit table/index and adds display-order column. | Accounting/Finance Reporting | Move into a Retail MIS or Finance Reporting Flyway migration before Java owns finance reporting. |
 
 ## Cleanup Sequence
@@ -32,7 +32,7 @@ This list is guarded by `platform/backend/tests/test_runtime_ddl_cleanup_plan.py
 | 3 | TEAM draft | All TEAM tables and indexes from `_team_schema_migrations()` are in Flyway. |
 | 4 | External Connectors draft | TRACES and Income Tax server-owned persistence tables/indexes are in Flyway; browser/portal automation remains outside Java. |
 | 5 | TDS draft | `compliance_tds_*`, `tds_filing_*`, and `lower_no_deduction` are in Flyway. |
-| 6 | 26AS state draft | Minimal `compliance_26as_state` JSONB table is in Flyway; relational normalization remains a separate design task. |
+| 6 | 26AS state draft | Completed in Java Go 13 as `V7__compliance_26as_state.sql`; relational normalization remains a separate design task. |
 | 7 | Finance/Accounting drafts | Retail MIS runtime DDL and other finance/accounting SQLAlchemy-owned tables are moved into reviewed domain migrations. |
 | 8 | Remove startup DDL | Delete or disable domain startup DDL only after its migration has been validated against an existing database copy and a clean scratch database. |
 

@@ -63,7 +63,7 @@ Recommended initial Java dependencies:
 | 1 | Core platform/auth/tenancy/Master Admin | Preserve `/api/auth/*`, `/api/auth/master-admin/login`, `/api/me`, `/api/companies`, and `/api/master-admin/*`; keep standalone Master Admin out of Java. |
 | 2 | Tracker | Existing `V2__tracker_tables.sql` is the pattern for domain Flyway ownership; preserve platform 404 for unknown Tracker paths. |
 | 3 | Accounting/Books/KYC/Reports/Finance Reporting | Move after core context is stable; retire the Retail MIS runtime DDL through Flyway before Java owns this area. |
-| 4 | 26AS | Add the 26AS Flyway draft/state migration before Java owns the JSONB state behavior. |
+| 4 | 26AS | `V7__compliance_26as_state.sql` now owns the JSONB state table shape for Java; continue route-group migration before frontend cutover. |
 | 5 | GST Portal | Keep top-level GST Portal separate from Compliance GST and preserve platform 404 for unknown GST Portal paths. |
 | 6 | Payroll | Move only after `tools/audit_payroll_entity_scope.py` exits cleanly and business-approved remap/delete decisions are complete. |
 | 7 | Compliance TDS | Preserve the platform bridge contracts under `/api/compliance/tds/*`. |
@@ -77,7 +77,7 @@ Recommended initial Java dependencies:
 | --- | --- |
 | Payroll orphan company references | Hard Payroll company FKs remain blocked until the cleanup plan is executed and the audit exits cleanly. |
 | Runtime DDL still exists | Do not remove FastAPI `metadata.create_all` globally until core/auth/tenancy and every listed runtime-DDL source has Flyway coverage. |
-| 26AS and GST Portal Flyway drafts are still pending | Add migrations before Java owns those domains. |
+| GST Portal Flyway draft is still pending; 26AS relational split remains pending | 26AS has the minimal Java JSONB state migration in `V7__compliance_26as_state.sql`; add GST Portal migration before Java owns that domain, and design 26AS relational tables only after route parity is accepted. |
 | TRACES automation is a workstation/browser boundary | Spring Boot must not auto-start Node/Playwright or absorb CAPTCHA/OTP browser automation. |
 | Compliance GST is large | Split by existing route groups and keep the current contract guard as the acceptance baseline. |
 | Domain-specific file/download storage paths | Go 8 added the shared Java file/report baseline. Portal, 26AS, GST, and TRACES must still map their own storage roots before those domain file-serving routes move. |
