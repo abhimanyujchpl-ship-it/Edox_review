@@ -4,7 +4,7 @@ This is the parallel Java Spring Boot backend for the Edox_JW migration.
 
 Current status:
 
-- Go 3 database/Flyway foundation only.
+- Go 4 shared API/error/request-context foundation only.
 - Runs separately from the Python backend.
 - Default local port: `8126`.
 - Current Python backend remains the source of truth on `8116`.
@@ -25,7 +25,27 @@ Health checks:
 - `http://127.0.0.1:8126/api/health`
 - `http://127.0.0.1:8126/api/java-backend/health`
 - `http://127.0.0.1:8126/api/java-backend/db-readiness`
+- `http://127.0.0.1:8126/api/java-backend/request-context`
 - `http://127.0.0.1:8126/actuator/health`
+
+## Shared API Foundation
+
+Go 4 adds the shared behavior that future migrated route groups should use:
+
+- `X-Request-Id` is accepted from the client or generated server-side.
+- The same `X-Request-Id` is returned on the response.
+- `X-License-Id`, `X-Workspace-Id`, and `workspace_id` are parsed into a request context.
+- Authenticated user fields exist in the request context as a scaffold; real session/user loading starts in Go 5.
+- API errors keep FastAPI-compatible `detail` while also carrying status/path/request metadata.
+- Unknown `/api/**` paths have a platform 404 fallback instead of any sidecar proxy behavior.
+
+File handling placeholders:
+
+- `EDOX_MAX_FILE_SIZE`, default `50MB`
+- `EDOX_MAX_REQUEST_SIZE`, default `60MB`
+- `EDOX_UPLOAD_ROOT`
+- `EDOX_EXPORT_ROOT`
+- `EDOX_DOWNLOAD_ROOT`
 
 ## Database And Flyway
 

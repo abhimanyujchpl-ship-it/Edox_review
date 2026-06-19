@@ -250,29 +250,67 @@ Go 3 findings:
 
 ### Go 4 - Shared API, Error, And Request Context Foundation
 
-Status: `[ ]`
+Status: `[x]`
 
 Goal: Add the shared behavior needed before real route migration.
 
 Checklist:
 
-- [ ] Add standard API response/error model matching the current FastAPI behavior as closely as practical.
-- [ ] Add request ID or correlation handling if supported by starter.
-- [ ] Add authenticated user request context.
-- [ ] Add selected license/workspace context.
-- [ ] Add `x-license-id` handling.
-- [ ] Add common not-found behavior for unknown platform routes.
-- [ ] Add file upload/download size and content-type config placeholders.
+- [x] Add standard API response/error model matching the current FastAPI behavior as closely as practical.
+- [x] Add request ID or correlation handling if supported by starter.
+- [x] Add authenticated user request context scaffold. Real session/user loading remains in Go 5.
+- [x] Add selected license/workspace context.
+- [x] Add `x-license-id` handling.
+- [x] Add common not-found behavior for unknown platform routes.
+- [x] Add file upload/download size and content-type config placeholders.
 
 Verification:
 
-- [ ] Java returns stable JSON error payloads.
-- [ ] Unknown routes do not silently proxy to old sidecars.
-- [ ] Shared context can be tested without moving a large module.
+- [x] Java returns stable JSON error payloads.
+- [x] Unknown routes do not silently proxy to old sidecars.
+- [x] Shared context can be tested without moving a large module.
 
 Deliverable:
 
 - Shared Java API foundation ready for auth migration.
+
+Go 4 findings:
+
+- Added Java API error classes:
+  - `ApiErrorResponse`
+  - `ApiException`
+  - `GlobalApiExceptionHandler`
+  - `ApiFallbackController`
+- Error payloads keep a FastAPI-compatible `detail` field and add Java-side metadata:
+  - `status`
+  - `error`
+  - `path`
+  - `request_id`
+  - `timestamp`
+- Added `EdoxRequestContextFilter` and request context holder.
+- Request context now parses:
+  - `X-Request-Id`
+  - `X-License-Id`
+  - `X-Workspace-Id`
+  - `workspace_id`
+- Added authenticated-user context fields as null-safe scaffolding:
+  - `user_id`
+  - `username`
+  - `role`
+  - `master_admin`
+- Added Java-only diagnostic endpoint `/api/java-backend/request-context`.
+- Added platform fallback for unknown `/api/**` routes. This returns 404 JSON and does not restore sidecar proxy behavior.
+- Added file size/path placeholders:
+  - `EDOX_MAX_FILE_SIZE`
+  - `EDOX_MAX_REQUEST_SIZE`
+  - `EDOX_UPLOAD_ROOT`
+  - `EDOX_EXPORT_ROOT`
+  - `EDOX_DOWNLOAD_ROOT`
+- Extended CORS request headers to allow `X-Workspace-Id`.
+- Renamed the request context filter to `EdoxRequestContextFilter` after Spring Boot 4 exposed a framework bean named `requestContextFilter`.
+- Verified with default Java tests:
+  - `..\..\.tmp\apache-maven-3.9.9\bin\mvn.cmd test`
+  - Result: 6 tests passed.
 
 ### Go 5 - Auth, Session, And `/api/me`
 
@@ -754,3 +792,4 @@ Each domain go should satisfy this before being marked complete:
 | 2026-06-19 | Go 1 completed: starter cloned into ignored `.tmp/`, inspected, and clean-scaffold decision recorded. |
 | 2026-06-19 | Go 2 completed: clean `platform/java-backend` Spring Boot scaffold added and verified with Maven tests. |
 | 2026-06-19 | Go 3 completed: opt-in PostgreSQL/Flyway profile added and baseline verified against disposable PostgreSQL. |
+| 2026-06-19 | Go 4 completed: shared Java API error/request-context foundation added and verified with Maven tests. |

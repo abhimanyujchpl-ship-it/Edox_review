@@ -3,6 +3,10 @@ spring:
     name: edox-jnb-api
   profiles:
     active: ${SPRING_PROFILES_ACTIVE:local}
+  servlet:
+    multipart:
+      max-file-size: ${EDOX_MAX_FILE_SIZE:50MB}
+      max-request-size: ${EDOX_MAX_REQUEST_SIZE:60MB}
 
 server:
   port: ${SERVER_PORT:8126}
@@ -22,6 +26,10 @@ management:
 edox:
   cors:
     allowed-origin: ${EDOX_FRONTEND_ORIGIN:http://127.0.0.1:5513}
+  files:
+    upload-root: ${EDOX_UPLOAD_ROOT:}
+    export-root: ${EDOX_EXPORT_ROOT:}
+    download-root: ${EDOX_DOWNLOAD_ROOT:}
   flyway:
     baseline-on-migrate: true
     baseline-version: 1
