@@ -868,13 +868,15 @@ public class PayrollService {
         OperationDefinition definition = operationDefinition(key);
         AuthenticatedUser user = corePlatformService.requireAuthenticated(authentication);
         long entityId = requirePayrollAccess(authentication, asLong(payload.get("entity_id")));
+        Map<String, Object> workingPayload = new LinkedHashMap<>(payload);
         try {
+            recordId = resolveAttendanceDuplicateTarget(definition, entityId, recordId, workingPayload);
             Long savedId;
             if (recordId == null) {
-                savedId = insertOperationRecord(definition, user, entityId, payload);
+                savedId = insertOperationRecord(definition, user, entityId, workingPayload);
             } else {
                 operationRow(definition, entityId, recordId);
-                updateOperationRecord(definition, user, entityId, recordId, payload);
+                updateOperationRecord(definition, user, entityId, recordId, workingPayload);
                 savedId = recordId;
             }
             Map<String, Object> data = operationRow(definition, entityId, Objects.requireNonNull(savedId));
@@ -1015,28 +1017,45 @@ public class PayrollService {
         if (employeeName.isBlank()) {
             employeeName = clean(user.fullName()).isBlank() ? user.username() : user.fullName();
         }
-        LocalDate today = LocalDate.now();
+        LocalDate today = LocalDate.now(INDIA_ZONE);
         String payrollMonth = today.format(DateTimeFormatter.ofPattern("yyyy-MM"));
-        String time = LocalTime.now().format(DateTimeFormatter.ofPattern("HH:mm:ss"));
+        String time = LocalTime.now(INDIA_ZONE).format(DateTimeFormatter.ofPattern("HH:mm:ss"));
         String status = checkout ? "checked_out" : "checked_in";
+        String currentStatus = checkout ? "Checked Out" : "Checked In";
+        String operationKey = selfCheckOperationKey(employeeId, employeeCode, employeeName, today);
         Map<String, Object> body = map(
                 "source", "self_checkin",
                 "employee_id", employeeId,
                 "employee_code", employeeCode,
                 "employee_name", employeeName,
+                "department_id", first(employee, "departmentId", "department_id"),
+                "designation_id", first(employee, "designationId", "designation_id"),
                 "department", first(employee, "department", "department_name"),
                 "designation", first(employee, "designation", "designation_name"),
                 "payroll_month", payrollMonth,
                 "attendance_date", today.toString(),
                 "check_date", today.toString(),
+                "checkin_key", operationKey,
                 "check_time", time,
                 "action_type", checkout ? "check_out" : "check_in",
+                "current_status", currentStatus,
+                "status", status,
+                "activity_status", status,
+                "attendance_status", status,
+                "final_attendance_status", status,
                 "location", first(payload, "location", "location_name"),
+                "location_placeholder", first(payload, "location", "location_name"),
                 "location_address", payload.get("location_address"),
                 "latitude", payload.get("latitude"),
                 "longitude", payload.get("longitude"),
                 "remarks", first(payload, "remark", "remarks")
         );
+        body.put(checkout ? "check_out_time" : "check_in_time", time);
+        body.put(checkout ? "check_out_location" : "check_in_location", first(payload, "location", "location_name"));
+        body.put(checkout ? "check_out_location_address" : "check_in_location_address", payload.get("location_address"));
+        body.put(checkout ? "check_out_latitude" : "check_in_latitude", payload.get("latitude"));
+        body.put(checkout ? "check_out_longitude" : "check_in_longitude", payload.get("longitude"));
+        body.put(checkout ? "check_out_remark" : "check_in_remark", first(payload, "remark", "remarks"));
         try {
             List<Map<String, Object>> existing = jdbc().queryForList("""
                     SELECT *
@@ -1044,6 +1063,7 @@ public class PayrollService {
                     WHERE entity_id = ?
                       AND operation_date = ?
                       AND deleted_at IS NULL
+                      AND payload->>'source' = 'self_checkin'
                       AND (
                         (? IS NOT NULL AND employee_id = ?)
                         OR (? <> '' AND upper(coalesce(employee_code, payload->>'employee_code', '')) = upper(?))
@@ -1054,26 +1074,106 @@ public class PayrollService {
                     """, entityId, Date.valueOf(today), employeeId, employeeId, employeeCode, employeeCode, employeeName, employeeName);
             Long recordId;
             if (existing.isEmpty()) {
+                if (checkout) {
+                    throw new ApiException(HttpStatus.UNPROCESSABLE_CONTENT, "Please check in first before check out.");
+                }
+                Map<String, Object> duplicate = findDuplicateAttendance(entityId, today, body);
+                if (!duplicate.isEmpty()) {
+                    throw new ApiException(HttpStatus.UNPROCESSABLE_CONTENT, duplicateAttendanceMessage(body, duplicate));
+                }
                 Map<String, Object> merged = new LinkedHashMap<>(body);
                 merged.put("entity_id", entityId);
-                merged.put("status", status);
-                merged.put("check_in_time", checkout ? null : time);
-                merged.put("check_out_time", checkout ? time : null);
                 recordId = insertOperationRecord(operationDefinition("attendance/checkins"), user, entityId, merged);
             } else {
-                recordId = asLong(existing.get(0).get("id"));
+                Map<String, Object> existingRow = existing.get(0);
+                if (!checkout) {
+                    throw new ApiException(HttpStatus.UNPROCESSABLE_CONTENT, "Check-in already completed for today.");
+                }
+                if (selfCheckIsCheckedOut(existingRow)) {
+                    throw new ApiException(HttpStatus.UNPROCESSABLE_CONTENT, "Check-out already completed for today.");
+                }
+                recordId = asLong(existingRow.get("id"));
+                Map<String, Object> merged = new LinkedHashMap<>(jsonMap(existingRow.get("payload")));
+                merged.putAll(body);
                 jdbc().update("""
                         UPDATE payroll_attendance_records
                         SET status = ?, check_out_time = COALESCE(?, check_out_time), check_in_time = COALESCE(check_in_time, ?),
                             activity_status = ?, attendance_status = ?, final_attendance_status = ?,
-                            payload = payload || CAST(? AS jsonb), updated_by = ?, updated_at = now()
+                            payload = CAST(? AS jsonb), updated_by = ?, updated_at = now()
                         WHERE id = ? AND entity_id = ?
-                        """, status, checkout ? time : null, checkout ? null : time, status, status, status, json(body), user.id(), recordId, entityId);
+                        """, status, time, null, status, status, status, json(merged), user.id(), recordId, entityId);
             }
-            return map("success", true, "data", operationRow(operationDefinition("attendance/checkins"), entityId, recordId), "message", checkout ? "Checked out successfully." : "Checked in successfully.");
+            return map("success", true, "data", operationRow(operationDefinition("attendance/checkins"), entityId, recordId), "message", checkout ? "Check-out saved successfully." : "Check-in saved successfully.");
         } catch (DataAccessException exc) {
             throw databaseUnavailable(exc);
         }
+    }
+
+    private Long resolveAttendanceDuplicateTarget(OperationDefinition definition, long entityId, Long recordId, Map<String, Object> payload) {
+        if (!definition.attendanceRecord()) {
+            return recordId;
+        }
+        Date operationDate = operationDateFor(definition, payload);
+        if (operationDate == null) {
+            return recordId;
+        }
+        Map<String, Object> duplicate = findDuplicateAttendance(entityId, operationDate.toLocalDate(), payload, recordId);
+        if (duplicate.isEmpty()) {
+            return recordId;
+        }
+        if (recordId != null) {
+            throw new ApiException(HttpStatus.UNPROCESSABLE_CONTENT, duplicateAttendanceMessage(payload, duplicate));
+        }
+        Map<String, Object> merged = mergeManualAttendancePayload(definition, payload, duplicate);
+        payload.clear();
+        payload.putAll(merged);
+        return asLong(duplicate.get("id"));
+    }
+
+    private Map<String, Object> mergeManualAttendancePayload(OperationDefinition definition, Map<String, Object> payload, Map<String, Object> duplicate) {
+        Map<String, Object> duplicatePayload = jsonMap(duplicate.get("payload"));
+        Map<String, Object> merged = new LinkedHashMap<>(duplicatePayload);
+        merged.putAll(payload);
+        merged.put("source", clean(payload.get("source")).isBlank() ? "manual_attendance" : payload.get("source"));
+        Object existingKey = first(payload, definition.keyField(), "operation_key", "request_code", "record_code");
+        if (clean(existingKey).isBlank()) {
+            existingKey = first(duplicatePayload, definition.keyField(), "operation_key", "request_code", "record_code");
+        }
+        if (clean(existingKey).isBlank()) {
+            existingKey = duplicate.get("operation_key");
+        }
+        if (!clean(existingKey).isBlank() && !clean(existingKey).toUpperCase(Locale.ROOT).startsWith("AUTO-ABSENT-")) {
+            merged.put(definition.keyField(), existingKey);
+        } else {
+            merged.remove(definition.keyField());
+        }
+        if (clean(merged.get("payroll_month")).isBlank()) {
+            merged.put("payroll_month", first(duplicate, "payroll_month"));
+        }
+        return merged;
+    }
+
+    private String duplicateAttendanceMessage(Map<String, Object> payload, Map<String, Object> row) {
+        String employeeName = defaultText(first(payload, "employee_name", "employeeName", "display_name"), defaultText(row.get("employee_name"), "this employee"));
+        Object attendanceDate = first(payload, "attendance_date", "check_date", "date", "operation_date");
+        if (attendanceDate == null) {
+            attendanceDate = first(row, "attendance_date", "operation_date");
+        }
+        return "Attendance already exists for " + employeeName + " on " + defaultText(attendanceDate, "this date") + ". Please edit the existing row instead of creating a duplicate.";
+    }
+
+    private String selfCheckOperationKey(Long employeeId, String employeeCode, String employeeName, LocalDate attendanceDate) {
+        String employeeKey = !clean(employeeCode).isBlank() ? employeeCode : employeeId != null ? String.valueOf(employeeId) : defaultText(employeeName, "EMPLOYEE");
+        return "SELF-CHECKIN-" + employeeKey + "-" + attendanceDate;
+    }
+
+    private boolean selfCheckIsCheckedOut(Map<String, Object> row) {
+        Map<String, Object> payload = jsonMap(row.get("payload"));
+        String rowStatus = clean(row.get("status")).toLowerCase(Locale.ROOT).replace(' ', '_');
+        String currentStatus = clean(payload.get("current_status")).toLowerCase(Locale.ROOT).replace(' ', '_');
+        return "checked_out".equals(rowStatus)
+                || !clean(payload.get("check_out_time")).isBlank()
+                || "checked_out".equals(currentStatus);
     }
 
     public Map<String, Object> listSalaryAdvice(Authentication authentication, Long entityId, String month) {
@@ -2332,11 +2432,27 @@ public class PayrollService {
     }
 
     private Map<String, Object> findDuplicateAttendance(long entityId, LocalDate attendanceDate, Map<String, Object> payload) {
+        return findDuplicateAttendance(entityId, attendanceDate, payload, null);
+    }
+
+    private Map<String, Object> findDuplicateAttendance(long entityId, LocalDate attendanceDate, Map<String, Object> payload, Long excludeRecordId) {
         Long employeeId = asLong(payload.get("employee_id"));
         String employeeCode = clean(first(payload, "employee_code", "employeeCode"));
         String employeeName = clean(first(payload, "employee_name", "employeeName"));
         if (employeeId == null && employeeCode.isBlank() && employeeName.isBlank()) {
             return Map.of();
+        }
+        List<Object> params = new ArrayList<>();
+        params.add(entityId);
+        params.add(Date.valueOf(attendanceDate));
+        params.add(employeeId);
+        params.add(employeeId);
+        params.add(employeeCode);
+        params.add(employeeCode);
+        params.add(employeeName);
+        params.add(employeeName);
+        if (excludeRecordId != null) {
+            params.add(excludeRecordId);
         }
         List<Map<String, Object>> rows = jdbc().queryForList("""
                 SELECT *
@@ -2349,9 +2465,10 @@ public class PayrollService {
                     OR (? <> '' AND upper(coalesce(employee_code, payload->>'employee_code', '')) = upper(?))
                     OR (? <> '' AND lower(coalesce(employee_name, payload->>'employee_name', '')) = lower(?))
                   )
+                  %s
                 ORDER BY updated_at DESC, id DESC
                 LIMIT 1
-                """, entityId, Date.valueOf(attendanceDate), employeeId, employeeId, employeeCode, employeeCode, employeeName, employeeName);
+                """.formatted(excludeRecordId == null ? "" : "AND id <> ?"), params.toArray());
         return rows.isEmpty() ? Map.of() : rowPayload(rows.get(0));
     }
 
@@ -2477,8 +2594,8 @@ public class PayrollService {
                 case "department_id" -> values.add(asLong(first(payload, "department_id", "departmentId")));
                 case "shift_id" -> values.add(asLong(first(payload, "shift_id", "shiftId")));
                 case "attendance_date" -> values.add(date(first(payload, "attendance_date", "check_date", definition.dateField())));
-                case "check_in_time" -> values.add(blankToNull(clean(first(payload, "check_in_time", "in_time", "check_time"))));
-                case "check_out_time" -> values.add(blankToNull(clean(first(payload, "check_out_time", "out_time"))));
+                case "check_in_time" -> values.add(blankToNull(clean(checkInValue(payload))));
+                case "check_out_time" -> values.add(blankToNull(clean(checkOutValue(payload))));
                 case "work_hours" -> values.add(blankToNull(clean(first(payload, "work_hours", "total_hours"))));
                 case "ot_hours" -> values.add(blankToNull(clean(first(payload, "ot_hours"))));
                 case "late_by_minutes" -> values.add(longOrZero(first(payload, "late_by_minutes", "late_by")));
@@ -2509,10 +2626,24 @@ public class PayrollService {
                 body.putIfAbsent("attendance_date", clean(attendanceDate));
                 body.putIfAbsent("check_date", clean(attendanceDate));
             }
-            body.putIfAbsent("in_time", first(payload, "check_in_time", "in_time", "check_time"));
-            body.putIfAbsent("out_time", first(payload, "check_out_time", "out_time"));
+            body.putIfAbsent("in_time", checkInValue(payload));
+            body.putIfAbsent("out_time", checkOutValue(payload));
         }
         return body;
+    }
+
+    private Object checkInValue(Map<String, Object> payload) {
+        if ("check_out".equalsIgnoreCase(clean(payload.get("action_type")))) {
+            return first(payload, "check_in_time", "in_time");
+        }
+        return first(payload, "check_in_time", "in_time", "check_time");
+    }
+
+    private Object checkOutValue(Map<String, Object> payload) {
+        if ("check_out".equalsIgnoreCase(clean(payload.get("action_type")))) {
+            return first(payload, "check_out_time", "out_time", "check_time");
+        }
+        return first(payload, "check_out_time", "out_time");
     }
 
     private String payrollMonthFor(OperationDefinition definition, Map<String, Object> payload) {

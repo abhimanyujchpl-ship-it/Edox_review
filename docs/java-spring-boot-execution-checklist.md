@@ -718,7 +718,7 @@ Remaining before Payroll cutover:
 
 - Run live frontend smoke for Payroll dashboard, onboarding, business settings, master setup, salary structures, and salary assignments through Java `8126`.
 - Compare Java route behavior against `platform/backend/tests/test_payroll_native_routes.py`.
-- Keep Payroll rollback in Python until Java passes remaining attendance edge cases, live payroll generation parity, approvals, payouts, reports, notifications, and ticket behavior.
+- Keep Payroll rollback in Python until Java passes live attendance/payroll generation parity, approvals, payouts, reports, notifications, and ticket behavior.
 - Do not add hard Payroll `entity_id -> companies(id)` foreign keys until the documented orphan `payroll_master_records` cleanup is completed and re-audited.
 
 ### Go 12 - Payroll Operations, Approvals, Payouts, And Reports
@@ -739,7 +739,7 @@ Checklist:
 - [x] Preserve approved leave, approved WFH, and approved missed-punch attendance-row side effects documented in `docs/flyway-baseline-decision.md`.
 - [x] Preserve leave balance/ledger recalculation for leave applications documented in `docs/flyway-baseline-decision.md`.
 - [x] Preserve monthly payroll generation calculations for assignment, component, attendance, recovery, statutory, and net-pay fields.
-- [ ] Preserve remaining attendance edge cases documented in `docs/flyway-baseline-decision.md`.
+- [x] Preserve self check-in/out repeat/checkout-before-checkin edge cases and manual attendance duplicate merge/block behavior documented in `docs/flyway-baseline-decision.md`.
 - [x] Add Java route ownership for the frontend-used Payroll operations/output routes under `/api/payroll/*`.
 - [x] Keep side-effect-heavy behavior explicitly pending instead of silently removing Python parity requirements.
 
@@ -747,12 +747,12 @@ Verification:
 
 - [x] Default Java test suite passes with the workspace-local Maven binary.
 - [~] Payroll monthly generation calculation now follows the Python assignment/component/attendance/recovery/statutory model; live-data parity testing remains pending.
-- [~] Approved leave/WFH/missed-punch attendance side effects and leave balance/ledger recalculation are implemented in Java; remaining attendance edge cases still need parity testing.
+- [~] Approved leave/WFH/missed-punch attendance side effects, leave balance/ledger recalculation, self check-in/out guards, and manual attendance duplicate policy are implemented in Java; live data parity still needs testing.
 - [ ] Payroll frontend critical flows work against Java in local mode.
 
 Deliverable:
 
-- Java Payroll route foundation is complete enough for parity testing; remaining attendance edge cases and live frontend/data parity remain the next Payroll gates.
+- Java Payroll route foundation is complete enough for parity testing; live frontend/data parity remains the next Payroll gate.
 
 Notes:
 
@@ -762,7 +762,8 @@ Notes:
 - Approved leave/WFH/missed-punch now synchronize Java attendance rows using the same generated operation-key/source pattern as Python.
 - Leave applications now recalculate Java leave balances and write idempotent opening/application ledger rows using active employee, leave type, leave template quota, holiday, pending, approved, unpaid, and LOP rules from Python.
 - Monthly generation now builds Java payroll rows from active assignments, salary components, attendance summaries, advance/loan recoveries, processing settings, PF/ESI/PT/TDS rules, and recalculated net-pay fields.
-- Remaining attendance edge cases and live Python-vs-Java payroll data parity remain pending for focused parity testing before cutover.
+- Self check-in/out now blocks repeated check-in, checkout before check-in, and repeated checkout with the Python response messages; manual attendance create now merges into the existing same-employee/date row while updates block collisions with another row.
+- Live Python-vs-Java payroll data parity remains pending for focused parity testing before cutover.
 - Verification command: `..\..\.tmp\apache-maven-3.9.9\bin\mvn.cmd test`
 - Result: `Tests run: 31, Failures: 0, Errors: 0, Skipped: 0`.
 
@@ -1051,3 +1052,4 @@ Each domain go should satisfy this before being marked complete:
 | 2026-06-19 | Go 12 Payroll parity follow-up added Java attendance synchronization for approved leave, approved WFH, and approved missed-punch; default Java tests pass, leave balance/ledger and monthly payroll parity remain pending. |
 | 2026-06-19 | Go 12 Payroll parity follow-up added Java leave balance and leave ledger recalculation for leave applications; default Java tests pass, monthly payroll and live parity remain pending. |
 | 2026-06-19 | Go 12 Payroll parity follow-up added Java monthly payroll generation calculations for assignments, components, attendance, recoveries, statutory deductions, and net pay; default Java tests pass, live parity remains pending. |
+| 2026-06-19 | Go 12 Payroll parity follow-up added Java self check-in/out edge guards and manual attendance duplicate merge/block policy; default Java tests pass, live Payroll parity remains pending. |
