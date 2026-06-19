@@ -95,27 +95,50 @@ These defaults can be changed before Go 2 if needed.
 
 ### Go 1 - Clone And Inspect Starter
 
-Status: `[ ]`
+Status: `[x]`
 
 Goal: Bring in the Java starter safely and understand its structure before changing backend behavior.
 
 Checklist:
 
-- [ ] Clone `dangi-ai/Java-Spring-Boot-Starter.git` for inspection.
-- [ ] Identify build tool, Java version, package structure, auth/security approach, DB layer, Flyway support, and default branding.
-- [ ] Confirm whether the starter has frontend assets; ignore them for now.
-- [ ] Decide whether to copy the starter into `platform/java-backend` or keep it as a temporary source and scaffold cleanly.
-- [ ] Record any starter assumptions that conflict with Edox.
+- [x] Clone `dangi-ai/Java-Spring-Boot-Starter.git` for inspection.
+- [x] Identify build tool, Java version, package structure, auth/security approach, DB layer, Flyway support, and default branding.
+- [x] Confirm whether the starter has frontend assets; ignore them for now.
+- [x] Decide whether to copy the starter into `platform/java-backend` or keep it as a temporary source and scaffold cleanly.
+- [x] Record any starter assumptions that conflict with Edox.
 
 Verification:
 
-- [ ] No Python backend files changed.
-- [ ] No frontend behavior changed.
-- [ ] Checklist updated with starter findings.
+- [x] No Python backend files changed.
+- [x] No frontend behavior changed.
+- [x] Checklist updated with starter findings.
 
 Deliverable:
 
-- Java starter inspection notes and scaffold decision.
+- Java starter inspection notes and scaffold decision completed on 2026-06-19.
+
+Go 1 findings:
+
+- Starter clone location: ignored local folder `.tmp/Java-Spring-Boot-Starter`.
+- Starter revision inspected: `a7e0ddd fix: resolve Flyway migration conflict in dev profile`.
+- Build tool: Maven `pom.xml`; the starter does not include a Maven wrapper.
+- Local Java availability: `java` and `javac` are available as Java `25.0.2`.
+- Local Maven availability: `mvn` is not on PATH, so Go 2 must either add a Maven wrapper to `platform/java-backend` or install/configure Maven before build verification.
+- Spring Boot version: `4.0.5`.
+- Java version target: `25`.
+- Package root: `com.technoboost`; Edox scaffold should use `com.jnb.edox`.
+- Starter app class: `BackendApplication`; Edox scaffold should use `EdoxJnbApiApplication`.
+- Starter has backend code only; no frontend assets need to be migrated.
+- Starter includes Spring Web, Security, Data JPA, Validation, Actuator, AspectJ, PostgreSQL, Flyway, OpenAPI, AWS Secrets Manager, JWT, Lombok, and Spring test/security test dependencies.
+- Starter routes use `/api/v1/auth`, `/api/v1/users`, and `/api/v1/admin/audit-logs`; Edox must preserve the current `/api/*` contracts instead.
+- Starter security has useful stateless JWT/filter patterns, but its current role model is only `ROLE_USER` and `ROLE_ADMIN`; Edox needs `USER`, `ADMIN`, and `MASTER_ADMIN` with license/workspace permissions.
+- Starter auth response uses access/refresh-token style. Edox must first preserve the current Python response shape: `access_token`, `token_type`, `expires_at`, and full `user` access payload.
+- Starter database schema creates `users`, `refresh_tokens`, `audit_logs`, and `email_verification_tokens`; this must not be applied to the current Edox database because Edox already uses `global_users`, `user_sessions`, license/workspace tables, and existing module tables.
+- Starter Flyway file `V1__init_schema.sql` should not be copied into the Edox Java migration path. Edox keeps the accepted baseline decision: `baselineOnMigrate=true`, `baselineVersion=1`, then domain migrations such as existing `V2__tracker_tables.sql`, `V3__payroll_tables.sql`, and `V6__compliance_gst_tables.sql`.
+- Starter dev DB defaults point to `technoboost_dev`; Edox must use environment-driven DB config and must not commit local DB secrets.
+- Starter production DB config uses AWS Secrets Manager and a `TechnoBoost-HikariPool`; this can be adapted later, but Go 2 should keep local/dev config simple and rename branding to JNB/Edox.
+- Starter CORS currently allows all origins; Edox should restrict local/dev CORS to the canonical frontend `http://127.0.0.1:5513` unless another explicit origin is approved.
+- Scaffold decision: do not copy the starter wholesale. Create a clean `platform/java-backend` scaffold using the starter as a reference for Maven dependencies, security filters, exception handling, audit concepts, and Flyway wiring, while replacing route names, entities, migrations, branding, and auth response contracts with Edox-specific implementations.
 
 ### Go 2 - Create Java Backend Scaffold
 
@@ -128,6 +151,7 @@ Checklist:
 - [ ] Create `platform/java-backend`.
 - [ ] Rename starter package to `com.jnb.edox`.
 - [ ] Rename Techno Boost branding to JNB/Edox in package names, config, app name, README, and sample responses.
+- [ ] Add Maven wrapper or configure Maven availability before build verification.
 - [ ] Configure `server.port=8126`.
 - [ ] Configure application profiles for local/dev/test.
 - [ ] Add CORS for `http://127.0.0.1:5513`.
@@ -675,3 +699,4 @@ Each domain go should satisfy this before being marked complete:
 | Date | Update |
 | --- | --- |
 | 2026-06-19 | Initial detailed Java execution checklist created. |
+| 2026-06-19 | Go 1 completed: starter cloned into ignored `.tmp/`, inspected, and clean-scaffold decision recorded. |
