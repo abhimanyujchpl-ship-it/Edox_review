@@ -36,7 +36,9 @@ npm install
 ```
 
 ## Runtime Requirement Checklist
-- [ ] Platform backend running on `8016`
-- [ ] Traces Node automation reachable on `4105` (started automatically via platform service when needed)
+- [ ] Platform backend running on `8116`
+- [ ] Traces Node automation reachable on `4105` only as a temporary local automation adapter during the Java-readiness cleanup
 - [ ] Selected entity is set in UI
 - [ ] Login session opened before fetch/download actions
+
+For the current consolidation plan, public browser and API traffic must continue to use `platform/frontend` and `platform/backend`; do not expose `4105` as a public backend. The Java-readiness audit is tracked in `docs/external-connectors-traces-audit.md`.

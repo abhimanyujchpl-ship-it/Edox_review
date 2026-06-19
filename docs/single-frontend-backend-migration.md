@@ -49,7 +49,7 @@ These folders are retained for reference or bridge parity while the app is conso
 ## Next Slices
 
 1. Keep tightening guards around legacy standalone folders without deleting them prematurely.
-2. Continue the 9-go Java readiness cleanup tracker in `docs/java-spring-boot-readiness-cleanup.md`; Go 2 is the External Connectors/TRACES audit.
+2. Continue the 9-go Java readiness cleanup tracker in `docs/java-spring-boot-readiness-cleanup.md`; Go 3 is the TRACES `4105` cleanup/classification slice.
 3. Clean or remap the 10 orphan `payroll_master_records` rows found by the Payroll entity audit before hard Payroll foreign keys are added.
 4. Use `docs/flyway-validation-compliance-gst.md` while planning the Java/Spring Boot Flyway runner for Compliance GST.
 5. Create Spring Boot/Flyway foundation only after the single public frontend/backend surface and first sidecar merge pattern are stable.
@@ -69,6 +69,7 @@ These folders are retained for reference or bridge parity while the app is conso
 - Payroll `5106` is included in static and browser single-surface guards; the platform Payroll smoke now expects platform-native health and platform 404 for unknown Payroll routes.
 - Platform frontend static tests now prevent imports from the standalone Master Admin app.
 - Java readiness cleanup Go 1 added TRACES `4105` to the canonical frontend single-surface guards and recorded the 9-go cleanup plan in `docs/java-spring-boot-readiness-cleanup.md`.
+- Java readiness cleanup Go 2 audited External Connectors/TRACES in `docs/external-connectors-traces-audit.md`; live TRACES browser actions should move to an explicit automation-agent boundary before Java, while DB/cache/history contracts stay in the backend.
 - Added a backend consolidation map covering sidecar classification, merge order, public API contracts, and Flyway preparation.
 - Tracker consolidation prep now has route/table inventory plus sidecar API behavior tests for health, entities, dashboard, rent, generic module, upload batches, and fixed-assets.
 - Tracker read-only routes `health`, `ping`, `entities`, `dashboard`, validation TB mock, fixed-assets read/report/status/master GET routes, fixed-assets master mutations, fixed-assets asset create/update/import, fixed-assets delete, attachment append, tracker-status update, core rent routes, rent imports/upload batches, entity writes, and generic Tracker module routes now run natively in `platform/backend`.

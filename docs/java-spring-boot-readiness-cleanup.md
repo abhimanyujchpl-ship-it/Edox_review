@@ -14,7 +14,7 @@ The target remains:
 | Go | Area | Target outcome | Status |
 | --- | --- | --- | --- |
 | 1 | Single-surface cleanup guards | Canonical frontend guards block known legacy sidecar ports, including TRACES `4105`; current legacy references are classified before implementation cleanup. | Completed |
-| 2 | External Connectors/TRACES audit | Identify which `modules/External_Connectors/Traces/backend` behavior is still needed by platform routes and which behavior belongs to workstation/browser automation. | Pending |
+| 2 | External Connectors/TRACES audit | Identify which `modules/External_Connectors/Traces/backend` behavior is still needed by platform routes and which behavior belongs to workstation/browser automation. | Completed |
 | 3 | External Connectors/TRACES cleanup | Remove, replace, or explicitly classify the platform backend `4105` handoff so the public backend boundary is clear before Java. | Pending |
 | 4 | Master Admin parity | Compare platform Master Admin routes with `master_admin/backend`, then mark the standalone backend/frontend as reference-only if parity is accepted. | Pending |
 | 5 | Flyway schema ownership inventory | Map current tables/indexes/startup DDL to owning domains: core/auth, tracker, payroll, 26AS, GST Portal, Compliance GST, TDS, external connectors, automation agent, and sync/collector. | Pending |
@@ -33,6 +33,20 @@ Current classification:
 - Docs may still mention legacy ports for historical context and retirement planning.
 - Workstation agents remain separate by design when they need local browser, CAPTCHA, OTP, download, or Tally access.
 - The remaining implementation concern for single-backend purity is the server-side TRACES handoff in `platform/backend/app/modules/external-connectors/services/traces_service.py`, which is scheduled for Go 2 and Go 3.
+
+## Go 2 Result
+
+The External Connectors/TRACES audit is recorded in `docs/external-connectors-traces-audit.md`.
+
+Decision for Java readiness:
+
+- Keep `/api/external-connectors/traces/*` as the public backend contract.
+- Keep platform-owned entity access, DB cache/history, archived file serving, and status summaries in the backend.
+- Treat live TRACES browser work as a workstation/browser automation boundary, not as Spring Boot business logic.
+- Keep Node `4105` only as a temporary local automation adapter until Go 3 decides the cleanup/classification path.
+- Do not expose `4105` to browser traffic and do not rewrite the Playwright automation directly in Java.
+
+Go 3 should explicitly classify or replace the current `ensure_traces_node_server()` auto-start behavior in `platform/backend/app/modules/external-connectors/services/traces_service.py`.
 
 ## Verification
 
