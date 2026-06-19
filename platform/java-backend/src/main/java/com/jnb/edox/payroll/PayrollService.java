@@ -38,6 +38,7 @@ public class PayrollService {
     private static final TypeReference<Object> JSON_VALUE = new TypeReference<>() {
     };
     private static final ZoneId INDIA_ZONE = ZoneId.of("Asia/Kolkata");
+    private static final Set<String> PAYMENT_STATUS_VALUES = Set.of("pending", "processed", "failed", "hold");
     private static final List<String> MENU_ITEMS = List.of(
             "Onboarding Assistant",
             "Dashboard",
@@ -1252,12 +1253,9 @@ public class PayrollService {
         long normalizedEntityId = requirePayrollAdmin(authentication, entityId);
         try {
             List<Object> params = new ArrayList<>(List.of(normalizedEntityId));
-            StringBuilder where = new StringBuilder("entity_id = ?");
-            String month = clean(firstString(filters, "payroll_month", "month"));
-            if (!month.isBlank()) {
-                where.append(" AND payroll_month = ?");
-                params.add(month);
-            }
+            String month = validateRequiredPayrollMonth(firstString(filters, "payroll_month", "month"));
+            StringBuilder where = new StringBuilder("entity_id = ? AND payroll_month = ?");
+            params.add(month);
             String department = clean(firstString(filters, "department"));
             if (!department.isBlank()) {
                 where.append(" AND lower(coalesce(department_name, '')) = lower(?)");
@@ -1270,6 +1268,7 @@ public class PayrollService {
             }
             String paymentStatus = clean(firstString(filters, "payment_status"));
             if (!paymentStatus.isBlank()) {
+                validatePaymentStatus(paymentStatus);
                 where.append(" AND lower(payment_status) = lower(?)");
                 params.add(paymentStatus);
             }
@@ -3412,6 +3411,33 @@ public class PayrollService {
             return YearMonth.parse(payrollMonth);
         } catch (RuntimeException exc) {
             throw new ApiException(HttpStatus.BAD_REQUEST, "Payroll month must be in YYYY-MM format.");
+        }
+    }
+
+    private String validateRequiredPayrollMonth(Object rawMonth) {
+        String payrollMonth = clean(rawMonth);
+        if (payrollMonth.isBlank()) {
+            throwPayrollMonthValidation("Payroll month is required.");
+        }
+        try {
+            YearMonth.parse(payrollMonth);
+        } catch (RuntimeException exc) {
+            throwPayrollMonthValidation("Payroll month must be in YYYY-MM format.");
+        }
+        return payrollMonth;
+    }
+
+    private void throwPayrollMonthValidation(String message) {
+        throw new ApiException(HttpStatus.UNPROCESSABLE_CONTENT, map("message", message, "errors", map("payroll_month", message)));
+    }
+
+    private void validatePaymentStatus(String rawStatus) {
+        String paymentStatus = clean(rawStatus);
+        if (!paymentStatus.isBlank() && !PAYMENT_STATUS_VALUES.contains(paymentStatus)) {
+            throw new ApiException(
+                    HttpStatus.UNPROCESSABLE_CONTENT,
+                    map("message", "Select a valid payment status.", "errors", map("payment_status", "Invalid payment status."))
+            );
         }
     }
 

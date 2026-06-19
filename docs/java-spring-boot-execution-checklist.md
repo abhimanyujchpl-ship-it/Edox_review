@@ -698,8 +698,8 @@ Checklist:
 
 Verification:
 
-- [ ] Payroll dashboard loads.
-- [ ] Payroll settings/masters work for `sai`.
+- [x] Payroll dashboard loads in live Java API smoke for `sai`.
+- [x] Payroll settings/masters work for `sai` in live Java API smoke.
 - [x] No hard FK migration is added prematurely.
 - [x] Default Java test suite passes with Payroll routes and `V3__payroll_tables.sql` loaded.
 
@@ -716,7 +716,7 @@ Implemented in Go 11:
 
 Remaining before Payroll cutover:
 
-- Run live frontend smoke for Payroll dashboard, onboarding, business settings, master setup, salary structures, and salary assignments through Java `8126`.
+- Run live frontend click-through smoke for Payroll dashboard, onboarding, business settings, master setup, salary structures, and salary assignments through Java `8126`.
 - Compare Java route behavior against `platform/backend/tests/test_payroll_native_routes.py`.
 - Keep Payroll rollback in Python until Java passes live attendance/payroll generation parity, approvals, payouts, reports, notifications, and ticket behavior.
 - Do not add hard Payroll `entity_id -> companies(id)` foreign keys until the documented orphan `payroll_master_records` cleanup is completed and re-audited.
@@ -748,7 +748,8 @@ Verification:
 - [x] Default Java test suite passes with the workspace-local Maven binary.
 - [~] Payroll monthly generation calculation now follows the Python assignment/component/attendance/recovery/statutory model; live-data parity testing remains pending.
 - [~] Approved leave/WFH/missed-punch attendance side effects, leave balance/ledger recalculation, self check-in/out guards, and manual attendance duplicate policy are implemented in Java; live data parity still needs testing.
-- [x] Live access-scope smoke for user `sai` matches Python: login succeeds, Payroll entities are empty, and explicit entity Payroll routes return 403.
+- [x] Live access-scope smoke for unmapped user `sai` matches Python: login succeeds, Payroll entities are empty, and explicit entity Payroll routes return 403.
+- [x] Live positive Payroll Admin smoke for mapped user `sai` matches Python on critical read routes and salary-advice monthly-processing validation.
 - [ ] Payroll frontend critical flows work against Java in local mode.
 
 Deliverable:
@@ -765,7 +766,18 @@ Notes:
 - Monthly generation now builds Java payroll rows from active assignments, salary components, attendance summaries, advance/loan recoveries, processing settings, PF/ESI/PT/TDS rules, and recalculated net-pay fields.
 - Self check-in/out now blocks repeated check-in, checkout before check-in, and repeated checkout with the Python response messages; manual attendance create now merges into the existing same-employee/date row while updates block collisions with another row.
 - Java Payroll access now matches Python by requiring an active Payroll User Management row; platform/master admin status alone no longer bypasses Payroll entity access.
-- Live smoke was run with Java on `8126`, Python on `8116`, DB profile enabled, Flyway disabled, and Hikari capped at two connections. For user `sai`, both backends returned zero Payroll entities and 403 for explicit entity `20`, so full positive Payroll workflow smoke needs a user with an active Payroll user mapping.
+- Live unmapped smoke was run with Java on `8126`, Python on `8116`, DB profile enabled, Flyway disabled, and Hikari capped at two connections. Before adding a Payroll User Management mapping, user `sai` returned zero Payroll entities on both backends and 403 for explicit entity `20`.
+- Live Payroll User Management mapping was added for `sai` as record `95`: `sai@local.app` / `sai`, role `Payroll Admin`, active login enabled, scoped to the 14 workspace `19` entities including entity `20`.
+- Positive Java-vs-Python Payroll Admin smoke for `sai` then matched status behavior:
+  - Login: `200` / `200`.
+  - `/api/payroll/entities`: `200` / `200`, with `14` entities on both.
+  - Access context, dashboard, onboarding status, company details, salary structures, salary assignments, leave dashboard, and attendance for `entity_id=20`: `200` / `200`.
+  - `/api/payroll/salary-advice/monthly-processing?entity_id=20`: `422` / `422` because `payroll_month` is required.
+  - `/api/payroll/salary-advice/monthly-processing?entity_id=20&payroll_month=2026-01`: `200` / `200`.
+  - `/api/payroll/salary-advice/monthly-processing?entity_id=20&payroll_month=2026-01&payment_status=bad`: `422` / `422`.
+  - `/api/payroll/salary-advice/monthly-processing?entity_id=20&payroll_month=2026-01&payment_status=Pending`: `422` / `422`.
+- Java salary-advice monthly-processing now validates required `month`/`payroll_month`, `YYYY-MM` format, and case-sensitive allowed `payment_status` values to match Python.
+- Positive self check-in/out smoke for `sai` remains pending because workspace `19` has no active linked Payroll employee for this user. Admin route parity is confirmed; employee self-service needs a linked employee test user or a new employee mapping.
 - Live Python-vs-Java payroll data parity remains pending for focused parity testing before cutover.
 - Verification command: `..\..\.tmp\apache-maven-3.9.9\bin\mvn.cmd test`
 - Result: `Tests run: 31, Failures: 0, Errors: 0, Skipped: 0`.
@@ -1057,3 +1069,4 @@ Each domain go should satisfy this before being marked complete:
 | 2026-06-19 | Go 12 Payroll parity follow-up added Java monthly payroll generation calculations for assignments, components, attendance, recoveries, statutory deductions, and net pay; default Java tests pass, live parity remains pending. |
 | 2026-06-19 | Go 12 Payroll parity follow-up added Java self check-in/out edge guards and manual attendance duplicate merge/block policy; default Java tests pass, live Payroll parity remains pending. |
 | 2026-06-19 | Go 12 live Payroll smoke found and fixed Java platform-admin Payroll access bypass; Java now matches Python denial behavior for unmapped user `sai`, and positive Payroll smoke remains blocked until a mapped Payroll user is available. |
+| 2026-06-19 | Go 12 live Payroll positive smoke added Payroll User Management mapping `95` for `sai`, confirmed Java/Python `200` parity on critical Payroll Admin read routes, and aligned salary-advice monthly-processing validation for required month and payment status. |
