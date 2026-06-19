@@ -723,30 +723,42 @@ Remaining before Payroll cutover:
 
 ### Go 12 - Payroll Operations, Approvals, Payouts, And Reports
 
-Status: `[ ]`
+Status: `[~]`
 
 Goal: Complete Payroll behavior-heavy routes.
 
 Checklist:
 
-- [ ] Implement employee routes.
-- [ ] Implement leave routes.
-- [ ] Implement attendance routes.
-- [ ] Implement approvals.
-- [ ] Implement payouts.
-- [ ] Implement salary advice generation/draft/monthly processing/import.
-- [ ] Implement Payroll reports, notifications, and tickets.
+- [x] Implement employee routes.
+- [x] Implement leave routes.
+- [x] Implement attendance routes.
+- [x] Implement approvals.
+- [x] Implement payouts.
+- [x] Implement salary advice generation/draft/monthly processing/import.
+- [x] Implement Payroll reports, notifications, and tickets.
 - [ ] Preserve leave, WFH, missed-punch, attendance, and monthly payroll side effects documented in `docs/flyway-baseline-decision.md`.
+- [x] Add Java route ownership for the frontend-used Payroll operations/output routes under `/api/payroll/*`.
+- [x] Keep side-effect-heavy behavior explicitly pending instead of silently removing Python parity requirements.
 
 Verification:
 
+- [x] Default Java test suite passes with the workspace-local Maven binary.
 - [ ] Payroll monthly generation behavior matches Python.
 - [ ] Attendance and leave side effects match Python.
 - [ ] Payroll frontend critical flows work against Java in local mode.
 
 Deliverable:
 
-- Java Payroll complete enough for parity testing.
+- Java Payroll route foundation is complete enough for parity testing; side-effect parity remains the next Payroll gate.
+
+Notes:
+
+- Added `PayrollOperationsController` for frontend-used operations, leave, attendance, approvals, payout, salary-advice, monthly-processing, reports, notifications, and tickets routes.
+- Extended `PayrollService` with table-backed writes/reads using the Go 11 Payroll Flyway tables.
+- Self check-in/out, salary advice draft generation, monthly payroll row generation/import/export, payout batch creation/approval/hold/payment, reports, notifications, and tickets now return the current frontend response shapes.
+- Approval side effects such as approved leave/WFH/missed-punch attendance synchronization and full Python monthly payroll calculation parity remain pending for focused parity testing before cutover.
+- Verification command: `..\..\.tmp\apache-maven-3.9.9\bin\mvn.cmd test`
+- Result: `Tests run: 31, Failures: 0, Errors: 0, Skipped: 0`.
 
 ### Go 13 - 26AS Module
 
@@ -1029,3 +1041,4 @@ Each domain go should satisfy this before being marked complete:
 | 2026-06-19 | Go 9 advanced readiness updated: Tracker backend route foundation verified with default tests plus disposable PostgreSQL Tracker smoke. |
 | 2026-06-19 | Go 10 route foundation added for Books, KYC, Reports, Books Closure, Debtors Follow-up, and Finance Reporting; default Java tests pass, live parity remains pending. |
 | 2026-06-19 | Go 11 Payroll foundation added with Java shell/access/dashboard/onboarding, settings, masters, salary setup, salary assignments, and Java-owned `V3__payroll_tables.sql`; default Java tests pass, live Payroll parity remains pending. |
+| 2026-06-19 | Go 12 Payroll operations/output route foundation added for leave, attendance, approvals, payouts, salary advice, monthly processing, reports, notifications, and tickets; default Java tests pass, side-effect parity remains pending. |

@@ -17,6 +17,7 @@ import java.math.BigDecimal;
 import java.sql.Date;
 import java.sql.Timestamp;
 import java.time.LocalDate;
+import java.time.LocalTime;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
@@ -97,6 +98,23 @@ public class PayrollService {
             "esi_applicable", "disabled_employee", "pt_applicable", "work_state", "tds_applicable",
             "tax_regime", "pan_available", "ot_applicable", "payroll_start_month", "effective_from",
             "effective_to", "status"
+    );
+    private static final Set<String> PAYROLL_DATE_FIELDS = Set.of(
+            "operation_date", "attendance_date", "check_date", "claim_date", "punch_date", "worked_date",
+            "from_date", "to_date", "requested_date", "payment_date", "effective_from", "effective_to"
+    );
+    private static final List<String> MONTHLY_PROCESSING_UPDATE_FIELDS = List.of(
+            "employee_code", "employee_name", "department_id", "department_name", "designation_id", "designation_name",
+            "salary_structure_id", "salary_structure_name", "employee_category", "calendar_days", "working_days",
+            "present_days", "half_day_count", "leave_days", "paid_leave_days", "unpaid_leave_days", "lop_days",
+            "holiday_days", "week_off_days", "absent_days", "missed_punch_days", "not_recorded_days", "payable_days",
+            "ot_hours", "fixed_monthly_salary", "gross_salary", "basic", "basic_da", "hra", "medical_allowance",
+            "travel_allowance", "conveyance", "special_allowance", "bonus_incentive", "ot_amount", "gross_earnings",
+            "worked_days", "basic_da_earned", "basic_da_for_pf", "per_day_salary", "gross_earned", "lop_deduction",
+            "pf_employee", "pf_employer", "employee_pf", "employer_pf", "esi_employee", "esi_employer",
+            "professional_tax", "tds", "food_other_deduction", "advance_deduction", "loan_recovery",
+            "other_deduction", "total_deductions", "payable_after_deduction", "total_earnings", "net_payable",
+            "payment_status", "processing_status", "lop_calculation_basis", "remarks"
     );
 
     private final ObjectProvider<JdbcTemplate> jdbcTemplateProvider;
@@ -685,9 +703,1433 @@ public class PayrollService {
         return saveMasterRecord(authentication, "salary-advice", "processing-settings", body, null);
     }
 
+    public Map<String, Object> listLeaveBalances(Authentication authentication, Long entityId, Long employeeId, Integer year) {
+        long normalizedEntityId = requirePayrollAccess(authentication, entityId);
+        List<Object> params = new ArrayList<>(List.of(normalizedEntityId));
+        StringBuilder where = new StringBuilder("entity_id = ? AND is_active IS TRUE");
+        if (employeeId != null) {
+            where.append(" AND employee_id = ?");
+            params.add(employeeId);
+        }
+        if (year != null) {
+            where.append(" AND balance_year = ?");
+            params.add(year);
+        }
+        try {
+            List<Map<String, Object>> rows = jdbc().queryForList("""
+                    SELECT *
+                    FROM payroll_leave_balances
+                    WHERE %s
+                    ORDER BY employee_name ASC, leave_type_name ASC, id ASC
+                    """.formatted(where), params.toArray());
+            return envelope(rowPayloads(rows));
+        } catch (DataAccessException exc) {
+            throw databaseUnavailable(exc);
+        }
+    }
+
+    public Map<String, Object> listLeaveLedger(Authentication authentication, Long entityId, Long employeeId, String year) {
+        long normalizedEntityId = requirePayrollAccess(authentication, entityId);
+        List<Object> params = new ArrayList<>(List.of(normalizedEntityId));
+        StringBuilder where = new StringBuilder("entity_id = ?");
+        if (employeeId != null) {
+            where.append(" AND employee_id = ?");
+            params.add(employeeId);
+        }
+        if (!clean(year).isBlank()) {
+            where.append(" AND to_char(transaction_date, 'YYYY') = ?");
+            params.add(clean(year));
+        }
+        try {
+            List<Map<String, Object>> rows = jdbc().queryForList("""
+                    SELECT *
+                    FROM payroll_leave_ledger
+                    WHERE %s
+                    ORDER BY transaction_date DESC, id DESC
+                    """.formatted(where), params.toArray());
+            return envelope(rowPayloads(rows));
+        } catch (DataAccessException exc) {
+            throw databaseUnavailable(exc);
+        }
+    }
+
+    public Map<String, Object> leaveDashboard(Authentication authentication, Long entityId, Long employeeId) {
+        AuthenticatedUser user = corePlatformService.requireAuthenticated(authentication);
+        long normalizedEntityId = requirePayrollAccess(authentication, entityId);
+        String role = "admin";
+        if (!isPlatformAdmin(user)) {
+            role = clean(payrollAccessContext(user, normalizedEntityId).get("role_category"));
+        }
+        Map<String, Object> balancesEnvelope = listLeaveBalances(authentication, normalizedEntityId, employeeId, null);
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> balances = (List<Map<String, Object>>) balancesEnvelope.getOrDefault("data", List.of());
+        try {
+            long pendingRequests = count("payroll_leave_applications", "entity_id = ? AND status = 'pending' AND deleted_at IS NULL", normalizedEntityId);
+            long approvedRequests = count("payroll_leave_applications", "entity_id = ? AND status = 'approved' AND deleted_at IS NULL", normalizedEntityId);
+            long rejectedRequests = count("payroll_leave_applications", "entity_id = ? AND status = 'rejected' AND deleted_at IS NULL", normalizedEntityId);
+            long cancelledRequests = count("payroll_leave_applications", "entity_id = ? AND status = 'cancelled' AND deleted_at IS NULL", normalizedEntityId);
+            BigDecimal available = balances.stream().map(row -> number(row.get("available_balance"))).reduce(BigDecimal.ZERO, BigDecimal::add);
+            BigDecimal pending = balances.stream().map(row -> number(row.get("pending_leave"))).reduce(BigDecimal.ZERO, BigDecimal::add);
+            BigDecimal used = balances.stream().map(row -> number(row.get("used_leave"))).reduce(BigDecimal.ZERO, BigDecimal::add);
+            BigDecimal lop = balances.stream().map(row -> number(row.get("lop_days"))).reduce(BigDecimal.ZERO, BigDecimal::add);
+            return envelope(map(
+                    "role", role.isBlank() ? "user" : role,
+                    "cards", map(
+                            "available_leave", available,
+                            "pending_leave", pending,
+                            "used_leave", used,
+                            "lop_days", lop,
+                            "total_leave_requests", pendingRequests + approvedRequests + rejectedRequests + cancelledRequests,
+                            "pending_requests", pendingRequests,
+                            "approved_requests", approvedRequests,
+                            "rejected_requests", rejectedRequests,
+                            "cancelled_requests", cancelledRequests
+                    ),
+                    "balances", balances
+            ));
+        } catch (DataAccessException exc) {
+            throw databaseUnavailable(exc);
+        }
+    }
+
+    public Map<String, Object> listOperationRecords(Authentication authentication, String key, Long entityId, Map<String, String> filters) {
+        OperationDefinition definition = operationDefinition(key);
+        long normalizedEntityId = requirePayrollAccess(authentication, entityId);
+        try {
+            List<Object> params = new ArrayList<>(List.of(normalizedEntityId));
+            StringBuilder where = new StringBuilder("entity_id = ? AND deleted_at IS NULL");
+            String month = clean(firstString(filters, "month", "payroll_month"));
+            String dateValue = clean(firstString(filters, "date", "operation_date"));
+            String status = clean(firstString(filters, "status"));
+            if (!month.isBlank()) {
+                if (definition.attendanceRecord()) {
+                    where.append(" AND left(COALESCE(to_char(attendance_date, 'YYYY-MM-DD'), payload->>'attendance_date', payload->>'check_date', to_char(operation_date, 'YYYY-MM-DD')), 7) = ?");
+                } else {
+                    where.append(" AND payroll_month = ?");
+                }
+                params.add(month);
+            }
+            if (!dateValue.isBlank()) {
+                if (definition.attendanceRecord() && dateValue.length() == 7) {
+                    where.append(" AND left(COALESCE(to_char(attendance_date, 'YYYY-MM-DD'), payload->>'attendance_date', payload->>'check_date', to_char(operation_date, 'YYYY-MM-DD')), 7) = ?");
+                } else if (definition.attendanceRecord()) {
+                    where.append(" AND COALESCE(to_char(attendance_date, 'YYYY-MM-DD'), payload->>'attendance_date', payload->>'check_date', to_char(operation_date, 'YYYY-MM-DD')) = ?");
+                } else {
+                    where.append(" AND operation_date = ?");
+                }
+                params.add(dateValue);
+            }
+            if (!status.isBlank()) {
+                where.append(" AND lower(status) = lower(?)");
+                params.add(status);
+            }
+            List<Map<String, Object>> rows = jdbc().queryForList("""
+                    SELECT *
+                    FROM %s
+                    WHERE %s
+                    ORDER BY updated_at DESC, id DESC
+                    """.formatted(definition.table(), where), params.toArray());
+            List<Map<String, Object>> data = rows.stream().map(this::operationPayload).toList();
+            Map<String, Object> response = map("success", true, "data", data);
+            if (definition.attendanceRecord()) {
+                response.put("summary", attendanceSummary(normalizedEntityId, data, dateValue));
+            }
+            return response;
+        } catch (DataAccessException exc) {
+            throw databaseUnavailable(exc);
+        }
+    }
+
+    public Map<String, Object> getOperationRecord(Authentication authentication, String key, Long entityId, Long recordId) {
+        OperationDefinition definition = operationDefinition(key);
+        long normalizedEntityId = requirePayrollAccess(authentication, entityId);
+        return envelope(operationRow(definition, normalizedEntityId, recordId));
+    }
+
+    public Map<String, Object> saveOperationRecord(Authentication authentication, String key, Map<String, Object> payload, Long recordId) {
+        OperationDefinition definition = operationDefinition(key);
+        AuthenticatedUser user = corePlatformService.requireAuthenticated(authentication);
+        long entityId = requirePayrollAccess(authentication, asLong(payload.get("entity_id")));
+        try {
+            Long savedId;
+            if (recordId == null) {
+                savedId = insertOperationRecord(definition, user, entityId, payload);
+            } else {
+                operationRow(definition, entityId, recordId);
+                updateOperationRecord(definition, user, entityId, recordId, payload);
+                savedId = recordId;
+            }
+            return map("success", true, "data", operationRow(definition, entityId, Objects.requireNonNull(savedId)), "message", definition.label() + " saved successfully.");
+        } catch (DataAccessException exc) {
+            throw databaseUnavailable(exc);
+        }
+    }
+
+    public Map<String, Object> updateOperationStatus(Authentication authentication, String key, Long recordId, Map<String, Object> payload) {
+        OperationDefinition definition = operationDefinition(key);
+        AuthenticatedUser user = corePlatformService.requireAuthenticated(authentication);
+        long entityId = requirePayrollAccess(authentication, asLong(payload.get("entity_id")));
+        operationRow(definition, entityId, recordId);
+        String status = clean(payload.get("status"));
+        if (status.isBlank()) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "Status is required.");
+        }
+        try {
+            jdbc().update("""
+                    UPDATE %s
+                    SET status = ?, payload = payload || CAST(? AS jsonb), updated_by = ?, updated_at = now()
+                    WHERE id = ? AND entity_id = ? AND deleted_at IS NULL
+                    """.formatted(definition.table()), status, json(map("status", status, "remarks", payload.get("remarks"))), user.id(), recordId, entityId);
+            return map("success", true, "data", operationRow(definition, entityId, recordId), "message", definition.label() + " status updated successfully.");
+        } catch (DataAccessException exc) {
+            throw databaseUnavailable(exc);
+        }
+    }
+
+    public Map<String, Object> deleteOperationRecord(Authentication authentication, String key, Long entityId, Long recordId) {
+        OperationDefinition definition = operationDefinition(key);
+        AuthenticatedUser user = corePlatformService.requireAuthenticated(authentication);
+        long normalizedEntityId = requirePayrollAccess(authentication, entityId);
+        operationRow(definition, normalizedEntityId, recordId);
+        try {
+            jdbc().update("""
+                    UPDATE %s
+                    SET deleted_at = now(), status = 'cancelled', updated_by = ?, updated_at = now()
+                    WHERE id = ? AND entity_id = ?
+                    """.formatted(definition.table()), user.id(), recordId, normalizedEntityId);
+            return map("success", true, "data", null, "message", definition.label() + " deleted successfully.");
+        } catch (DataAccessException exc) {
+            throw databaseUnavailable(exc);
+        }
+    }
+
+    public Map<String, Object> listAttendanceImportBatches(Authentication authentication, Long entityId, Map<String, String> filters) {
+        long normalizedEntityId = requirePayrollAccess(authentication, entityId);
+        try {
+            List<Object> params = new ArrayList<>(List.of(normalizedEntityId));
+            StringBuilder where = new StringBuilder("entity_id = ? AND deleted_at IS NULL");
+            String month = clean(firstString(filters, "month", "payroll_month"));
+            String status = clean(firstString(filters, "status"));
+            if (!month.isBlank()) {
+                where.append(" AND payroll_month = ?");
+                params.add(month);
+            }
+            if (!status.isBlank()) {
+                where.append(" AND lower(status) = lower(?)");
+                params.add(status);
+            }
+            return map("success", true, "data", rowPayloads(jdbc().queryForList("""
+                    SELECT *
+                    FROM payroll_attendance_import_batches
+                    WHERE %s
+                    ORDER BY updated_at DESC, id DESC
+                    """.formatted(where), params.toArray())));
+        } catch (DataAccessException exc) {
+            throw databaseUnavailable(exc);
+        }
+    }
+
+    public Map<String, Object> saveAttendanceImportBatch(Authentication authentication, Map<String, Object> payload, Long recordId) {
+        AuthenticatedUser user = corePlatformService.requireAuthenticated(authentication);
+        long entityId = requirePayrollAccess(authentication, asLong(payload.get("entity_id")));
+        Map<String, Object> body = sanitizedPayload(payload);
+        try {
+            Long savedId;
+            if (recordId == null) {
+                savedId = jdbc().queryForObject("""
+                        INSERT INTO payroll_attendance_import_batches (
+                          entity_id, batch_name, payroll_month, upload_file_name, total_rows, valid_rows, error_rows,
+                          status, payload, created_by, updated_by
+                        )
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, CAST(? AS jsonb), ?, ?)
+                        RETURNING id
+                        """, Long.class, entityId, blankToNull(clean(payload.get("batch_name"))), blankToNull(clean(payload.get("payroll_month"))),
+                        blankToNull(clean(payload.get("upload_file_name"))), longOrZero(payload.get("total_rows")), longOrZero(payload.get("valid_rows")),
+                        longOrZero(payload.get("error_rows")), defaultText(payload.get("status"), "draft"), json(body), user.id(), user.id());
+            } else {
+                jdbc().update("""
+                        UPDATE payroll_attendance_import_batches
+                        SET batch_name = ?, payroll_month = ?, upload_file_name = ?, total_rows = ?, valid_rows = ?,
+                            error_rows = ?, status = ?, payload = CAST(? AS jsonb), updated_by = ?, updated_at = now()
+                        WHERE id = ? AND entity_id = ? AND deleted_at IS NULL
+                        """, blankToNull(clean(payload.get("batch_name"))), blankToNull(clean(payload.get("payroll_month"))),
+                        blankToNull(clean(payload.get("upload_file_name"))), longOrZero(payload.get("total_rows")), longOrZero(payload.get("valid_rows")),
+                        longOrZero(payload.get("error_rows")), defaultText(payload.get("status"), "draft"), json(body), user.id(), recordId, entityId);
+                savedId = recordId;
+            }
+            return map("success", true, "data", rowById("payroll_attendance_import_batches", Objects.requireNonNull(savedId)), "message", "Attendance import batch saved successfully.");
+        } catch (DataAccessException exc) {
+            throw databaseUnavailable(exc);
+        }
+    }
+
+    public Map<String, Object> updateAttendanceImportBatchStatus(Authentication authentication, Long recordId, Map<String, Object> payload) {
+        AuthenticatedUser user = corePlatformService.requireAuthenticated(authentication);
+        long entityId = requirePayrollAccess(authentication, asLong(payload.get("entity_id")));
+        String status = defaultText(payload.get("status"), "draft");
+        try {
+            jdbc().update("""
+                    UPDATE payroll_attendance_import_batches
+                    SET status = ?, payload = payload || CAST(? AS jsonb), updated_by = ?, updated_at = now()
+                    WHERE id = ? AND entity_id = ? AND deleted_at IS NULL
+                    """, status, json(map("status", status, "remarks", payload.get("remarks"))), user.id(), recordId, entityId);
+            return map("success", true, "data", rowById("payroll_attendance_import_batches", recordId), "message", "Attendance import batch status updated successfully.");
+        } catch (DataAccessException exc) {
+            throw databaseUnavailable(exc);
+        }
+    }
+
+    public Map<String, Object> selfCheck(Authentication authentication, Map<String, Object> payload, boolean checkout) {
+        AuthenticatedUser user = corePlatformService.requireAuthenticated(authentication);
+        long entityId = requirePayrollAccess(authentication, asLong(payload.get("entity_id")));
+        Map<String, Object> context = isPlatformAdmin(user) ? adminAccessContext(user) : payrollAccessContext(user, entityId);
+        Map<String, Object> employee = mapValue(context.get("employee"));
+        Long employeeId = asLong(first(employee, "id", "employee_id"));
+        String employeeCode = clean(first(employee, "employeeCode", "employee_code"));
+        String employeeName = clean(first(employee, "employeeName", "employee_name"));
+        if (employeeName.isBlank()) {
+            employeeName = clean(first(payload, "employee_name", "name"));
+        }
+        if (employeeName.isBlank()) {
+            employeeName = clean(user.fullName()).isBlank() ? user.username() : user.fullName();
+        }
+        LocalDate today = LocalDate.now();
+        String payrollMonth = today.format(DateTimeFormatter.ofPattern("yyyy-MM"));
+        String time = LocalTime.now().format(DateTimeFormatter.ofPattern("HH:mm:ss"));
+        String status = checkout ? "checked_out" : "checked_in";
+        Map<String, Object> body = map(
+                "source", "self_checkin",
+                "employee_id", employeeId,
+                "employee_code", employeeCode,
+                "employee_name", employeeName,
+                "department", first(employee, "department", "department_name"),
+                "designation", first(employee, "designation", "designation_name"),
+                "payroll_month", payrollMonth,
+                "attendance_date", today.toString(),
+                "check_date", today.toString(),
+                "check_time", time,
+                "action_type", checkout ? "check_out" : "check_in",
+                "location", first(payload, "location", "location_name"),
+                "location_address", payload.get("location_address"),
+                "latitude", payload.get("latitude"),
+                "longitude", payload.get("longitude"),
+                "remarks", first(payload, "remark", "remarks")
+        );
+        try {
+            List<Map<String, Object>> existing = jdbc().queryForList("""
+                    SELECT *
+                    FROM payroll_attendance_records
+                    WHERE entity_id = ?
+                      AND operation_date = ?
+                      AND deleted_at IS NULL
+                      AND (
+                        (? IS NOT NULL AND employee_id = ?)
+                        OR (? <> '' AND upper(coalesce(employee_code, payload->>'employee_code', '')) = upper(?))
+                        OR (? <> '' AND lower(coalesce(employee_name, payload->>'employee_name', '')) = lower(?))
+                      )
+                    ORDER BY id DESC
+                    LIMIT 1
+                    """, entityId, Date.valueOf(today), employeeId, employeeId, employeeCode, employeeCode, employeeName, employeeName);
+            Long recordId;
+            if (existing.isEmpty()) {
+                Map<String, Object> merged = new LinkedHashMap<>(body);
+                merged.put("entity_id", entityId);
+                merged.put("status", status);
+                merged.put("check_in_time", checkout ? null : time);
+                merged.put("check_out_time", checkout ? time : null);
+                recordId = insertOperationRecord(operationDefinition("attendance/checkins"), user, entityId, merged);
+            } else {
+                recordId = asLong(existing.get(0).get("id"));
+                jdbc().update("""
+                        UPDATE payroll_attendance_records
+                        SET status = ?, check_out_time = COALESCE(?, check_out_time), check_in_time = COALESCE(check_in_time, ?),
+                            activity_status = ?, attendance_status = ?, final_attendance_status = ?,
+                            payload = payload || CAST(? AS jsonb), updated_by = ?, updated_at = now()
+                        WHERE id = ? AND entity_id = ?
+                        """, status, checkout ? time : null, checkout ? null : time, status, status, status, json(body), user.id(), recordId, entityId);
+            }
+            return map("success", true, "data", operationRow(operationDefinition("attendance/checkins"), entityId, recordId), "message", checkout ? "Checked out successfully." : "Checked in successfully.");
+        } catch (DataAccessException exc) {
+            throw databaseUnavailable(exc);
+        }
+    }
+
+    public Map<String, Object> listSalaryAdvice(Authentication authentication, Long entityId, String month) {
+        long normalizedEntityId = requirePayrollAdmin(authentication, entityId);
+        try {
+            List<Object> params = new ArrayList<>(List.of(normalizedEntityId));
+            StringBuilder where = new StringBuilder("entity_id = ? AND deleted_at IS NULL");
+            if (!clean(month).isBlank()) {
+                where.append(" AND payroll_month = ?");
+                params.add(clean(month));
+            }
+            List<Map<String, Object>> batches = jdbc().queryForList("""
+                    SELECT *
+                    FROM payroll_salary_advice_batches
+                    WHERE %s
+                    ORDER BY updated_at DESC, id DESC
+                    """.formatted(where), params.toArray());
+            List<Map<String, Object>> serialized = new ArrayList<>();
+            for (Map<String, Object> batch : batches) {
+                serialized.add(salaryAdviceBatch(normalizedEntityId, asLong(batch.get("id"))));
+            }
+            return envelope(map("batches", serialized, "active_batch", serialized.isEmpty() ? null : serialized.get(0)));
+        } catch (DataAccessException exc) {
+            throw databaseUnavailable(exc);
+        }
+    }
+
+    public Map<String, Object> generateSalaryAdviceDraft(Authentication authentication, Map<String, Object> payload) {
+        AuthenticatedUser user = corePlatformService.requireAuthenticated(authentication);
+        long entityId = requirePayrollAdmin(authentication, asLong(payload.get("entity_id")));
+        String payrollMonth = defaultText(payload.get("payroll_month"), currentMonth());
+        try {
+            Long batchId = jdbc().queryForObject("""
+                    INSERT INTO payroll_salary_advice_batches (
+                      entity_id, payroll_month, department, employee_group, status, payload, created_by, updated_by
+                    )
+                    VALUES (?, ?, ?, ?, 'draft', CAST(? AS jsonb), ?, ?)
+                    RETURNING id
+                    """, Long.class, entityId, payrollMonth, blankToNull(clean(payload.get("department"))),
+                    blankToNull(clean(payload.get("employee_group"))), json(map("generated_from", "java_payroll_foundation")), user.id(), user.id());
+            List<Map<String, Object>> employees = jdbc().queryForList("""
+                    SELECT id, record_code, display_name, payload
+                    FROM payroll_master_records
+                    WHERE entity_id = ? AND master_type = 'employee' AND deleted_at IS NULL AND is_active IS TRUE
+                    ORDER BY display_name ASC, id ASC
+                    """, entityId);
+            for (Map<String, Object> employee : employees) {
+                Map<String, Object> employeePayload = jsonMap(employee.get("payload"));
+                jdbc().update("""
+                        INSERT INTO payroll_salary_advice_lines (
+                          batch_id, entity_id, employee_id, employee_code, employee_name, department, designation,
+                          pay_days, lop_days, earnings_placeholder, deductions_placeholder, reimbursements,
+                          loan_advance_recovery_placeholder, draft_net_payable_placeholder, status, payload
+                        )
+                        VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, 0, 0, 0, 0, 0, 'draft_advice', CAST(? AS jsonb))
+                        """, batchId, entityId, employee.get("id"), employee.get("record_code"),
+                        first(employeePayload, "employee_name", "display_name", "name") == null ? employee.get("display_name") : first(employeePayload, "employee_name", "display_name", "name"),
+                        first(employeePayload, "department", "department_name"), first(employeePayload, "designation", "designation_name"), json(employeePayload));
+            }
+            return map("success", true, "data", salaryAdviceBatch(entityId, Objects.requireNonNull(batchId)), "message", "Salary advice draft generated successfully.");
+        } catch (DataAccessException exc) {
+            throw databaseUnavailable(exc);
+        }
+    }
+
+    public Map<String, Object> saveSalaryAdviceDraft(Authentication authentication, Long batchId, Map<String, Object> payload, boolean lock) {
+        long entityId = requirePayrollAdmin(authentication, asLong(payload.get("entity_id")));
+        salaryAdviceBatch(entityId, batchId);
+        try {
+            if (payload.containsKey("lines")) {
+                for (Map<String, Object> line : listOfMaps(payload.get("lines"))) {
+                    saveSalaryAdviceLine(batchId, entityId, line);
+                }
+            }
+            jdbc().update("""
+                    UPDATE payroll_salary_advice_batches
+                    SET status = ?, updated_at = now()
+                    WHERE id = ? AND entity_id = ? AND deleted_at IS NULL
+                    """, lock ? "locked" : "draft", batchId, entityId);
+            return map("success", true, "data", salaryAdviceBatch(entityId, batchId), "message", lock ? "Salary advice draft locked successfully." : "Salary advice draft saved successfully.");
+        } catch (DataAccessException exc) {
+            throw databaseUnavailable(exc);
+        }
+    }
+
+    public Map<String, Object> listMonthlyProcessing(Authentication authentication, Long entityId, Map<String, String> filters) {
+        long normalizedEntityId = requirePayrollAdmin(authentication, entityId);
+        try {
+            List<Object> params = new ArrayList<>(List.of(normalizedEntityId));
+            StringBuilder where = new StringBuilder("entity_id = ?");
+            String month = clean(firstString(filters, "payroll_month", "month"));
+            if (!month.isBlank()) {
+                where.append(" AND payroll_month = ?");
+                params.add(month);
+            }
+            String department = clean(firstString(filters, "department"));
+            if (!department.isBlank()) {
+                where.append(" AND lower(coalesce(department_name, '')) = lower(?)");
+                params.add(department);
+            }
+            String employeeCategory = clean(firstString(filters, "employee_category"));
+            if (!employeeCategory.isBlank()) {
+                where.append(" AND lower(coalesce(employee_category, '')) = lower(?)");
+                params.add(employeeCategory);
+            }
+            String paymentStatus = clean(firstString(filters, "payment_status"));
+            if (!paymentStatus.isBlank()) {
+                where.append(" AND lower(payment_status) = lower(?)");
+                params.add(paymentStatus);
+            }
+            List<Map<String, Object>> rows = jdbc().queryForList("""
+                    SELECT *
+                    FROM payroll_monthly_processing
+                    WHERE %s
+                    ORDER BY employee_name ASC, id ASC
+                    """.formatted(where), params.toArray());
+            return map("success", true, "data", rowPayloads(rows), "settings", payrollProcessingSettings(authentication, normalizedEntityId).get("data"));
+        } catch (DataAccessException exc) {
+            throw databaseUnavailable(exc);
+        }
+    }
+
+    public Map<String, Object> getMonthlyProcessingRow(Authentication authentication, Long entityId, Long rowId) {
+        long normalizedEntityId = requirePayrollAdmin(authentication, entityId);
+        return envelope(monthlyProcessingRow(normalizedEntityId, rowId));
+    }
+
+    public Map<String, Object> generateMonthlyPayroll(Authentication authentication, Map<String, Object> payload, boolean regenerate) {
+        AuthenticatedUser user = corePlatformService.requireAuthenticated(authentication);
+        long entityId = requirePayrollAdmin(authentication, asLong(payload.get("entity_id")));
+        String payrollMonth = defaultText(payload.get("payroll_month"), currentMonth());
+        try {
+            List<Map<String, Object>> assignments = jdbc().queryForList("""
+                    SELECT *
+                    FROM payroll_employee_salary_assignments
+                    WHERE entity_id = ? AND status = 'active' AND deleted_at IS NULL
+                    ORDER BY employee_name ASC, id ASC
+                    """, entityId);
+            List<Map<String, Object>> generated = new ArrayList<>();
+            int skipped = 0;
+            for (Map<String, Object> assignment : assignments) {
+                Long rowId = upsertMonthlyProcessingRow(user, entityId, payrollMonth, assignment, regenerate);
+                if (rowId == null) {
+                    skipped++;
+                } else {
+                    generated.add(monthlyProcessingRow(entityId, rowId));
+                }
+            }
+            return map("success", true, "data", map("generated", generated, "skipped_processed", skipped, "total_assignments", assignments.size()),
+                    "message", regenerate ? "Payroll regenerated successfully." : "Payroll generated successfully.");
+        } catch (DataAccessException exc) {
+            throw databaseUnavailable(exc);
+        }
+    }
+
+    public Map<String, Object> updateMonthlyProcessingRow(Authentication authentication, Long rowId, Map<String, Object> payload) {
+        AuthenticatedUser user = corePlatformService.requireAuthenticated(authentication);
+        long entityId = requirePayrollAdmin(authentication, asLong(payload.get("entity_id")));
+        monthlyProcessingRow(entityId, rowId);
+        try {
+            List<Object> values = new ArrayList<>();
+            List<String> assignments = new ArrayList<>();
+            for (String field : MONTHLY_PROCESSING_UPDATE_FIELDS) {
+                if (!payload.containsKey(field)) {
+                    continue;
+                }
+                assignments.add(field + " = ?");
+                values.add(monthlyValue(field, payload.get(field)));
+            }
+            if (!assignments.isEmpty()) {
+                values.add(user.id());
+                values.add(rowId);
+                values.add(entityId);
+                jdbc().update("""
+                        UPDATE payroll_monthly_processing
+                        SET %s, updated_by = ?, updated_at = now()
+                        WHERE id = ? AND entity_id = ?
+                        """.formatted(String.join(", ", assignments)), values.toArray());
+            }
+            recalculateMonthlyRow(entityId, rowId);
+            return map("success", true, "data", monthlyProcessingRow(entityId, rowId), "message", "Payroll row updated successfully.");
+        } catch (DataAccessException exc) {
+            throw databaseUnavailable(exc);
+        }
+    }
+
+    public Map<String, Object> updateMonthlyPaymentStatus(Authentication authentication, Long rowId, Map<String, Object> payload) {
+        AuthenticatedUser user = corePlatformService.requireAuthenticated(authentication);
+        long entityId = requirePayrollAdmin(authentication, asLong(payload.get("entity_id")));
+        monthlyProcessingRow(entityId, rowId);
+        try {
+            jdbc().update("""
+                    UPDATE payroll_monthly_processing
+                    SET payment_status = ?, updated_by = ?, updated_at = now()
+                    WHERE id = ? AND entity_id = ?
+                    """, defaultText(payload.get("payment_status"), "pending"), user.id(), rowId, entityId);
+            return map("success", true, "data", monthlyProcessingRow(entityId, rowId), "message", "Payment status updated successfully.");
+        } catch (DataAccessException exc) {
+            throw databaseUnavailable(exc);
+        }
+    }
+
+    public Map<String, Object> deleteMonthlyProcessingRow(Authentication authentication, Long entityId, Long rowId) {
+        long normalizedEntityId = requirePayrollAdmin(authentication, entityId);
+        monthlyProcessingRow(normalizedEntityId, rowId);
+        try {
+            jdbc().update("DELETE FROM payroll_monthly_processing WHERE id = ? AND entity_id = ?", rowId, normalizedEntityId);
+            return map("success", true, "data", null, "message", "Payroll row deleted successfully.");
+        } catch (DataAccessException exc) {
+            throw databaseUnavailable(exc);
+        }
+    }
+
+    public Map<String, Object> importMonthlyProcessing(Authentication authentication, Map<String, Object> payload) {
+        AuthenticatedUser user = corePlatformService.requireAuthenticated(authentication);
+        long entityId = requirePayrollAdmin(authentication, asLong(payload.get("entity_id")));
+        List<Map<String, Object>> rows = listOfMaps(payload.get("rows"));
+        boolean commit = asBoolean(payload.get("commit"), false);
+        List<Map<String, Object>> imported = new ArrayList<>();
+        List<Map<String, Object>> errors = new ArrayList<>();
+        if (commit) {
+            int rowNumber = 1;
+            for (Map<String, Object> row : rows) {
+                try {
+                    Long id = importMonthlyProcessingRow(user, entityId, row);
+                    imported.add(monthlyProcessingRow(entityId, id));
+                } catch (RuntimeException exc) {
+                    errors.add(map("row_number", rowNumber, "employee_code", clean(row.get("employee_code")), "errors", List.of(exc.getMessage())));
+                }
+                rowNumber++;
+            }
+        }
+        return map("success", true, "data", map(
+                "total_rows", rows.size(),
+                "valid_rows", rows.size() - errors.size(),
+                "error_rows", errors.size(),
+                "row_errors", errors,
+                "imported", imported
+        ), "message", commit ? "Payroll import completed." : "Payroll import preview completed.");
+    }
+
+    public Map<String, Object> exportMonthlyProcessing(Authentication authentication, Long entityId, Map<String, String> filters) {
+        return envelope(map(
+                "columns", List.of("Employee Code", "Employee Name", "Payroll Month", "Net Payable", "Payment Status"),
+                "rows", listMonthlyProcessing(authentication, entityId, filters).get("data")
+        ));
+    }
+
+    public Map<String, Object> listPayoutBatches(Authentication authentication, Long entityId, String month) {
+        long normalizedEntityId = requirePayrollAdmin(authentication, entityId);
+        try {
+            List<Object> params = new ArrayList<>(List.of(normalizedEntityId));
+            StringBuilder where = new StringBuilder("entity_id = ? AND deleted_at IS NULL");
+            if (!clean(month).isBlank()) {
+                where.append(" AND payroll_month = ?");
+                params.add(clean(month));
+            }
+            List<Map<String, Object>> rows = jdbc().queryForList("""
+                    SELECT *
+                    FROM payroll_payout_batches
+                    WHERE %s
+                    ORDER BY updated_at DESC, id DESC
+                    """.formatted(where), params.toArray());
+            List<Map<String, Object>> batches = new ArrayList<>();
+            for (Map<String, Object> row : rows) {
+                batches.add(payoutBatch(normalizedEntityId, asLong(row.get("id"))));
+            }
+            return envelope(map("batches", batches, "active_batch", batches.isEmpty() ? null : batches.get(0)));
+        } catch (DataAccessException exc) {
+            throw databaseUnavailable(exc);
+        }
+    }
+
+    public Map<String, Object> createPayoutFromSalaryAdvice(Authentication authentication, Map<String, Object> payload) {
+        AuthenticatedUser user = corePlatformService.requireAuthenticated(authentication);
+        long entityId = requirePayrollAdmin(authentication, asLong(payload.get("entity_id")));
+        String payrollMonth = defaultText(payload.get("payroll_month"), currentMonth());
+        try {
+            Long adviceBatchId = firstSalaryAdviceBatchId(entityId, payrollMonth);
+            Long batchId = jdbc().queryForObject("""
+                    INSERT INTO payroll_payout_batches (
+                      entity_id, salary_advice_batch_id, payroll_month, status, payload, created_by, updated_by
+                    )
+                    VALUES (?, ?, ?, 'draft', CAST(? AS jsonb), ?, ?)
+                    RETURNING id
+                    """, Long.class, entityId, adviceBatchId, payrollMonth, json(map("source", "salary_advice")), user.id(), user.id());
+            int inserted = insertPayoutLinesFromSalaryAdvice(user, entityId, Objects.requireNonNull(batchId), adviceBatchId);
+            if (inserted == 0) {
+                inserted = insertPayoutLinesFromMonthlyProcessing(user, entityId, batchId, payrollMonth);
+            }
+            updatePayoutBatchTotals(entityId, batchId);
+            return map("success", true, "data", payoutBatch(entityId, batchId), "message", "Payout batch created successfully with " + inserted + " lines.");
+        } catch (DataAccessException exc) {
+            throw databaseUnavailable(exc);
+        }
+    }
+
+    public Map<String, Object> approvePayout(Authentication authentication, Long batchId, Map<String, Object> payload) {
+        AuthenticatedUser user = corePlatformService.requireAuthenticated(authentication);
+        long entityId = requirePayrollAdmin(authentication, asLong(payload.get("entity_id")));
+        payoutBatch(entityId, batchId);
+        try {
+            jdbc().update("UPDATE payroll_payout_batches SET status = 'approved', updated_by = ?, updated_at = now() WHERE id = ? AND entity_id = ?", user.id(), batchId, entityId);
+            jdbc().update("UPDATE payroll_payout_lines SET status = 'approved', updated_by = ?, updated_at = now() WHERE payout_batch_id = ? AND entity_id = ? AND status <> 'hold'", user.id(), batchId, entityId);
+            return map("success", true, "data", payoutBatch(entityId, batchId), "message", "Payout batch approved successfully.");
+        } catch (DataAccessException exc) {
+            throw databaseUnavailable(exc);
+        }
+    }
+
+    public Map<String, Object> holdPayout(Authentication authentication, Long batchId, Map<String, Object> payload, boolean release) {
+        AuthenticatedUser user = corePlatformService.requireAuthenticated(authentication);
+        long entityId = requirePayrollAdmin(authentication, asLong(payload.get("entity_id")));
+        payoutBatch(entityId, batchId);
+        Long lineId = asLong(payload.get("line_id"));
+        String status = release ? "approved" : "hold";
+        try {
+            if (lineId == null) {
+                jdbc().update("UPDATE payroll_payout_lines SET status = ?, payment_remarks = ?, updated_by = ?, updated_at = now() WHERE payout_batch_id = ? AND entity_id = ?",
+                        status, clean(payload.get("remarks")), user.id(), batchId, entityId);
+            } else {
+                jdbc().update("UPDATE payroll_payout_lines SET status = ?, payment_remarks = ?, updated_by = ?, updated_at = now() WHERE id = ? AND payout_batch_id = ? AND entity_id = ?",
+                        status, clean(payload.get("remarks")), user.id(), lineId, batchId, entityId);
+            }
+            jdbc().update("UPDATE payroll_payout_batches SET status = ?, updated_by = ?, updated_at = now() WHERE id = ? AND entity_id = ?",
+                    release ? "approved" : "hold", user.id(), batchId, entityId);
+            return map("success", true, "data", payoutBatch(entityId, batchId), "message", release ? "Payout hold released successfully." : "Payout held successfully.");
+        } catch (DataAccessException exc) {
+            throw databaseUnavailable(exc);
+        }
+    }
+
+    public Map<String, Object> recordPayoutPayment(Authentication authentication, Long batchId, Map<String, Object> payload) {
+        AuthenticatedUser user = corePlatformService.requireAuthenticated(authentication);
+        long entityId = requirePayrollAdmin(authentication, asLong(payload.get("entity_id")));
+        Map<String, Object> batch = payoutBatch(entityId, batchId);
+        String mode = defaultText(payload.get("payment_mode"), "manual");
+        Date paymentDate = date(payload.get("payment_date"));
+        if (paymentDate == null) {
+            paymentDate = Date.valueOf(LocalDate.now());
+        }
+            List<Long> lineIds = listValue(payload.get("line_ids")).stream().map(this::asLong).filter(Objects::nonNull).toList();
+        try {
+            List<Map<String, Object>> lines;
+            if (lineIds.isEmpty()) {
+                lines = jdbc().queryForList("SELECT * FROM payroll_payout_lines WHERE payout_batch_id = ? AND entity_id = ?", batchId, entityId);
+            } else {
+                String placeholders = String.join(", ", java.util.Collections.nCopies(lineIds.size(), "?"));
+                List<Object> params = new ArrayList<>();
+                params.add(batchId);
+                params.add(entityId);
+                params.addAll(lineIds);
+                lines = jdbc().queryForList("SELECT * FROM payroll_payout_lines WHERE payout_batch_id = ? AND entity_id = ? AND id IN (" + placeholders + ")", params.toArray());
+            }
+            for (Map<String, Object> line : lines) {
+                Long lineId = asLong(line.get("id"));
+                jdbc().update("""
+                        UPDATE payroll_payout_lines
+                        SET status = 'paid', payment_mode = ?, payment_date = ?, payment_reference = ?, payment_remarks = ?,
+                            updated_by = ?, updated_at = now()
+                        WHERE id = ? AND payout_batch_id = ? AND entity_id = ?
+                        """, mode, paymentDate, blankToNull(clean(payload.get("payment_reference"))), blankToNull(clean(payload.get("payment_remarks"))),
+                        user.id(), lineId, batchId, entityId);
+                jdbc().update("""
+                        INSERT INTO payroll_payment_records (
+                          entity_id, payout_batch_id, payout_line_id, employee_id, employee_code, employee_name,
+                          payroll_month, payment_mode, payment_date, payment_reference, amount, status, payload, created_by, updated_by
+                        )
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'paid', CAST(? AS jsonb), ?, ?)
+                        """, entityId, batchId, lineId, line.get("employee_id"), line.get("employee_code"), line.get("employee_name"),
+                        batch.get("payroll_month"), mode, paymentDate, blankToNull(clean(payload.get("payment_reference"))),
+                        number(line.get("net_payable")), json(payload), user.id(), user.id());
+            }
+            jdbc().update("UPDATE payroll_payout_batches SET status = 'paid', updated_by = ?, updated_at = now() WHERE id = ? AND entity_id = ?", user.id(), batchId, entityId);
+            return map("success", true, "data", payoutBatch(entityId, batchId), "message", "Payment recorded successfully.");
+        } catch (DataAccessException exc) {
+            throw databaseUnavailable(exc);
+        }
+    }
+
+    public Map<String, Object> payrollReport(Authentication authentication, String reportKey, Long entityId, Map<String, String> filters) {
+        long normalizedEntityId = requirePayrollAccess(authentication, entityId);
+        String key = clean(reportKey);
+        try {
+            List<Map<String, Object>> rows = reportRows(normalizedEntityId, key, filters);
+            return envelope(map(
+                    "report_key", key,
+                    "title", titleFromKey(key),
+                    "filters", new LinkedHashMap<>(filters),
+                    "columns", rows.isEmpty() ? List.of() : new ArrayList<>(rows.get(0).keySet()),
+                    "rows", rows,
+                    "totals", map("row_count", rows.size()),
+                    "generated_at", OffsetDateTime.now(ZoneOffset.UTC).toString(),
+                    "disclaimer", "Java report foundation returns table-backed rows; statutory output formatting remains a parity verification item."
+            ));
+        } catch (DataAccessException exc) {
+            throw databaseUnavailable(exc);
+        }
+    }
+
+    public Map<String, Object> listPayrollNotifications(Authentication authentication, Long entityId) {
+        long normalizedEntityId = requirePayrollAdmin(authentication, entityId);
+        try {
+            return envelope(rowPayloads(jdbc().queryForList("""
+                    SELECT *
+                    FROM payroll_notifications
+                    WHERE entity_id = ? AND deleted_at IS NULL
+                    ORDER BY updated_at DESC, id DESC
+                    """, normalizedEntityId)));
+        } catch (DataAccessException exc) {
+            throw databaseUnavailable(exc);
+        }
+    }
+
+    public Map<String, Object> savePayrollNotification(Authentication authentication, Map<String, Object> payload) {
+        AuthenticatedUser user = corePlatformService.requireAuthenticated(authentication);
+        long entityId = requirePayrollAdmin(authentication, asLong(payload.get("entity_id")));
+        try {
+            Long id = jdbc().queryForObject("""
+                    INSERT INTO payroll_notifications (
+                      entity_id, audience, notification_type, title, message, scheduled_at, status, payload, created_by, updated_by
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, CAST(? AS jsonb), ?, ?)
+                    RETURNING id
+                    """, Long.class, entityId, blankToNull(clean(payload.get("audience"))), blankToNull(clean(payload.get("notification_type"))),
+                    defaultText(payload.get("title"), "Payroll Notification"), defaultText(payload.get("message"), ""), timestamp(payload.get("scheduled_at")),
+                    defaultText(payload.get("status"), "draft"), json(sanitizedPayload(payload)), user.id(), user.id());
+            return map("success", true, "data", rowById("payroll_notifications", Objects.requireNonNull(id)), "message", "Notification saved successfully.");
+        } catch (DataAccessException exc) {
+            throw databaseUnavailable(exc);
+        }
+    }
+
+    public Map<String, Object> updatePayrollNotificationStatus(Authentication authentication, Long notificationId, Map<String, Object> payload) {
+        AuthenticatedUser user = corePlatformService.requireAuthenticated(authentication);
+        long entityId = requirePayrollAdmin(authentication, asLong(payload.get("entity_id")));
+        try {
+            jdbc().update("""
+                    UPDATE payroll_notifications
+                    SET status = ?, updated_by = ?, updated_at = now()
+                    WHERE id = ? AND entity_id = ? AND deleted_at IS NULL
+                    """, defaultText(payload.get("status"), "draft"), user.id(), notificationId, entityId);
+            return map("success", true, "data", rowById("payroll_notifications", notificationId), "message", "Notification status updated successfully.");
+        } catch (DataAccessException exc) {
+            throw databaseUnavailable(exc);
+        }
+    }
+
+    public Map<String, Object> listPayrollTickets(Authentication authentication, Long entityId) {
+        long normalizedEntityId = requirePayrollAccess(authentication, entityId);
+        try {
+            List<Map<String, Object>> rows = rowPayloads(jdbc().queryForList("""
+                    SELECT *
+                    FROM payroll_tickets
+                    WHERE entity_id = ? AND deleted_at IS NULL
+                    ORDER BY updated_at DESC, id DESC
+                    """, normalizedEntityId));
+            for (Map<String, Object> row : rows) {
+                row.put("comments", rowPayloads(jdbc().queryForList("""
+                        SELECT *
+                        FROM payroll_ticket_comments
+                        WHERE entity_id = ? AND ticket_id = ?
+                        ORDER BY created_at ASC, id ASC
+                        """, normalizedEntityId, row.get("id"))));
+            }
+            return envelope(rows);
+        } catch (DataAccessException exc) {
+            throw databaseUnavailable(exc);
+        }
+    }
+
+    public Map<String, Object> savePayrollTicket(Authentication authentication, Map<String, Object> payload, Long ticketId) {
+        AuthenticatedUser user = corePlatformService.requireAuthenticated(authentication);
+        long entityId = requirePayrollAccess(authentication, asLong(payload.get("entity_id")));
+        try {
+            Long savedId;
+            if (ticketId == null) {
+                savedId = jdbc().queryForObject("""
+                        INSERT INTO payroll_tickets (
+                          entity_id, employee_id, employee_code, employee_name, category, priority, description,
+                          assigned_to, status, payload, created_by, updated_by
+                        )
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, CAST(? AS jsonb), ?, ?)
+                        RETURNING id
+                        """, Long.class, entityId, asLong(payload.get("employee_id")), blankToNull(clean(payload.get("employee_code"))),
+                        blankToNull(clean(payload.get("employee_name"))), defaultText(payload.get("category"), "General"),
+                        defaultText(payload.get("priority"), "medium"), defaultText(payload.get("description"), ""),
+                        blankToNull(clean(payload.get("assigned_to"))), defaultText(payload.get("status"), "open"), json(sanitizedPayload(payload)), user.id(), user.id());
+            } else {
+                jdbc().update("""
+                        UPDATE payroll_tickets
+                        SET employee_id = ?, employee_code = ?, employee_name = ?, category = ?, priority = ?, description = ?,
+                            assigned_to = ?, status = ?, payload = CAST(? AS jsonb), updated_by = ?, updated_at = now()
+                        WHERE id = ? AND entity_id = ? AND deleted_at IS NULL
+                        """, asLong(payload.get("employee_id")), blankToNull(clean(payload.get("employee_code"))),
+                        blankToNull(clean(payload.get("employee_name"))), defaultText(payload.get("category"), "General"),
+                        defaultText(payload.get("priority"), "medium"), defaultText(payload.get("description"), ""),
+                        blankToNull(clean(payload.get("assigned_to"))), defaultText(payload.get("status"), "open"),
+                        json(sanitizedPayload(payload)), user.id(), ticketId, entityId);
+                savedId = ticketId;
+            }
+            return map("success", true, "data", payrollTicket(entityId, Objects.requireNonNull(savedId)), "message", "Ticket saved successfully.");
+        } catch (DataAccessException exc) {
+            throw databaseUnavailable(exc);
+        }
+    }
+
+    public Map<String, Object> addPayrollTicketComment(Authentication authentication, Long ticketId, Map<String, Object> payload) {
+        AuthenticatedUser user = corePlatformService.requireAuthenticated(authentication);
+        long entityId = requirePayrollAccess(authentication, asLong(payload.get("entity_id")));
+        payrollTicket(entityId, ticketId);
+        try {
+            Long id = jdbc().queryForObject("""
+                    INSERT INTO payroll_ticket_comments (entity_id, ticket_id, comment_text, payload, created_by, updated_by)
+                    VALUES (?, ?, ?, CAST(? AS jsonb), ?, ?)
+                    RETURNING id
+                    """, Long.class, entityId, ticketId, defaultText(payload.get("comment_text"), ""), json(sanitizedPayload(payload)), user.id(), user.id());
+            jdbc().update("UPDATE payroll_tickets SET updated_by = ?, updated_at = now() WHERE id = ? AND entity_id = ?", user.id(), ticketId, entityId);
+            return map("success", true, "data", rowById("payroll_ticket_comments", Objects.requireNonNull(id)), "message", "Ticket comment added successfully.");
+        } catch (DataAccessException exc) {
+            throw databaseUnavailable(exc);
+        }
+    }
+
     public Map<String, Object> operationShell(Authentication authentication, String key, Long entityId) {
         requirePayrollAccess(authentication, entityId);
         return envelope(map("key", key, "records", List.of(), "summary", map()));
+    }
+
+    private OperationDefinition operationDefinition(String key) {
+        String normalized = clean(key);
+        return switch (normalized) {
+            case "attendance" -> new OperationDefinition(normalized, "payroll_attendance_records", "Attendance", "present", "attendance_date", "attendance_key", "amount", true);
+            case "attendance/daily" -> new OperationDefinition(normalized, "payroll_attendance_records", "Daily Attendance", "present", "attendance_date", "daily_attendance_key", "amount", true);
+            case "attendance/checkins" -> new OperationDefinition(normalized, "payroll_attendance_records", "Check-in", "checked_in", "check_date", "checkin_key", "amount", true);
+            case "attendance/reprocess" -> new OperationDefinition(normalized, "payroll_approval_requests", "Attendance Re-process", "draft", "from_date", "reprocess_code", "amount", false);
+            case "attendance/advanced-shifts" -> new OperationDefinition(normalized, "payroll_approval_requests", "Advanced Shift Management", "pending", "effective_from", "shift_request_code", "amount", false);
+            case "leave-applications" -> new OperationDefinition(normalized, "payroll_leave_applications", "Leave Application", "pending", "from_date", "leave_application_code", "leave_days", false);
+            case "approvals/vouchers" -> new OperationDefinition(normalized, "payroll_vouchers", "Voucher", "pending", "operation_date", "voucher_code", "amount", false);
+            case "approvals/reimbursements" -> new OperationDefinition(normalized, "payroll_reimbursements", "Reimbursement", "pending", "claim_date", "claim_code", "amount", false);
+            case "approvals/missed-punch" -> new OperationDefinition(normalized, "payroll_missed_punch_requests", "Missed Punch", "pending", "punch_date", "missed_punch_code", "amount", false);
+            case "approvals/comp-off-request" -> new OperationDefinition(normalized, "payroll_comp_off_requests", "Comp-off Request", "pending", "worked_date", "comp_off_code", "amount", false);
+            case "approvals/wfh-approval" -> new OperationDefinition(normalized, "payroll_wfh_requests", "WFH Approval", "pending", "from_date", "wfh_request_code", "amount", false);
+            case "advances-loans" -> new OperationDefinition(normalized, "payroll_employee_loans_advances", "Advances and Loans", "pending_disbursement", "requested_date", "request_code", "amount", false);
+            case "payouts/reimbursements" -> new OperationDefinition(normalized, "payroll_reimbursements", "Payout Reimbursement", "pending_payment", "claim_date", "claim_code", "approved_amount", false);
+            default -> throw new ApiException(HttpStatus.NOT_FOUND, "Payroll operation route not found.");
+        };
+    }
+
+    private Long insertOperationRecord(OperationDefinition definition, AuthenticatedUser user, long entityId, Map<String, Object> payload) {
+        Map<String, Object> body = operationBody(definition, payload);
+        List<String> columns = operationColumns(definition);
+        List<Object> values = operationValues(definition, user, entityId, payload, body, columns);
+        return jdbc().queryForObject("""
+                INSERT INTO %s (%s)
+                VALUES (%s)
+                RETURNING id
+                """.formatted(definition.table(), String.join(", ", columns), sqlPlaceholders(columns)), Long.class, values.toArray());
+    }
+
+    private void updateOperationRecord(OperationDefinition definition, AuthenticatedUser user, long entityId, long recordId, Map<String, Object> payload) {
+        Map<String, Object> body = operationBody(definition, payload);
+        List<String> columns = operationColumns(definition).stream()
+                .filter(column -> !"entity_id".equals(column) && !"created_by".equals(column))
+                .toList();
+        List<Object> values = operationValues(definition, user, entityId, payload, body, columns);
+        values.add(recordId);
+        values.add(entityId);
+        jdbc().update("""
+                UPDATE %s
+                SET %s, updated_at = now()
+                WHERE id = ? AND entity_id = ? AND deleted_at IS NULL
+                """.formatted(definition.table(), updateSql(columns)), values.toArray());
+    }
+
+    private List<String> operationColumns(OperationDefinition definition) {
+        List<String> columns = new ArrayList<>(List.of(
+                "entity_id", "employee_id", "employee_code", "employee_name", "operation_key",
+                "payroll_month", "operation_date", "amount", "status", "payload", "created_by", "updated_by"
+        ));
+        if (definition.attendanceRecord()) {
+            columns.addAll(List.of(
+                    "department_id", "shift_id", "attendance_date", "check_in_time", "check_out_time",
+                    "work_hours", "ot_hours", "late_by_minutes", "early_exit_minutes", "location_name",
+                    "latitude", "longitude", "attendance_status", "activity_status", "final_attendance_status"
+            ));
+        }
+        return columns;
+    }
+
+    private List<Object> operationValues(OperationDefinition definition, AuthenticatedUser user, long entityId, Map<String, Object> payload, Map<String, Object> body, List<String> columns) {
+        List<Object> values = new ArrayList<>();
+        for (String column : columns) {
+            switch (column) {
+                case "entity_id" -> values.add(entityId);
+                case "employee_id" -> values.add(asLong(first(payload, "employee_id", "id")));
+                case "employee_code" -> values.add(blankToNull(clean(first(payload, "employee_code", "employeeCode"))));
+                case "employee_name" -> values.add(blankToNull(clean(first(payload, "employee_name", "employeeName", "display_name"))));
+                case "operation_key" -> values.add(blankToNull(clean(first(payload, definition.keyField(), "operation_key", "request_code", "record_code"))));
+                case "payroll_month" -> values.add(payrollMonthFor(definition, payload));
+                case "operation_date" -> values.add(operationDateFor(definition, payload));
+                case "amount" -> values.add(number(first(payload, definition.amountField(), "amount", "approved_amount", "leave_days")));
+                case "status" -> values.add(defaultText(first(payload, "status", "payment_status"), definition.defaultStatus()));
+                case "payload" -> values.add(json(body));
+                case "created_by", "updated_by" -> values.add(user.id());
+                case "department_id" -> values.add(asLong(first(payload, "department_id", "departmentId")));
+                case "shift_id" -> values.add(asLong(first(payload, "shift_id", "shiftId")));
+                case "attendance_date" -> values.add(date(first(payload, "attendance_date", "check_date", definition.dateField())));
+                case "check_in_time" -> values.add(blankToNull(clean(first(payload, "check_in_time", "in_time", "check_time"))));
+                case "check_out_time" -> values.add(blankToNull(clean(first(payload, "check_out_time", "out_time"))));
+                case "work_hours" -> values.add(blankToNull(clean(first(payload, "work_hours", "total_hours"))));
+                case "ot_hours" -> values.add(blankToNull(clean(first(payload, "ot_hours"))));
+                case "late_by_minutes" -> values.add(longOrZero(first(payload, "late_by_minutes", "late_by")));
+                case "early_exit_minutes" -> values.add(longOrZero(first(payload, "early_exit_minutes", "early_exit")));
+                case "location_name" -> values.add(blankToNull(clean(first(payload, "location_name", "location", "location_placeholder"))));
+                case "latitude" -> values.add(number(payload.get("latitude")));
+                case "longitude" -> values.add(number(payload.get("longitude")));
+                case "attendance_status" -> values.add(defaultText(first(payload, "attendance_status", "status"), definition.defaultStatus()));
+                case "activity_status" -> values.add(defaultText(first(payload, "activity_status", "status"), definition.defaultStatus()));
+                case "final_attendance_status" -> values.add(defaultText(first(payload, "final_attendance_status", "final_status", "status"), definition.defaultStatus()));
+                default -> values.add(payload.get(column));
+            }
+        }
+        return values;
+    }
+
+    private Map<String, Object> operationBody(OperationDefinition definition, Map<String, Object> payload) {
+        Map<String, Object> body = sanitizedPayload(payload);
+        body.put("_java_route", definition.route());
+        for (String field : PAYROLL_DATE_FIELDS) {
+            if (body.containsKey(field) && body.get(field) != null) {
+                body.put(field, clean(body.get(field)));
+            }
+        }
+        if (definition.attendanceRecord()) {
+            Object attendanceDate = first(payload, "attendance_date", "check_date", definition.dateField());
+            if (attendanceDate != null) {
+                body.putIfAbsent("attendance_date", clean(attendanceDate));
+                body.putIfAbsent("check_date", clean(attendanceDate));
+            }
+            body.putIfAbsent("in_time", first(payload, "check_in_time", "in_time", "check_time"));
+            body.putIfAbsent("out_time", first(payload, "check_out_time", "out_time"));
+        }
+        return body;
+    }
+
+    private String payrollMonthFor(OperationDefinition definition, Map<String, Object> payload) {
+        String month = clean(first(payload, "payroll_month", "month", "repayment_start_month"));
+        if (!month.isBlank()) {
+            return month.length() >= 7 ? month.substring(0, 7) : month;
+        }
+        Date operationDate = operationDateFor(definition, payload);
+        if (operationDate != null) {
+            return operationDate.toLocalDate().format(DateTimeFormatter.ofPattern("yyyy-MM"));
+        }
+        return currentMonth();
+    }
+
+    private Date operationDateFor(OperationDefinition definition, Map<String, Object> payload) {
+        Object value = first(payload, definition.dateField(), "operation_date", "attendance_date", "check_date", "claim_date", "from_date", "requested_date");
+        return date(value);
+    }
+
+    private Map<String, Object> operationRow(OperationDefinition definition, long entityId, Long recordId) {
+        List<Map<String, Object>> rows = jdbc().queryForList("""
+                SELECT *
+                FROM %s
+                WHERE id = ? AND entity_id = ? AND deleted_at IS NULL
+                LIMIT 1
+                """.formatted(definition.table()), recordId, entityId);
+        if (rows.isEmpty()) {
+            throw new ApiException(HttpStatus.NOT_FOUND, definition.label() + " record not found.");
+        }
+        return operationPayload(rows.get(0));
+    }
+
+    private Map<String, Object> operationPayload(Map<String, Object> row) {
+        Map<String, Object> data = rowPayload(row);
+        Map<String, Object> payload = jsonMap(data.get("payload"));
+        data.put("payload", payload);
+        for (Map.Entry<String, Object> entry : payload.entrySet()) {
+            data.putIfAbsent(entry.getKey(), normalizeValue(entry.getValue()));
+            if (data.get(entry.getKey()) == null) {
+                data.put(entry.getKey(), normalizeValue(entry.getValue()));
+            }
+        }
+        data.putIfAbsent("check_date", first(data, "attendance_date", "operation_date"));
+        if (!data.containsKey("in_time") || data.get("in_time") == null) {
+            data.put("in_time", data.get("check_in_time"));
+        }
+        if (!data.containsKey("out_time") || data.get("out_time") == null) {
+            data.put("out_time", data.get("check_out_time"));
+        }
+        data.putIfAbsent("late_by", data.get("late_by_minutes"));
+        data.putIfAbsent("early_exit", data.get("early_exit_minutes"));
+        data.putIfAbsent("final_status", first(data, "final_attendance_status", "attendance_status", "status"));
+        return data;
+    }
+
+    private Map<String, Object> attendanceSummary(long entityId, List<Map<String, Object>> rows, String dateFilter) {
+        long activeEmployees = count("payroll_master_records", "entity_id = ? AND master_type = 'employee' AND is_active IS TRUE AND deleted_at IS NULL", entityId);
+        long present = rows.stream().filter(row -> Set.of("present", "checked_in", "checked_out", "late", "wfh", "half_day").contains(clean(first(row, "final_attendance_status", "attendance_status", "status")).toLowerCase(Locale.ROOT))).count();
+        long absent = rows.stream().filter(row -> "absent".equals(clean(row.get("status")).toLowerCase(Locale.ROOT))).count();
+        long leave = rows.stream().filter(row -> Set.of("leave", "lop").contains(clean(row.get("status")).toLowerCase(Locale.ROOT))).count();
+        long checkedIn = rows.stream().filter(row -> "checked_in".equals(clean(row.get("status")).toLowerCase(Locale.ROOT))).count();
+        long checkedOut = rows.stream().filter(row -> "checked_out".equals(clean(row.get("status")).toLowerCase(Locale.ROOT))).count();
+        long late = rows.stream().filter(row -> number(row.get("late_by_minutes")).compareTo(BigDecimal.ZERO) > 0 || "late".equals(clean(row.get("status")).toLowerCase(Locale.ROOT))).count();
+        long early = rows.stream().filter(row -> number(row.get("early_exit_minutes")).compareTo(BigDecimal.ZERO) > 0).count();
+        long denominator = rows.isEmpty() ? activeEmployees : rows.size();
+        return map(
+                "date", clean(dateFilter).isBlank() ? null : dateFilter,
+                "present_today", present,
+                "absent_today", absent,
+                "on_leave", leave,
+                "checked_in", checkedIn,
+                "checked_out", checkedOut,
+                "late_arrivals", late,
+                "early_exit", early,
+                "total_work_minutes", 0,
+                "total_work_hours", "00:00",
+                "total_ot_minutes", 0,
+                "total_ot_hours", "00:00",
+                "active_employees", activeEmployees,
+                "attendance_percentage", denominator == 0 ? 0 : Math.round((present * 100.0) / denominator)
+        );
+    }
+
+    private String sqlPlaceholders(List<String> columns) {
+        return String.join(", ", columns.stream().map(column -> "payload".equals(column) ? "CAST(? AS jsonb)" : "?").toList());
+    }
+
+    private String updateSql(List<String> columns) {
+        return String.join(", ", columns.stream().map(column -> column + " = " + ("payload".equals(column) ? "CAST(? AS jsonb)" : "?")).toList());
+    }
+
+    private Map<String, Object> salaryAdviceBatch(long entityId, Long batchId) {
+        List<Map<String, Object>> rows = jdbc().queryForList("""
+                SELECT *
+                FROM payroll_salary_advice_batches
+                WHERE id = ? AND entity_id = ? AND deleted_at IS NULL
+                LIMIT 1
+                """, batchId, entityId);
+        if (rows.isEmpty()) {
+            throw new ApiException(HttpStatus.NOT_FOUND, "Salary advice batch not found.");
+        }
+        Map<String, Object> batch = rowPayload(rows.get(0));
+        batch.put("lines", rowPayloads(jdbc().queryForList("""
+                SELECT *
+                FROM payroll_salary_advice_lines
+                WHERE batch_id = ? AND entity_id = ?
+                ORDER BY employee_name ASC, id ASC
+                """, batchId, entityId)));
+        return batch;
+    }
+
+    private void saveSalaryAdviceLine(Long batchId, long entityId, Map<String, Object> line) {
+        Long lineId = asLong(line.get("id"));
+        if (lineId == null) {
+            jdbc().update("""
+                    INSERT INTO payroll_salary_advice_lines (
+                      batch_id, entity_id, employee_id, employee_code, employee_name, department, designation,
+                      pay_days, lop_days, earnings_placeholder, deductions_placeholder, reimbursements,
+                      loan_advance_recovery_placeholder, draft_net_payable_placeholder, status, payload
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CAST(? AS jsonb))
+                    """, batchId, entityId, asLong(line.get("employee_id")), blankToNull(clean(line.get("employee_code"))),
+                    blankToNull(clean(line.get("employee_name"))), blankToNull(clean(line.get("department"))), blankToNull(clean(line.get("designation"))),
+                    number(line.get("pay_days")), number(line.get("lop_days")), number(line.get("earnings_placeholder")),
+                    number(line.get("deductions_placeholder")), number(line.get("reimbursements")), number(line.get("loan_advance_recovery_placeholder")),
+                    number(line.get("draft_net_payable_placeholder")), defaultText(line.get("status"), "draft_advice"), json(line));
+            return;
+        }
+        jdbc().update("""
+                UPDATE payroll_salary_advice_lines
+                SET employee_id = ?, employee_code = ?, employee_name = ?, department = ?, designation = ?,
+                    pay_days = ?, lop_days = ?, earnings_placeholder = ?, deductions_placeholder = ?,
+                    reimbursements = ?, loan_advance_recovery_placeholder = ?, draft_net_payable_placeholder = ?,
+                    status = ?, payload = CAST(? AS jsonb), updated_at = now()
+                WHERE id = ? AND batch_id = ? AND entity_id = ?
+                """, asLong(line.get("employee_id")), blankToNull(clean(line.get("employee_code"))),
+                blankToNull(clean(line.get("employee_name"))), blankToNull(clean(line.get("department"))), blankToNull(clean(line.get("designation"))),
+                number(line.get("pay_days")), number(line.get("lop_days")), number(line.get("earnings_placeholder")),
+                number(line.get("deductions_placeholder")), number(line.get("reimbursements")), number(line.get("loan_advance_recovery_placeholder")),
+                number(line.get("draft_net_payable_placeholder")), defaultText(line.get("status"), "draft_advice"), json(line), lineId, batchId, entityId);
+    }
+
+    private Map<String, Object> monthlyProcessingRow(long entityId, Long rowId) {
+        List<Map<String, Object>> rows = jdbc().queryForList("""
+                SELECT *
+                FROM payroll_monthly_processing
+                WHERE id = ? AND entity_id = ?
+                LIMIT 1
+                """, rowId, entityId);
+        if (rows.isEmpty()) {
+            throw new ApiException(HttpStatus.NOT_FOUND, "Payroll processing row not found.");
+        }
+        return rowPayload(rows.get(0));
+    }
+
+    private Long upsertMonthlyProcessingRow(AuthenticatedUser user, long entityId, String payrollMonth, Map<String, Object> assignment, boolean regenerate) {
+        String conflict = regenerate ? """
+                DO UPDATE SET employee_code = EXCLUDED.employee_code, employee_name = EXCLUDED.employee_name,
+                  department_id = EXCLUDED.department_id, department_name = EXCLUDED.department_name,
+                  designation_id = EXCLUDED.designation_id, designation_name = EXCLUDED.designation_name,
+                  salary_structure_id = EXCLUDED.salary_structure_id, salary_structure_name = EXCLUDED.salary_structure_name,
+                  fixed_monthly_salary = EXCLUDED.fixed_monthly_salary, gross_salary = EXCLUDED.gross_salary,
+                  gross_earnings = EXCLUDED.gross_earnings, payable_after_deduction = EXCLUDED.payable_after_deduction,
+                  total_earnings = EXCLUDED.total_earnings, net_payable = EXCLUDED.net_payable,
+                  processing_status = 'regenerated', updated_by = EXCLUDED.updated_by, updated_at = now()
+                """ : "DO NOTHING";
+        List<Map<String, Object>> rows = jdbc().queryForList("""
+                INSERT INTO payroll_monthly_processing (
+                  entity_id, payroll_month, employee_id, employee_code, employee_name, department_id, department_name,
+                  designation_id, designation_name, salary_structure_id, salary_structure_name, fixed_monthly_salary,
+                  gross_salary, gross_earnings, payable_after_deduction, total_earnings, net_payable,
+                  payment_status, processing_status, lop_calculation_basis, payload, created_by, updated_by
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 'generated', 'calendar_days', CAST(? AS jsonb), ?, ?)
+                ON CONFLICT (entity_id, employee_id, payroll_month)
+                %s
+                RETURNING id
+                """.formatted(conflict), entityId, payrollMonth, assignment.get("employee_id"), assignment.get("employee_code"),
+                assignment.get("employee_name"), assignment.get("department_id"), assignment.get("department_name"),
+                assignment.get("designation_id"), assignment.get("designation_name"), assignment.get("salary_structure_id"),
+                assignment.get("salary_structure_name"), number(assignment.get("fixed_monthly_salary")),
+                number(assignment.get("fixed_monthly_salary")), number(assignment.get("fixed_monthly_salary")),
+                number(assignment.get("fixed_monthly_salary")), number(assignment.get("fixed_monthly_salary")),
+                number(assignment.get("fixed_monthly_salary")), json(map("source_assignment_id", assignment.get("id"))), user.id(), user.id());
+        if (rows.isEmpty()) {
+            return null;
+        }
+        return asLong(rows.get(0).get("id"));
+    }
+
+    private Object monthlyValue(String field, Object value) {
+        if (field.endsWith("_id")) {
+            return asLong(value);
+        }
+        if (field.contains("days") || field.contains("count") || field.contains("hours") || field.contains("salary")
+                || field.contains("amount") || field.contains("deduction") || field.contains("earnings")
+                || field.contains("payable") || field.contains("tax") || field.contains("tds") || field.contains("esi")
+                || field.contains("pf") || "basic".equals(field) || "hra".equals(field) || "conveyance".equals(field)
+                || "special_allowance".equals(field)) {
+            return number(value);
+        }
+        return blankToNull(clean(value));
+    }
+
+    private void recalculateMonthlyRow(long entityId, long rowId) {
+        jdbc().update("""
+                UPDATE payroll_monthly_processing
+                SET gross_earnings = fixed_monthly_salary + bonus_incentive + ot_amount,
+                    total_earnings = fixed_monthly_salary + bonus_incentive + ot_amount,
+                    total_deductions = pf_employee + esi_employee + professional_tax + tds + food_other_deduction
+                      + advance_deduction + loan_recovery + other_deduction,
+                    payable_after_deduction = fixed_monthly_salary + bonus_incentive + ot_amount
+                      - (pf_employee + esi_employee + professional_tax + tds + food_other_deduction
+                      + advance_deduction + loan_recovery + other_deduction),
+                    net_payable = fixed_monthly_salary + bonus_incentive + ot_amount
+                      - (pf_employee + esi_employee + professional_tax + tds + food_other_deduction
+                      + advance_deduction + loan_recovery + other_deduction),
+                    updated_at = now()
+                WHERE id = ? AND entity_id = ?
+                """, rowId, entityId);
+    }
+
+    private Long importMonthlyProcessingRow(AuthenticatedUser user, long entityId, Map<String, Object> row) {
+        String payrollMonth = defaultText(row.get("payroll_month"), currentMonth());
+        Long employeeId = asLong(row.get("employee_id"));
+        if (employeeId == null && !clean(row.get("employee_code")).isBlank()) {
+            List<Long> ids = jdbc().queryForList("""
+                    SELECT employee_id
+                    FROM payroll_employee_salary_assignments
+                    WHERE entity_id = ? AND upper(employee_code) = upper(?) AND deleted_at IS NULL
+                    ORDER BY id DESC
+                    LIMIT 1
+                    """, Long.class, entityId, clean(row.get("employee_code")));
+            if (!ids.isEmpty()) {
+                employeeId = ids.get(0);
+            }
+        }
+        if (employeeId == null) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "Employee is required for payroll import row.");
+        }
+        Map<String, Object> assignment = new LinkedHashMap<>(row);
+        assignment.put("employee_id", employeeId);
+        assignment.putIfAbsent("fixed_monthly_salary", row.get("net_payable"));
+        Long id = upsertMonthlyProcessingRow(user, entityId, payrollMonth, assignment, true);
+        return Objects.requireNonNull(id);
+    }
+
+    private Long firstSalaryAdviceBatchId(long entityId, String payrollMonth) {
+        List<Long> ids = jdbc().queryForList("""
+                SELECT id
+                FROM payroll_salary_advice_batches
+                WHERE entity_id = ? AND payroll_month = ? AND deleted_at IS NULL
+                ORDER BY updated_at DESC, id DESC
+                LIMIT 1
+                """, Long.class, entityId, payrollMonth);
+        return ids.isEmpty() ? null : ids.get(0);
+    }
+
+    private int insertPayoutLinesFromSalaryAdvice(AuthenticatedUser user, long entityId, long batchId, Long adviceBatchId) {
+        if (adviceBatchId == null) {
+            return 0;
+        }
+        return jdbc().update("""
+                INSERT INTO payroll_payout_lines (
+                  payout_batch_id, entity_id, salary_advice_line_id, employee_id, employee_code, employee_name,
+                  department, designation, net_payable, status, payload, created_by, updated_by
+                )
+                SELECT ?, entity_id, id, employee_id, employee_code, employee_name, department, designation,
+                  draft_net_payable_placeholder, 'draft', payload, ?, ?
+                FROM payroll_salary_advice_lines
+                WHERE batch_id = ? AND entity_id = ?
+                """, batchId, user.id(), user.id(), adviceBatchId, entityId);
+    }
+
+    private int insertPayoutLinesFromMonthlyProcessing(AuthenticatedUser user, long entityId, long batchId, String payrollMonth) {
+        return jdbc().update("""
+                INSERT INTO payroll_payout_lines (
+                  payout_batch_id, entity_id, employee_id, employee_code, employee_name, department, designation,
+                  net_payable, status, payload, created_by, updated_by
+                )
+                SELECT ?, entity_id, employee_id, employee_code, employee_name, department_name, designation_name,
+                  net_payable, 'draft', payload, ?, ?
+                FROM payroll_monthly_processing
+                WHERE entity_id = ? AND payroll_month = ?
+                """, batchId, user.id(), user.id(), entityId, payrollMonth);
+    }
+
+    private void updatePayoutBatchTotals(long entityId, long batchId) {
+        jdbc().update("""
+                UPDATE payroll_payout_batches batch
+                SET total_employees = totals.total_employees,
+                    total_net_payable = totals.total_net_payable,
+                    updated_at = now()
+                FROM (
+                  SELECT COUNT(*)::integer AS total_employees, COALESCE(SUM(net_payable), 0) AS total_net_payable
+                  FROM payroll_payout_lines
+                  WHERE payout_batch_id = ? AND entity_id = ?
+                ) totals
+                WHERE batch.id = ? AND batch.entity_id = ?
+                """, batchId, entityId, batchId, entityId);
+    }
+
+    private Map<String, Object> payoutBatch(long entityId, Long batchId) {
+        List<Map<String, Object>> rows = jdbc().queryForList("""
+                SELECT *
+                FROM payroll_payout_batches
+                WHERE id = ? AND entity_id = ? AND deleted_at IS NULL
+                LIMIT 1
+                """, batchId, entityId);
+        if (rows.isEmpty()) {
+            throw new ApiException(HttpStatus.NOT_FOUND, "Payout batch not found.");
+        }
+        Map<String, Object> batch = rowPayload(rows.get(0));
+        batch.put("lines", rowPayloads(jdbc().queryForList("""
+                SELECT *
+                FROM payroll_payout_lines
+                WHERE payout_batch_id = ? AND entity_id = ?
+                ORDER BY employee_name ASC, id ASC
+                """, batchId, entityId)));
+        return batch;
+    }
+
+    private List<Map<String, Object>> reportRows(long entityId, String reportKey, Map<String, String> filters) {
+        String key = reportKey.toLowerCase(Locale.ROOT);
+        String month = clean(firstString(filters, "month", "payroll_month"));
+        if (key.contains("leave") || key.contains("lop")) {
+            return rowPayloads(jdbc().queryForList("""
+                    SELECT *
+                    FROM payroll_leave_applications
+                    WHERE entity_id = ? AND deleted_at IS NULL
+                    ORDER BY updated_at DESC, id DESC
+                    LIMIT 500
+                    """, entityId));
+        }
+        if (key.contains("attendance") || key.contains("check") || key.contains("punch") || key.contains("tracking")) {
+            return rowPayloads(jdbc().queryForList("""
+                    SELECT *
+                    FROM payroll_attendance_records
+                    WHERE entity_id = ? AND deleted_at IS NULL
+                    ORDER BY updated_at DESC, id DESC
+                    LIMIT 500
+                    """, entityId));
+        }
+        if (key.contains("payout") || key.contains("payment") || key.contains("disbursement")) {
+            return rowPayloads(jdbc().queryForList("""
+                    SELECT *
+                    FROM payroll_payout_lines
+                    WHERE entity_id = ?
+                    ORDER BY updated_at DESC, id DESC
+                    LIMIT 500
+                    """, entityId));
+        }
+        List<Object> params = new ArrayList<>(List.of(entityId));
+        String where = "entity_id = ?";
+        if (!month.isBlank()) {
+            where += " AND payroll_month = ?";
+            params.add(month);
+        }
+        return rowPayloads(jdbc().queryForList("""
+                SELECT *
+                FROM payroll_monthly_processing
+                WHERE %s
+                ORDER BY employee_name ASC, id ASC
+                LIMIT 500
+                """.formatted(where), params.toArray()));
+    }
+
+    private Map<String, Object> payrollTicket(long entityId, Long ticketId) {
+        List<Map<String, Object>> rows = jdbc().queryForList("""
+                SELECT *
+                FROM payroll_tickets
+                WHERE id = ? AND entity_id = ? AND deleted_at IS NULL
+                LIMIT 1
+                """, ticketId, entityId);
+        if (rows.isEmpty()) {
+            throw new ApiException(HttpStatus.NOT_FOUND, "Payroll ticket not found.");
+        }
+        Map<String, Object> ticket = rowPayload(rows.get(0));
+        ticket.put("comments", rowPayloads(jdbc().queryForList("""
+                SELECT *
+                FROM payroll_ticket_comments
+                WHERE entity_id = ? AND ticket_id = ?
+                ORDER BY created_at ASC, id ASC
+                """, entityId, ticketId)));
+        return ticket;
+    }
+
+    private String titleFromKey(String key) {
+        String text = clean(key).replace('-', ' ').replace('_', ' ');
+        if (text.isBlank()) {
+            return "Payroll Report";
+        }
+        StringBuilder result = new StringBuilder();
+        for (String part : text.split(" ")) {
+            if (!part.isBlank()) {
+                result.append(part.substring(0, 1).toUpperCase(Locale.ROOT)).append(part.substring(1)).append(' ');
+            }
+        }
+        return result.toString().trim();
+    }
+
+    private String firstString(Map<String, String> values, String... keys) {
+        if (values == null) {
+            return "";
+        }
+        for (String key : keys) {
+            String value = values.get(key);
+            if (value != null && !value.isBlank()) {
+                return value;
+            }
+        }
+        return "";
+    }
+
+    private String defaultText(Object value, String fallback) {
+        String text = clean(value);
+        return text.isBlank() ? fallback : text;
+    }
+
+    private long longOrZero(Object value) {
+        Long number = asLong(value);
+        return number == null ? 0L : number;
+    }
+
+    private Timestamp timestamp(Object value) {
+        String text = clean(value);
+        if (text.isBlank()) {
+            return null;
+        }
+        try {
+            return Timestamp.from(OffsetDateTime.parse(text).toInstant());
+        } catch (Exception ignored) {
+            return Timestamp.valueOf(text.length() == 10 ? text + " 00:00:00" : text.replace('T', ' ').replace("Z", ""));
+        }
     }
 
     private long requirePayrollAdmin(Authentication authentication, Long entityId) {
@@ -1592,6 +3034,18 @@ public class PayrollService {
             map.put(String.valueOf(values[i]), values[i + 1]);
         }
         return map;
+    }
+
+    private record OperationDefinition(
+            String route,
+            String table,
+            String label,
+            String defaultStatus,
+            String dateField,
+            String keyField,
+            String amountField,
+            boolean attendanceRecord
+    ) {
     }
 
     private record MasterDefinition(

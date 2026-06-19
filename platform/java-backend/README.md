@@ -304,6 +304,29 @@ mvn test
 
 This smoke is meant for a throwaway PostgreSQL database only. It verifies the Tracker Flyway tables and Java service flows for entity, rent, generic module, fixed-asset, dashboard, and validation TB behavior.
 
+## Payroll Route Foundation
+
+The Java backend has a Payroll route foundation for the current frontend contracts:
+
+- Payroll shell/access/dashboard/onboarding, company settings, masters, salary structures, and salary assignments.
+- Leave balances, leave ledger, leave dashboard, leave applications, attendance records, bulk attendance imports, self check-in/out, approvals, advances/loans, payout reimbursements, payout batches, salary advice, monthly processing, reports, notifications, and tickets.
+- Java-owned Flyway schema is in `src/main/resources/db/migration/V3__payroll_tables.sql`.
+
+The route foundation is ready for parity testing, but FastAPI remains the source of truth until these behavior checks pass:
+
+- Approved leave, WFH, missed-punch, and attendance synchronization side effects.
+- Monthly payroll calculation parity against Python.
+- Frontend Payroll critical-flow smoke against Java in local `db` mode.
+
+Latest default verification:
+
+```powershell
+cd platform/java-backend
+..\..\.tmp\apache-maven-3.9.9\bin\mvn.cmd test
+```
+
+Result: `Tests run: 31, Failures: 0, Errors: 0, Skipped: 0`.
+
 ## Build
 
 ```powershell

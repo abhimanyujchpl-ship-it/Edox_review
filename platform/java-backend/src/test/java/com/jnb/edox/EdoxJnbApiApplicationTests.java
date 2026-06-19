@@ -458,6 +458,29 @@ class EdoxJnbApiApplicationTests {
     }
 
     @Test
+    void payrollOperationsRoutesAreOwnedByJavaController() throws Exception {
+        String controller = Files.readString(java.nio.file.Path.of("src/main/java/com/jnb/edox/payroll/PayrollOperationsController.java"));
+        String service = Files.readString(java.nio.file.Path.of("src/main/java/com/jnb/edox/payroll/PayrollService.java"));
+
+        assertThat(controller)
+                .contains("/leave-dashboard")
+                .contains("/checkin/self")
+                .contains("/attendance/bulk-import")
+                .contains("/approvals/missed-punch")
+                .contains("/payouts/create-from-salary-advice")
+                .contains("/salary-advice/monthly-processing/import")
+                .contains("/reports/{reportKey}")
+                .contains("/notifications")
+                .contains("/tickets/{ticketId}/comments");
+        assertThat(service)
+                .contains("listOperationRecords")
+                .contains("generateSalaryAdviceDraft")
+                .contains("generateMonthlyPayroll")
+                .contains("recordPayoutPayment")
+                .contains("listPayrollTickets");
+    }
+
+    @Test
     void trackerRoutesFailSafelyWhenDatabaseIsNotConfigured() {
         if (Boolean.TRUE.equals(databaseReadinessController.dbReadiness().getBody().get("configured"))) {
             return;
