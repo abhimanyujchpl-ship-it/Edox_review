@@ -18,6 +18,7 @@ This is the final handoff for starting the Java Spring Boot backend after the si
 | `docs/backend-consolidation-map.md` | Single-backend surface, sidecar classification, public contracts, and current guard coverage. |
 | `docs/single-frontend-backend-migration.md` | User-facing single frontend/backend migration status. |
 | `docs/java-api-contract-readiness.md` | Route prefixes, router mounts, guard matrix, and non-negotiable Java API rules. |
+| `docs/java-spring-boot-execution-checklist.md` | Operational go-by-go Java migration checklist and running status tracker. |
 | `docs/flyway-schema-ownership-inventory.md` | Domain schema ownership and current Flyway drafts. |
 | `docs/runtime-ddl-cleanup-plan.md` | Remaining runtime DDL that must be moved under Flyway before each Java domain owns it. |
 | `docs/flyway-baseline-decision.md` | Existing database baseline decision: use `baselineOnMigrate` with baseline version `1`. |

@@ -1,0 +1,677 @@
+# Java Spring Boot Backend Execution Checklist
+
+Created: 2026-06-19
+
+This document is the working checklist for moving the consolidated Edox_JW backend from FastAPI/Python to Java Spring Boot with Flyway. It should be updated after every Java migration go.
+
+## Current Decision
+
+- Current frontend stays as the single browser app: `platform/frontend` on `http://127.0.0.1:5513`.
+- Current Python backend stays as the source of truth during migration: `platform/backend` on `http://127.0.0.1:8116`.
+- Java Spring Boot will be built in parallel first, not as an immediate replacement.
+- Java backend location: `platform/java-backend`.
+- Java development port: `8126`.
+- Final cutover target: Java owns the same public `/api/*` surface currently owned by FastAPI on `8116`.
+- Starter source: `https://github.com/dangi-ai/Java-Spring-Boot-Starter.git`.
+- Starter branding change: replace Techno Boost naming with JNB/Edox naming where applicable.
+- Flyway starts with the accepted baseline decision: `baselineOnMigrate=true`, `baselineVersion=1`.
+- Collector Agent exe remains Python. Java will preserve the backend API contracts used by the collector, but it will not convert the desktop collector exe into Java.
+
+## Go Count Estimate
+
+Target estimate for full Java backend coding: **21 goes**.
+
+This is a safe estimate for replacing the backend route groups without changing the frontend API paths. The first **9 goes** build the Java foundation and migrate the core platform areas. The remaining **12 goes** migrate larger domain APIs, run parity checks, and prepare cutover.
+
+| Scope | Estimated goes | Notes |
+| --- | ---: | --- |
+| Java foundation and shared platform core | 1 to 8 | Starter, config, Flyway, auth, Master Admin, companies, team, shared API behavior. |
+| First low-risk module migration | 9 | Tracker proves the module migration pattern. |
+| Medium domain migrations | 10 to 16 | Books, reports, Payroll, 26AS, GST Portal, TDS, external connectors, sync/collector contracts. |
+| Compliance GST and final cutover | 17 to 21 | Compliance GST is the largest surface and should stay split into route-group batches. |
+
+Expected adjustment rule:
+
+- If a domain is simpler than expected, combine goes and reduce the total.
+- If Compliance GST, file storage, or auth/license parity exposes hidden behavior, add extra goes only with a note in this document.
+- Do not remove FastAPI from launch/cutover until the matching Java route groups pass parity checks.
+
+## Status Legend
+
+- `[ ]` Not started.
+- `[~]` In progress.
+- `[x]` Complete.
+- `[!]` Blocked or needs decision.
+
+## Non-Negotiable Rules
+
+- Preserve frontend URLs and API paths. The frontend should not need route changes during Java migration.
+- Preserve normal Edox and Master Admin in the same frontend on port `5513`.
+- Preserve `/api/auth/master-admin/login` as the canonical Master Admin login route.
+- Keep license-specific `Admin` separate from platform-level `Master Admin`.
+- Keep top-level GST Portal separate from Compliance GST.
+- Do not restore direct browser calls to legacy sidecar ports.
+- Do not bring standalone `master_admin/backend` into Java as a separate service.
+- Do not auto-start Node/Playwright from Spring Boot.
+- Do not move CAPTCHA, OTP, visible browser automation, or Tally desktop access into Spring Boot.
+- Do not commit `.env`, local secrets, generated test artifacts, or machine-specific config.
+- Update this checklist after each go.
+
+## Reference Inputs
+
+| Document | Usage |
+| --- | --- |
+| `docs/backend-consolidation-map.md` | Current single backend map, public contracts, and sidecar classifications. |
+| `docs/single-frontend-backend-migration.md` | Current single frontend/backend status. |
+| `docs/java-spring-boot-handoff.md` | Final handoff boundary and Java start rules. |
+| `docs/java-api-contract-readiness.md` | Route prefixes and API behavior that Java must preserve. |
+| `docs/flyway-baseline-decision.md` | Existing database baseline decision. |
+| `docs/flyway-schema-ownership-inventory.md` | Domain schema ownership. |
+| `docs/runtime-ddl-cleanup-plan.md` | Runtime DDL items to move under Flyway per domain. |
+| `docs/payroll-data-cleanup-before-constraints.md` | Payroll FK/data cleanup gate. |
+| `docs/master-admin-parity-audit.md` | Master Admin platform parity decision. |
+| `docs/external-connectors-traces-audit.md` | External Connectors and TRACES automation boundary. |
+
+## Default Java Technical Choices
+
+These defaults can be changed before Go 2 if needed.
+
+| Area | Default |
+| --- | --- |
+| Java folder | `platform/java-backend` |
+| Package root | `com.jnb.edox` |
+| Application name | `EdoxJnbApiApplication` |
+| Local dev port | `8126` |
+| Cutover port | `8116` after acceptance |
+| Build tool | Follow starter repo unless it conflicts with the current environment |
+| Database | PostgreSQL, same schema as current Python backend |
+| Migrations | Flyway under Java `src/main/resources/db/migration` |
+| Auth model | Preserve current session/token behavior and user response shape first |
+| CORS | Allow current frontend `http://127.0.0.1:5513` |
+| API base | Keep `/api/*` |
+| Health | Add Java-only readiness endpoint plus equivalent public health behavior |
+
+## Go-By-Go Checklist
+
+### Go 1 - Clone And Inspect Starter
+
+Status: `[ ]`
+
+Goal: Bring in the Java starter safely and understand its structure before changing backend behavior.
+
+Checklist:
+
+- [ ] Clone `dangi-ai/Java-Spring-Boot-Starter.git` for inspection.
+- [ ] Identify build tool, Java version, package structure, auth/security approach, DB layer, Flyway support, and default branding.
+- [ ] Confirm whether the starter has frontend assets; ignore them for now.
+- [ ] Decide whether to copy the starter into `platform/java-backend` or keep it as a temporary source and scaffold cleanly.
+- [ ] Record any starter assumptions that conflict with Edox.
+
+Verification:
+
+- [ ] No Python backend files changed.
+- [ ] No frontend behavior changed.
+- [ ] Checklist updated with starter findings.
+
+Deliverable:
+
+- Java starter inspection notes and scaffold decision.
+
+### Go 2 - Create Java Backend Scaffold
+
+Status: `[ ]`
+
+Goal: Create a runnable Java backend skeleton without replacing FastAPI.
+
+Checklist:
+
+- [ ] Create `platform/java-backend`.
+- [ ] Rename starter package to `com.jnb.edox`.
+- [ ] Rename Techno Boost branding to JNB/Edox in package names, config, app name, README, and sample responses.
+- [ ] Configure `server.port=8126`.
+- [ ] Configure application profiles for local/dev/test.
+- [ ] Add CORS for `http://127.0.0.1:5513`.
+- [ ] Add actuator or equivalent health/readiness endpoints.
+- [ ] Add a Java backend README with run commands and environment variables.
+
+Verification:
+
+- [ ] Java app starts on `8126`.
+- [ ] Health endpoint returns OK.
+- [ ] Python backend still runs on `8116`.
+- [ ] Frontend still points to Python backend.
+
+Deliverable:
+
+- Runnable Java backend shell.
+
+### Go 3 - Add Database And Flyway Foundation
+
+Status: `[ ]`
+
+Goal: Connect Java to PostgreSQL and make Flyway the Java-era migration owner.
+
+Checklist:
+
+- [ ] Add PostgreSQL driver.
+- [ ] Add Flyway dependency/config.
+- [ ] Configure `spring.flyway.baseline-on-migrate=true`.
+- [ ] Configure `spring.flyway.baseline-version=1`.
+- [ ] Point Java Flyway to migration files without moving Python migrations yet.
+- [ ] Copy or reference validated Flyway drafts only after deciding exact Java migration layout.
+- [ ] Add a read-only database connectivity check.
+- [ ] Document how Java reads DB config without committing secrets.
+
+Verification:
+
+- [ ] Java can connect to the configured database.
+- [ ] Flyway can baseline an existing database safely in a clone/scratch environment.
+- [ ] No runtime DDL is added to Java startup code.
+
+Deliverable:
+
+- Java DB and Flyway foundation.
+
+### Go 4 - Shared API, Error, And Request Context Foundation
+
+Status: `[ ]`
+
+Goal: Add the shared behavior needed before real route migration.
+
+Checklist:
+
+- [ ] Add standard API response/error model matching the current FastAPI behavior as closely as practical.
+- [ ] Add request ID or correlation handling if supported by starter.
+- [ ] Add authenticated user request context.
+- [ ] Add selected license/workspace context.
+- [ ] Add `x-license-id` handling.
+- [ ] Add common not-found behavior for unknown platform routes.
+- [ ] Add file upload/download size and content-type config placeholders.
+
+Verification:
+
+- [ ] Java returns stable JSON error payloads.
+- [ ] Unknown routes do not silently proxy to old sidecars.
+- [ ] Shared context can be tested without moving a large module.
+
+Deliverable:
+
+- Shared Java API foundation ready for auth migration.
+
+### Go 5 - Auth, Session, And `/api/me`
+
+Status: `[ ]`
+
+Goal: Preserve login/session/user context behavior before domain APIs move.
+
+Checklist:
+
+- [ ] Implement `/api/auth/login`.
+- [ ] Implement `/api/auth/master-admin/login`.
+- [ ] Implement logout/session revoke route if present in Python contract.
+- [ ] Implement `/api/me`.
+- [ ] Preserve username or email login behavior.
+- [ ] Preserve inactive account handling.
+- [ ] Preserve `MASTER_ADMIN` role handling.
+- [ ] Preserve user response fields used by frontend permissions.
+- [ ] Preserve accessible license response shape.
+
+Verification:
+
+- [ ] `sai` can login normally against Java in a local test.
+- [ ] `sai` can login to Master Admin against Java in a local test.
+- [ ] Frontend user payload fields match the Python response contract.
+- [ ] Python backend remains available as rollback.
+
+Deliverable:
+
+- Java auth and current-user APIs.
+
+### Go 6 - Master Admin APIs
+
+Status: `[ ]`
+
+Goal: Move platform Master Admin APIs into Java, not the legacy standalone app.
+
+Checklist:
+
+- [ ] Implement `/api/master-admin/dashboard`.
+- [ ] Implement `/api/master-admin/licenses`.
+- [ ] Implement license create/update behavior.
+- [ ] Implement `/api/master-admin/users`.
+- [ ] Implement user create/update/delete/status/role behavior.
+- [ ] Implement permissions read/update behavior.
+- [ ] Implement organizations and license assignment APIs.
+- [ ] Implement settings APIs.
+- [ ] Preserve only platform Master Admin routes, not standalone `8117` routes.
+
+Verification:
+
+- [ ] Master Admin frontend can load dashboard from Java during local test.
+- [ ] License/user/organization operations preserve current response shapes.
+- [ ] Non-master users are blocked.
+
+Deliverable:
+
+- Java Master Admin route group.
+
+### Go 7 - Companies, Team, Admin, And Core Platform APIs
+
+Status: `[ ]`
+
+Goal: Move common platform APIs that many modules depend on.
+
+Checklist:
+
+- [ ] Implement `/api/companies/*`.
+- [ ] Implement team routes from `platform/backend/app/api/team.py`.
+- [ ] Implement license-specific admin routes from `platform/backend/app/api/admin.py`.
+- [ ] Preserve role and module permission enforcement.
+- [ ] Preserve selected company/entity behavior used by modules.
+- [ ] Add parity tests for these core routes.
+
+Verification:
+
+- [ ] Normal Edox login still loads top-level modules using Java APIs in local test mode.
+- [ ] Company/entity selectors work.
+- [ ] Team pages have access for `sai`.
+
+Deliverable:
+
+- Java core platform route groups.
+
+### Go 8 - Shared Files, Reports, And Support Infrastructure
+
+Status: `[ ]`
+
+Goal: Move shared backend utilities before module-heavy routes depend on them.
+
+Checklist:
+
+- [ ] Map storage roots for reports, portal files, imports, exports, and downloads.
+- [ ] Implement shared upload handling.
+- [ ] Implement shared download/file response helpers.
+- [ ] Implement common report response patterns.
+- [ ] Implement audit/history helpers needed by modules.
+- [ ] Preserve request size limits used by current Python backend.
+
+Verification:
+
+- [ ] Upload/download routes can be tested against sample files.
+- [ ] No local machine paths are hardcoded.
+- [ ] File response names and content types match frontend expectations.
+
+Deliverable:
+
+- Shared Java file/report infrastructure.
+
+### Go 9 - Tracker Module
+
+Status: `[ ]`
+
+Goal: Use Tracker as the first complete module migration pattern.
+
+Checklist:
+
+- [ ] Implement `/api/tracker/health` and `/api/tracker/ping`.
+- [ ] Implement entities, dashboard, validation TB mock, rent, fixed assets, generic modules, imports, and upload batch routes.
+- [ ] Use existing `V2__tracker_tables.sql` ownership pattern.
+- [ ] Preserve platform 404 for unknown Tracker paths.
+
+Verification:
+
+- [ ] Tracker frontend works against Java in local test mode.
+- [ ] Tracker route contract tests pass or have Java equivalents.
+- [ ] No Tracker sidecar fallback is restored.
+
+Deliverable:
+
+- First Java module route group completed.
+
+### Go 10 - Books, KYC, Reports, Finance Reporting, And Related Core Modules
+
+Status: `[ ]`
+
+Goal: Move lower-risk platform accounting and reporting route groups before complex tax/payroll modules.
+
+Checklist:
+
+- [ ] Implement `/api/books/*`.
+- [ ] Implement `/api/kyc/*`.
+- [ ] Implement `/api/reports/*`.
+- [ ] Implement finance reporting routes currently mounted in Python router.
+- [ ] Implement debtors follow-up and related platform-owned routes if they are active in the current router.
+- [ ] Move or document any runtime DDL behind these routes before Java owns writes.
+
+Verification:
+
+- [ ] Relevant module pages load and read/write through Java in local mode.
+- [ ] Reports/downloads preserve expected response headers.
+- [ ] No new runtime DDL is introduced.
+
+Deliverable:
+
+- Java accounting/reporting platform APIs.
+
+### Go 11 - Payroll Foundation, Access, Settings, And Masters
+
+Status: `[ ]`
+
+Goal: Move Payroll foundation routes while respecting the existing payroll data cleanup gate.
+
+Checklist:
+
+- [ ] Implement Payroll shell/access/dashboard/onboarding routes.
+- [ ] Implement settings routes.
+- [ ] Implement masters routes.
+- [ ] Implement salary setup and salary assignment foundation.
+- [ ] Preserve platform 404 for unknown Payroll paths.
+- [ ] Keep hard company FKs blocked until payroll cleanup audit exits cleanly.
+
+Verification:
+
+- [ ] Payroll dashboard loads.
+- [ ] Payroll settings/masters work for `sai`.
+- [ ] No hard FK migration is added prematurely.
+
+Deliverable:
+
+- Java Payroll foundation routes.
+
+### Go 12 - Payroll Operations, Approvals, Payouts, And Reports
+
+Status: `[ ]`
+
+Goal: Complete Payroll behavior-heavy routes.
+
+Checklist:
+
+- [ ] Implement employee routes.
+- [ ] Implement leave routes.
+- [ ] Implement attendance routes.
+- [ ] Implement approvals.
+- [ ] Implement payouts.
+- [ ] Implement salary advice generation/draft/monthly processing/import.
+- [ ] Implement Payroll reports, notifications, and tickets.
+- [ ] Preserve leave, WFH, missed-punch, attendance, and monthly payroll side effects documented in `docs/flyway-baseline-decision.md`.
+
+Verification:
+
+- [ ] Payroll monthly generation behavior matches Python.
+- [ ] Attendance and leave side effects match Python.
+- [ ] Payroll frontend critical flows work against Java in local mode.
+
+Deliverable:
+
+- Java Payroll complete enough for parity testing.
+
+### Go 13 - 26AS Module
+
+Status: `[ ]`
+
+Goal: Move 26AS APIs while preserving embedded frontend behavior.
+
+Checklist:
+
+- [ ] Implement `/api/compliance_26as/*`.
+- [ ] Implement health/dashboard/client/year/profile routes.
+- [ ] Implement Books Data Dock routes.
+- [ ] Implement 26AS Data Dock routes.
+- [ ] Implement Recon Hub, Credit Link, reconciliation, gaps, and TDS Receivables routes.
+- [ ] Implement Form 26AS portal sync state routes.
+- [ ] Implement multipart parser routes for Books/26AS/TRACES uploads.
+- [ ] Draft or move Flyway ownership for 26AS state tables before Java owns writes.
+
+Verification:
+
+- [ ] Embedded 26AS frontend works through Java in local mode.
+- [ ] Upload/preview/save/export behavior matches Python.
+- [ ] No `3310` dependency is restored.
+
+Deliverable:
+
+- Java 26AS route group.
+
+### Go 14 - GST Portal Module
+
+Status: `[ ]`
+
+Goal: Move top-level GST Portal separately from Compliance GST.
+
+Checklist:
+
+- [ ] Implement `/api/gst-portal/*`.
+- [ ] Preserve top-level GST Portal contracts from the platform-owned Python module.
+- [ ] Keep Compliance GST routes under `/api/compliance/gst/*`, not mixed into GST Portal.
+- [ ] Preserve platform 404 for unknown GST Portal paths.
+- [ ] Keep portal browser automation as a boundary response or agent job, not embedded browser automation in Java.
+
+Verification:
+
+- [ ] GST Portal frontend routes work against Java in local mode.
+- [ ] Compliance GST still remains separate.
+- [ ] No GST Portal legacy shim dependency is restored.
+
+Deliverable:
+
+- Java GST Portal route group.
+
+### Go 15 - Compliance TDS And External Connectors Backend-Owned APIs
+
+Status: `[ ]`
+
+Goal: Move server-owned connector and TDS data APIs while keeping live browser automation out of Java.
+
+Checklist:
+
+- [ ] Implement `/api/compliance/tds/*`.
+- [ ] Implement backend-owned `/api/external-connectors/*` routes.
+- [ ] Implement TRACES history/cache/file-serving routes.
+- [ ] Preserve explicit automation boundary for live TRACES browser work.
+- [ ] Implement Income Tax connector backend-owned routes.
+- [ ] Do not auto-start Node/Playwright.
+
+Verification:
+
+- [ ] TDS pages load through Java local mode.
+- [ ] External connector pages load server-owned data through Java.
+- [ ] Live portal/browser actions are rejected or routed through the approved automation-agent boundary.
+
+Deliverable:
+
+- Java TDS and server-owned external connector route groups.
+
+### Go 16 - Sync, Collector, And Automation Agent APIs
+
+Status: `[ ]`
+
+Goal: Move backend APIs used by workstation agents while keeping the workstation agents external.
+
+Checklist:
+
+- [ ] Implement `/api/sync/*`.
+- [ ] Implement legacy sync compatibility routes mounted by Python.
+- [ ] Implement collector/Tally sync contracts used by Collector Agent exe.
+- [ ] Implement `/api/automation-agent/*`.
+- [ ] Preserve pairing/job/status contracts.
+- [ ] Keep Collector Agent exe Python-based.
+- [ ] Keep browser automation agent external.
+
+Verification:
+
+- [ ] Collector Agent can call Java API in local test mode.
+- [ ] Automation agent pairing/status routes work.
+- [ ] No desktop-only responsibility is moved into Java.
+
+Deliverable:
+
+- Java workstation-agent and sync API compatibility.
+
+### Go 17 - Compliance GST Batch 1: Context, Uploads, Returns, Books Import
+
+Status: `[ ]`
+
+Goal: Start Compliance GST with the route groups that are foundational for the rest of the module.
+
+Checklist:
+
+- [ ] Implement `/api/compliance/gst/context`.
+- [ ] Implement entities, clients/GSTINs, and financial years.
+- [ ] Implement upload history/files.
+- [ ] Implement database cloud-file handoff.
+- [ ] Implement portal candidate file listing and portal preview/apply.
+- [ ] Implement GSTR-1, GSTR-2B, GSTR-3B, and E-invoice imports/data routes.
+- [ ] Implement direct books sales/purchases routes.
+- [ ] Implement books-import review, staging, exports, imports, analyze, apply, and rollback.
+- [ ] Use validated `V6__compliance_gst_tables.sql` as the schema reference.
+
+Verification:
+
+- [ ] Compliance GST import and books workflows work through Java in local mode.
+- [ ] No Compliance GST sidecar fallback is restored.
+- [ ] Unknown paths return platform 404.
+
+Deliverable:
+
+- Java Compliance GST foundational routes.
+
+### Go 18 - Compliance GST Batch 2: Reconciliation, Tagging, Reports, IMS, Ledgers
+
+Status: `[ ]`
+
+Goal: Complete the remaining large Compliance GST route groups.
+
+Checklist:
+
+- [ ] Implement optimized reconciliation-v2 reads.
+- [ ] Implement standard sales, purchase, GSTR-3B, and E-invoice reconciliation.
+- [ ] Implement tagging review/manual/auto-tag/restore/all/B2C workflows.
+- [ ] Implement reconciliation reports and filing-summary data reports.
+- [ ] Implement dashboard/settings/control/quality/audit report groups.
+- [ ] Implement filing report views.
+- [ ] Implement advanced/core/operational report groups.
+- [ ] Implement IMS summary/records/export/actions/approvals/fetch-history routes.
+- [ ] Implement ledgers and month-close workflows.
+- [ ] Keep portal browser operations as boundary responses.
+
+Verification:
+
+- [ ] Compliance GST dashboards and reports load through Java in local mode.
+- [ ] Reconciliation/tagging workflows match Python behavior.
+- [ ] Filing-summary and IMS portal browser actions do not embed browser automation in Java.
+
+Deliverable:
+
+- Java Compliance GST complete enough for parity testing.
+
+### Go 19 - Cross-Domain Parity And Frontend Smoke Run
+
+Status: `[ ]`
+
+Goal: Prove Java can support the frontend without changing public routes.
+
+Checklist:
+
+- [ ] Run Java unit/integration tests.
+- [ ] Run backend route contract checks or Java equivalents.
+- [ ] Run frontend static single-surface guard.
+- [ ] Run targeted frontend smoke tests module by module.
+- [ ] Compare high-risk response shapes against Python for auth, Master Admin, Payroll, 26AS, GST Portal, Compliance GST, and sync.
+- [ ] Document any accepted differences.
+
+Verification:
+
+- [ ] Normal login works.
+- [ ] Master Admin login works.
+- [ ] Top module page loads.
+- [ ] Critical module pages load.
+- [ ] No direct browser sidecar ports are present.
+
+Deliverable:
+
+- Java parity report and remaining issue list.
+
+### Go 20 - Cutover Preparation
+
+Status: `[ ]`
+
+Goal: Prepare the safe switch from Python backend to Java backend.
+
+Checklist:
+
+- [ ] Decide whether cutover uses port swap, reverse proxy, or launch script change.
+- [ ] Keep Java on `8126` until final switch.
+- [ ] Prepare rollback steps to restore Python on `8116`.
+- [ ] Confirm Flyway baseline on cloned/shared database.
+- [ ] Confirm `.env`/secret handling for Java.
+- [ ] Update startup scripts to support Java without deleting Python scripts.
+- [ ] Keep Python backend available until user acceptance.
+
+Verification:
+
+- [ ] One-command Java start works.
+- [ ] One-command rollback to Python works.
+- [ ] Frontend can be pointed to Java locally without code changes if proxy/base URL is switched.
+
+Deliverable:
+
+- Cutover-ready Java backend with rollback plan.
+
+### Go 21 - Final Cleanup And Handoff
+
+Status: `[ ]`
+
+Goal: Document final backend ownership and retire only what is safe.
+
+Checklist:
+
+- [ ] Update `docs/backend-consolidation-map.md` with Java ownership status.
+- [ ] Update `docs/single-frontend-backend-migration.md`.
+- [ ] Mark legacy Python route groups as reference-only only after acceptance.
+- [ ] Remove duplicate launch/watch behavior only after rollback is no longer required.
+- [ ] Keep workstation agents documented as external.
+- [ ] Commit and push final Java handoff state.
+
+Verification:
+
+- [ ] Java backend is the accepted public API owner.
+- [ ] Frontend remains single surface on `5513`.
+- [ ] No legacy sidecar browser calls are reintroduced.
+- [ ] Docs match runtime state.
+
+Deliverable:
+
+- Java backend migration handoff complete.
+
+## Module Migration Acceptance Checklist
+
+Each domain go should satisfy this before being marked complete:
+
+- [ ] Public route prefix preserved.
+- [ ] Frontend API client does not need path changes.
+- [ ] Role/license/workspace checks preserved.
+- [ ] Response shape preserved for active frontend usage.
+- [ ] Unknown route behavior preserved.
+- [ ] File upload/download behavior preserved if applicable.
+- [ ] Flyway ownership documented or migration added before Java owns writes.
+- [ ] Python remains rollback until user acceptance.
+- [ ] Tests or focused smoke checks recorded.
+- [ ] This document updated.
+
+## Known Risk Areas
+
+| Risk | Handling |
+| --- | --- |
+| Payroll orphan company references | Do not add hard Payroll company FKs until cleanup audit exits cleanly. |
+| Compliance GST size | Split into at least two Java goes and preserve route-group parity. |
+| Runtime DDL | Move domain schema setup to Flyway before Java owns writes. |
+| File storage paths | Map all upload/download roots before moving file-serving routes. |
+| Auth and license context | Treat as foundation gate; do not move large domains until it is stable. |
+| Portal/browser automation | Keep outside Java and expose explicit boundary responses or agent jobs. |
+| Existing database baseline | Run Flyway first on a cloned database or safe scratch database before shared DB cutover. |
+
+## Update Log
+
+| Date | Update |
+| --- | --- |
+| 2026-06-19 | Initial detailed Java execution checklist created. |
