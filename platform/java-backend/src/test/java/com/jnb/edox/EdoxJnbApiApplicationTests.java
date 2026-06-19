@@ -40,6 +40,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -467,6 +468,98 @@ class EdoxJnbApiApplicationTests {
                 .isInstanceOf(ApiException.class)
                 .extracting("status")
                 .isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
+    }
+
+    @Test
+    void trackerLifecycleWorksWhenSmokeDatabaseIsExplicitlyEnabled() {
+        if (!Boolean.parseBoolean(System.getenv("EDOX_JAVA_TRACKER_SMOKE"))) {
+            return;
+        }
+
+        JdbcTemplate jdbc = jdbcTemplateProvider.getIfAvailable();
+        assertThat(jdbc).isNotNull();
+        assertThat(tableExists(jdbc, "tracker_entities")).isTrue();
+        assertThat(tableExists(jdbc, "tracker_rents")).isTrue();
+        assertThat(tableExists(jdbc, "tracker_module_records")).isTrue();
+        assertThat(tableExists(jdbc, "fixed_assets")).isTrue();
+
+        String suffix = Long.toString(System.nanoTime());
+        long licenseId = ensureSmokeLicense(jdbc, suffix);
+        long userId = ensureSmokeUser(jdbc, suffix);
+        AuthenticatedUser user = new AuthenticatedUser(
+                userId,
+                "tracker_admin_" + suffix,
+                "tracker_admin_" + suffix + "@local.test",
+                "Tracker Smoke Admin",
+                "ADMIN",
+                true,
+                Math.toIntExact(licenseId),
+                Math.toIntExact(licenseId),
+                List.of(),
+                List.of("tracker"),
+                Map.of()
+        );
+        UsernamePasswordAuthenticationToken authentication = new UsernamePasswordAuthenticationToken(user, null);
+
+        Map<String, Object> entity = trackerService.createEntity(authentication, licenseId, Map.of(
+                "entity_name", "Tracker Entity " + suffix,
+                "entity_code", "TRK" + suffix.substring(Math.max(0, suffix.length() - 4)),
+                "financial_year", "2026-27"
+        ));
+        String entityId = String.valueOf(entity.get("id"));
+        assertThat(UUID.fromString(entityId)).isNotNull();
+        assertThat(trackerService.listEntities(authentication, licenseId, "all"))
+                .anySatisfy(row -> assertThat(row).containsEntry("id", entityId));
+
+        Map<String, Object> rent = trackerService.createRent(authentication, licenseId, entityId, Map.of(
+                "partyName", "Rent Party " + suffix,
+                "address", "MG Road",
+                "location", "Bengaluru",
+                "agreementDate", "01-01-2026",
+                "startDate", "01-01-2026",
+                "endDate", "31-12-2026",
+                "deposit", 5000,
+                "rentPerMonth", 1000,
+                "incrementPercent", 5
+        ));
+        assertThat(rent).containsEntry("partyName", "Rent Party " + suffix);
+        assertThat(trackerService.listRents(authentication, licenseId, entityId)).hasSize(1);
+
+        Map<String, Object> insurance = trackerService.createModuleRecord(authentication, licenseId, entityId, "insurance", Map.of(
+                "policyNumber", "POL-" + suffix,
+                "partyName", "Acme Insurance",
+                "premium", 1200,
+                "startDate", "2026-01-01",
+                "endDate", "2026-12-31"
+        ));
+        assertThat(insurance).containsEntry("module_key", "insurance");
+        assertThat(trackerService.listModuleRecords(authentication, licenseId, entityId, "insurance")).hasSize(1);
+
+        Map<String, Object> assetPayload = new LinkedHashMap<>();
+        assetPayload.put("assetNo", "A-" + suffix);
+        assetPayload.put("assetCode", "FA-" + suffix);
+        assetPayload.put("category", "Plant");
+        assetPayload.put("subCategory", "Machinery");
+        assetPayload.put("description", "Cutting machine");
+        assetPayload.put("location", "Bengaluru");
+        assetPayload.put("supplier", "Vendor One");
+        assetPayload.put("invoiceNo", "INV-" + suffix);
+        assetPayload.put("invoiceDate", "01-01-2026");
+        assetPayload.put("cost", 1000);
+        assetPayload.put("gst", 180);
+        assetPayload.put("totalValue", 1180);
+        assetPayload.put("capitalisationDate", "01-01-2026");
+        assetPayload.put("usefulLife", 5);
+        assetPayload.put("depreciationRate", 19);
+        assetPayload.put("status", "Active");
+        Map<String, Object> assetResponse = trackerService.createFixedAsset(authentication, licenseId, entityId, assetPayload);
+        assertThat(assetResponse).containsEntry("message", "Asset added successfully");
+        assertThat(trackerService.listFixedAssets(authentication, licenseId, entityId)).hasSize(1);
+
+        assertThat(trackerService.dashboard(authentication, licenseId, entityId))
+                .containsKeys("summary", "activity");
+        assertThat(trackerService.validationTbMock(authentication, licenseId, entityId))
+                .containsKeys("status", "totals", "note");
     }
 
     @Test
@@ -961,5 +1054,55 @@ class EdoxJnbApiApplicationTests {
                     deleted_at TIMESTAMPTZ
                 )
                 """);
+    }
+
+    private boolean tableExists(JdbcTemplate jdbc, String tableName) {
+        Boolean exists = jdbc.queryForObject(
+                """
+                SELECT EXISTS (
+                    SELECT 1
+                    FROM information_schema.tables
+                    WHERE table_schema = 'public'
+                      AND table_name = ?
+                )
+                """,
+                Boolean.class,
+                tableName
+        );
+        return Boolean.TRUE.equals(exists);
+    }
+
+    private long ensureSmokeLicense(JdbcTemplate jdbc, String suffix) {
+        if (!tableExists(jdbc, "workspace_licenses")) {
+            return 101L;
+        }
+        Long id = jdbc.queryForObject(
+                """
+                INSERT INTO workspace_licenses (license_name, owner_username, is_active, created_at, updated_at)
+                VALUES (?, ?, TRUE, now(), now())
+                RETURNING id
+                """,
+                Long.class,
+                "Java Tracker Smoke " + suffix,
+                "tracker_owner_" + suffix
+        );
+        return id == null ? 101L : id;
+    }
+
+    private long ensureSmokeUser(JdbcTemplate jdbc, String suffix) {
+        if (!tableExists(jdbc, "global_users")) {
+            return 9L;
+        }
+        Long id = jdbc.queryForObject(
+                """
+                INSERT INTO global_users (username, email, full_name, role, is_active, created_at, updated_at)
+                VALUES (?, ?, 'Tracker Smoke Admin', 'ADMIN', TRUE, now(), now())
+                RETURNING id
+                """,
+                Long.class,
+                "tracker_admin_" + suffix,
+                "tracker_admin_" + suffix + "@local.test"
+        );
+        return id == null ? 9L : id;
     }
 }

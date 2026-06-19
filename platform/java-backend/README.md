@@ -231,6 +231,19 @@ mvn test
 
 This smoke is meant for a throwaway PostgreSQL database only. It verifies companies/groups, admin financial years, Team client/project/task creation, and Team dashboard reads.
 
+Optional disposable Tracker smoke:
+
+```powershell
+$env:SPRING_PROFILES_ACTIVE = "db"
+$env:EDOX_DB_JDBC_URL = "jdbc:postgresql://127.0.0.1:15436/edox_java_tracker_smoke"
+$env:EDOX_DB_USERNAME = "postgres"
+$env:EDOX_DB_PASSWORD = "edox_test"
+$env:EDOX_JAVA_TRACKER_SMOKE = "true"
+mvn test
+```
+
+This smoke is meant for a throwaway PostgreSQL database only. It verifies the Tracker Flyway tables and Java service flows for entity, rent, generic module, fixed-asset, dashboard, and validation TB behavior.
+
 ## Build
 
 ```powershell

@@ -1358,7 +1358,7 @@ public class TrackerService {
         values.put("purchaseDate", first(source, "purchaseDate", "purchase_date", "capitalisationDate"));
         values.put("usefulLife", intValue(first(source, "usefulLife", "useful_life")));
         values.put("residualValue", number(first(source, "residualValue", "residual_value")));
-        values.put("depreciationRate", clean(first(source, "depreciationRate", "depreciation_rate")).replace("%", ""));
+        values.put("depreciationRate", number(first(source, "depreciationRate", "depreciation_rate")));
         values.put("status", clean(first(source, "status")).isBlank() ? "Active" : first(source, "status"));
         values.put("gst_claimed", booleanValue(first(source, "gst_claimed", "gstClaimed")));
         values.put("depreciation_method", clean(first(source, "depreciation_method", "depreciationMethod")).isBlank() ? "SLM" : first(source, "depreciation_method", "depreciationMethod"));

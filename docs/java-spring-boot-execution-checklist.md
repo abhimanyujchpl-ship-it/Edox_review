@@ -608,7 +608,8 @@ Verification:
 - [ ] Tracker frontend works against Java in local test mode.
 - [x] Tracker route contract has Java equivalents for health/ping, Flyway migration ownership, and no-DB failure behavior.
 - [x] No Tracker sidecar fallback is restored.
-- [x] Default Java test suite passes: 24 tests, 0 failures.
+- [x] Default Java test suite passes: 25 tests, 0 failures.
+- [x] Disposable PostgreSQL Tracker smoke passes on `127.0.0.1:15436`.
 
 Deliverable:
 
@@ -618,6 +619,7 @@ Go 9 implemented:
 
 - Java Tracker controller/service under `com.jnb.edox.tracker`.
 - Java Flyway migration `db/migration/V2__tracker_tables.sql` copied from the validated Python-side draft.
+- Opt-in disposable Tracker smoke test for entity, rent, generic module, fixed-asset, dashboard, and validation TB flows.
 - Public parity routes:
   - `GET /api/tracker/health`
   - `GET /api/tracker/ping`
@@ -633,6 +635,7 @@ Remaining before Tracker cutover:
 - Run Tracker frontend against Java `8126` with `db` profile and cloned database.
 - Compare fixed-asset report/import/depreciation behavior against the Python route tests and live UI expectations.
 - Keep FastAPI as rollback until those acceptance checks pass.
+- The backend-only Tracker smoke is complete; the remaining Tracker gate is browser/live-data parity.
 
 ### Go 10 - Books, KYC, Reports, Finance Reporting, And Related Core Modules
 
@@ -987,3 +990,6 @@ Each domain go should satisfy this before being marked complete:
 | 2026-06-19 | Go 4 completed: shared Java API error/request-context foundation added and verified with Maven tests. |
 | 2026-06-19 | Go 5 completed: Java auth/session/current-user foundation added and verified with default tests plus disposable PostgreSQL auth smoke. |
 | 2026-06-19 | Go 6 completed: Java platform Master Admin route group added and verified with default tests plus disposable PostgreSQL Master Admin smoke. |
+| 2026-06-19 | Go 7 completed: Java companies/admin/team foundation added and verified with default tests plus disposable PostgreSQL core platform smoke. |
+| 2026-06-19 | Go 8 completed: Java shared files/reports foundation added and verified with default tests. |
+| 2026-06-19 | Go 9 advanced readiness updated: Tracker backend route foundation verified with default tests plus disposable PostgreSQL Tracker smoke. |
