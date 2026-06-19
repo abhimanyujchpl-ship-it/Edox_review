@@ -6,6 +6,15 @@ This folder is retained as the legacy standalone Master Admin app. For Edox_JW s
 
 The canonical API surface is `platform/backend` under `/api/master-admin/*` and `/api/auth/master-admin/login`. Do not use this standalone app as the normal Edox_JW browser entry point unless you are intentionally debugging the legacy implementation.
 
+## Consolidation status
+
+This standalone backend/frontend is reference-only after the single-surface migration. Keep it for parity checks, historical behavior lookup, and emergency legacy debugging only.
+
+- Do not add new Master Admin product workflows here.
+- Do not migrate this standalone service to Java Spring Boot.
+- Implement Java/Spring Boot against the platform API contract in `platform/backend`.
+- Standalone-only flows such as password recovery OTPs, SMTP diagnostics, workspace CRUD, license utility actions, and legacy user sync actions are not Java requirements unless they are explicitly re-approved as platform features.
+
 ## Ports
 - Edox platform backend: `8116`
 - Legacy Master Admin backend: `8117`

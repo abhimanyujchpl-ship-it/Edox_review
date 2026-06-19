@@ -16,7 +16,7 @@ The target remains:
 | 1 | Single-surface cleanup guards | Canonical frontend guards block known legacy sidecar ports, including TRACES `4105`; current legacy references are classified before implementation cleanup. | Completed |
 | 2 | External Connectors/TRACES audit | Identify which `modules/External_Connectors/Traces/backend` behavior is still needed by platform routes and which behavior belongs to workstation/browser automation. | Completed |
 | 3 | External Connectors/TRACES cleanup | Remove, replace, or explicitly classify the platform backend `4105` handoff so the public backend boundary is clear before Java. | Completed |
-| 4 | Master Admin parity | Compare platform Master Admin routes with `master_admin/backend`, then mark the standalone backend/frontend as reference-only if parity is accepted. | Pending |
+| 4 | Master Admin parity | Compare platform Master Admin routes with `master_admin/backend`, then mark the standalone backend/frontend as reference-only if parity is accepted. | Completed |
 | 5 | Flyway schema ownership inventory | Map current tables/indexes/startup DDL to owning domains: core/auth, tracker, payroll, 26AS, GST Portal, Compliance GST, TDS, external connectors, automation agent, and sync/collector. | Pending |
 | 6 | Runtime DDL cleanup plan | Identify remaining `CREATE TABLE`, `ALTER TABLE`, and `CREATE INDEX` startup code that must move to Flyway before Java owns each domain. | Pending |
 | 7 | Data cleanup before constraints | Prepare cleanup/remap plan for known data integrity risks, starting with the 10 orphan `payroll_master_records` rows. | Pending |
@@ -66,6 +66,22 @@ Java readiness decision:
 - Spring Boot should not auto-start Node/Playwright.
 - Live portal work should move behind a workstation/browser automation-agent boundary.
 - Backend-owned TRACES DB/cache/history/file-serving behavior remains part of the backend migration plan.
+
+## Go 4 Result
+
+The Master Admin Java target is now the platform API contract only. Details are recorded in `docs/master-admin-parity-audit.md`.
+
+Code and docs changes:
+
+- `platform/backend/tests/test_master_admin_contract.py` locks the active platform Master Admin route set under `/api/master-admin/*` plus `/api/auth/master-admin/login`.
+- The same test confirms platform Master Admin routes do not use legacy standalone prefixes and that frontend guards still block `8117`, `5514`, and imports from `master_admin`.
+- `master_admin/README.md` now marks the standalone backend/frontend as reference-only.
+
+Java readiness decision:
+
+- Spring Boot should implement the platform Master Admin contract, not the standalone `master_admin/backend` service.
+- Standalone-only historical routes such as OTP password recovery, SMTP diagnostics, workspace CRUD, license utility actions, and user sync actions are not migration requirements unless explicitly re-approved as platform features.
+- Legacy ports `8117` and `5514` must remain outside the public Edox_JW surface.
 
 ## Verification
 

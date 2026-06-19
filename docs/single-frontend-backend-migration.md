@@ -28,7 +28,7 @@
 | Payroll backend | All known Payroll routes run inside `platform/backend`; the `5106` sidecar proxy/auto-start dependency was removed; first Flyway draft exists at `platform/backend/db/migration/V3__payroll_tables.sql` | Validate Payroll Flyway ownership, then keep Node source reference-only until parity acceptance |
 | Tracker backend | Tracker routes run inside `platform/backend`; legacy Node source is not launched by platform scripts; first Flyway draft exists at `platform/backend/db/migration/V2__tracker_tables.sql` | Validate Tracker Flyway ownership and retire legacy source after parity acceptance |
 | 26AS backend | Known 26AS public route groups now run in `platform/backend`, including profile, generic data/import/demo, Data Dock upload/preview/save/export, Recon Hub, Credit Link, reconciliation, gaps, TDS Receivables, and Form 26AS portal sync state routes; the proxy fallback and `3310` launch dependency were removed | Keep legacy Node source reference-only until parity acceptance and plan Flyway-owned table split later |
-| Master Admin backend | Legacy standalone backend exists | Prefer platform backend Master Admin routes |
+| Master Admin backend | Platform Master Admin routes are the active contract; standalone backend is reference-only after Go 4 parity audit | Java/Spring Boot should implement `/api/master-admin/*` and `/api/auth/master-admin/login`, not the standalone `8117` service |
 
 Detailed backend classification, merge order, and Flyway preparation are tracked in `docs/backend-consolidation-map.md`.
 
@@ -48,8 +48,8 @@ These folders are retained for reference or bridge parity while the app is conso
 
 ## Next Slices
 
-1. Keep tightening guards around legacy standalone folders without deleting them prematurely.
-2. Continue the 9-go Java readiness cleanup tracker in `docs/java-spring-boot-readiness-cleanup.md`; Go 4 is Master Admin parity and legacy marking.
+1. Continue Go 5 of the Java readiness cleanup tracker in `docs/java-spring-boot-readiness-cleanup.md`: Flyway schema ownership inventory.
+2. Keep tightening guards around legacy standalone folders without deleting them prematurely.
 3. Clean or remap the 10 orphan `payroll_master_records` rows found by the Payroll entity audit before hard Payroll foreign keys are added.
 4. Use `docs/flyway-validation-compliance-gst.md` while planning the Java/Spring Boot Flyway runner for Compliance GST.
 5. Create Spring Boot/Flyway foundation only after the single public frontend/backend surface and first sidecar merge pattern are stable.
@@ -71,6 +71,7 @@ These folders are retained for reference or bridge parity while the app is conso
 - Java readiness cleanup Go 1 added TRACES `4105` to the canonical frontend single-surface guards and recorded the 9-go cleanup plan in `docs/java-spring-boot-readiness-cleanup.md`.
 - Java readiness cleanup Go 2 audited External Connectors/TRACES in `docs/external-connectors-traces-audit.md`; live TRACES browser actions should move to an explicit automation-agent boundary before Java, while DB/cache/history contracts stay in the backend.
 - Java readiness cleanup Go 3 made the TRACES `4105` local adapter explicit with `TRACES_LOCAL_AUTOMATION_ENABLED`, `TRACES_LOCAL_AUTOMATION_AUTO_START`, and `TRACES_LOCAL_AUTOMATION_URL`; Spring Boot should not auto-start Node/Playwright.
+- Java readiness cleanup Go 4 locked the platform Master Admin API contract in `platform/backend/tests/test_master_admin_contract.py`, documented the parity decision in `docs/master-admin-parity-audit.md`, and marked standalone `master_admin` as reference-only for Java planning.
 - Added a backend consolidation map covering sidecar classification, merge order, public API contracts, and Flyway preparation.
 - Tracker consolidation prep now has route/table inventory plus sidecar API behavior tests for health, entities, dashboard, rent, generic module, upload batches, and fixed-assets.
 - Tracker read-only routes `health`, `ping`, `entities`, `dashboard`, validation TB mock, fixed-assets read/report/status/master GET routes, fixed-assets master mutations, fixed-assets asset create/update/import, fixed-assets delete, attachment append, tracker-status update, core rent routes, rent imports/upload batches, entity writes, and generic Tracker module routes now run natively in `platform/backend`.

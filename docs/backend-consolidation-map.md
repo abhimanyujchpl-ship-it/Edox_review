@@ -37,7 +37,7 @@ The cleanup sequence before Java work is tracked in `docs/java-spring-boot-readi
 | `modules/compliance_gst/Finance Tool/server` | Legacy/parity source | Node/Express | Not launched by platform scripts | Platform-native `/api/compliance/gst/*` | All audited public Compliance GST route groups are platform-native; the catch-all proxy and legacy launch/watch dependency are removed. First Flyway draft exists and validates at `platform/backend/db/migration/V6__compliance_gst_tables.sql`. |
 | `platform/backend/app/modules/external_portals/gst_portal.py` | Platform-owned module source | Python | `8116` via platform backend | Platform route `/api/gst-portal/*` | GST Portal runtime consolidation is complete. There is no Compliance GST compatibility catch-all; unknown GST Portal paths return platform 404. |
 | `modules/gst portal/backend` | Legacy shim/source folder | Python | None directly from `start-backends.ps1` | Compatibility import for platform GST Portal router | Keep as reference/compatibility only until final retirement. Do not add new GST Portal backend logic here. |
-| `master_admin/backend` | Legacy standalone | FastAPI | `8117` | Platform replacement `/api/master-admin/*` and `/api/auth/master-admin/login` | Do not migrate this standalone backend to Java. Retire after platform route parity is accepted. |
+| `master_admin/backend` | Legacy standalone/reference-only | FastAPI | `8117` | Platform replacement `/api/master-admin/*` and `/api/auth/master-admin/login` | Go 4 parity audit complete in `docs/master-admin-parity-audit.md`. Do not migrate this standalone backend to Java; use it only for historical parity checks until final retirement. |
 | `modules/External_Connectors/Traces/backend` | Temporary local automation adapter | Node/Express + Playwright | `4105` | Platform replacement `/api/external-connectors/traces/*` | Audit and classification complete in `docs/external-connectors-traces-audit.md`. FastAPI now gates the local adapter with `TRACES_LOCAL_AUTOMATION_ENABLED` and `TRACES_LOCAL_AUTOMATION_AUTO_START`. Do not port Playwright automation into Spring Boot. |
 | `modules/External_Connectors/Income_Tax/backend` | Router/source package | Node modules | No standalone listener in `src/index.js` | Platform replacement `/api/external-connectors/income-tax/*` | Use as source/reference only. The platform external-connectors router already owns the public contract. |
 | `platform/backend/app/modules/external-connectors` | Platform-native module | FastAPI | `8116` | `/api/external-connectors/*` | Already in the canonical backend. Needs Flyway ownership later because it still creates or alters some tables from service code. |
@@ -103,9 +103,9 @@ Tracker and Payroll Flyway validation is complete. Details are in `docs/flyway-v
 
 Flyway baseline decision is complete. Use Flyway `baselineOnMigrate` with baseline version `1` for the existing database instead of creating a large `V1__baseline_existing_schema.sql` snapshot right now. Details are in `docs/flyway-baseline-decision.md`.
 
-The next implementation slice should keep GST Portal stable and start the next separate backend domain:
+The next implementation slice is Go 5 of the Java readiness cleanup:
 
-1. Continue the 9-go Java readiness cleanup plan in `docs/java-spring-boot-readiness-cleanup.md`; Go 3 is complete and Go 4 should perform Master Admin parity and legacy marking.
+1. Build the Flyway schema ownership inventory across core/auth, tenancy, tracker, payroll, 26AS, GST Portal, Compliance GST, TDS, external connectors, automation agent, and sync/collector.
 2. Clean or remap the 10 orphan `payroll_master_records` rows that reference missing company IDs before adding hard Payroll foreign keys.
 3. Use the Compliance GST validation result in `docs/flyway-validation-compliance-gst.md` while planning the Java/Spring Boot Flyway runner.
 4. Keep 26AS database normalization/Flyway table split as a later design task; the runtime backend surface is now platform-native.
@@ -114,7 +114,7 @@ The next implementation slice should keep GST Portal stable and start the next s
 
 | Area | Guard status |
 | --- | --- |
-| Master Admin | Platform route and static import guard in place. |
+| Master Admin | Go 4 parity audit complete. Platform route/static import guards and backend contract lock are in place; standalone `master_admin` is reference-only and must not be migrated as a separate Java service. |
 | Tracker | Frontend calls platform route; Tracker routes for health, ping, entity list/write, dashboard, validation TB mock, rent, generic modules, upload batches, and fixed-assets now run natively in `platform/backend`; platform launch scripts no longer start/watch `5201`; unknown Tracker paths return platform 404; first Flyway draft exists at `platform/backend/db/migration/V2__tracker_tables.sql`. |
 | Payroll | All known Payroll routes now run natively in `platform/backend`; the platform catch-all sidecar proxy and auto-start settings were removed; unknown Payroll paths return platform 404; first Flyway draft exists at `platform/backend/db/migration/V3__payroll_tables.sql`; Tracker/Payroll Flyway validation passed on 2026-06-18; Payroll `entity_id` is confirmed as platform `companies.id` by design, with 10 orphan `payroll_master_records` rows to clean before hard FK enforcement; single-surface tests still block browser calls to `5106`. |
 | 26AS | Frontend uses platform route; known public route groups now run natively in `platform/backend`; the proxy fallback and launch dependency are removed; single-surface tests keep `3310` as a forbidden legacy sidecar port. |
