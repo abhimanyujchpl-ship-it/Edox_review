@@ -17,7 +17,7 @@ The target remains:
 | 2 | External Connectors/TRACES audit | Identify which `modules/External_Connectors/Traces/backend` behavior is still needed by platform routes and which behavior belongs to workstation/browser automation. | Completed |
 | 3 | External Connectors/TRACES cleanup | Remove, replace, or explicitly classify the platform backend `4105` handoff so the public backend boundary is clear before Java. | Completed |
 | 4 | Master Admin parity | Compare platform Master Admin routes with `master_admin/backend`, then mark the standalone backend/frontend as reference-only if parity is accepted. | Completed |
-| 5 | Flyway schema ownership inventory | Map current tables/indexes/startup DDL to owning domains: core/auth, tracker, payroll, 26AS, GST Portal, Compliance GST, TDS, external connectors, automation agent, and sync/collector. | Pending |
+| 5 | Flyway schema ownership inventory | Map current tables/indexes/startup DDL to owning domains: core/auth, tracker, payroll, 26AS, GST Portal, Compliance GST, TDS, external connectors, automation agent, and sync/collector. | Completed |
 | 6 | Runtime DDL cleanup plan | Identify remaining `CREATE TABLE`, `ALTER TABLE`, and `CREATE INDEX` startup code that must move to Flyway before Java owns each domain. | Pending |
 | 7 | Data cleanup before constraints | Prepare cleanup/remap plan for known data integrity risks, starting with the 10 orphan `payroll_master_records` rows. | Pending |
 | 8 | API contract locking | Add or document contract locks for routes Spring Boot must preserve, including request/response shape and not-found behavior. | Pending |
@@ -82,6 +82,22 @@ Java readiness decision:
 - Spring Boot should implement the platform Master Admin contract, not the standalone `master_admin/backend` service.
 - Standalone-only historical routes such as OTP password recovery, SMTP diagnostics, workspace CRUD, license utility actions, and user sync actions are not migration requirements unless explicitly re-approved as platform features.
 - Legacy ports `8117` and `5514` must remain outside the public Edox_JW surface.
+
+## Go 5 Result
+
+The Flyway schema ownership inventory is recorded in `docs/flyway-schema-ownership-inventory.md`.
+
+Code and docs changes:
+
+- Added `platform/backend/tests/test_flyway_schema_ownership_inventory.py` to keep the inventory tied to the current Flyway draft files and the known runtime-DDL source files.
+- Confirmed current validated drafts are `V2__tracker_tables.sql`, `V3__payroll_tables.sql`, and `V6__compliance_gst_tables.sql`.
+- Classified current runtime DDL sources by owner bucket: platform core/auth/tenancy, TEAM, TDS, External Connectors, 26AS JSONB state, finance reporting, Automation Agent, and Sync/Collector.
+
+Java readiness decision:
+
+- `baselineOnMigrate=true` with baseline version `1` remains the current existing-database plan.
+- Go 6 should convert this inventory into a concrete runtime-DDL cleanup plan.
+- No Java Spring Boot table should be created from application startup code once its domain is under Flyway ownership.
 
 ## Verification
 
