@@ -13,11 +13,14 @@ import com.jnb.edox.context.RequestContextHolder;
 import com.jnb.edox.health.JavaBackendHealthController;
 import com.jnb.edox.health.DatabaseReadinessController;
 import com.jnb.edox.masteradmin.MasterAdminService;
+import com.jnb.edox.platform.CorePlatformService;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
@@ -50,6 +53,12 @@ class EdoxJnbApiApplicationTests {
 
     @Autowired
     private MasterAdminService masterAdminService;
+
+    @Autowired
+    private CorePlatformService corePlatformService;
+
+    @Autowired
+    private ObjectProvider<JdbcTemplate> jdbcTemplateProvider;
 
     @Test
     void contextLoads() {
@@ -266,6 +275,163 @@ class EdoxJnbApiApplicationTests {
     }
 
     @Test
+    void corePlatformWorkspaceHintPrefersExplicitValue() {
+        assertThat(CorePlatformService.workspaceHint(10L, 20L, 30L)).isEqualTo(10L);
+        assertThat(CorePlatformService.workspaceHint(null, 20L, 30L)).isEqualTo(20L);
+        assertThat(CorePlatformService.workspaceHint(null, null, 30L)).isEqualTo(30L);
+        assertThat(CorePlatformService.workspaceHint(null, -1L, 0L)).isNull();
+    }
+
+    @Test
+    void corePlatformAdminGuardAllowsGlobalAdminWithoutWorkspaceLookup() {
+        AuthenticatedUser user = new AuthenticatedUser(
+                2L,
+                "admin",
+                "admin@example.test",
+                "Admin",
+                "ADMIN",
+                true,
+                null,
+                null,
+                List.of(),
+                List.of(),
+                Map.of()
+        );
+
+        AuthenticatedUser resolved = corePlatformService.requireWorkspaceAdmin(new UsernamePasswordAuthenticationToken(user, null), null);
+
+        assertThat(resolved.id()).isEqualTo(2L);
+    }
+
+    @Test
+    void corePlatformRoutesFailSafelyWhenDatabaseIsNotConfigured() {
+        if (Boolean.TRUE.equals(databaseReadinessController.dbReadiness().getBody().get("configured"))) {
+            return;
+        }
+
+        AuthenticatedUser user = new AuthenticatedUser(
+                3L,
+                "user",
+                "user@example.test",
+                "User",
+                "USER",
+                true,
+                null,
+                null,
+                List.of(),
+                List.of(),
+                Map.of()
+        );
+
+        assertThatThrownBy(() -> corePlatformService.license(new UsernamePasswordAuthenticationToken(user, null), null))
+                .isInstanceOf(ApiException.class)
+                .extracting("status")
+                .isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
+    }
+
+    @Test
+    void corePlatformLifecycleWorksWhenSmokeDatabaseIsExplicitlyEnabled() {
+        if (!Boolean.parseBoolean(System.getenv("EDOX_JAVA_CORE_PLATFORM_SMOKE"))) {
+            return;
+        }
+
+        JdbcTemplate jdbc = jdbcTemplateProvider.getIfAvailable();
+        assertThat(jdbc).isNotNull();
+        prepareCorePlatformSmokeSchema(jdbc);
+
+        String suffix = Long.toString(System.nanoTime());
+        Long workspaceId = jdbc.queryForObject(
+                """
+                INSERT INTO workspace_licenses (license_name, owner_username, is_active, created_at, updated_at)
+                VALUES (?, ?, TRUE, now(), now())
+                RETURNING id
+                """,
+                Long.class,
+                "Java Core Smoke " + suffix,
+                "core_owner_" + suffix
+        );
+        Long userId = jdbc.queryForObject(
+                """
+                INSERT INTO global_users (username, email, full_name, role, is_active, created_at, updated_at)
+                VALUES (?, ?, 'Core Smoke Admin', 'ADMIN', TRUE, now(), now())
+                RETURNING id
+                """,
+                Long.class,
+                "core_admin_" + suffix,
+                "core_admin_" + suffix + "@local.test"
+        );
+        jdbc.update("INSERT INTO workspace_user_access (user_id, workspace_id, is_active, created_at, updated_at) VALUES (?, ?, TRUE, now(), now())", userId, workspaceId);
+        Long businessLicenseId = jdbc.queryForObject(
+                """
+                INSERT INTO licenses (workspace_id, user_id, plan_name, max_collaborators, status, is_active, allowed_features, created_at, updated_at)
+                VALUES (?, ?, 'Smoke', 5, 'active', TRUE, CAST(? AS json), now(), now())
+                RETURNING id
+                """,
+                Long.class,
+                workspaceId,
+                userId,
+                "[\"admin\",\"team\",\"connectors\"]"
+        );
+        jdbc.update(
+                "INSERT INTO license_allowed_access (license_id, allowed_access, created_at, updated_at) VALUES (?, CAST(? AS json), now(), now())",
+                businessLicenseId,
+                "{\"modules\":[\"admin\",\"team\",\"connectors\"],\"entities\":{}}"
+        );
+
+        AuthenticatedUser user = new AuthenticatedUser(
+                userId,
+                "core_admin_" + suffix,
+                "core_admin_" + suffix + "@local.test",
+                "Core Smoke Admin",
+                "ADMIN",
+                true,
+                businessLicenseId.intValue(),
+                workspaceId.intValue(),
+                List.of(),
+                List.of("admin", "team", "connectors"),
+                Map.of("modules", List.of("admin", "team", "connectors"), "entities", Map.of())
+        );
+        UsernamePasswordAuthenticationToken authentication = new UsernamePasswordAuthenticationToken(user, null);
+
+        Map<String, Object> group = corePlatformService.createGroup(authentication, workspaceId, Map.of(
+                "name", "Core Group " + suffix,
+                "series_code", "CG" + suffix.substring(Math.max(0, suffix.length() - 4))
+        ));
+        Map<String, Object> company = corePlatformService.createCompany(authentication, workspaceId, Map.of(
+                "group_id", group.get("id"),
+                "display_name", "Core Company " + suffix,
+                "tally_company_name", "Core Company Tally " + suffix
+        ));
+        Map<String, Object> financialYear = corePlatformService.createFinancialYear(authentication, workspaceId, Map.of(
+                "name", "FY Smoke",
+                "start_date", "2026-04-01",
+                "end_date", "2027-03-31"
+        ));
+        Map<String, Object> client = corePlatformService.createTeamClient(authentication, workspaceId, Map.of(
+                "company_id", company.get("id"),
+                "client_name", "Core Client " + suffix
+        ));
+        Map<String, Object> project = corePlatformService.createTeamProject(authentication, workspaceId, Map.of(
+                "client_id", ((Map<?, ?>) client.get("client")).get("id"),
+                "name", "Core Project " + suffix
+        ));
+        Map<String, Object> task = corePlatformService.createTeamTask(authentication, workspaceId, Map.of(
+                "client_id", ((Map<?, ?>) client.get("client")).get("id"),
+                "project_id", project.get("id"),
+                "title", "Core Task " + suffix
+        ));
+
+        assertThat(group).containsEntry("workspace_id", workspaceId);
+        assertThat(company).containsEntry("display_name", "Core Company " + suffix);
+        assertThat(financialYear).containsEntry("fy_year", "FY 2026-2027");
+        assertThat(((Map<?, ?>) client.get("client")).get("client_name")).isEqualTo("Core Client " + suffix);
+        assertThat(project).containsEntry("name", "Core Project " + suffix);
+        assertThat(task).containsEntry("title", "Core Task " + suffix);
+        assertThat(corePlatformService.teamDashboard(authentication, workspaceId))
+                .containsKeys("cards", "recent_projects", "recent_tasks");
+    }
+
+    @Test
     void masterAdminLifecycleWorksWhenSmokeDatabaseIsExplicitlyEnabled() {
         if (!Boolean.parseBoolean(System.getenv("EDOX_JAVA_MASTER_ADMIN_SMOKE"))) {
             return;
@@ -318,5 +484,342 @@ class EdoxJnbApiApplicationTests {
 
         assertThat(masterAdminService.dashboard())
                 .containsKeys("total_licenses", "active_users", "organizations", "expiring_licenses", "empty_state");
+    }
+
+    private void prepareCorePlatformSmokeSchema(JdbcTemplate jdbc) {
+        jdbc.execute("""
+                CREATE TABLE IF NOT EXISTS workspace_licenses (
+                    id BIGSERIAL PRIMARY KEY,
+                    license_name VARCHAR(255) NOT NULL,
+                    owner_username VARCHAR(120),
+                    is_active BOOLEAN DEFAULT TRUE,
+                    created_at TIMESTAMPTZ,
+                    updated_at TIMESTAMPTZ
+                )
+                """);
+        jdbc.execute("""
+                CREATE TABLE IF NOT EXISTS global_users (
+                    id BIGSERIAL PRIMARY KEY,
+                    username VARCHAR(120),
+                    email VARCHAR(255),
+                    phone VARCHAR(40),
+                    full_name VARCHAR(255),
+                    role VARCHAR(40),
+                    is_active BOOLEAN DEFAULT TRUE,
+                    password_hash TEXT,
+                    last_login_at TIMESTAMPTZ,
+                    created_at TIMESTAMPTZ,
+                    updated_at TIMESTAMPTZ
+                )
+                """);
+        jdbc.execute("""
+                CREATE TABLE IF NOT EXISTS workspace_user_access (
+                    id BIGSERIAL PRIMARY KEY,
+                    user_id BIGINT,
+                    workspace_id BIGINT,
+                    is_active BOOLEAN DEFAULT TRUE,
+                    created_at TIMESTAMPTZ,
+                    updated_at TIMESTAMPTZ
+                )
+                """);
+        jdbc.execute("""
+                CREATE TABLE IF NOT EXISTS workspace_user_links (
+                    id BIGSERIAL PRIMARY KEY,
+                    user_id BIGINT,
+                    workspace_id BIGINT,
+                    role VARCHAR(40),
+                    created_at TIMESTAMPTZ,
+                    updated_at TIMESTAMPTZ
+                )
+                """);
+        jdbc.execute("""
+                CREATE TABLE IF NOT EXISTS tenant_groups (
+                    id BIGSERIAL PRIMARY KEY,
+                    workspace_id BIGINT,
+                    name VARCHAR(255),
+                    series_code VARCHAR(80),
+                    is_active BOOLEAN DEFAULT TRUE,
+                    created_at TIMESTAMPTZ,
+                    updated_at TIMESTAMPTZ
+                )
+                """);
+        jdbc.execute("""
+                CREATE TABLE IF NOT EXISTS companies (
+                    id BIGSERIAL PRIMARY KEY,
+                    workspace_id BIGINT,
+                    group_id BIGINT,
+                    entity_code VARCHAR(80),
+                    has_multiple_branches BOOLEAN DEFAULT FALSE,
+                    display_name VARCHAR(255),
+                    tally_company_name VARCHAR(255),
+                    tally_host VARCHAR(255),
+                    tally_port INTEGER,
+                    is_active BOOLEAN DEFAULT TRUE,
+                    sync_frequency_minutes INTEGER,
+                    sync_from_date VARCHAR(10),
+                    default_timezone VARCHAR(50),
+                    voucher_types_include JSON,
+                    voucher_types_exclude JSON,
+                    voucher_type_category_map JSON,
+                    ledger_tax_tag_map JSON,
+                    raw_xml_retention_days INTEGER,
+                    enable_einvoice BOOLEAN,
+                    enable_ewaybill BOOLEAN,
+                    enable_stock BOOLEAN,
+                    enable_cost_centre_extraction BOOLEAN,
+                    pan VARCHAR(15),
+                    gstin VARCHAR(20),
+                    branch_name VARCHAR(255),
+                    notes TEXT,
+                    created_at TIMESTAMPTZ,
+                    updated_at TIMESTAMPTZ
+                )
+                """);
+        jdbc.execute("""
+                CREATE TABLE IF NOT EXISTS entity_branches (
+                    id BIGSERIAL PRIMARY KEY,
+                    entity_id BIGINT,
+                    branch_name VARCHAR(255),
+                    branch_code VARCHAR(80),
+                    is_primary BOOLEAN DEFAULT FALSE,
+                    is_active BOOLEAN DEFAULT TRUE,
+                    created_at TIMESTAMPTZ,
+                    updated_at TIMESTAMPTZ
+                )
+                """);
+        jdbc.execute("""
+                CREATE TABLE IF NOT EXISTS entity_books (
+                    id BIGSERIAL PRIMARY KEY,
+                    entity_id BIGINT,
+                    book_name VARCHAR(255),
+                    source_type VARCHAR(30),
+                    tally_company_name VARCHAR(255),
+                    tally_host VARCHAR(255),
+                    tally_port INTEGER,
+                    zoho_client_id VARCHAR(255),
+                    zoho_client_secret_encrypted TEXT,
+                    zoho_refresh_token_encrypted TEXT,
+                    zoho_accounts_domain VARCHAR(255),
+                    zoho_api_domain VARCHAR(255),
+                    zoho_organization_id VARCHAR(80),
+                    zoho_organization_name VARCHAR(255),
+                    zoho_token_status VARCHAR(30),
+                    zoho_last_token_verified_at TIMESTAMPTZ,
+                    is_primary BOOLEAN DEFAULT FALSE,
+                    is_active BOOLEAN DEFAULT TRUE,
+                    notes TEXT,
+                    created_at TIMESTAMPTZ,
+                    updated_at TIMESTAMPTZ
+                )
+                """);
+        jdbc.execute("""
+                CREATE TABLE IF NOT EXISTS entity_gstins (
+                    id BIGSERIAL PRIMARY KEY,
+                    workspace_id BIGINT,
+                    entity_id BIGINT,
+                    gstin VARCHAR(20),
+                    pan VARCHAR(15),
+                    state_code VARCHAR(2),
+                    state_name VARCHAR(100),
+                    registration_type VARCHAR(50),
+                    gstn_username VARCHAR(150),
+                    gstn_password_encrypted TEXT,
+                    book_id BIGINT,
+                    e_invoice_applicable BOOLEAN DEFAULT TRUE,
+                    is_active BOOLEAN DEFAULT TRUE,
+                    created_at TIMESTAMPTZ,
+                    updated_at TIMESTAMPTZ
+                )
+                """);
+        jdbc.execute("""
+                CREATE TABLE IF NOT EXISTS branch_gstin_mappings (
+                    id BIGSERIAL PRIMARY KEY,
+                    entity_id BIGINT,
+                    branch_id BIGINT,
+                    gstin_id BIGINT,
+                    effective_from DATE,
+                    effective_to DATE,
+                    is_active BOOLEAN DEFAULT TRUE,
+                    notes TEXT,
+                    created_at TIMESTAMPTZ,
+                    updated_at TIMESTAMPTZ
+                )
+                """);
+        jdbc.execute("""
+                CREATE TABLE IF NOT EXISTS branch_book_mappings (
+                    id BIGSERIAL PRIMARY KEY,
+                    entity_id BIGINT,
+                    branch_id BIGINT,
+                    book_id BIGINT,
+                    effective_from DATE,
+                    effective_to DATE,
+                    is_active BOOLEAN DEFAULT TRUE,
+                    notes TEXT,
+                    created_at TIMESTAMPTZ,
+                    updated_at TIMESTAMPTZ
+                )
+                """);
+        jdbc.execute("""
+                CREATE TABLE IF NOT EXISTS admin_financial_years (
+                    id BIGSERIAL PRIMARY KEY,
+                    workspace_id BIGINT,
+                    name VARCHAR(255),
+                    fy_year VARCHAR(20),
+                    start_date DATE,
+                    end_date DATE,
+                    is_active BOOLEAN DEFAULT FALSE,
+                    created_at TIMESTAMPTZ,
+                    updated_at TIMESTAMPTZ
+                )
+                """);
+        jdbc.execute("""
+                CREATE TABLE IF NOT EXISTS licenses (
+                    id BIGSERIAL PRIMARY KEY,
+                    workspace_id BIGINT,
+                    user_id BIGINT,
+                    plan_name VARCHAR(120),
+                    max_collaborators INTEGER DEFAULT 1,
+                    status VARCHAR(40),
+                    is_active BOOLEAN DEFAULT TRUE,
+                    expires_at TIMESTAMPTZ,
+                    allowed_features JSON,
+                    permission_version INTEGER,
+                    created_at TIMESTAMPTZ,
+                    updated_at TIMESTAMPTZ
+                )
+                """);
+        jdbc.execute("""
+                CREATE TABLE IF NOT EXISTS license_allowed_access (
+                    id BIGSERIAL PRIMARY KEY,
+                    license_id BIGINT,
+                    allowed_access JSON,
+                    created_at TIMESTAMPTZ,
+                    updated_at TIMESTAMPTZ
+                )
+                """);
+        jdbc.execute("""
+                CREATE TABLE IF NOT EXISTS business_user_assignments (
+                    id BIGSERIAL PRIMARY KEY,
+                    admin_user_id BIGINT,
+                    license_id BIGINT,
+                    workspace_id BIGINT,
+                    assigned_email VARCHAR(255),
+                    assigned_name VARCHAR(255),
+                    assigned_user_id BIGINT,
+                    status VARCHAR(20),
+                    workspace_role VARCHAR(40),
+                    module_keys JSON,
+                    module_entities JSON,
+                    group_ids JSON,
+                    entity_ids JSON,
+                    permissions JSON,
+                    created_by BIGINT,
+                    activated_at TIMESTAMPTZ,
+                    disabled_at TIMESTAMPTZ,
+                    removed_at TIMESTAMPTZ,
+                    last_login_at TIMESTAMPTZ,
+                    created_at TIMESTAMPTZ,
+                    updated_at TIMESTAMPTZ
+                )
+                """);
+        jdbc.execute("""
+                CREATE TABLE IF NOT EXISTS team_clients (
+                    id BIGSERIAL PRIMARY KEY,
+                    workspace_id BIGINT,
+                    company_id BIGINT,
+                    client_code VARCHAR(80),
+                    client_name VARCHAR(255),
+                    legal_name VARCHAR(255),
+                    gstin VARCHAR(20),
+                    pan VARCHAR(15),
+                    email VARCHAR(255),
+                    phone VARCHAR(40),
+                    billing_address TEXT,
+                    shipping_address TEXT,
+                    payment_terms VARCHAR(255),
+                    client_group VARCHAR(120),
+                    series_no INTEGER,
+                    tags JSON,
+                    owner_user_id BIGINT,
+                    status VARCHAR(40),
+                    notes TEXT,
+                    created_by BIGINT,
+                    updated_by BIGINT,
+                    created_at TIMESTAMPTZ,
+                    updated_at TIMESTAMPTZ,
+                    deleted_at TIMESTAMPTZ
+                )
+                """);
+        jdbc.execute("""
+                CREATE TABLE IF NOT EXISTS team_projects (
+                    id BIGSERIAL PRIMARY KEY,
+                    workspace_id BIGINT,
+                    company_id BIGINT,
+                    client_id BIGINT,
+                    primary_client_id BIGINT,
+                    code VARCHAR(80),
+                    project_code VARCHAR(80),
+                    name VARCHAR(255),
+                    project_name VARCHAR(255),
+                    description TEXT,
+                    icon VARCHAR(80),
+                    color VARCHAR(40),
+                    status VARCHAR(40),
+                    priority VARCHAR(40),
+                    owner_user_id BIGINT,
+                    start_date DATE,
+                    due_date DATE,
+                    target_date DATE,
+                    settings_json JSON,
+                    attachments_json JSON,
+                    created_by BIGINT,
+                    updated_by BIGINT,
+                    created_at TIMESTAMPTZ,
+                    updated_at TIMESTAMPTZ,
+                    archived_at TIMESTAMPTZ,
+                    deleted_at TIMESTAMPTZ
+                )
+                """);
+        jdbc.execute("""
+                CREATE TABLE IF NOT EXISTS team_tasks (
+                    id BIGSERIAL PRIMARY KEY,
+                    workspace_id BIGINT,
+                    company_id BIGINT,
+                    client_id BIGINT,
+                    project_id BIGINT,
+                    task_code VARCHAR(80),
+                    title VARCHAR(255),
+                    name VARCHAR(255),
+                    description TEXT,
+                    assignee_id BIGINT,
+                    stage VARCHAR(40),
+                    status VARCHAR(40),
+                    priority VARCHAR(40),
+                    due_date DATE,
+                    target_date DATE,
+                    start_date DATE,
+                    completed_at TIMESTAMPTZ,
+                    approved_at TIMESTAMPTZ,
+                    category VARCHAR(120),
+                    section VARCHAR(120),
+                    estimated_hours DOUBLE PRECISION,
+                    actual_hours DOUBLE PRECISION,
+                    completion_percentage INTEGER,
+                    tags JSON,
+                    external_id VARCHAR(120),
+                    notes TEXT,
+                    task_type VARCHAR(40),
+                    approval_status VARCHAR(40),
+                    recurrence_rule VARCHAR(120),
+                    assignee_name VARCHAR(255),
+                    attachments_json JSON,
+                    created_by BIGINT,
+                    updated_by BIGINT,
+                    created_at TIMESTAMPTZ,
+                    updated_at TIMESTAMPTZ,
+                    archived_at TIMESTAMPTZ,
+                    deleted_at TIMESTAMPTZ
+                )
+                """);
     }
 }

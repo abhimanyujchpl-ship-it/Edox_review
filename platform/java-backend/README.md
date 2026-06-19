@@ -4,7 +4,7 @@ This is the parallel Java Spring Boot backend for the Edox_JW migration.
 
 Current status:
 
-- Go 6 Master Admin route-group foundation.
+- Go 7 core platform route-group foundation.
 - Runs separately from the Python backend.
 - Default local port: `8126`.
 - Current Python backend remains the source of truth on `8116`.
@@ -81,6 +81,34 @@ Implemented routes:
 
 These routes require an authenticated `MASTER_ADMIN` bearer session. Non-master users receive the same Master Admin access denial detail used by the Python contract.
 
+## Core Platform Foundation
+
+Go 7 adds the first Java implementation of shared platform APIs used by many frontend modules.
+
+Implemented route groups:
+
+- `/api/companies/*` foundation:
+  - license, groups, hierarchy, companies
+  - branches, GSTINs, books
+  - branch-GSTIN and branch-book mappings
+  - voucher-type and ledger-tax mapping shells
+- `/api/admin/*` foundation:
+  - financial years
+  - current license
+  - assignable access
+  - assignments
+  - SMTP status placeholder
+  - legacy license-access snapshot/assignment compatibility
+- `/api/team/*` foundation:
+  - health
+  - clients and client dropdown/options
+  - dashboard
+  - projects and tasks CRUD foundation
+  - activity, notifications, settings, analytics shells
+  - empty-row compatibility for large Team subsections not yet migrated
+
+This is not the full Team migration. Approvals, checklist, recurring tasks, chat, attachments, saved views, share links, public share routes, exports, and advanced workflow rules still need dedicated route-group passes.
+
 ## Shared API Foundation
 
 Go 4 adds the shared behavior that future migrated route groups should use:
@@ -147,6 +175,19 @@ mvn test
 ```
 
 This smoke is meant for a throwaway PostgreSQL database only. It verifies license create/list, user create/update/status/role/permissions, organization create/license assignment, and dashboard metrics.
+
+Optional disposable core platform smoke:
+
+```powershell
+$env:SPRING_PROFILES_ACTIVE = "db"
+$env:EDOX_DB_JDBC_URL = "jdbc:postgresql://127.0.0.1:15435/edox_java_core_smoke"
+$env:EDOX_DB_USERNAME = "postgres"
+$env:EDOX_DB_PASSWORD = "edox_test"
+$env:EDOX_JAVA_CORE_PLATFORM_SMOKE = "true"
+mvn test
+```
+
+This smoke is meant for a throwaway PostgreSQL database only. It verifies companies/groups, admin financial years, Team client/project/task creation, and Team dashboard reads.
 
 ## Build
 

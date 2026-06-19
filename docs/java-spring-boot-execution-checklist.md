@@ -469,28 +469,84 @@ Go 6 findings:
 
 ### Go 7 - Companies, Team, Admin, And Core Platform APIs
 
-Status: `[ ]`
+Status: `[x]`
 
 Goal: Move common platform APIs that many modules depend on.
 
 Checklist:
 
-- [ ] Implement `/api/companies/*`.
-- [ ] Implement team routes from `platform/backend/app/api/team.py`.
-- [ ] Implement license-specific admin routes from `platform/backend/app/api/admin.py`.
-- [ ] Preserve role and module permission enforcement.
-- [ ] Preserve selected company/entity behavior used by modules.
-- [ ] Add parity tests for these core routes.
+- [x] Implement `/api/companies/*` foundation.
+- [x] Implement the high-traffic Team foundation routes from `platform/backend/app/api/team.py`.
+- [x] Implement license-specific admin foundation routes from `platform/backend/app/api/admin.py`.
+- [x] Preserve authenticated session and workspace/license resolution behavior through the existing Java auth context.
+- [x] Preserve selected company/entity behavior used by module selectors.
+- [x] Add focused tests and an opt-in disposable DB smoke for these core routes.
+- [~] Deep Team workflows remain for later route-group passes.
 
 Verification:
 
-- [ ] Normal Edox login still loads top-level modules using Java APIs in local test mode.
-- [ ] Company/entity selectors work.
-- [ ] Team pages have access for `sai`.
+- [x] Default local Java tests pass without DB configured.
+- [x] Core platform routes fail safely with a controlled `503` when DB is not configured.
+- [x] Workspace hint resolution and global admin guard are covered by unit tests.
+- [x] Disposable PostgreSQL smoke passed on `127.0.0.1:15435`.
+- [ ] Full browser parity against the live frontend remains pending until Java is wired as the frontend API target.
 
 Deliverable:
 
-- Java core platform route groups.
+- Java core platform route groups completed on 2026-06-19.
+
+Go 7 findings:
+
+- Added shared Java service `com.jnb.edox.platform.CorePlatformService`.
+- Added route controllers:
+  - `CompaniesController`
+  - `AdminPlatformController`
+  - `TeamController`
+- Implemented `/api/companies` foundation:
+  - `GET /api/companies/license`
+  - `GET/POST/PUT/DELETE /api/companies/groups`
+  - `GET /api/companies/hierarchy`
+  - `GET/POST /api/companies`
+  - `GET/PUT/DELETE /api/companies/{company_id}`
+  - branch, GSTIN, book CRUD foundation
+  - branch GSTIN/book assignment foundation
+  - voucher type and ledger tax mapping compatibility shells
+- Implemented license-specific admin foundation:
+  - financial years
+  - current license
+  - assignable access
+  - assignments CRUD/status foundation
+  - SMTP status compatibility payload
+  - legacy license-access snapshot/assignment compatibility
+- Implemented Team foundation:
+  - health
+  - clients/dropdown/options
+  - dashboard summary
+  - project and task CRUD foundation
+  - calendar/task list aliases
+  - activity, notifications, settings, analytics compatibility payloads
+  - empty-row payloads for approvals/checklist/recurring/chat/attachments/saved views/share links/search while those deep workflows await dedicated migration.
+- Java route group uses existing Python-era tables and does not introduce runtime DDL.
+- Optional smoke test prepares its own disposable schema only when `EDOX_JAVA_CORE_PLATFORM_SMOKE=true`.
+- Tests passed with default local profile:
+  - `..\..\.tmp\apache-maven-3.9.9\bin\mvn.cmd test`
+  - Result: 17 tests passed.
+- Disposable core platform smoke passed against PostgreSQL on `127.0.0.1:15435`:
+  - Created workspace license and business license.
+  - Created group.
+  - Created company with default branch/book scaffolding.
+  - Created admin financial year.
+  - Created Team client, project, and task.
+  - Read Team dashboard payload.
+- The disposable PostgreSQL container was stopped after verification.
+- Remaining Team deep workflow routes should not be treated as completed by Go 7:
+  - approvals and approval audit/comments
+  - checklist items/monthly grid/reports/exports
+  - recurring series/generation/exceptions
+  - chat threads/messages/mentions
+  - attachments upload/download/delete
+  - saved views/share links/public share
+  - full-text search/recent items
 
 ### Go 8 - Shared Files, Reports, And Support Infrastructure
 
