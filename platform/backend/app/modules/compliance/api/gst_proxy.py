@@ -8490,6 +8490,7 @@ REPORTS_PERIOD_DATE_EXPR = "to_date({alias}.return_period, 'MMYYYY')"
 REPORTS_NORMALIZED_INVOICE_EXPR = "UPPER(REGEXP_REPLACE(COALESCE({column}, ''), '[^A-Z0-9]', '', 'g'))"
 REPORTS_NORMALIZED_GSTIN_EXPR = "UPPER(REPLACE(COALESCE({column}, ''), ' ', ''))"
 REPORTS_OVERRIDE_MODULES = {"gstr1", "gstr2b", "gstr3b", "ims", "books"}
+REPORTS_APPROVAL_STATUSES = {"PENDING", "APPROVED", "REJECTED"}
 REPORTS_FILING_RETURN_TYPES = {"GSTR1", "GSTR3B"}
 REPORTS_FILING_STATUS_VALUES = {"FILED", "NOT_FILED", "PENDING", "NIL_FILED", "NOT_APPLICABLE"}
 REPORTS_DEFAULT_COMPLIANCE_SETTINGS: dict[str, Any] = {
@@ -11916,6 +11917,1145 @@ def _reports_filing_summary_rebuild_response(
             "periods": len(return_periods),
         },
         message=f"Filing summary rebuilt for {len(return_periods)} period(s).",
+    )
+
+
+def _reports_normalize_approval_status(value: Any, fallback: str | None = "PENDING") -> str | None:
+    normalized = str(value or "").strip().upper().replace("-", "_").replace(" ", "_")
+    if normalized in REPORTS_APPROVAL_STATUSES:
+        return normalized
+    return fallback
+
+
+def _reports_normalize_override_status(value: Any) -> str | None:
+    text_value = _clean_text(value)
+    return text_value[:64] if text_value else None
+
+
+def _reports_merge_compliance_settings(existing: dict[str, Any], incoming: dict[str, Any]) -> dict[str, Any]:
+    merged: dict[str, Any] = {**_reports_dict(existing), **_reports_dict(incoming)}
+    for key in (
+        "statutory",
+        "internal",
+        "imsApprovalWorkflow",
+        "complianceOverrideWorkflow",
+        "complianceControl",
+        "dataQuality",
+    ):
+        merged[key] = {**_reports_dict(existing.get(key)), **_reports_dict(incoming.get(key))}
+    return _reports_normalize_compliance_settings(merged)
+
+
+def _reports_append_period_scope_for_column(
+    filters: list[str],
+    params: dict[str, Any],
+    period_scope: dict[str, Any],
+    column_expr: str,
+) -> None:
+    return_period = period_scope.get("returnPeriod")
+    if return_period:
+        filters.append(f"{column_expr} = :return_period")
+        params["return_period"] = return_period
+    if period_scope.get("startDate"):
+        filters.append(f"to_date({column_expr}, 'MMYYYY') >= CAST(:start_date AS date)")
+        params["start_date"] = period_scope["startDate"]
+    if period_scope.get("endDate"):
+        filters.append(f"to_date({column_expr}, 'MMYYYY') <= CAST(:end_date AS date)")
+        params["end_date"] = period_scope["endDate"]
+
+
+def _reports_single_row(db: Session, sql: str, params: dict[str, Any]) -> dict[str, Any]:
+    row = db.execute(text(sql), params).mappings().first()
+    return _sql_row_dict(row) if row else {}
+
+
+def _reports_count_value(row: dict[str, Any], key: str = "count") -> int:
+    try:
+        return int(row.get(key) or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _reports_dashboard_response(
+    db: Session,
+    *,
+    client_id: int,
+    financial_year_id: int,
+    period_scope: dict[str, Any],
+    scope: GstinScope,
+) -> dict[str, Any]:
+    def return_filters(alias: str, *, text_scope: bool = False) -> tuple[list[str], dict[str, Any]]:
+        filters = [f"{alias}.client_id = :client_id", f"{alias}.financial_year_id = :financial_year_id"]
+        params: dict[str, Any] = {"client_id": client_id, "financial_year_id": financial_year_id}
+        if text_scope:
+            _append_return_gstin_text_scope(filters, params, scope, alias=alias)
+        else:
+            _append_return_gstin_scope(filters, params, scope, alias=alias)
+        _reports_append_period_scope(filters, params, period_scope, alias=alias)
+        return filters, params
+
+    def ledger_filters(alias: str) -> tuple[list[str], dict[str, Any]]:
+        filters = [f"{alias}.client_id = :client_id", f"{alias}.financial_year_id = :financial_year_id"]
+        params: dict[str, Any] = {"client_id": client_id, "financial_year_id": financial_year_id}
+        _append_return_gstin_text_scope(filters, params, scope, alias=alias)
+        _reports_append_period_scope_for_column(filters, params, period_scope, f"{alias}.tax_period")
+        return filters, params
+
+    gstr1_filters, gstr1_params = return_filters("g")
+    gstr2b_filters, gstr2b_params = return_filters("g")
+    books_sales_filters, books_sales_params = return_filters("b")
+    books_purchases_filters, books_purchases_params = return_filters("b")
+    gstr3b_filters, gstr3b_params = return_filters("g", text_scope=True)
+    ims_filters, ims_params = return_filters("g")
+    credit_filters, credit_params = ledger_filters("c")
+    cash_filters, cash_params = ledger_filters("c")
+    liability_filters, liability_params = ledger_filters("l")
+
+    matched_sales_filters = [
+        "g.client_id = :client_id",
+        "g.financial_year_id = :financial_year_id",
+        "b.client_id = :client_id",
+        "b.financial_year_id = :financial_year_id",
+    ]
+    matched_sales_params: dict[str, Any] = {"client_id": client_id, "financial_year_id": financial_year_id}
+    _append_return_gstin_scope(matched_sales_filters, matched_sales_params, scope, alias="g")
+    _append_return_gstin_scope(matched_sales_filters, matched_sales_params, scope, alias="b")
+    _reports_append_period_scope_for_column(matched_sales_filters, matched_sales_params, period_scope, "g.return_period")
+    if period_scope.get("returnPeriod"):
+        matched_sales_filters.append("b.return_period = :return_period")
+    if period_scope.get("startDate"):
+        matched_sales_filters.append("to_date(b.return_period, 'MMYYYY') >= CAST(:start_date AS date)")
+    if period_scope.get("endDate"):
+        matched_sales_filters.append("to_date(b.return_period, 'MMYYYY') <= CAST(:end_date AS date)")
+
+    matched_purchases_filters = [
+        "g.client_id = :client_id",
+        "g.financial_year_id = :financial_year_id",
+        "b.client_id = :client_id",
+        "b.financial_year_id = :financial_year_id",
+    ]
+    matched_purchases_params: dict[str, Any] = {"client_id": client_id, "financial_year_id": financial_year_id}
+    _append_return_gstin_scope(matched_purchases_filters, matched_purchases_params, scope, alias="g")
+    _append_return_gstin_scope(matched_purchases_filters, matched_purchases_params, scope, alias="b")
+    _reports_append_period_scope_for_column(matched_purchases_filters, matched_purchases_params, period_scope, "g.return_period")
+    if period_scope.get("returnPeriod"):
+        matched_purchases_filters.append("b.return_period = :return_period")
+    if period_scope.get("startDate"):
+        matched_purchases_filters.append("to_date(b.return_period, 'MMYYYY') >= CAST(:start_date AS date)")
+    if period_scope.get("endDate"):
+        matched_purchases_filters.append("to_date(b.return_period, 'MMYYYY') <= CAST(:end_date AS date)")
+
+    gstr1 = _reports_single_row(
+        db,
+        f"""
+        SELECT COUNT(*)::int AS count,
+               COALESCE(SUM(taxable_value), 0) AS total,
+               COALESCE(SUM(COALESCE(igst, 0) + COALESCE(cgst, 0) + COALESCE(sgst, 0) + COALESCE(cess, 0)), 0) AS tax
+          FROM gstr1_data g
+         WHERE {' AND '.join(gstr1_filters)}
+        """,
+        gstr1_params,
+    )
+    gstr2b = _reports_single_row(
+        db,
+        f"""
+        SELECT COUNT(*)::int AS count,
+               COALESCE(SUM(taxable_value), 0) AS total,
+               COALESCE(SUM(CASE WHEN itc_availability IN ('Y', 'Yes', 'Available') THEN COALESCE(igst, 0) + COALESCE(cgst, 0) + COALESCE(sgst, 0) ELSE 0 END), 0) AS itc
+          FROM gstr2b_data g
+         WHERE {' AND '.join(gstr2b_filters)}
+        """,
+        gstr2b_params,
+    )
+    books_sales = _reports_single_row(
+        db,
+        f"""
+        SELECT COUNT(*)::int AS count,
+               COALESCE(SUM(taxable_value), 0) AS total
+          FROM books_sales b
+         WHERE {' AND '.join(books_sales_filters)}
+        """,
+        books_sales_params,
+    )
+    books_purchases = _reports_single_row(
+        db,
+        f"""
+        SELECT COUNT(*)::int AS count,
+               COALESCE(SUM(taxable_value), 0) AS total
+          FROM books_purchases b
+         WHERE {' AND '.join(books_purchases_filters)}
+        """,
+        books_purchases_params,
+    )
+    gstr3b = _reports_single_row(
+        db,
+        f"""
+        SELECT COUNT(*)::int AS count,
+               COALESCE(SUM(COALESCE(tax_payable_igst, 0) + COALESCE(tax_payable_cgst, 0) + COALESCE(tax_payable_sgst, 0)), 0) AS tax_payable
+          FROM gstr3b_data g
+         WHERE {' AND '.join(gstr3b_filters)}
+        """,
+        gstr3b_params,
+    )
+    matched_sales = _reports_single_row(
+        db,
+        f"""
+        SELECT COUNT(*)::int AS count
+          FROM gstr1_data g
+          INNER JOIN books_sales b
+            ON {_reports_normalized_invoice_sql('g.invoice_number')} = {_reports_normalized_invoice_sql('b.invoice_number')}
+           AND ABS(COALESCE(g.taxable_value, 0) - COALESCE(b.taxable_value, 0)) <= 1
+         WHERE {' AND '.join(matched_sales_filters)}
+        """,
+        matched_sales_params,
+    )
+    matched_purchases = _reports_single_row(
+        db,
+        f"""
+        SELECT COUNT(*)::int AS count
+          FROM gstr2b_data g
+          INNER JOIN books_purchases b
+            ON {_reports_normalized_gstin_sql('g.supplier_gstin')} = {_reports_normalized_gstin_sql('b.supplier_gstin')}
+           AND {_reports_normalized_invoice_sql('g.invoice_number')} = {_reports_normalized_invoice_sql('b.invoice_number')}
+           AND ABS(COALESCE(g.taxable_value, 0) - COALESCE(b.taxable_value, 0)) <= 1
+         WHERE {' AND '.join(matched_purchases_filters)}
+        """,
+        matched_purchases_params,
+    )
+    ims = _reports_single_row(
+        db,
+        f"""
+        WITH ims_raw AS (
+            SELECT CASE
+                     WHEN ia.action_status IS NOT NULL THEN ia.action_status
+                     WHEN LOWER(REGEXP_REPLACE(COALESCE(g.ims_status, ''), '[^a-z]', '', 'g')) IN ('accepted', 'accept', 'a') THEN 'ACCEPTED'
+                     WHEN LOWER(REGEXP_REPLACE(COALESCE(g.ims_status, ''), '[^a-z]', '', 'g')) IN ('rejected', 'reject', 'r') THEN 'REJECTED'
+                     WHEN LOWER(REGEXP_REPLACE(COALESCE(g.ims_status, ''), '[^a-z]', '', 'g')) IN ('pending', 'p') THEN 'PENDING'
+                     WHEN LOWER(REGEXP_REPLACE(COALESCE(g.ims_status, ''), '[^a-z]', '', 'g')) IN ('noaction', 'none', 'na', 'noresponse') THEN 'NO_ACTION'
+                     ELSE 'NO_ACTION'
+                   END AS normalized_status,
+                   (
+                     LOWER(COALESCE(g3.filing_status, '')) = 'filed'
+                     OR g3.filing_date IS NOT NULL
+                     OR g3.arn IS NOT NULL
+                   ) AS gstr3b_filed
+              FROM gstr2b_data g
+              LEFT JOIN ims_actions ia
+                ON ia.client_id = g.client_id
+               AND ia.financial_year_id = g.financial_year_id
+               AND ia.gstr2b_id = g.id
+              LEFT JOIN gstr3b_data g3
+                ON g3.client_id = g.client_id
+               AND g3.financial_year_id = g.financial_year_id
+               AND g3.return_period = g.return_period
+             WHERE {' AND '.join(ims_filters)}
+        ),
+        ims_effective AS (
+            SELECT CASE
+                     WHEN normalized_status IN ('NO_ACTION', 'PENDING') AND gstr3b_filed THEN 'DEEMED_ACCEPTED'
+                     ELSE normalized_status
+                   END AS effective_status
+              FROM ims_raw
+        )
+        SELECT COUNT(*)::int AS total_records,
+               COUNT(*) FILTER (WHERE effective_status = 'ACCEPTED')::int AS accepted_count,
+               COUNT(*) FILTER (WHERE effective_status = 'REJECTED')::int AS rejected_count,
+               COUNT(*) FILTER (WHERE effective_status = 'PENDING')::int AS pending_count,
+               COUNT(*) FILTER (WHERE effective_status = 'NO_ACTION')::int AS no_action_count,
+               COUNT(*) FILTER (WHERE effective_status = 'DEEMED_ACCEPTED')::int AS deemed_accepted_count
+          FROM ims_effective
+        """,
+        ims_params,
+    )
+    credit = _reports_single_row(
+        db,
+        f"""
+        SELECT COUNT(*)::int AS count,
+               COALESCE(SUM(credit_total), 0) AS movement_total,
+               COALESCE(MAX(balance_total), 0) AS closing_total,
+               COUNT(*) FILTER (WHERE is_frozen)::int AS frozen_count
+          FROM credit_ledger c
+         WHERE {' AND '.join(credit_filters)}
+        """,
+        credit_params,
+    )
+    cash = _reports_single_row(
+        db,
+        f"""
+        SELECT COUNT(*)::int AS count,
+               COALESCE(SUM(COALESCE(igst_total_debit, 0) + COALESCE(cgst_total_debit, 0) + COALESCE(sgst_total_debit, 0) + COALESCE(cess_total_debit, 0)), 0) AS movement_total,
+               COALESCE(MAX(COALESCE(igst_total_balance, 0) + COALESCE(cgst_total_balance, 0) + COALESCE(sgst_total_balance, 0) + COALESCE(cess_total_balance, 0)), 0) AS closing_total,
+               COUNT(*) FILTER (WHERE is_frozen)::int AS frozen_count
+          FROM cash_ledger c
+         WHERE {' AND '.join(cash_filters)}
+        """,
+        cash_params,
+    )
+    liability = _reports_single_row(
+        db,
+        f"""
+        SELECT COUNT(*)::int AS count,
+               COALESCE(SUM(COALESCE(gstr3b_igst, 0) + COALESCE(gstr3b_cgst, 0) + COALESCE(gstr3b_sgst, 0) + COALESCE(gstr3b_cess, 0)), 0) AS movement_total,
+               COALESCE(SUM(COALESCE(diff_igst, 0) + COALESCE(diff_cgst, 0) + COALESCE(diff_sgst, 0) + COALESCE(diff_cess, 0)), 0) AS closing_total,
+               COUNT(*) FILTER (WHERE is_frozen)::int AS frozen_count
+          FROM liability_ledger l
+         WHERE {' AND '.join(liability_filters)}
+        """,
+        liability_params,
+    )
+
+    ims_pending = _reports_count_value(ims, "pending_count") + _reports_count_value(ims, "no_action_count")
+    ims_status = "Not Available"
+    if _reports_count_value(ims, "total_records") > 0:
+        if ims_pending > 0:
+            ims_status = "Pending"
+        elif _reports_count_value(ims, "rejected_count") > 0:
+            ims_status = "Rejected"
+        elif _reports_count_value(ims, "deemed_accepted_count") > 0 and _reports_count_value(ims, "accepted_count") == 0:
+            ims_status = "Deemed Accepted"
+        else:
+            ims_status = "Accepted"
+
+    return {
+        "data": {
+            "gstr1": {
+                "count": _reports_count_value(gstr1),
+                "total": _recon_amount(gstr1.get("total")),
+                "tax": _recon_amount(gstr1.get("tax")),
+            },
+            "gstr2b": {
+                "count": _reports_count_value(gstr2b),
+                "total": _recon_amount(gstr2b.get("total")),
+                "itcAvailable": _recon_amount(gstr2b.get("itc")),
+            },
+            "booksSales": {
+                "count": _reports_count_value(books_sales),
+                "total": _recon_amount(books_sales.get("total")),
+            },
+            "booksPurchases": {
+                "count": _reports_count_value(books_purchases),
+                "total": _recon_amount(books_purchases.get("total")),
+            },
+            "gstr3b": {
+                "monthsFiled": _reports_count_value(gstr3b),
+                "taxPayable": _recon_amount(gstr3b.get("tax_payable")),
+            },
+            "ims": {
+                "status": ims_status,
+                "totalRecords": _reports_count_value(ims, "total_records"),
+                "accepted": _reports_count_value(ims, "accepted_count"),
+                "rejected": _reports_count_value(ims, "rejected_count"),
+                "pending": _reports_count_value(ims, "pending_count"),
+                "noAction": _reports_count_value(ims, "no_action_count"),
+                "deemedAccepted": _reports_count_value(ims, "deemed_accepted_count"),
+            },
+            "ledgers": {
+                "credit": {
+                    "count": _reports_count_value(credit),
+                    "movementTotal": _recon_amount(credit.get("movement_total")),
+                    "closingTotal": _recon_amount(credit.get("closing_total")),
+                    "frozenCount": _reports_count_value(credit, "frozen_count"),
+                },
+                "cash": {
+                    "count": _reports_count_value(cash),
+                    "movementTotal": _recon_amount(cash.get("movement_total")),
+                    "closingTotal": _recon_amount(cash.get("closing_total")),
+                    "frozenCount": _reports_count_value(cash, "frozen_count"),
+                },
+                "liability": {
+                    "count": _reports_count_value(liability),
+                    "movementTotal": _recon_amount(liability.get("movement_total")),
+                    "closingTotal": _recon_amount(liability.get("closing_total")),
+                    "frozenCount": _reports_count_value(liability, "frozen_count"),
+                },
+            },
+            "reconciliation": {
+                "salesMatched": _reports_count_value(matched_sales),
+                "salesTotal": _reports_count_value(gstr1),
+                "purchasesMatched": _reports_count_value(matched_purchases),
+                "purchasesTotal": _reports_count_value(gstr2b),
+            },
+        }
+    }
+
+
+def _reports_verifications_response(db: Session, *, client_id: int, financial_year_id: int) -> dict[str, Any]:
+    rows = _reports_rows(
+        db,
+        """
+        SELECT return_period,
+               is_verified,
+               notes,
+               verified_by,
+               verified_at,
+               unverified_by,
+               unverified_at,
+               updated_at
+          FROM compliance_period_verifications
+         WHERE client_id = :client_id
+           AND financial_year_id = :financial_year_id
+         ORDER BY return_period
+        """,
+        {"client_id": client_id, "financial_year_id": financial_year_id},
+    )
+    return _http_success(
+        {
+            "verifications": [
+                {
+                    "returnPeriod": row.get("return_period"),
+                    "isVerified": bool(row.get("is_verified")),
+                    "notes": row.get("notes"),
+                    "verifiedBy": row.get("verified_by"),
+                    "verifiedAt": row.get("verified_at"),
+                    "unverifiedBy": row.get("unverified_by"),
+                    "unverifiedAt": row.get("unverified_at"),
+                    "updatedAt": row.get("updated_at"),
+                }
+                for row in rows
+            ]
+        }
+    )
+
+
+def _reports_save_verification_response(
+    db: Session,
+    user: LocalAuthUser,
+    *,
+    client_id: int,
+    return_period: str,
+    payload: dict[str, Any],
+) -> dict[str, Any]:
+    financial_year_id = _parse_positive_int(str(payload.get("financialYearId") or payload.get("financial_year_id") or ""))
+    if not financial_year_id:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="financialYearId is required.")
+    normalized_period = _einvoice_normalize_return_period(return_period)
+    if not normalized_period:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="returnPeriod is required.")
+    is_verified = bool(payload.get("isVerified") is True or payload.get("is_verified") is True)
+    notes = _clean_text(payload.get("notes"))[:1000] or None
+    actor_id = _tagging_user_id(user)
+    try:
+        row = db.execute(
+            text(
+                """
+                INSERT INTO compliance_period_verifications (
+                    client_id,
+                    financial_year_id,
+                    return_period,
+                    is_verified,
+                    notes,
+                    verified_by,
+                    verified_at,
+                    unverified_by,
+                    unverified_at,
+                    updated_at
+                )
+                VALUES (
+                    :client_id,
+                    :financial_year_id,
+                    :return_period,
+                    :is_verified,
+                    :notes,
+                    CASE WHEN :is_verified THEN :actor_id ELSE NULL END,
+                    CASE WHEN :is_verified THEN CURRENT_TIMESTAMP ELSE NULL END,
+                    CASE WHEN :is_verified THEN NULL ELSE :actor_id END,
+                    CASE WHEN :is_verified THEN NULL ELSE CURRENT_TIMESTAMP END,
+                    CURRENT_TIMESTAMP
+                )
+                ON CONFLICT (client_id, financial_year_id, return_period)
+                DO UPDATE SET
+                    is_verified = EXCLUDED.is_verified,
+                    notes = EXCLUDED.notes,
+                    verified_by = CASE WHEN EXCLUDED.is_verified THEN EXCLUDED.verified_by ELSE compliance_period_verifications.verified_by END,
+                    verified_at = CASE WHEN EXCLUDED.is_verified THEN CURRENT_TIMESTAMP ELSE compliance_period_verifications.verified_at END,
+                    unverified_by = CASE WHEN EXCLUDED.is_verified THEN compliance_period_verifications.unverified_by ELSE EXCLUDED.unverified_by END,
+                    unverified_at = CASE WHEN EXCLUDED.is_verified THEN compliance_period_verifications.unverified_at ELSE CURRENT_TIMESTAMP END,
+                    updated_at = CURRENT_TIMESTAMP
+                RETURNING return_period, is_verified, notes, verified_by, verified_at, unverified_by, unverified_at, updated_at
+                """
+            ),
+            {
+                "client_id": client_id,
+                "financial_year_id": financial_year_id,
+                "return_period": normalized_period,
+                "is_verified": is_verified,
+                "notes": notes,
+                "actor_id": actor_id,
+            },
+        ).mappings().first()
+        _books_log_gst_activity(
+            db,
+            client_id=client_id,
+            financial_year_id=financial_year_id,
+            module_key="compliance",
+            action_type="period_verified" if is_verified else "period_verification_removed",
+            severity="info" if is_verified else "warning",
+            entity_type="compliance_period_verification",
+            entity_ids={"returnPeriod": normalized_period},
+            details={"returnPeriod": normalized_period, "notes": notes},
+            created_by=actor_id,
+        )
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+
+    saved = _sql_row_dict(row) if row else {}
+    return _http_success(
+        {
+            "returnPeriod": saved.get("return_period") or normalized_period,
+            "isVerified": bool(saved.get("is_verified")),
+            "notes": saved.get("notes"),
+            "verifiedBy": saved.get("verified_by"),
+            "verifiedAt": saved.get("verified_at"),
+            "unverifiedBy": saved.get("unverified_by"),
+            "unverifiedAt": saved.get("unverified_at"),
+            "updatedAt": saved.get("updated_at"),
+        },
+        message="Period marked as verified." if is_verified else "Period verification removed.",
+    )
+
+
+def _reports_compliance_control_response(db: Session, *, client_id: int, financial_year_id: int) -> dict[str, Any]:
+    settings = _reports_compliance_settings(db, client_id)
+    ims_pending = _reports_count_value(
+        _reports_single_row(
+            db,
+            """
+            SELECT COUNT(*)::int AS count
+              FROM ims_action_approval_requests
+             WHERE client_id = :client_id
+               AND financial_year_id = :financial_year_id
+               AND approval_status = 'PENDING'
+            """,
+            {"client_id": client_id, "financial_year_id": financial_year_id},
+        )
+    )
+    override_pending = _reports_count_value(
+        _reports_single_row(
+            db,
+            """
+            SELECT COUNT(*)::int AS count
+              FROM compliance_status_overrides
+             WHERE client_id = :client_id
+               AND financial_year_id = :financial_year_id
+               AND is_active = TRUE
+               AND approval_status = 'PENDING'
+            """,
+            {"client_id": client_id, "financial_year_id": financial_year_id},
+        )
+    )
+    high_severity = _reports_count_value(
+        _reports_single_row(
+            db,
+            """
+            SELECT COUNT(*)::int AS count
+              FROM gst_activity_log
+             WHERE client_id = :client_id
+               AND (financial_year_id IS NULL OR financial_year_id = :financial_year_id)
+               AND severity = 'high'
+               AND created_at >= CURRENT_TIMESTAMP - INTERVAL '30 days'
+            """,
+            {"client_id": client_id, "financial_year_id": financial_year_id},
+        )
+    )
+    quality = _reports_single_row(
+        db,
+        """
+        WITH g1 AS (
+            SELECT COUNT(*)::int AS cnt
+              FROM gstr1_data
+             WHERE client_id = :client_id
+               AND financial_year_id = :financial_year_id
+               AND (
+                   invoice_number IS NULL OR BTRIM(invoice_number) = ''
+                   OR party_gstin IS NULL OR LENGTH(BTRIM(party_gstin)) <> 15
+               )
+        ),
+        g2 AS (
+            SELECT COUNT(*)::int AS cnt
+              FROM gstr2b_data
+             WHERE client_id = :client_id
+               AND financial_year_id = :financial_year_id
+               AND (
+                   invoice_number IS NULL OR BTRIM(invoice_number) = ''
+                   OR supplier_gstin IS NULL OR LENGTH(BTRIM(supplier_gstin)) <> 15
+               )
+        ),
+        bp AS (
+            SELECT COUNT(*)::int AS cnt
+              FROM books_purchases
+             WHERE client_id = :client_id
+               AND financial_year_id = :financial_year_id
+               AND (
+                   invoice_number IS NULL OR BTRIM(invoice_number) = ''
+                   OR supplier_gstin IS NULL OR LENGTH(BTRIM(supplier_gstin)) <> 15
+               )
+        )
+        SELECT COALESCE((SELECT cnt FROM g1), 0)
+             + COALESCE((SELECT cnt FROM g2), 0)
+             + COALESCE((SELECT cnt FROM bp), 0) AS issue_count
+        """,
+        {"client_id": client_id, "financial_year_id": financial_year_id},
+    )
+    quality_issues = _reports_count_value(quality, "issue_count")
+    open_controls = ims_pending + override_pending + quality_issues
+    health_score = max(0, 100 - min(100, open_controls * 4 + high_severity * 6))
+    return _http_success(
+        {
+            "settings": settings,
+            "summary": {
+                "imsPendingApprovals": ims_pending,
+                "pendingComplianceOverrides": override_pending,
+                "qualityIssues": quality_issues,
+                "highSeverityEvents": high_severity,
+                "controlHealthScore": health_score,
+                "openControls": open_controls,
+            },
+        }
+    )
+
+
+def _reports_overrides_response(
+    db: Session,
+    *,
+    client_id: int,
+    financial_year_id: int,
+    status_filter: str | None,
+    module_key: str | None,
+) -> dict[str, Any]:
+    filters = ["o.client_id = :client_id", "o.financial_year_id = :financial_year_id", "o.is_active = TRUE"]
+    params: dict[str, Any] = {"client_id": client_id, "financial_year_id": financial_year_id}
+    if status_filter and status_filter != "ALL":
+        approval_status = _reports_normalize_approval_status(status_filter, None)
+        if not approval_status:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid status filter.")
+        filters.append("o.approval_status = :approval_status")
+        params["approval_status"] = approval_status
+    normalized_module = _reports_normalize_module_key(module_key)
+    if normalized_module:
+        filters.append("o.module_key = :module_key")
+        params["module_key"] = normalized_module
+    rows = _reports_rows(
+        db,
+        f"""
+        SELECT o.id,
+               o.client_id,
+               o.financial_year_id,
+               o.return_period,
+               o.module_key,
+               o.override_status,
+               o.reason,
+               o.requested_by,
+               o.requested_at,
+               o.approval_status,
+               o.reviewed_by,
+               o.reviewed_at,
+               o.reviewer_notes,
+               o.is_active,
+               COALESCE(ur.name, ur.email, CONCAT('User #', o.requested_by::text)) AS requested_by_name,
+               COALESCE(rv.name, rv.email, CONCAT('User #', o.reviewed_by::text)) AS reviewed_by_name
+          FROM compliance_status_overrides o
+          LEFT JOIN users ur ON ur.id = o.requested_by
+          LEFT JOIN users rv ON rv.id = o.reviewed_by
+         WHERE {' AND '.join(filters)}
+         ORDER BY o.requested_at DESC, o.id DESC
+         LIMIT 500
+        """,
+        params,
+    )
+    return _http_success({"rows": rows, "total": len(rows)})
+
+
+def _reports_create_override_response(
+    db: Session,
+    user: LocalAuthUser,
+    *,
+    client_id: int,
+    payload: dict[str, Any],
+) -> dict[str, Any]:
+    financial_year_id = _parse_positive_int(str(payload.get("financialYearId") or payload.get("financial_year_id") or ""))
+    return_period = _einvoice_normalize_return_period(payload.get("returnPeriod") or payload.get("return_period"))
+    module_key = _reports_normalize_module_key(payload.get("moduleKey") or payload.get("module_key"))
+    override_status = _reports_normalize_override_status(payload.get("overrideStatus") or payload.get("override_status"))
+    reason = _clean_text(payload.get("reason"))[:1000] or None
+    if not financial_year_id:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="financialYearId is required.")
+    if not return_period:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="returnPeriod is required.")
+    if not module_key:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="moduleKey must be one of gstr1, gstr2b, gstr3b, ims, books.")
+    if not override_status:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="overrideStatus is required.")
+    if not reason:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="reason is required for compliance override.")
+
+    settings = _reports_compliance_settings(db, client_id)
+    workflow = _reports_dict(settings.get("complianceOverrideWorkflow"))
+    requires_approval = bool(workflow.get("enabled") and workflow.get("requireApproval"))
+    approval_status = "PENDING" if requires_approval else "APPROVED"
+    actor_id = _tagging_user_id(user)
+    try:
+        row = db.execute(
+            text(
+                """
+                INSERT INTO compliance_status_overrides (
+                    client_id,
+                    financial_year_id,
+                    return_period,
+                    module_key,
+                    override_status,
+                    reason,
+                    requested_by,
+                    requested_at,
+                    approval_status,
+                    reviewed_by,
+                    reviewed_at,
+                    reviewer_notes,
+                    is_active,
+                    updated_at
+                )
+                VALUES (
+                    :client_id,
+                    :financial_year_id,
+                    :return_period,
+                    :module_key,
+                    :override_status,
+                    :reason,
+                    :actor_id,
+                    CURRENT_TIMESTAMP,
+                    :approval_status,
+                    CASE WHEN :approval_status = 'APPROVED' THEN :actor_id ELSE NULL END,
+                    CASE WHEN :approval_status = 'APPROVED' THEN CURRENT_TIMESTAMP ELSE NULL END,
+                    CASE WHEN :approval_status = 'APPROVED' THEN 'Auto-approved by policy' ELSE NULL END,
+                    TRUE,
+                    CURRENT_TIMESTAMP
+                )
+                RETURNING id, approval_status
+                """
+            ),
+            {
+                "client_id": client_id,
+                "financial_year_id": financial_year_id,
+                "return_period": return_period,
+                "module_key": module_key,
+                "override_status": override_status,
+                "reason": reason,
+                "actor_id": actor_id,
+                "approval_status": approval_status,
+            },
+        ).mappings().first()
+        override_id = int(row["id"]) if row and row.get("id") is not None else None
+        _books_log_gst_activity(
+            db,
+            client_id=client_id,
+            financial_year_id=financial_year_id,
+            module_key="compliance_override",
+            action_type="override_submitted_for_approval" if approval_status == "PENDING" else "override_applied",
+            severity="warning",
+            entity_type="compliance_status_override",
+            entity_ids={"id": override_id} if override_id else None,
+            details={
+                "returnPeriod": return_period,
+                "moduleKey": module_key,
+                "overrideStatus": override_status,
+                "reason": reason,
+                "approvalStatus": approval_status,
+            },
+            created_by=actor_id,
+        )
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+    return _http_success(
+        {"id": override_id, "approvalStatus": approval_status},
+        message="Compliance override submitted for approval." if approval_status == "PENDING" else "Compliance override applied.",
+    )
+
+
+def _reports_override_decision_response(
+    db: Session,
+    user: LocalAuthUser,
+    *,
+    client_id: int,
+    override_id: int,
+    payload: dict[str, Any],
+) -> dict[str, Any]:
+    decision_raw = _clean_text(payload.get("decision"), uppercase=True)
+    decision = "APPROVED" if decision_raw == "APPROVE" else "REJECTED" if decision_raw == "REJECT" else None
+    reviewer_notes = _clean_text(payload.get("reviewerNotes") or payload.get("reviewer_notes"))[:1000] or None
+    if not override_id:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="overrideId is required.")
+    if not decision:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="decision must be APPROVE or REJECT.")
+    actor_id = _tagging_user_id(user)
+    try:
+        existing = db.execute(
+            text(
+                """
+                SELECT *
+                  FROM compliance_status_overrides
+                 WHERE id = :override_id
+                   AND client_id = :client_id
+                   AND is_active = TRUE
+                 FOR UPDATE
+                """
+            ),
+            {"override_id": override_id, "client_id": client_id},
+        ).mappings().first()
+        if not existing:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Override request not found.")
+        row = _sql_row_dict(existing)
+        if row.get("approval_status") != "PENDING":
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Request is already {row.get('approval_status')}.")
+        settings = _reports_compliance_settings(db, client_id)
+        allow_self_approval = bool(_reports_dict(settings.get("complianceOverrideWorkflow")).get("allowSelfApproval"))
+        if not allow_self_approval and actor_id and row.get("requested_by") and actor_id == int(row["requested_by"]):
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Self-approval is disabled for compliance overrides.")
+        db.execute(
+            text(
+                """
+                UPDATE compliance_status_overrides
+                   SET approval_status = :decision,
+                       reviewed_by = :actor_id,
+                       reviewed_at = CURRENT_TIMESTAMP,
+                       reviewer_notes = :reviewer_notes,
+                       updated_at = CURRENT_TIMESTAMP
+                 WHERE id = :override_id
+                """
+            ),
+            {
+                "decision": decision,
+                "actor_id": actor_id,
+                "reviewer_notes": reviewer_notes,
+                "override_id": override_id,
+            },
+        )
+        _books_log_gst_activity(
+            db,
+            client_id=client_id,
+            financial_year_id=int(row.get("financial_year_id") or 0) or None,
+            module_key="compliance_override",
+            action_type="override_approved" if decision == "APPROVED" else "override_rejected",
+            severity="info" if decision == "APPROVED" else "warning",
+            entity_type="compliance_status_override",
+            entity_ids={"id": override_id},
+            details={
+                "returnPeriod": row.get("return_period"),
+                "moduleKey": row.get("module_key"),
+                "overrideStatus": row.get("override_status"),
+                "reviewerNotes": reviewer_notes,
+            },
+            created_by=actor_id,
+        )
+        db.commit()
+    except HTTPException:
+        db.rollback()
+        raise
+    except Exception:
+        db.rollback()
+        raise
+    return _http_success(
+        {"id": override_id, "approvalStatus": decision},
+        message="Override approved." if decision == "APPROVED" else "Override rejected.",
+    )
+
+
+def _reports_delete_override_response(
+    db: Session,
+    user: LocalAuthUser,
+    *,
+    client_id: int,
+    override_id: int,
+) -> dict[str, Any]:
+    if not override_id:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="overrideId is required.")
+    actor_id = _tagging_user_id(user)
+    try:
+        existing = db.execute(
+            text(
+                """
+                SELECT *
+                  FROM compliance_status_overrides
+                 WHERE id = :override_id
+                   AND client_id = :client_id
+                   AND is_active = TRUE
+                """
+            ),
+            {"override_id": override_id, "client_id": client_id},
+        ).mappings().first()
+        if not existing:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Override not found.")
+        row = _sql_row_dict(existing)
+        db.execute(
+            text(
+                """
+                UPDATE compliance_status_overrides
+                   SET is_active = FALSE,
+                       updated_at = CURRENT_TIMESTAMP
+                 WHERE id = :override_id
+                """
+            ),
+            {"override_id": override_id},
+        )
+        _books_log_gst_activity(
+            db,
+            client_id=client_id,
+            financial_year_id=int(row.get("financial_year_id") or 0) or None,
+            module_key="compliance_override",
+            action_type="override_revoked",
+            severity="warning",
+            entity_type="compliance_status_override",
+            entity_ids={"id": override_id},
+            details={
+                "returnPeriod": row.get("return_period"),
+                "moduleKey": row.get("module_key"),
+                "overrideStatus": row.get("override_status"),
+            },
+            created_by=actor_id,
+        )
+        db.commit()
+    except HTTPException:
+        db.rollback()
+        raise
+    except Exception:
+        db.rollback()
+        raise
+    return _http_success(message="Override removed.")
+
+
+def _reports_data_quality_response(
+    db: Session,
+    *,
+    client_id: int,
+    financial_year_id: int,
+    period_scope: dict[str, Any],
+    scope: GstinScope,
+) -> dict[str, Any]:
+    def duplicate_rows(table_name: str, module_key: str, alias: str, invoice_column: str, text_scope: bool = False) -> list[dict[str, Any]]:
+        filters = [f"{alias}.client_id = :client_id", f"{alias}.financial_year_id = :financial_year_id"]
+        params: dict[str, Any] = {"client_id": client_id, "financial_year_id": financial_year_id}
+        if text_scope:
+            _append_return_gstin_text_scope(filters, params, scope, alias=alias)
+        else:
+            _append_return_gstin_scope(filters, params, scope, alias=alias)
+        _reports_append_period_scope(filters, params, period_scope, alias=alias)
+        return _reports_rows(
+            db,
+            f"""
+            SELECT :module_key AS module,
+                   {alias}.return_period,
+                   {alias}.{invoice_column} AS invoice_number,
+                   COUNT(*)::int AS duplicate_count
+              FROM {table_name} {alias}
+             WHERE {' AND '.join(filters)}
+               AND {alias}.{invoice_column} IS NOT NULL
+               AND BTRIM({alias}.{invoice_column}) <> ''
+             GROUP BY {alias}.return_period, {alias}.{invoice_column}
+            HAVING COUNT(*) > 1
+             ORDER BY duplicate_count DESC
+             LIMIT 75
+            """,
+            {**params, "module_key": module_key},
+        )
+
+    def quality_row(table_name: str, alias: str, gstin_column: str, *, text_scope: bool = False) -> dict[str, Any]:
+        filters = [f"{alias}.client_id = :client_id", f"{alias}.financial_year_id = :financial_year_id"]
+        params: dict[str, Any] = {"client_id": client_id, "financial_year_id": financial_year_id}
+        if text_scope:
+            _append_return_gstin_text_scope(filters, params, scope, alias=alias)
+        else:
+            _append_return_gstin_scope(filters, params, scope, alias=alias)
+        _reports_append_period_scope(filters, params, period_scope, alias=alias)
+        return _reports_single_row(
+            db,
+            f"""
+            SELECT COUNT(*) FILTER (
+                       WHERE {alias}.{gstin_column} IS NULL
+                          OR LENGTH(BTRIM(COALESCE({alias}.{gstin_column}, ''))) <> 15
+                          OR NOT (UPPER(BTRIM({alias}.{gstin_column})) ~ '^[0-9]{{2}}[A-Z]{{5}}[0-9]{{4}}[A-Z][A-Z0-9]Z[A-Z0-9]$')
+                   )::int AS invalid_gstin,
+                   COUNT(*) FILTER (
+                       WHERE {alias}.invoice_number IS NULL OR BTRIM({alias}.invoice_number) = ''
+                   )::int AS missing_invoice
+              FROM {table_name} {alias}
+             WHERE {' AND '.join(filters)}
+            """,
+            params,
+        )
+
+    duplicates = (
+        duplicate_rows("gstr1_data", "gstr1", "g", "invoice_number")
+        + duplicate_rows("gstr2b_data", "gstr2b", "g", "invoice_number")
+        + duplicate_rows("books_sales", "books_sales", "b", "invoice_number")
+        + duplicate_rows("books_purchases", "books_purchases", "b", "invoice_number")
+    )
+    duplicates.sort(key=lambda row: _reports_count_value(row, "duplicate_count"), reverse=True)
+    duplicates = duplicates[:200]
+    gstr1_issues = quality_row("gstr1_data", "g", "party_gstin")
+    gstr2b_issues = quality_row("gstr2b_data", "g", "supplier_gstin")
+    books_purchases_issues = quality_row("books_purchases", "b", "supplier_gstin")
+    summary = {
+        "gstr1_invalid_gstin": _reports_count_value(gstr1_issues, "invalid_gstin"),
+        "gstr1_missing_invoice": _reports_count_value(gstr1_issues, "missing_invoice"),
+        "gstr2b_invalid_gstin": _reports_count_value(gstr2b_issues, "invalid_gstin"),
+        "gstr2b_missing_invoice": _reports_count_value(gstr2b_issues, "missing_invoice"),
+        "books_purchases_invalid_gstin": _reports_count_value(books_purchases_issues, "invalid_gstin"),
+        "books_purchases_missing_invoice": _reports_count_value(books_purchases_issues, "missing_invoice"),
+        "duplicate_groups": len(duplicates),
+    }
+    total_issues = sum(int(value or 0) for value in summary.values())
+    return _http_success(
+        {
+            "summary": {
+                **summary,
+                "total_issues": total_issues,
+                "quality_score": max(0, 100 - min(100, total_issues * 2)),
+            },
+            "duplicates": duplicates,
+        }
+    )
+
+
+def _reports_audit_events_response(
+    db: Session,
+    *,
+    client_id: int,
+    financial_year_id: int | None,
+    limit: int,
+) -> dict[str, Any]:
+    filters = ["a.client_id = :client_id"]
+    params: dict[str, Any] = {"client_id": client_id, "limit": limit}
+    if financial_year_id:
+        filters.append("(a.financial_year_id IS NULL OR a.financial_year_id = :financial_year_id)")
+        params["financial_year_id"] = financial_year_id
+    rows = _reports_rows(
+        db,
+        f"""
+        SELECT 'gst_activity' AS source,
+               a.id,
+               a.client_id,
+               a.financial_year_id,
+               a.module_key,
+               a.action_type,
+               a.severity,
+               a.entity_type,
+               a.entity_ids,
+               a.details,
+               a.created_by,
+               a.created_at,
+               COALESCE(u.name, u.email, CONCAT('User #', a.created_by::text)) AS actor_name
+          FROM gst_activity_log a
+          LEFT JOIN users u ON u.id = a.created_by
+         WHERE {' AND '.join(filters)}
+         ORDER BY a.created_at DESC, a.id DESC
+         LIMIT :limit
+        """,
+        params,
+    )
+    return _http_success({"rows": rows, "total": len(rows)})
+
+
+def _reports_dashboard_overall_response(db: Session, *, workspace_id: int) -> dict[str, Any]:
+    companies = (
+        db.query(Company)
+        .filter(Company.workspace_id == workspace_id)
+        .order_by(Company.display_name.asc(), Company.id.asc())
+        .all()
+    )
+    clients: list[dict[str, Any]] = []
+    for company in companies:
+        sidecar_fy = db.execute(
+            text(
+                """
+                SELECT id, name
+                  FROM financial_years
+                 WHERE client_id = :client_id
+                 ORDER BY year_start DESC, id DESC
+                 LIMIT 1
+                """
+            ),
+            {"client_id": int(company.id)},
+        ).mappings().first()
+        latest_fy = None
+        if sidecar_fy:
+            sidecar_row = _sql_row_dict(sidecar_fy)
+            fy_id = int(sidecar_row["id"]) if sidecar_row.get("id") is not None else None
+            fy_name = sidecar_row.get("name") or "-"
+        else:
+            latest_fy = (
+                db.query(AdminFinancialYear)
+                .filter(AdminFinancialYear.workspace_id == workspace_id)
+                .order_by(AdminFinancialYear.start_date.desc(), AdminFinancialYear.id.desc())
+                .first()
+            )
+            fy_id = int(latest_fy.id) if latest_fy else None
+            fy_name = (_admin_financial_year_token(latest_fy) if latest_fy else None) or "-"
+        counts = {
+            "gstr1": {},
+            "gstr2b": {},
+            "books_sales": {},
+            "books_purchases": {},
+            "gstr3b": {},
+        }
+        if fy_id:
+            params = {"client_id": int(company.id), "financial_year_id": fy_id}
+            counts["gstr1"] = _reports_single_row(
+                db,
+                "SELECT COUNT(*)::int AS c, COALESCE(SUM(taxable_value), 0) AS t FROM gstr1_data WHERE client_id = :client_id AND financial_year_id = :financial_year_id",
+                params,
+            )
+            counts["gstr2b"] = _reports_single_row(
+                db,
+                "SELECT COUNT(*)::int AS c, COALESCE(SUM(taxable_value), 0) AS t FROM gstr2b_data WHERE client_id = :client_id AND financial_year_id = :financial_year_id",
+                params,
+            )
+            counts["books_sales"] = _reports_single_row(
+                db,
+                "SELECT COUNT(*)::int AS c FROM books_sales WHERE client_id = :client_id AND financial_year_id = :financial_year_id",
+                params,
+            )
+            counts["books_purchases"] = _reports_single_row(
+                db,
+                "SELECT COUNT(*)::int AS c FROM books_purchases WHERE client_id = :client_id AND financial_year_id = :financial_year_id",
+                params,
+            )
+            counts["gstr3b"] = _reports_single_row(
+                db,
+                "SELECT COUNT(*)::int AS c FROM gstr3b_data WHERE client_id = :client_id AND financial_year_id = :financial_year_id",
+                params,
+            )
+        client = _company_to_compliance_client(db, company)
+        gstr1_count = _reports_count_value(counts["gstr1"], "c")
+        gstr2b_count = _reports_count_value(counts["gstr2b"], "c")
+        sales_count = _reports_count_value(counts["books_sales"], "c")
+        purchases_count = _reports_count_value(counts["books_purchases"], "c")
+        gstr3b_months = _reports_count_value(counts["gstr3b"], "c")
+        data_points = [gstr1_count > 0, gstr2b_count > 0, sales_count > 0, purchases_count > 0, gstr3b_months > 0]
+        clients.append(
+            {
+                "id": int(company.id),
+                "name": client.get("name"),
+                "gstin": client.get("gstin"),
+                "tradeName": client.get("trade_name"),
+                "stateCode": client.get("state_code"),
+                "financialYear": fy_name,
+                "gstr1": {"count": gstr1_count, "total": _recon_amount(counts["gstr1"].get("t"))},
+                "gstr2b": {"count": gstr2b_count, "total": _recon_amount(counts["gstr2b"].get("t"))},
+                "booksSales": sales_count,
+                "booksPurchases": purchases_count,
+                "gstr3bMonths": gstr3b_months,
+                "healthScore": round((sum(1 for item in data_points if item) / len(data_points)) * 100),
+                "hasData": any(data_points),
+            }
+        )
+    return _http_success(
+        {
+            "totalClients": len(clients),
+            "activeClients": sum(1 for client in clients if client.get("hasData")),
+            "clients": clients,
+        }
     )
 
 
@@ -23952,6 +25092,235 @@ async def gst_reports_filing_summary_rebuild(
         overwrite=overwrite,
         scope=scope,
     )
+
+
+@router.get("/reports/dashboard/{client_id}")
+async def gst_reports_dashboard(
+    client_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    financial_year_id = _query_financial_year_id(request.query_params, required=True)
+    assert financial_year_id is not None
+    workspace = _resolve_workspace_for_compliance_gst(db, request, user)
+    company = _company_or_404(db, workspace.id, client_id)
+    scope = _resolve_return_gstin_scope(db, company, request, fallback_to_primary=False)
+    return _reports_dashboard_response(
+        db,
+        client_id=client_id,
+        financial_year_id=financial_year_id,
+        period_scope=_recon_period_scope_from_request(request),
+        scope=scope,
+    )
+
+
+@router.get("/reports/compliance-settings/{client_id}")
+async def gst_reports_compliance_settings(
+    client_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    workspace = _resolve_workspace_for_compliance_gst(db, request, user)
+    _company_or_404(db, workspace.id, client_id)
+    return _http_success(_reports_compliance_settings(db, client_id))
+
+
+@router.put("/reports/compliance-settings/{client_id}")
+async def gst_reports_save_compliance_settings(
+    client_id: int,
+    payload: Dict[str, Any],
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    workspace = _resolve_workspace_for_compliance_gst(db, request, user)
+    _company_or_404(db, workspace.id, client_id)
+    settings = _reports_merge_compliance_settings(_reports_compliance_settings(db, client_id), payload or {})
+    try:
+        db.execute(
+            text(
+                """
+                INSERT INTO compliance_settings (client_id, settings)
+                VALUES (:client_id, CAST(:settings AS jsonb))
+                ON CONFLICT (client_id)
+                DO UPDATE SET settings = CAST(:settings AS jsonb),
+                              updated_at = CURRENT_TIMESTAMP
+                """
+            ),
+            {"client_id": client_id, "settings": json.dumps(_einvoice_json_safe(settings), default=str)},
+        )
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+    return _http_success(message="Settings saved.")
+
+
+@router.get("/reports/compliance-verifications/{client_id}")
+async def gst_reports_compliance_verifications(
+    client_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    financial_year_id = _query_financial_year_id(request.query_params, required=True)
+    assert financial_year_id is not None
+    workspace = _resolve_workspace_for_compliance_gst(db, request, user)
+    _company_or_404(db, workspace.id, client_id)
+    return _reports_verifications_response(db, client_id=client_id, financial_year_id=financial_year_id)
+
+
+@router.put("/reports/compliance-verifications/{client_id}/{return_period}")
+async def gst_reports_save_compliance_verification(
+    client_id: int,
+    return_period: str,
+    payload: Dict[str, Any],
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    workspace = _resolve_workspace_for_compliance_gst(db, request, user)
+    _company_or_404(db, workspace.id, client_id)
+    return _reports_save_verification_response(
+        db,
+        user,
+        client_id=client_id,
+        return_period=return_period,
+        payload=payload or {},
+    )
+
+
+@router.get("/reports/compliance-control/{client_id}")
+async def gst_reports_compliance_control(
+    client_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    financial_year_id = _query_financial_year_id(request.query_params, required=True)
+    assert financial_year_id is not None
+    workspace = _resolve_workspace_for_compliance_gst(db, request, user)
+    _company_or_404(db, workspace.id, client_id)
+    return _reports_compliance_control_response(db, client_id=client_id, financial_year_id=financial_year_id)
+
+
+@router.get("/reports/compliance-overrides/{client_id}")
+async def gst_reports_compliance_overrides(
+    client_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    financial_year_id = _query_financial_year_id(request.query_params, required=True)
+    assert financial_year_id is not None
+    workspace = _resolve_workspace_for_compliance_gst(db, request, user)
+    _company_or_404(db, workspace.id, client_id)
+    return _reports_overrides_response(
+        db,
+        client_id=client_id,
+        financial_year_id=financial_year_id,
+        status_filter=_clean_text(request.query_params.get("status"), uppercase=True) or None,
+        module_key=request.query_params.get("moduleKey") or request.query_params.get("module_key"),
+    )
+
+
+@router.post("/reports/compliance-overrides/{client_id}")
+async def gst_reports_create_compliance_override(
+    client_id: int,
+    payload: Dict[str, Any],
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    workspace = _resolve_workspace_for_compliance_gst(db, request, user)
+    _company_or_404(db, workspace.id, client_id)
+    return _reports_create_override_response(db, user, client_id=client_id, payload=payload or {})
+
+
+@router.post("/reports/compliance-overrides/{client_id}/{override_id}/decision")
+async def gst_reports_compliance_override_decision(
+    client_id: int,
+    override_id: int,
+    payload: Dict[str, Any],
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    workspace = _resolve_workspace_for_compliance_gst(db, request, user)
+    _company_or_404(db, workspace.id, client_id)
+    return _reports_override_decision_response(
+        db,
+        user,
+        client_id=client_id,
+        override_id=override_id,
+        payload=payload or {},
+    )
+
+
+@router.delete("/reports/compliance-overrides/{client_id}/{override_id}")
+async def gst_reports_delete_compliance_override(
+    client_id: int,
+    override_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    workspace = _resolve_workspace_for_compliance_gst(db, request, user)
+    _company_or_404(db, workspace.id, client_id)
+    return _reports_delete_override_response(db, user, client_id=client_id, override_id=override_id)
+
+
+@router.get("/reports/data-quality/{client_id}")
+async def gst_reports_data_quality(
+    client_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    financial_year_id = _query_financial_year_id(request.query_params, required=True)
+    assert financial_year_id is not None
+    workspace = _resolve_workspace_for_compliance_gst(db, request, user)
+    company = _company_or_404(db, workspace.id, client_id)
+    scope = _resolve_return_gstin_scope(db, company, request, fallback_to_primary=False)
+    return _reports_data_quality_response(
+        db,
+        client_id=client_id,
+        financial_year_id=financial_year_id,
+        period_scope=_recon_period_scope_from_request(request),
+        scope=scope,
+    )
+
+
+@router.get("/reports/audit-events/{client_id}")
+async def gst_reports_audit_events(
+    client_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    workspace = _resolve_workspace_for_compliance_gst(db, request, user)
+    _company_or_404(db, workspace.id, client_id)
+    financial_year_id = _query_financial_year_id(request.query_params)
+    limit = min(1000, max(25, _parse_positive_int(str(request.query_params.get("limit") or "")) or 200))
+    return _reports_audit_events_response(
+        db,
+        client_id=client_id,
+        financial_year_id=financial_year_id,
+        limit=limit,
+    )
+
+
+@router.get("/reports/dashboard-overall/{workspace_id}")
+async def gst_reports_dashboard_overall(
+    workspace_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    workspace = _resolve_workspace_for_compliance_gst(db, request, user, explicit_workspace_id=workspace_id)
+    return _reports_dashboard_overall_response(db, workspace_id=int(workspace.id))
 
 
 @router.post("/tagging/gstr1-books/auto-tag/{client_id}")
