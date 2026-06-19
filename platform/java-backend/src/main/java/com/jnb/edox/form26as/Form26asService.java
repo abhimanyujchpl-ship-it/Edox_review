@@ -14,9 +14,12 @@ import org.springframework.security.core.Authentication;
 import org.springframework.stereotype.Service;
 import org.springframework.web.multipart.MultipartFile;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
@@ -33,6 +36,8 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
 
 @Service
 public class Form26asService {
@@ -899,7 +904,1020 @@ public class Form26asService {
         return booksFile(String.join("\n", csvRows), exportFormat, "books_saved_data");
     }
 
+    public Map<String, Object> uploadForm26asZip(Authentication authentication, MultipartFile file, Map<String, String> params) {
+        if (file == null) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, map("error", "File is required"));
+        }
+        String filename = clean(file.getOriginalFilename());
+        if (filename.isBlank() || !filename.toLowerCase(Locale.ROOT).endsWith(".zip")) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, map("error", "Only .zip files are supported"));
+        }
+
+        Map<String, List<Map<String, Object>>> state = loadState();
+        String importBatchId = defaultText(firstParam(params, "import_batch_id"), "BATCH-" + nowIso().replaceAll("[^0-9]", ""));
+        ZipCandidate selected = readForm26asZip(file, params);
+        String rawText = decodeBytes(selected.content());
+        Map<String, Object> parsed = parseForm26asText(rawText, params);
+        int totalRecords = parsedSummary(parsed).stream().mapToInt(row -> intValue(row.get("record_count"), 0)).sum();
+        if (totalRecords <= 0) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, map("error", "Empty 26AS or parsing failed"));
+        }
+
+        Map<String, Object> header = asObjectMap(parsed.get("header"));
+        String financialYear = normalizeFinancialYear(defaultText(header.get("financial_year"), firstParam(params, "financial_year", "financialYear")));
+        String assessmentYear = normalizeFinancialYear(defaultText(header.get("assessment_year"), firstParam(params, "assessment_year", "assessmentYear")));
+        if (assessmentYear.isBlank()) {
+            assessmentYear = assessmentYearFromFy(financialYear);
+        }
+
+        removeByImportBatchId(state.get("form26ASImportBatch"), importBatchId);
+        removeByImportBatchId(state.get("form26ASDocument"), importBatchId);
+        Map<String, Object> batch = createEntity(map(
+                "import_batch_id", importBatchId,
+                "entity_id", firstParam(params, "entity_id"),
+                "entity_name", defaultText(firstParam(params, "entity_name"), header.get("name_of_assessee")),
+                "client_id", firstParam(params, "client_id"),
+                "client_year_id", firstParam(params, "client_year_id"),
+                "pan", defaultText(firstParam(params, "pan"), header.get("pan")),
+                "financial_year", financialYear,
+                "assessment_year", assessmentYear,
+                "uploaded_file_name", filename,
+                "extracted_file_name", selected.name(),
+                "upload_status", "Uploaded",
+                "parse_status", "Parsed",
+                "save_status", "Pending",
+                "total_records", totalRecords,
+                "tds_records", mapList(asObjectMap(parsed.get("normalized")).get("tds")).size(),
+                "tcs_records", mapList(asObjectMap(parsed.get("normalized")).get("tcs")).size(),
+                "default_records", mapList(asObjectMap(parsed.get("normalized")).get("defaults")).size(),
+                "error_count", 0,
+                "created_by", actorId(authentication)
+        ));
+        state.get("form26ASImportBatch").add(batch);
+        state.get("form26ASDocument").add(createEntity(map(
+                "import_batch_id", importBatchId,
+                "source_file_name", filename,
+                "extracted_file_name", selected.name(),
+                "raw_text", rawText,
+                "parsed_json", parsed
+        )));
+        pushAudit(state, actorId(authentication), "FORM26AS_FILE_PARSED", "Form26ASImportBatch", importBatchId, null, map("records", totalRecords), Map.of());
+        saveState(state);
+
+        List<Map<String, Object>> previewRows = new ArrayList<>();
+        Map<String, Object> normalized = asObjectMap(parsed.get("normalized"));
+        previewRows.addAll(mapList(normalized.get("tds")));
+        previewRows.addAll(mapList(normalized.get("tcs")));
+        previewRows.addAll(mapList(normalized.get("defaults")));
+        return map(
+                "import_batch_id", importBatchId,
+                "header", header,
+                "candidates", selected.candidates(),
+                "selected_file", selected.name(),
+                "parts", parsed.get("parts"),
+                "summary", parsed.get("summary"),
+                "preview_rows", previewRows
+        );
+    }
+
+    public Map<String, Object> form26asPreview(Map<String, String> params) {
+        Map<String, List<Map<String, Object>>> state = loadState();
+        String importBatchId = firstParam(params, "import_batch_id");
+        if (!importBatchId.isBlank()) {
+            return withImportBatchId(importBatchId, form26asPreviewFromDocument(state, importBatchId));
+        }
+
+        String clientId = firstParam(params, "client_id", "clientId");
+        String clientYearId = firstParam(params, "client_year_id", "clientYearId");
+        String entityId = firstParam(params, "entity_id", "entityId");
+        String financialYear = firstParam(params, "financial_year", "financialYear");
+        String pan = clean(firstParam(params, "pan")).toUpperCase(Locale.ROOT);
+        ClientYearScope scope = resolveClientYearScope(state, clientId, clientYearId, financialYear);
+
+        List<Map<String, Object>> matchingBatches = new ArrayList<>();
+        for (Map<String, Object> batch : state.get("form26ASImportBatch")) {
+            if (matchesForm26asScope(batch, scope, entityId, pan)) {
+                matchingBatches.add(batch);
+            }
+        }
+        matchingBatches.sort(Comparator.comparing(this::updatedSortKey).reversed());
+        for (Map<String, Object> batch : matchingBatches) {
+            String batchId = clean(batch.get("import_batch_id"));
+            if (hasForm26asDocument(state, batchId)) {
+                Map<String, Object> parsed = form26asPreviewFromDocument(state, batchId);
+                Map<String, Object> result = withImportBatchId(batchId, parsed);
+                result.put("preview_source", "parsed_batch");
+                return result;
+            }
+        }
+
+        List<Map<String, Object>> tdsRows = new ArrayList<>();
+        List<Map<String, Object>> tcsRows = new ArrayList<>();
+        List<Map<String, Object>> defaultRows = new ArrayList<>();
+        for (Map<String, Object> row : state.get("form26ASData")) {
+            if (matchesForm26asScope(row, scope, entityId, pan)) {
+                tdsRows.add(row);
+            }
+        }
+        for (Map<String, Object> row : state.get("form26ASTCSData")) {
+            if (matchesForm26asScope(row, scope, entityId, pan)) {
+                tcsRows.add(row);
+            }
+        }
+        for (Map<String, Object> row : state.get("form26ASDefaultData")) {
+            if (matchesForm26asScope(row, scope, entityId, pan)) {
+                defaultRows.add(row);
+            }
+        }
+        if (tdsRows.isEmpty() && tcsRows.isEmpty() && defaultRows.isEmpty()) {
+            throw new ApiException(HttpStatus.NOT_FOUND, map("error", "26AS preview not found for selected scope"));
+        }
+        List<Map<String, Object>> savedRows = new ArrayList<>();
+        savedRows.addAll(tdsRows);
+        savedRows.addAll(tcsRows);
+        savedRows.addAll(defaultRows);
+        savedRows.sort(Comparator.comparing((Map<String, Object> row) -> defaultText(row.get("updatedAt"), defaultText(row.get("updated_at"), defaultText(row.get("createdAt"), row.get("created_at"))))).reversed());
+        return saved26asPreview(tdsRows, tcsRows, defaultRows, savedRows.getFirst(), financialYear);
+    }
+
+    public Map<String, Object> form26asPreviewByBatch(String importBatchId) {
+        return withImportBatchId(importBatchId, form26asPreviewFromDocument(loadState(), importBatchId));
+    }
+
+    public Map<String, Object> saveForm26asPreview(Authentication authentication, Map<String, Object> payload) {
+        Map<String, Object> input = payloadOrEmpty(payload);
+        Map<String, List<Map<String, Object>>> state = loadState();
+        String importBatchId = clean(input.get("import_batch_id"));
+        Map<String, Object> batch = findByImportBatchId(state.get("form26ASImportBatch"), importBatchId);
+        if (batch == null) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, map("error", "Import batch not found"));
+        }
+
+        putIfPresent(batch, input, "entity_id");
+        putIfPresent(batch, input, "entity_name");
+        putIfPresent(batch, input, "client_id");
+        putIfPresent(batch, input, "client_year_id");
+        if (input.containsKey("financial_year")) {
+            batch.put("financial_year", normalizeFinancialYear(input.get("financial_year")));
+        }
+        if (input.containsKey("assessment_year")) {
+            batch.put("assessment_year", normalizeFinancialYear(input.get("assessment_year")));
+        }
+
+        Map<String, Object> parsed = form26asPreviewFromDocument(state, importBatchId);
+        Map<String, Object> header = asObjectMap(parsed.get("header"));
+        String parsedFinancialYear = normalizeFinancialYear(header.get("financial_year"));
+        String parsedAssessmentYear = normalizeFinancialYear(header.get("assessment_year"));
+        if (!parsedFinancialYear.isBlank()) {
+            batch.put("financial_year", parsedFinancialYear);
+        }
+        if (!parsedAssessmentYear.isBlank()) {
+            batch.put("assessment_year", parsedAssessmentYear);
+        }
+
+        persistForm26asParseTables(state, importBatchId, parsed);
+        Set<String> existingKeys = existingForm26asDuplicateKeys(state, batch);
+        List<Map<String, Object>> normalizedRows = form26asNormalizedRows(parsed);
+        List<Map<String, Object>> duplicates = new ArrayList<>();
+        for (Map<String, Object> row : normalizedRows) {
+            if (existingKeys.contains(form26asDuplicateKey(row, batch))) {
+                duplicates.add(row);
+            }
+        }
+        String duplicateAction = clean(input.get("duplicate_action"));
+        if (!duplicates.isEmpty() && duplicateAction.isBlank()) {
+            return map(
+                    "duplicate_warning", true,
+                    "duplicate_count", duplicates.size(),
+                    "options", List.of("skip", "overwrite_all", "append", "replace", "new_version")
+            );
+        }
+
+        if (Set.of("replace", "overwrite_all").contains(duplicateAction)) {
+            state.get("form26ASData").removeIf(row -> inBatchScope(row, batch));
+            state.get("form26ASTCSData").removeIf(row -> inBatchScope(row, batch));
+            state.get("form26ASDefaultData").removeIf(row -> inBatchScope(row, batch));
+        }
+
+        Set<String> skipSet = new LinkedHashSet<>();
+        if ("skip".equals(duplicateAction)) {
+            for (Map<String, Object> row : duplicates) {
+                skipSet.add(form26asDuplicateKey(row, batch));
+            }
+        }
+
+        Map<String, Object> normalized = asObjectMap(parsed.get("normalized"));
+        String timestamp = nowIso();
+        for (Map<String, Object> row : mapList(normalized.get("tds"))) {
+            Map<String, Object> keyRow = new LinkedHashMap<>(row);
+            keyRow.put("amount", row.get("amount_paid_or_credited"));
+            keyRow.put("tax_value", row.get("tds_deducted"));
+            keyRow.put("booking_date", row.get("booking_date"));
+            if (skipSet.contains(form26asDuplicateKey(keyRow, batch))) {
+                continue;
+            }
+            Map<String, Object> entry = baseSaved26asRecord(batch, importBatchId, timestamp);
+            entry.put("source_type", "ZIP Upload");
+            entry.put("source_file_name", batch.get("uploaded_file_name"));
+            entry.put("deductor_name", row.get("deductor_name"));
+            entry.put("tan", row.get("tan"));
+            entry.put("section_code", row.get("section_code"));
+            entry.put("transaction_date", row.get("transaction_date"));
+            entry.put("booking_status", row.get("booking_status"));
+            entry.put("booking_date", row.get("booking_date"));
+            entry.put("remarks", row.get("remarks"));
+            entry.put("amount_paid_or_credited", row.get("amount_paid_or_credited"));
+            entry.put("tds_deducted", row.get("tds_deducted"));
+            entry.put("tds_deposited", row.get("tds_deposited"));
+            entry.put("raw_row", row.get("raw_row"));
+            state.get("form26ASData").add(createEntity(entry));
+        }
+
+        for (Map<String, Object> row : mapList(normalized.get("tcs"))) {
+            Map<String, Object> keyRow = new LinkedHashMap<>(row);
+            keyRow.put("amount", row.get("amount_paid_or_debited"));
+            keyRow.put("tax_value", row.get("tax_collected"));
+            keyRow.put("booking_date", row.get("booking_date"));
+            if (skipSet.contains(form26asDuplicateKey(keyRow, batch))) {
+                continue;
+            }
+            Map<String, Object> entry = baseSaved26asRecord(batch, importBatchId, timestamp);
+            entry.put("source_type", "ZIP Upload");
+            entry.put("source_file_name", batch.get("uploaded_file_name"));
+            entry.put("collector_name", row.get("collector_name"));
+            entry.put("tan", row.get("tan"));
+            entry.put("section_code", row.get("section_code"));
+            entry.put("transaction_date", row.get("transaction_date"));
+            entry.put("booking_status", row.get("booking_status"));
+            entry.put("booking_date", row.get("booking_date"));
+            entry.put("remarks", row.get("remarks"));
+            entry.put("amount_paid_or_debited", row.get("amount_paid_or_debited"));
+            entry.put("tax_collected", row.get("tax_collected"));
+            entry.put("tcs_deposited", row.get("tcs_deposited"));
+            entry.put("raw_row", row.get("raw_row"));
+            state.get("form26ASTCSData").add(createEntity(entry));
+        }
+
+        for (Map<String, Object> row : mapList(normalized.get("defaults"))) {
+            Map<String, Object> entry = baseSaved26asRecord(batch, importBatchId, timestamp);
+            entry.put("source_file_name", batch.get("uploaded_file_name"));
+            entry.put("tan", row.get("tan"));
+            entry.putAll(row);
+            entry.put("raw_row", row.get("raw_row"));
+            state.get("form26ASDefaultData").add(createEntity(entry));
+        }
+
+        batch.put("save_status", "Saved");
+        batch.put("error_count", 0);
+        batch.put("updatedAt", nowIso());
+        pushAudit(state, actorId(authentication), "FORM26AS_RECORDS_SAVED", "Form26ASImportBatch", importBatchId, null, map("duplicate_action", duplicateAction.isBlank() ? "none" : duplicateAction), Map.of());
+        saveState(state);
+        return map("import_batch_id", importBatchId, "saved", true, "duplicate_count", duplicates.size());
+    }
+
+    public List<Map<String, Object>> form26asImportBatches() {
+        return copyRows(loadState().get("form26ASImportBatch"));
+    }
+
+    public FileResponse downloadForm26asExcel(Authentication authentication, String importBatchId) {
+        Map<String, List<Map<String, Object>>> state = loadState();
+        Map<String, Object> batch = findByImportBatchId(state.get("form26ASImportBatch"), importBatchId);
+        if (batch == null) {
+            throw new ApiException(HttpStatus.NOT_FOUND, map("error", "Batch not found"));
+        }
+        List<Map<String, Object>> partI = new ArrayList<>();
+        List<Map<String, Object>> partVi = new ArrayList<>();
+        for (Map<String, Object> row : state.get("form26ASData")) {
+            if (clean(row.get("import_batch_id")).equals(importBatchId)) {
+                partI.add(row);
+            }
+        }
+        for (Map<String, Object> row : state.get("form26ASTCSData")) {
+            if (clean(row.get("import_batch_id")).equals(importBatchId)) {
+                partVi.add(row);
+            }
+        }
+        FileResponse response = form26asCsvExportResponse(batch, partI, partVi);
+        pushAudit(state, actorId(authentication), "FORM26AS_DOWNLOAD_EXCEL", "Form26ASImportBatch", importBatchId, null, map("fileName", response.filename()), Map.of());
+        saveState(state);
+        return response;
+    }
+
     private record ClientYearScope(String clientId, String financialYear, Set<String> clientYearIds, boolean hasYearFilter) {
+    }
+
+    private record ZipCandidate(String name, byte[] content, List<String> candidates) {
+    }
+
+    private ZipCandidate readForm26asZip(MultipartFile file, Map<String, String> params) {
+        Map<String, byte[]> files = new LinkedHashMap<>();
+        try (ZipInputStream zip = new ZipInputStream(new ByteArrayInputStream(file.getBytes()))) {
+            ZipEntry entry;
+            while ((entry = zip.getNextEntry()) != null) {
+                if (entry.isDirectory()) {
+                    continue;
+                }
+                String name = entry.getName();
+                if (!name.toLowerCase(Locale.ROOT).matches(".*\\.(txt|html|htm|csv)$")) {
+                    continue;
+                }
+                ByteArrayOutputStream output = new ByteArrayOutputStream();
+                zip.transferTo(output);
+                files.put(name, output.toByteArray());
+            }
+        } catch (IOException exc) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, map("error", "Invalid or corrupted ZIP file"));
+        }
+        if (files.isEmpty()) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, map("error", "No text/html/pdf file found inside ZIP"));
+        }
+        List<String> candidates = new ArrayList<>(files.keySet());
+        String selected = firstParam(params, "selected_file");
+        if (selected.isBlank()) {
+            selected = candidates.stream().filter(name -> name.toLowerCase(Locale.ROOT).endsWith(".txt")).findFirst().orElse(candidates.getFirst());
+        }
+        if (!files.containsKey(selected)) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, map("error", "Selected file not found inside ZIP"));
+        }
+        return new ZipCandidate(selected, files.get(selected), candidates);
+    }
+
+    private String decodeBytes(byte[] bytes) {
+        return new String(bytes == null ? new byte[0] : bytes, StandardCharsets.UTF_8);
+    }
+
+    private Map<String, Object> parseForm26asText(String rawText, Map<String, String> payload) {
+        Map<String, List<Map<String, Object>>> rows = parseForm26asRowsFromText(rawText);
+        String upper = clean(rawText).toUpperCase(Locale.ROOT);
+        Matcher panMatcher = PAN_RE.matcher(upper);
+        String pan = clean(firstParam(payload, "pan")).toUpperCase(Locale.ROOT);
+        if (pan.isBlank() && panMatcher.find()) {
+            pan = panMatcher.group(0);
+        }
+        String financialYear = normalizeFinancialYear(firstParam(payload, "financial_year", "financialYear"));
+        if (financialYear.isBlank()) {
+            Matcher fyMatcher = Pattern.compile("(20\\d{2})[-/](\\d{2,4})").matcher(rawText == null ? "" : rawText);
+            financialYear = fyMatcher.find() ? normalizeFinancialYear(fyMatcher.group(0)) : "";
+        }
+        String assessmentYear = normalizeFinancialYear(firstParam(payload, "assessment_year", "assessmentYear"));
+        if (assessmentYear.isBlank()) {
+            assessmentYear = assessmentYearFromFy(financialYear);
+        }
+        Map<String, Object> header = map(
+                "pan", pan,
+                "financial_year", financialYear,
+                "assessment_year", assessmentYear,
+                "name_of_assessee", firstParam(payload, "entity_name", "entityName"),
+                "file_creation_date", "",
+                "address", ""
+        );
+        List<Map<String, Object>> parts = List.of(
+                form26asPart(
+                        "PART-I",
+                        "TDS Details",
+                        List.of("deductor_name", "tan", "section_code", "transaction_date", "booking_status", "booking_date", "remarks", "amount_paid_or_credited", "tds_deducted", "tds_deposited"),
+                        rows.get("tds"),
+                        1
+                ),
+                form26asPart(
+                        "PART-VI",
+                        "TCS Details",
+                        List.of("collector_name", "tan", "section_code", "transaction_date", "booking_status", "booking_date", "remarks", "amount_paid_or_debited", "tax_collected", "tcs_deposited"),
+                        rows.get("tcs"),
+                        2
+                ),
+                form26asPart(
+                        "PART-X",
+                        "Defaults",
+                        List.of("financial_year", "tan", "short_payment", "short_deduction_or_collection", "interest_payment_default", "interest_deduction_collection_default", "late_filing_fee_234e", "interest_220_2", "total_default"),
+                        rows.get("defaults"),
+                        3
+                )
+        );
+        List<Map<String, Object>> summary = form26asSummary(parts);
+        return map("header", header, "parts", parts, "summary", summary, "normalized", rows);
+    }
+
+    private Map<String, List<Map<String, Object>>> parseForm26asRowsFromText(String rawText) {
+        String text = stripHtmlText(rawText);
+        List<String> lines = new ArrayList<>();
+        for (String line : text.split("\\R")) {
+            if (!line.trim().isBlank()) {
+                lines.add(line.trim());
+            }
+        }
+        Map<String, List<Map<String, Object>>> parsed = new LinkedHashMap<>();
+        parsed.put("tds", new ArrayList<>());
+        parsed.put("tcs", new ArrayList<>());
+        parsed.put("defaults", new ArrayList<>());
+        if (lines.isEmpty()) {
+            return parsed;
+        }
+        char delimiter = '|';
+        for (char candidate : new char[]{'|', ',', '\t', '^'}) {
+            boolean found = false;
+            for (int index = 0; index < Math.min(10, lines.size()); index++) {
+                if (lines.get(index).indexOf(candidate) >= 0) {
+                    found = true;
+                    break;
+                }
+            }
+            if (found) {
+                delimiter = candidate;
+                break;
+            }
+        }
+        List<List<String>> matrix = parseDelimitedLines(lines, delimiter);
+        if (matrix.isEmpty()) {
+            return parsed;
+        }
+        Set<String> firstTokens = new LinkedHashSet<>();
+        for (String cell : matrix.getFirst()) {
+            firstTokens.add(form26asHeaderToken(cell));
+        }
+        boolean hasHeader = !Collections.disjoint(firstTokens, Set.of("tan", "deductor", "deductorname", "nameofdeductor", "collector", "collectorname", "section", "sectioncode"));
+        List<String> headers = hasHeader ? matrix.getFirst() : List.of();
+        List<List<String>> rows = hasHeader ? matrix.subList(1, matrix.size()) : matrix;
+        List<String> headerKeys = new ArrayList<>(headers);
+        if (headerKeys.isEmpty()) {
+            int max = 0;
+            for (List<String> row : rows) {
+                max = Math.max(max, row.size());
+            }
+            for (int index = 0; index < max; index++) {
+                headerKeys.add("col" + index);
+            }
+        }
+        String today = LocalDate.now(ZoneOffset.UTC).toString();
+        for (int rowIndex = 0; rowIndex < rows.size(); rowIndex++) {
+            List<String> cells = rows.get(rowIndex);
+            Map<String, Object> data = new LinkedHashMap<>();
+            for (int index = 0; index < cells.size(); index++) {
+                data.put(index < headerKeys.size() ? headerKeys.get(index) : "col" + index, cells.get(index));
+            }
+            String rawRow = String.join(String.valueOf(delimiter), cells);
+            String section = defaultText(form26asPick(data, cells, 2, "section", "section_code", "sectioncode", "section no"), "194C").toUpperCase(Locale.ROOT);
+            String tan = form26asPick(data, cells, 0, "tan", "tan_of_deductor", "deductor_tan", "tan of deductor", "tan_of_collector", "collector_tan").toUpperCase(Locale.ROOT);
+            String name = defaultText(form26asPick(data, cells, 1, "deductor", "deductor_name", "deductorname", "name_of_deductor", "collector", "collector_name", "name_of_collector"), "Deductor " + (rowIndex + 1));
+            String transactionDate = defaultText(dateKey(form26asPick(data, cells, 3, "transaction_date", "transactiondate", "date", "date of payment")), today);
+            String bookingDate = defaultText(dateKey(form26asPick(data, cells, 4, "booking_date", "bookingdate", "date of booking")), transactionDate);
+            String remarks = form26asPick(data, cells, 9, "remarks", "status", "booking_status");
+            boolean isTcs = firstTokens.stream().anyMatch(Set.of("collector", "collectorname", "nameofcollector", "taxcollected", "tcsdeposited", "amountpaidorcrediteddebited")::contains) || section.startsWith("206");
+            boolean isDefault = firstTokens.stream().anyMatch(token -> token.contains("default")) || cells.stream().limit(3).anyMatch(cell -> cell.toLowerCase(Locale.ROOT).contains("default"));
+            if (isDefault) {
+                parsed.get("defaults").add(map(
+                        "financial_year", "",
+                        "tan", tan,
+                        "short_payment", number(form26asPick(data, cells, 2, "short_payment", "short payment")),
+                        "short_deduction_or_collection", number(form26asPick(data, cells, 3, "short_deduction_or_collection", "short deduction", "short collection")),
+                        "interest_payment_default", number(form26asPick(data, cells, 4, "interest_payment_default", "interest payment default")),
+                        "interest_deduction_collection_default", number(form26asPick(data, cells, 5, "interest_deduction_collection_default", "interest deduction collection default")),
+                        "late_filing_fee_234e", number(form26asPick(data, cells, 6, "late_filing_fee_234e", "late filing fee")),
+                        "interest_220_2", number(form26asPick(data, cells, 7, "interest_220_2", "interest 220")),
+                        "total_default", number(form26asPick(data, cells, 8, "total_default", "total default")),
+                        "raw_row", rawRow
+                ));
+            } else if (isTcs) {
+                parsed.get("tcs").add(map(
+                        "collector_name", name,
+                        "tan", tan,
+                        "section_code", section,
+                        "transaction_date", transactionDate,
+                        "booking_status", remarks,
+                        "booking_date", bookingDate,
+                        "remarks", remarks,
+                        "amount_paid_or_debited", number(form26asPick(data, cells, 5, "amount_paid_or_debited", "amount_paid_debited", "amount", "amount paid/debited")),
+                        "tax_collected", number(form26asPick(data, cells, 6, "tax_collected", "tax collected", "tcs", "tax")),
+                        "tcs_deposited", number(form26asPick(data, cells, 7, "tcs_deposited", "deposited", "tax deposited")),
+                        "raw_row", rawRow
+                ));
+            } else {
+                parsed.get("tds").add(map(
+                        "deductor_name", name,
+                        "tan", tan,
+                        "section_code", section,
+                        "transaction_date", transactionDate,
+                        "booking_status", remarks,
+                        "booking_date", bookingDate,
+                        "remarks", remarks,
+                        "amount_paid_or_credited", number(form26asPick(data, cells, 5, "amount_paid_or_credited", "amount_paid_credited", "amount", "amount paid/credited")),
+                        "tds_deducted", number(form26asPick(data, cells, 6, "tds_deducted", "tax_deducted", "tds", "tax")),
+                        "tds_deposited", number(form26asPick(data, cells, 7, "tds_deposited", "deposited", "tax deposited")),
+                        "raw_row", rawRow
+                ));
+            }
+        }
+        return parsed;
+    }
+
+    private List<List<String>> parseDelimitedLines(List<String> lines, char delimiter) {
+        List<List<String>> rows = new ArrayList<>();
+        for (String line : lines) {
+            List<String> row = new ArrayList<>();
+            for (String cell : line.split(Pattern.quote(String.valueOf(delimiter)), -1)) {
+                row.add(booksText(cell));
+            }
+            if (row.stream().anyMatch(cell -> !cell.isBlank())) {
+                rows.add(row);
+            }
+        }
+        return rows;
+    }
+
+    private String stripHtmlText(String rawText) {
+        String text = rawText == null ? "" : rawText;
+        text = text.replaceAll("(?is)<script.*?</script>|<style.*?</style>", "\n");
+        text = text.replaceAll("(?i)<br\\s*/?>|</tr>|</p>|</div>", "\n");
+        text = text.replaceAll("(?s)<[^>]+>", " ");
+        return text.replaceAll("[ \\t]+", " ");
+    }
+
+    private String form26asPick(Map<String, Object> row, List<String> cells, int index, String... headers) {
+        Map<String, Object> lookup = new LinkedHashMap<>();
+        for (Map.Entry<String, Object> entry : row.entrySet()) {
+            lookup.put(form26asHeaderToken(entry.getKey()), entry.getValue());
+        }
+        for (String header : headers) {
+            String value = clean(lookup.get(form26asHeaderToken(header)));
+            if (!value.isBlank()) {
+                return value;
+            }
+        }
+        return index < cells.size() ? clean(cells.get(index)) : "";
+    }
+
+    private String form26asHeaderToken(Object value) {
+        return booksText(value).toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]+", "");
+    }
+
+    private Map<String, Object> form26asPart(String partName, String title, List<String> columns, List<Map<String, Object>> rows, int orderNo) {
+        return map(
+                "part_name", partName,
+                "part_title", title,
+                "status", rows == null || rows.isEmpty() ? "NO_TRANSACTIONS" : "HAS_DATA",
+                "order_no", orderNo,
+                "tables", rows == null || rows.isEmpty() ? List.of() : List.of(map("table_name", "Parsed Transactions", "columns", columns, "rows", rows))
+        );
+    }
+
+    private List<Map<String, Object>> form26asSummary(List<Map<String, Object>> parts) {
+        List<Map<String, Object>> summary = new ArrayList<>();
+        for (Map<String, Object> part : parts) {
+            int recordCount = 0;
+            for (Map<String, Object> table : mapList(part.get("tables"))) {
+                recordCount += mapList(table.get("rows")).size();
+            }
+            summary.add(map(
+                    "part_name", part.get("part_name"),
+                    "part_title", part.get("part_title"),
+                    "status", part.get("status"),
+                    "table_count", mapList(part.get("tables")).size(),
+                    "record_count", recordCount
+            ));
+        }
+        return summary;
+    }
+
+    private List<Map<String, Object>> parsedSummary(Map<String, Object> parsed) {
+        return mapList(parsed.get("summary"));
+    }
+
+    private Map<String, Object> form26asPreviewFromDocument(Map<String, List<Map<String, Object>>> state, String importBatchId) {
+        Map<String, Object> batch = findByImportBatchId(state.get("form26ASImportBatch"), importBatchId);
+        if (batch == null) {
+            throw new ApiException(HttpStatus.NOT_FOUND, map("error", "Import batch not found"));
+        }
+        Map<String, Object> document = null;
+        for (Map<String, Object> row : state.get("form26ASDocument")) {
+            if (clean(row.get("import_batch_id")).equals(importBatchId)) {
+                document = row;
+                break;
+            }
+        }
+        if (document == null) {
+            throw new ApiException(HttpStatus.NOT_FOUND, map("error", "Document not found"));
+        }
+        Map<String, Object> parsed = asObjectMap(document.get("parsed_json"));
+        if (parsed.isEmpty()) {
+            throw new ApiException(HttpStatus.NOT_FOUND, map("error", "Parsed document not found"));
+        }
+        return new LinkedHashMap<>(parsed);
+    }
+
+    private Map<String, Object> withImportBatchId(String importBatchId, Map<String, Object> parsed) {
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("import_batch_id", importBatchId);
+        result.putAll(parsed);
+        return result;
+    }
+
+    private boolean hasForm26asDocument(Map<String, List<Map<String, Object>>> state, String importBatchId) {
+        for (Map<String, Object> document : state.get("form26ASDocument")) {
+            if (clean(document.get("import_batch_id")).equals(importBatchId)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private boolean matchesForm26asScope(Map<String, Object> row, ClientYearScope scope, String entityId, String pan) {
+        if (matchesBooksScope(
+                map(
+                        "clientId", first(row, "client_id", "clientId"),
+                        "clientYearId", first(row, "client_year_id", "clientYearId"),
+                        "financial_year", first(row, "financial_year", "financialYear"),
+                        "entity_id", first(row, "entity_id", "entityId")
+                ),
+                scope,
+                entityId
+        )) {
+            return true;
+        }
+        String scopedPan = clean(pan).toUpperCase(Locale.ROOT);
+        if (scope.financialYear().isBlank() || !PAN_RE.matcher(scopedPan).matches()) {
+            return false;
+        }
+        return normalizeFinancialYear(first(row, "financial_year", "financialYear")).equals(scope.financialYear())
+                && clean(row.get("pan")).toUpperCase(Locale.ROOT).equals(scopedPan);
+    }
+
+    private Map<String, Object> saved26asPreview(List<Map<String, Object>> tdsRows, List<Map<String, Object>> tcsRows, List<Map<String, Object>> defaultRows, Map<String, Object> latest, String financialYear) {
+        String latestBatchId = clean(latest.get("import_batch_id"));
+        List<Map<String, Object>> scopedTds = latestBatchId.isBlank() ? tdsRows : tdsRows.stream().filter(row -> clean(row.get("import_batch_id")).equals(latestBatchId)).toList();
+        List<Map<String, Object>> scopedTcs = latestBatchId.isBlank() ? tcsRows : tcsRows.stream().filter(row -> clean(row.get("import_batch_id")).equals(latestBatchId)).toList();
+        List<Map<String, Object>> scopedDefaults = latestBatchId.isBlank() ? defaultRows : defaultRows.stream().filter(row -> clean(row.get("import_batch_id")).equals(latestBatchId)).toList();
+        Map<String, Object> normalized = map(
+                "tds", scopedTds.stream().map(this::normalSavedTds).toList(),
+                "tcs", scopedTcs.stream().map(this::normalSavedTcs).toList(),
+                "defaults", scopedDefaults.stream().map(this::normalSavedDefault).toList()
+        );
+        List<Map<String, Object>> parts = List.of(
+                saved26asPart("PART-I", "TDS Details", List.of("deductor_name", "tan", "section_code", "transaction_date", "booking_status", "booking_date", "remarks", "amount_paid_or_credited", "tds_deducted", "tds_deposited"), mapList(normalized.get("tds")), 1),
+                saved26asPart("PART-VI", "TCS Details", List.of("collector_name", "tan", "section_code", "transaction_date", "booking_status", "booking_date", "remarks", "amount_paid_or_debited", "tax_collected", "tcs_deposited"), mapList(normalized.get("tcs")), 2),
+                saved26asPart("PART-X", "Defaults", List.of("financial_year", "tan", "short_payment", "short_deduction_or_collection", "interest_payment_default", "interest_deduction_collection_default", "late_filing_fee_234e", "interest_220_2", "total_default"), mapList(normalized.get("defaults")), 3)
+        );
+        return map(
+                "import_batch_id", "",
+                "preview_source", "saved_db",
+                "header", map(
+                        "pan", clean(latest.get("pan")),
+                        "financial_year", defaultText(latest.get("financial_year"), financialYear),
+                        "assessment_year", clean(latest.get("assessment_year")),
+                        "name_of_assessee", clean(latest.get("entity_name")),
+                        "file_creation_date", "",
+                        "address", ""
+                ),
+                "parts", parts,
+                "summary", form26asSummary(parts),
+                "normalized", normalized
+        );
+    }
+
+    private Map<String, Object> saved26asPart(String partName, String title, List<String> columns, List<Map<String, Object>> rows, int orderNo) {
+        return map(
+                "part_name", partName,
+                "part_title", title,
+                "status", rows.isEmpty() ? "NO_TRANSACTIONS" : "HAS_DATA",
+                "order_no", orderNo,
+                "tables", rows.isEmpty() ? List.of() : List.of(map("table_name", "Saved Preview", "columns", columns, "rows", rows))
+        );
+    }
+
+    private Map<String, Object> normalSavedTds(Map<String, Object> row) {
+        return map(
+                "deductor_name", clean(row.get("deductor_name")),
+                "tan", clean(row.get("tan")),
+                "section_code", clean(row.get("section_code")),
+                "transaction_date", clean(row.get("transaction_date")),
+                "booking_status", clean(row.get("booking_status")),
+                "booking_date", clean(row.get("booking_date")),
+                "remarks", clean(row.get("remarks")),
+                "amount_paid_or_credited", number(row.get("amount_paid_or_credited")),
+                "tds_deducted", number(row.get("tds_deducted")),
+                "tds_deposited", number(row.get("tds_deposited")),
+                "raw_row", clean(row.get("raw_row"))
+        );
+    }
+
+    private Map<String, Object> normalSavedTcs(Map<String, Object> row) {
+        return map(
+                "collector_name", clean(row.get("collector_name")),
+                "tan", clean(row.get("tan")),
+                "section_code", clean(row.get("section_code")),
+                "transaction_date", clean(row.get("transaction_date")),
+                "booking_status", clean(row.get("booking_status")),
+                "booking_date", clean(row.get("booking_date")),
+                "remarks", clean(row.get("remarks")),
+                "amount_paid_or_debited", number(row.get("amount_paid_or_debited")),
+                "tax_collected", number(row.get("tax_collected")),
+                "tcs_deposited", number(row.get("tcs_deposited")),
+                "raw_row", clean(row.get("raw_row"))
+        );
+    }
+
+    private Map<String, Object> normalSavedDefault(Map<String, Object> row) {
+        return map(
+                "financial_year", clean(row.get("financial_year")),
+                "tan", clean(row.get("tan")),
+                "short_payment", number(row.get("short_payment")),
+                "short_deduction_or_collection", number(row.get("short_deduction_or_collection")),
+                "interest_payment_default", number(row.get("interest_payment_default")),
+                "interest_deduction_collection_default", number(row.get("interest_deduction_collection_default")),
+                "late_filing_fee_234e", number(row.get("late_filing_fee_234e")),
+                "interest_220_2", number(row.get("interest_220_2")),
+                "total_default", number(row.get("total_default")),
+                "raw_row", clean(row.get("raw_row"))
+        );
+    }
+
+    private void persistForm26asParseTables(Map<String, List<Map<String, Object>>> state, String importBatchId, Map<String, Object> parsed) {
+        removeByImportBatchId(state.get("form26ASPart"), importBatchId);
+        removeByImportBatchId(state.get("form26ASTable"), importBatchId);
+        removeByImportBatchId(state.get("form26ASRow"), importBatchId);
+        for (Map<String, Object> part : mapList(parsed.get("parts"))) {
+            Map<String, Object> partEntity = createEntity(map(
+                    "import_batch_id", importBatchId,
+                    "part_name", part.get("part_name"),
+                    "part_title", part.get("part_title"),
+                    "status", part.get("status"),
+                    "order_no", part.get("order_no"),
+                    "created_at", nowIso()
+            ));
+            state.get("form26ASPart").add(partEntity);
+            int tableOrder = 0;
+            for (Map<String, Object> table : mapList(part.get("tables"))) {
+                tableOrder += 1;
+                Map<String, Object> tableEntity = createEntity(map(
+                        "import_batch_id", importBatchId,
+                        "part_id", partEntity.get("id"),
+                        "table_name", table.get("table_name"),
+                        "columns_json", objectList(table.get("columns")),
+                        "row_count", mapList(table.get("rows")).size(),
+                        "order_no", tableOrder,
+                        "created_at", nowIso()
+                ));
+                state.get("form26ASTable").add(tableEntity);
+                String parentRowId = null;
+                int rowIndex = 0;
+                for (Map<String, Object> row : mapList(table.get("rows"))) {
+                    rowIndex += 1;
+                    Map<String, Object> rowEntity = createEntity(map(
+                            "import_batch_id", importBatchId,
+                            "part_id", partEntity.get("id"),
+                            "table_id", tableEntity.get("id"),
+                            "parent_row_id", "Summary".equals(table.get("table_name")) ? null : parentRowId,
+                            "row_index", rowIndex,
+                            "row_data_json", row,
+                            "raw_row", row.get("raw_row"),
+                            "created_at", nowIso()
+                    ));
+                    if ("Summary".equals(table.get("table_name")) && rowIndex == 1) {
+                        parentRowId = clean(rowEntity.get("id"));
+                    }
+                    state.get("form26ASRow").add(rowEntity);
+                }
+            }
+        }
+    }
+
+    private Set<String> existingForm26asDuplicateKeys(Map<String, List<Map<String, Object>>> state, Map<String, Object> batch) {
+        Set<String> keys = new LinkedHashSet<>();
+        for (Map<String, Object> record : state.get("form26ASData")) {
+            if (inBatchScope(record, batch)) {
+                keys.add(form26asDuplicateKey(map(
+                        "tan", record.get("tan"),
+                        "section_code", record.get("section_code"),
+                        "transaction_date", record.get("transaction_date"),
+                        "amount", defaultText(record.get("amount_paid_or_credited"), record.get("amount_paid_or_debited")),
+                        "tax_value", record.get("tds_deducted") != null ? record.get("tds_deducted") : record.get("tax_collected"),
+                        "booking_date", record.get("booking_date")
+                ), batch));
+            }
+        }
+        for (Map<String, Object> record : state.get("form26ASTCSData")) {
+            if (inBatchScope(record, batch)) {
+                keys.add(form26asDuplicateKey(map(
+                        "tan", record.get("tan"),
+                        "section_code", record.get("section_code"),
+                        "transaction_date", record.get("transaction_date"),
+                        "amount", defaultText(record.get("amount_paid_or_credited"), record.get("amount_paid_or_debited")),
+                        "tax_value", record.get("tds_deducted") != null ? record.get("tds_deducted") : record.get("tax_collected"),
+                        "booking_date", record.get("booking_date")
+                ), batch));
+            }
+        }
+        for (Map<String, Object> record : state.get("form26ASDefaultData")) {
+            if (inBatchScope(record, batch)) {
+                keys.add(form26asDuplicateKey(map(
+                        "tan", record.get("tan"),
+                        "section_code", "",
+                        "transaction_date", "",
+                        "amount", record.get("short_payment"),
+                        "tax_value", record.get("short_deduction_or_collection"),
+                        "booking_date", ""
+                ), batch));
+            }
+        }
+        return keys;
+    }
+
+    private List<Map<String, Object>> form26asNormalizedRows(Map<String, Object> parsed) {
+        Map<String, Object> normalized = asObjectMap(parsed.get("normalized"));
+        List<Map<String, Object>> rows = new ArrayList<>();
+        for (Map<String, Object> row : mapList(normalized.get("tds"))) {
+            Map<String, Object> copy = new LinkedHashMap<>(row);
+            copy.put("part", "PART-I");
+            copy.put("amount", row.get("amount_paid_or_credited"));
+            copy.put("tax_value", row.get("tds_deducted"));
+            copy.put("booking_date", row.get("booking_date"));
+            rows.add(copy);
+        }
+        for (Map<String, Object> row : mapList(normalized.get("tcs"))) {
+            Map<String, Object> copy = new LinkedHashMap<>(row);
+            copy.put("part", "PART-VI");
+            copy.put("amount", row.get("amount_paid_or_debited"));
+            copy.put("tax_value", row.get("tax_collected"));
+            copy.put("booking_date", row.get("booking_date"));
+            rows.add(copy);
+        }
+        for (Map<String, Object> row : mapList(normalized.get("defaults"))) {
+            Map<String, Object> copy = new LinkedHashMap<>(row);
+            copy.put("part", "PART-X");
+            copy.put("amount", row.get("short_payment"));
+            copy.put("tax_value", row.get("short_deduction_or_collection"));
+            copy.put("booking_date", "");
+            rows.add(copy);
+        }
+        return rows;
+    }
+
+    private String form26asDuplicateKey(Map<String, Object> record, Map<String, Object> batch) {
+        return String.join(
+                "|",
+                clean(batch.get("pan")),
+                clean(batch.get("financial_year")),
+                clean(record.get("tan")),
+                clean(record.get("section_code")),
+                clean(record.get("transaction_date")),
+                clean(record.get("amount")),
+                clean(record.get("tax_value")),
+                clean(record.get("booking_date"))
+        );
+    }
+
+    private boolean inBatchScope(Map<String, Object> record, Map<String, Object> batch) {
+        return clean(record.get("pan")).equals(clean(batch.get("pan")))
+                && clean(record.get("financial_year")).equals(clean(batch.get("financial_year")));
+    }
+
+    private Map<String, Object> baseSaved26asRecord(Map<String, Object> batch, String importBatchId, String timestamp) {
+        return map(
+                "entity_id", batch.get("entity_id"),
+                "entity_name", batch.get("entity_name"),
+                "client_id", batch.get("client_id"),
+                "client_year_id", defaultText(batch.get("client_year_id"), ""),
+                "pan", batch.get("pan"),
+                "financial_year", batch.get("financial_year"),
+                "assessment_year", batch.get("assessment_year"),
+                "import_batch_id", importBatchId,
+                "status", "Saved",
+                "created_at", timestamp,
+                "updated_at", timestamp
+        );
+    }
+
+    private FileResponse form26asCsvExportResponse(Map<String, Object> batch, List<Map<String, Object>> partI, List<Map<String, Object>> partVi) {
+        List<Map<String, Object>> exportRows = new ArrayList<>();
+        for (Map<String, Object> row : partI) {
+            exportRows.add(map(
+                    "part", "PART-I",
+                    "name", row.get("deductor_name"),
+                    "tan", row.get("tan"),
+                    "section", row.get("section_code"),
+                    "transaction_date", row.get("transaction_date"),
+                    "booking_date", row.get("booking_date"),
+                    "booking_status", row.get("booking_status"),
+                    "remarks", row.get("remarks"),
+                    "amount", row.get("amount_paid_or_credited"),
+                    "tax", row.get("tds_deducted"),
+                    "deposited", row.get("tds_deposited"),
+                    "status", row.get("status")
+            ));
+        }
+        for (Map<String, Object> row : partVi) {
+            exportRows.add(map(
+                    "part", "PART-VI",
+                    "name", row.get("collector_name"),
+                    "tan", row.get("tan"),
+                    "section", row.get("section_code"),
+                    "transaction_date", row.get("transaction_date"),
+                    "booking_date", row.get("booking_date"),
+                    "booking_status", row.get("booking_status"),
+                    "remarks", row.get("remarks"),
+                    "amount", row.get("amount_paid_or_debited"),
+                    "tax", row.get("tax_collected"),
+                    "deposited", row.get("tcs_deposited"),
+                    "status", row.get("status")
+            ));
+        }
+        List<String> csvRows = new ArrayList<>();
+        csvRows.add("Entity Name,PAN,Financial Year,Assessment Year,Part,Deductor/Collector Name,TAN,Section,Transaction Date,Booking Date,Booking Status,Remarks,Amount,TDS/TCS,Deposited,Source File,Status");
+        for (Map<String, Object> row : exportRows) {
+            List<Object> values = new ArrayList<>();
+            values.add(batch.get("entity_name"));
+            values.add(batch.get("pan"));
+            values.add(batch.get("financial_year"));
+            values.add(batch.get("assessment_year"));
+            values.add(row.get("part"));
+            values.add(row.get("name"));
+            values.add(row.get("tan"));
+            values.add(row.get("section"));
+            values.add(row.get("transaction_date"));
+            values.add(row.get("booking_date"));
+            values.add(row.get("booking_status"));
+            values.add(row.get("remarks"));
+            values.add(row.get("amount"));
+            values.add(row.get("tax"));
+            values.add(row.get("deposited"));
+            values.add(batch.get("uploaded_file_name"));
+            values.add(row.get("status"));
+            csvRows.add(csvLine(values));
+        }
+        String entityName = clean(batch.get("entity_name")).replaceAll("[^a-zA-Z0-9]", "_");
+        if (entityName.isBlank()) {
+            entityName = "ENTITY";
+        }
+        String filename = "26AS_" + clean(batch.get("financial_year")) + "_" + entityName + ".xlsx";
+        return new FileResponse(
+                String.join("\n", csvRows).getBytes(StandardCharsets.UTF_8),
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                filename
+        );
+    }
+
+    private String dateKey(Object value) {
+        String text = booksText(value);
+        if (text.isBlank() || "-".equals(text)) {
+            return "";
+        }
+        if (text.matches("^\\d{4}-\\d{2}-\\d{2}$")) {
+            return text;
+        }
+        Matcher match = Pattern.compile("^(\\d{1,2})[-/](\\d{1,2}|[A-Za-z]{3,9})[-/](\\d{2,4})$", Pattern.CASE_INSENSITIVE).matcher(text);
+        if (match.find()) {
+            Map<String, String> months = Map.ofEntries(
+                    Map.entry("jan", "01"), Map.entry("january", "01"),
+                    Map.entry("feb", "02"), Map.entry("february", "02"),
+                    Map.entry("mar", "03"), Map.entry("march", "03"),
+                    Map.entry("apr", "04"), Map.entry("april", "04"),
+                    Map.entry("may", "05"),
+                    Map.entry("jun", "06"), Map.entry("june", "06"),
+                    Map.entry("jul", "07"), Map.entry("july", "07"),
+                    Map.entry("aug", "08"), Map.entry("august", "08"),
+                    Map.entry("sep", "09"), Map.entry("sept", "09"), Map.entry("september", "09"),
+                    Map.entry("oct", "10"), Map.entry("october", "10"),
+                    Map.entry("nov", "11"), Map.entry("november", "11"),
+                    Map.entry("dec", "12"), Map.entry("december", "12")
+            );
+            String monthToken = match.group(2).toLowerCase(Locale.ROOT);
+            String month = months.get(monthToken);
+            if (month == null && monthToken.matches("\\d+")) {
+                month = String.format("%02d", Integer.parseInt(monthToken));
+            }
+            if (month == null || month.isBlank()) {
+                return "";
+            }
+            String year = match.group(3).length() == 2 ? "20" + match.group(3) : match.group(3);
+            return year + "-" + month + "-" + String.format("%02d", Integer.parseInt(match.group(1)));
+        }
+        try {
+            return OffsetDateTime.parse(text.replace("Z", "+00:00")).toLocalDate().toString();
+        } catch (DateTimeParseException ignored) {
+        }
+        try {
+            return LocalDateTime.parse(text).toLocalDate().toString();
+        } catch (DateTimeParseException ignored) {
+        }
+        return text;
+    }
+
+    private void putIfPresent(Map<String, Object> target, Map<String, Object> source, String key) {
+        if (source.containsKey(key)) {
+            target.put(key, source.get(key));
+        }
+    }
+
+    private void removeByImportBatchId(List<Map<String, Object>> rows, String importBatchId) {
+        rows.removeIf(row -> clean(row.get("import_batch_id")).equals(importBatchId));
+    }
+
+    private Map<String, Object> findByImportBatchId(List<Map<String, Object>> rows, String importBatchId) {
+        for (Map<String, Object> row : rows) {
+            if (clean(row.get("import_batch_id")).equals(clean(importBatchId))) {
+                return row;
+            }
+        }
+        return null;
     }
 
     private FileResponse booksFile(String csvBody, String format, String baseName) {
@@ -1322,6 +2340,23 @@ public class Form26asService {
             if (value instanceof Map<?, ?> rawMap) {
                 Map<String, Object> result = new LinkedHashMap<>();
                 rawMap.forEach((rowKey, rowValue) -> result.put(String.valueOf(rowKey), rowValue));
+                return result;
+            }
+        }
+        return Map.of();
+    }
+
+    private Map<String, Object> asObjectMap(Object value) {
+        if (value instanceof Map<?, ?> rawMap) {
+            Map<String, Object> result = new LinkedHashMap<>();
+            rawMap.forEach((key, rowValue) -> result.put(String.valueOf(key), normalizeValue(rowValue)));
+            return result;
+        }
+        if (value instanceof String string && !string.isBlank()) {
+            Object parsed = parseJson(string);
+            if (parsed instanceof Map<?, ?> rawMap) {
+                Map<String, Object> result = new LinkedHashMap<>();
+                rawMap.forEach((key, rowValue) -> result.put(String.valueOf(key), normalizeValue(rowValue)));
                 return result;
             }
         }

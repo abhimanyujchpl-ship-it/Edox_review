@@ -131,6 +131,41 @@ public class Form26asController {
         return fileResponse(file);
     }
 
+    @PostMapping(value = "/data-dock/26as/upload-zip", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public ResponseEntity<Map<String, Object>> uploadForm26asZip(
+            Authentication authentication,
+            @RequestPart(value = "file", required = false) MultipartFile file,
+            @RequestParam Map<String, String> params
+    ) {
+        return ResponseEntity.status(HttpStatus.CREATED).body(service.uploadForm26asZip(authentication, file, params));
+    }
+
+    @GetMapping("/data-dock/26as/preview")
+    public Map<String, Object> form26asPreview(@RequestParam Map<String, String> params) {
+        return service.form26asPreview(params);
+    }
+
+    @GetMapping("/data-dock/26as/preview/{importBatchId}")
+    public Map<String, Object> form26asPreviewByBatch(@PathVariable String importBatchId) {
+        return service.form26asPreviewByBatch(importBatchId);
+    }
+
+    @PostMapping("/data-dock/26as/save")
+    public ResponseEntity<Map<String, Object>> saveForm26asPreview(Authentication authentication, @RequestBody(required = false) Map<String, Object> payload) {
+        return ResponseEntity.status(HttpStatus.CREATED).body(service.saveForm26asPreview(authentication, payload));
+    }
+
+    @GetMapping("/data-dock/26as/import-batches")
+    public List<Map<String, Object>> form26asImportBatches() {
+        return service.form26asImportBatches();
+    }
+
+    @GetMapping("/data-dock/26as/download/{importBatchId}/excel")
+    public ResponseEntity<byte[]> downloadForm26asExcel(Authentication authentication, @PathVariable String importBatchId) {
+        Form26asService.FileResponse file = service.downloadForm26asExcel(authentication, importBatchId);
+        return fileResponse(file);
+    }
+
     private ResponseEntity<byte[]> fileResponse(Form26asService.FileResponse file) {
         return ResponseEntity.ok()
                 .contentType(MediaType.parseMediaType(file.contentType()))
