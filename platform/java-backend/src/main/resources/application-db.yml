@@ -15,7 +15,7 @@ spring:
         prepareThreshold: ${EDOX_DB_PREPARE_THRESHOLD:0}
 
   flyway:
-    enabled: ${EDOX_FLYWAY_ENABLED:true}
+    enabled: ${EDOX_FLYWAY_ENABLED:false}
     locations: classpath:db/migration
     baseline-on-migrate: true
     baseline-version: 1

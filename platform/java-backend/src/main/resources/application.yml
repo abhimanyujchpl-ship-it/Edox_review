@@ -24,8 +24,11 @@ management:
       show-details: never
 
 edox:
+  production:
+    enabled: ${EDOX_PRODUCTION_MODE:false}
   auth:
     access-token-expire-minutes: ${EDOX_AUTH_ACCESS_TOKEN_EXPIRE_MINUTES:480}
+    public-reset-password-enabled: ${EDOX_AUTH_PUBLIC_RESET_PASSWORD_ENABLED:false}
   agent:
     shared-token: ${AGENT_SHARED_TOKEN:change-me-agent-token}
   collector:
@@ -34,6 +37,7 @@ edox:
     public-api-base-url: ${BROWSER_AGENT_PUBLIC_API_BASE_URL:}
   cors:
     allowed-origin: ${EDOX_FRONTEND_ORIGIN:http://127.0.0.1:5513}
+    allowed-origins: ${EDOX_CORS_ALLOWED_ORIGINS:${EDOX_FRONTEND_ORIGIN:http://127.0.0.1:5513}}
   files:
     upload-root: ${EDOX_UPLOAD_ROOT:}
     export-root: ${EDOX_EXPORT_ROOT:}

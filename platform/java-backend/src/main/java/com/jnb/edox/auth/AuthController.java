@@ -1,8 +1,11 @@
 package com.jnb.edox.auth;
 
 import com.jnb.edox.context.RequestContextHolder;
+import com.jnb.edox.api.ApiException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -19,9 +22,14 @@ import java.util.Map;
 public class AuthController {
 
     private final AuthService authService;
+    private final boolean publicResetPasswordEnabled;
 
-    public AuthController(AuthService authService) {
+    public AuthController(
+            AuthService authService,
+            @Value("${edox.auth.public-reset-password-enabled:false}") boolean publicResetPasswordEnabled
+    ) {
         this.authService = authService;
+        this.publicResetPasswordEnabled = publicResetPasswordEnabled;
     }
 
     @PostMapping("/login")
@@ -52,6 +60,9 @@ public class AuthController {
 
     @PostMapping("/reset-password")
     public ResponseEntity<Map<String, Object>> resetPassword(@Valid @RequestBody ResetPasswordRequest request) {
+        if (!publicResetPasswordEnabled) {
+            throw new ApiException(HttpStatus.FORBIDDEN, "Public password reset is disabled. Use an administrator reset or a tokenized reset flow.");
+        }
         authService.resetPassword(request.email(), request.newPassword());
         return ResponseEntity.ok(Map.of("message", "Password updated successfully."));
     }

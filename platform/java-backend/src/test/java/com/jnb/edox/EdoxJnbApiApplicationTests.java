@@ -3,10 +3,14 @@ package com.jnb.edox;
 import com.jnb.edox.api.ApiErrorResponse;
 import com.jnb.edox.api.ApiException;
 import com.jnb.edox.api.ApiFallbackController;
+import com.jnb.edox.api.GlobalApiExceptionHandler;
 import com.jnb.edox.accounting.AccountingService;
 import com.jnb.edox.auth.AuthService;
+import com.jnb.edox.auth.AuthController;
 import com.jnb.edox.auth.AuthenticatedUser;
+import com.jnb.edox.auth.ResetPasswordRequest;
 import com.jnb.edox.auth.RegisterRequest;
+import com.jnb.edox.config.SecurityConfig;
 import com.jnb.edox.context.EdoxRequestContextFilter;
 import com.jnb.edox.context.RequestContext;
 import com.jnb.edox.context.RequestContextController;
@@ -37,6 +41,8 @@ import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.web.cors.CorsConfiguration;
+import org.springframework.web.cors.CorsConfigurationSource;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -59,6 +65,12 @@ class EdoxJnbApiApplicationTests {
 
     @Autowired
     private ApiFallbackController apiFallbackController;
+
+    @Autowired
+    private GlobalApiExceptionHandler globalApiExceptionHandler;
+
+    @Autowired
+    private AuthController authController;
 
     @Autowired
     private EdoxRequestContextFilter requestContextFilter;
@@ -202,6 +214,46 @@ class EdoxJnbApiApplicationTests {
         } finally {
             RequestContextHolder.clear();
         }
+    }
+
+    @Test
+    void serverErrorsAreSanitizedByGlobalHandler() {
+        MockHttpServletRequest request = new MockHttpServletRequest("GET", "/api/payroll/company-details");
+        ApiException exception = new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "Database password=secret jdbc:postgresql://db-host failed");
+
+        ResponseEntity<ApiErrorResponse> response = globalApiExceptionHandler.handleApiException(exception, request);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
+        assertThat(response.getBody()).isNotNull();
+        assertThat(response.getBody().detail()).isEqualTo("Service temporarily unavailable. Please retry.");
+        assertThat(String.valueOf(response.getBody().detail()))
+                .doesNotContain("password")
+                .doesNotContain("jdbc:postgresql");
+    }
+
+    @Test
+    void publicResetPasswordIsDisabledByDefault() {
+        assertThatThrownBy(() -> authController.resetPassword(new ResetPasswordRequest("user@example.test", "Sai2.0Test")))
+                .isInstanceOf(ApiException.class)
+                .extracting("status")
+                .isEqualTo(HttpStatus.FORBIDDEN);
+    }
+
+    @Test
+    void corsConfigurationSupportsExplicitOriginAllowlist() {
+        SecurityConfig securityConfig = new SecurityConfig(
+                "http://127.0.0.1:5513",
+                "https://app.edox.example, https://admin.edox.example",
+                authService
+        );
+        CorsConfigurationSource source = securityConfig.corsConfigurationSource();
+        MockHttpServletRequest request = new MockHttpServletRequest("GET", "/api/auth/me");
+        CorsConfiguration configuration = source.getCorsConfiguration(request);
+
+        assertThat(configuration).isNotNull();
+        assertThat(configuration.getAllowedOrigins())
+                .containsExactly("https://app.edox.example", "https://admin.edox.example");
+        assertThat(configuration.getAllowCredentials()).isTrue();
     }
 
     @Test

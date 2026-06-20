@@ -14,6 +14,8 @@ import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
 import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
 import org.springframework.security.config.http.SessionCreationPolicy;
+import org.springframework.security.core.userdetails.UserDetailsService;
+import org.springframework.security.core.userdetails.UsernameNotFoundException;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
 import org.springframework.web.cors.CorsConfiguration;
@@ -28,13 +30,16 @@ import java.util.List;
 public class SecurityConfig {
 
     private final String allowedOrigin;
+    private final String allowedOrigins;
     private final AuthService authService;
 
     public SecurityConfig(
             @Value("${edox.cors.allowed-origin:http://127.0.0.1:5513}") String allowedOrigin,
+            @Value("${edox.cors.allowed-origins:}") String allowedOrigins,
             AuthService authService
     ) {
         this.allowedOrigin = allowedOrigin;
+        this.allowedOrigins = allowedOrigins;
         this.authService = authService;
     }
 
@@ -108,7 +113,7 @@ public class SecurityConfig {
     @Bean
     public CorsConfigurationSource corsConfigurationSource() {
         CorsConfiguration configuration = new CorsConfiguration();
-        configuration.setAllowedOrigins(List.of(allowedOrigin));
+        configuration.setAllowedOrigins(corsAllowedOrigins());
         configuration.setAllowedMethods(List.of("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"));
         configuration.setAllowedHeaders(List.of("Authorization", "Content-Type", "X-License-Id", "X-Workspace-Id", "X-Request-Id", "X-Agent-Id", "X-Agent-Token"));
         configuration.setExposedHeaders(List.of("Authorization", "X-Request-Id", "x-entity-can-manage"));
@@ -118,6 +123,18 @@ public class SecurityConfig {
         UrlBasedCorsConfigurationSource source = new UrlBasedCorsConfigurationSource();
         source.registerCorsConfiguration("/**", configuration);
         return source;
+    }
+
+    @Bean
+    public UserDetailsService disabledDefaultUserDetailsService() {
+        return username -> {
+            throw new UsernameNotFoundException("Default Spring Security user is disabled.");
+        };
+    }
+
+    private List<String> corsAllowedOrigins() {
+        String configured = allowedOrigins == null || allowedOrigins.isBlank() ? allowedOrigin : allowedOrigins;
+        return ProductionSecurityConfigGuard.splitOrigins(configured);
     }
 
     private void writeError(

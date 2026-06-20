@@ -18,7 +18,7 @@ public class GlobalApiExceptionHandler {
 
     @ExceptionHandler(ApiException.class)
     public ResponseEntity<ApiErrorResponse> handleApiException(ApiException exc, HttpServletRequest request) {
-        return build(exc.status(), exc.detail(), request);
+        return build(exc.status(), safeDetail(exc.status(), exc.detail()), request);
     }
 
     @ExceptionHandler({
@@ -59,5 +59,12 @@ public class GlobalApiExceptionHandler {
                 RequestContextHolder.currentRequestId()
         );
         return ResponseEntity.status(status).body(response);
+    }
+
+    private Object safeDetail(HttpStatus status, Object detail) {
+        if (status.is5xxServerError()) {
+            return "Service temporarily unavailable. Please retry.";
+        }
+        return detail;
     }
 }

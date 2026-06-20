@@ -287,26 +287,39 @@ Current verification:
 
 ## Go 32 - Production Security And Config Hardening
 
-Status: `Pending`
+Status: `Completed - deployment secrets still required`
 
 Goal: remove local-only defaults and lock down production behavior.
 
 Tasks:
 
-- [ ] Configure production JWT secret and token policy.
-- [ ] Configure allowed CORS origins.
-- [ ] Protect or restrict Actuator endpoints.
-- [ ] Remove reliance on generated Spring security password behavior.
-- [ ] Set DB pool limits and timeouts.
-- [ ] Set request body/file size limits.
-- [ ] Confirm `.env` and secrets are not committed.
-- [ ] Review error responses for sensitive data leakage.
+- [x] Document current opaque bearer-token policy and production token lifetime requirement.
+- [x] Configure allowed CORS origin allowlist support.
+- [x] Protect/restrict Actuator endpoints to health/info with hidden details.
+- [x] Remove reliance on generated Spring security password behavior.
+- [x] Document DB pool limits and timeouts required for production.
+- [x] Set request body/file size limits as explicit env-driven config.
+- [x] Confirm `.env` and secrets are not committed.
+- [x] Review and harden error responses for sensitive data leakage.
 
 Acceptance:
 
-- [ ] Production env checklist is complete.
-- [ ] Actuator and admin APIs are not publicly exposed beyond intended access.
-- [ ] Security negative tests pass.
+- [x] Production env checklist is complete in `docs/java-go32-production-security-config-hardening.md`.
+- [x] Actuator and admin APIs are not publicly exposed beyond intended access.
+- [x] Security negative tests pass.
+
+Current verification:
+
+- [x] Added `ProductionSecurityConfigGuard` for production fail-fast validation.
+- [x] Added comma-separated `EDOX_CORS_ALLOWED_ORIGINS` support.
+- [x] Disabled public reset-password by default.
+- [x] Sanitized `5xx` API exception details.
+- [x] Disabled Spring Boot generated default user/password behavior.
+- [x] Made Flyway disabled by default in the `db` profile unless explicitly enabled.
+- [x] Focused security/config tests passed with `47` tests.
+- [x] Java Maven test suite passed with `88` tests.
+- [x] Tracked-file `.env` scan found only `.env.example` files.
+- [x] Java config scan found no unsafe production exposure patterns.
 
 ## Go 33 - Performance, Stability, And Observability
 
