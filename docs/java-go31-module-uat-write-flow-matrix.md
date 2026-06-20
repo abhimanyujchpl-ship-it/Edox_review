@@ -44,7 +44,7 @@ Java can be treated as production-ready only after:
 
 | Run date | Tester | Commit | Frontend mode | Backend | Database | Overall result | Sign-off |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| 2026-06-20 | Codex automated UAT | `3a5b5f1` app under test; UAT spec added in working tree | Java proxy on `5513` | Java `8126` | Current local configured DB | `PARTIAL_AUTOMATED_PASS` | Manual sign-off still pending |
+| 2026-06-20 | Codex automated UAT | `3a5b5f1` app under test; UAT spec/docs committed in `d31af7b` | Java proxy on `5513` | Java `8126` | Current local configured DB | `PARTIAL_AUTOMATED_PASS` | Manual sign-off still pending |
 
 ## Automated UAT Slice - 2026-06-20
 
