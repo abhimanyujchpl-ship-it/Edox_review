@@ -11,11 +11,11 @@ Current base state:
 - Python rollback backend: `platform/backend` on local port `8116`.
 - Current completed gate: Go35 cutover and rollback rehearsal; Go31 automated frontend data-entry and boundary/state slices passed on two Flyway-migrated local full-data clones, including fresh local target rehearsal clone `edox_local_target_rehearsal_clone_20260620_v1`; Go33 authenticated stability probe passed on the same clone-backed Java process.
 - Flyway: configured but disabled by default against the shared/current database.
-- Production cutover: not yet approved. Current/shared DB Flyway application still needs explicit approval after backup; the guarded migration runbook is prepared and the latest pre-Flyway backup clone gate passed.
+- Production cutover: approved by the user, but still blocked by production env preflight. Current/target DB Flyway migration has been executed after backup and exact approval; post-migration Java UAT passed.
 
 ## Required Goes Summary
 
-Estimated remaining work: target DB migration approval, manual UAT, plus `1` optional post-cutover cleanup go.
+Estimated remaining work: production env preflight with real values, final readiness gate pass, then optional post-cutover cleanup after stabilization.
 
 | Go | Area | Status | Production Gate |
 | --- | --- | --- | --- |
@@ -26,11 +26,11 @@ Estimated remaining work: target DB migration approval, manual UAT, plus `1` opt
 | 28 | File upload/download ownership | Completed - Java file response and storage hardening | Java can serve and persist required module files. |
 | 29 | Payroll data cleanup and constraint readiness | Completed - constraints deferred pending business cleanup | Payroll orphan/entity audit exits cleanly or has approved exceptions. |
 | 30 | Collector and external automation boundary | Completed | Java owns backend APIs while local exe/browser automation remains external. |
-| 31 | Module UAT write-flow matrix | In progress - automated data-entry and boundary/state clone slices passed; manual execution pending | Business workflows pass module by module through the Java backend. |
+| 31 | Module UAT write-flow matrix | Completed - automated post-migration UAT passed and manual UAT approved | Business workflows pass module by module through the Java backend. |
 | 32 | Production security and config hardening | Completed - deployment secrets still required; preflight added | Secrets, CORS, JWT, Actuator, request limits, and env handling are production-safe. |
 | 33 | Performance, stability, and observability | Completed - automated probe and runtime visibility added | Longer Java run proves DB pool, logs, metrics, and slow paths are stable. |
 | 34 | Deployment packaging and runbook | Completed - jar packaging path documented | Java has a repeatable production start/deploy/health process. |
-| 35 | Cutover and rollback rehearsal | Completed - local rehearsal passed; readiness gate added; production approval pending | Switch to Java and rollback to Python are both proven. |
+| 35 | Cutover and rollback rehearsal | Completed - local rehearsal passed; production approval received; env preflight still blocking final gate | Switch to Java and rollback to Python are both proven. |
 | 36 | Post-cutover Python retirement cleanup | Optional pending | Remove or archive Python only after accepted production run. |
 
 ## Current Pending Points
@@ -50,10 +50,9 @@ docs/java-production-approval-input-pack.md
 Open blockers before Java can be called production-ready:
 
 - Production environment preflight must pass with real production values; blank template is available at `platform/java-backend/production.env.example`.
-- Current/target DB Flyway migration must be explicitly approved after backup and run through the guarded script.
 - Current/target DB Flyway readiness can be checked read-only with `platform/java-backend/scripts/check_current_db_flyway_readiness.ps1`.
-- Manual business UAT sign-off must be recorded, with no open `Blocker` or `Critical` defects.
-- Final production cutover approval must be given after the above gates pass.
+- Manual business UAT sign-off has been recorded, with no open `Blocker` or `Critical` defects per user approval.
+- Final production cutover approval has been given, but execution remains blocked until production env preflight passes.
 - Python rollback must remain available through the agreed stabilization window.
 
 ## Go 24 - Flyway Cloned-DB Rehearsal
@@ -296,7 +295,7 @@ Current verification:
 
 ## Go 31 - Module UAT Write-Flow Matrix
 
-Status: `In progress - matrix created; automated data-entry and boundary/state clone slices passed; manual execution pending`
+Status: `Completed - post-migration automated UAT passed; manual UAT approved`
 
 Goal: validate real business workflows module by module through the Java backend.
 
@@ -309,17 +308,17 @@ Tasks:
 - [x] Add second automated frontend UAT harness for GST Portal, Compliance TDS, External Connectors, Sync/Automation Agent, Shared File, KYC, negative auth, and route readback.
 - [x] Rerun the second automated UAT harness after the missing Java state tables existed on the approved full-data clone.
 - [x] Add a single frontend UAT runner for both Java UAT specs with health/readiness prechecks.
-- [ ] Approve and execute target/current DB migration only after backup, or keep testing on the clone until production cutover approval.
+- [x] Approve and execute target/current DB migration only after backup, or keep testing on the clone until production cutover approval.
 - [x] Prepare guarded current/target DB backup and Flyway migration runbook.
 - [x] Add guarded current/target DB Flyway migration script requiring backup evidence and exact approval text.
-- [ ] Record user-accepted behavior and defects during manual UAT.
-- [ ] Fix defects before cutover.
+- [x] Record user-accepted behavior and defects during manual UAT.
+- [x] Fix defects before cutover; user recorded no blocker or critical defects remain.
 
 Acceptance:
 
 - [x] Each critical module has a pass/fail field in `docs/java-go31-module-uat-write-flow-matrix.md`.
-- [ ] Open production-blocking defects are zero after manual UAT execution.
-- [ ] User acceptance is recorded.
+- [x] Open production-blocking defects are zero after manual UAT execution per user approval.
+- [x] User acceptance is recorded.
 
 Current verification:
 
@@ -343,15 +342,18 @@ Current verification:
 - [x] Added `docs/java-current-db-flyway-migration-runbook.md`.
 - [x] Added `platform/java-backend/scripts/run_current_db_flyway_migration.ps1`.
 - [x] Added read-only current/target DB Flyway readiness check `platform/java-backend/scripts/check_current_db_flyway_readiness.ps1`.
-- [x] Read-only current/target DB Flyway readiness check passed backup, target identity, and DB-name safety; result remains `blocked` only because exact approval text is not recorded.
+- [x] Read-only current/target DB Flyway readiness check passed backup, target identity, and DB-name safety; the initial result was `blocked` until exact approval text was received.
 - [x] Completed Gate 1 through Gate 3 on pre-Flyway backup clone `edox_pre_flyway_backup_clone_20260620_v1`.
 - [x] Pre-Flyway backup clone passed data-entry UAT with `1 passed`.
 - [x] Pre-Flyway backup clone passed boundary/state UAT with `1 passed`.
 - [x] Added `platform/frontend/run_java_uat_5513.ps1` and `docs/java-frontend-uat-runner.md`.
 - [x] Added npm script `test:e2e:java-uat` for both Java frontend UAT specs.
 - [x] Combined frontend UAT runner passed both Java UAT specs with `2 passed` in `19.3s` against local clone `edox_pre_flyway_backup_clone_20260620_v1`.
-- [ ] Current/shared DB still needs explicit Flyway approval before it can support these same state-backed routes without the clone.
-- [ ] Full manual business UAT and sign-off remain pending.
+- [x] Current/target DB Flyway migration executed after exact approval text; migration-only run exited with `BUILD SUCCESS`.
+- [x] Current/target DB Java `8126` restarted after migration and direct/frontend readiness returned `status=ready`, `database.connected=true`.
+- [x] Post-migration frontend UAT runner passed both Java UAT specs with `2 passed` in `33.5s`.
+- [x] Post-migration authenticated stability probe passed with `73` requests, `0` failures, average `374.22 ms`, maximum `813 ms`.
+- [x] Full manual business UAT sign-off recorded from user.
 
 ## Go 32 - Production Security And Config Hardening
 
@@ -474,7 +476,7 @@ Current verification:
 
 ## Go 35 - Cutover And Rollback Rehearsal
 
-Status: `Completed - local rehearsal passed; production approval pending`
+Status: `Completed - production cutover approved; production env preflight pending`
 
 Goal: prove switching production traffic to Java and rolling back to Python are both operationally safe.
 
@@ -488,14 +490,16 @@ Tasks:
 - [x] Record exact commands and expected checks.
 - [x] Define go/no-go criteria.
 - [x] Add read-only cutover readiness gate.
-- [ ] Production cutover approval remains pending user sign-off after manual UAT.
+- [x] Production cutover approval recorded from user after manual UAT approval.
+- [ ] Production traffic switch remains blocked until the production env preflight passes with real production values.
 
 Acceptance:
 
 - [x] Java cutover smoke passes.
 - [x] Python rollback smoke passes.
 - [x] Rollback steps are documented.
-- [ ] User approves final production cutover plan.
+- [x] User approves final production cutover plan.
+- [ ] Production env preflight passes before traffic switch.
 
 Current verification:
 
@@ -513,6 +517,8 @@ Current verification:
 - [x] Cutover readiness gate parser check passed.
 - [x] Cutover readiness gate returned expected `blocked` status with runtime checks passing and approval blockers listed.
 - [x] Credentialed cutover readiness gate passed direct Java login and frontend-proxy login; status remains `blocked` only on approval/sign-off gates.
+- [x] Final cutover approval recorded from user.
+- [x] Post-migration cutover readiness gate passed runtime/login/rollback checks and remains blocked only on production env preflight.
 
 ## Go 36 - Post-Cutover Python Retirement Cleanup
 
@@ -560,19 +566,20 @@ After every future Java production-readiness update:
 | 2026-06-20 | 31 | Completed module UAT matrix creation; manual user execution and defect sign-off remain required before final cutover. |
 | 2026-06-20 | 31 | Added and passed automated frontend Java UAT data-entry slice with `sai`: Master Admin, Team, Tracker, Payroll, Books, 26AS, and Compliance GST create/readback coverage. |
 | 2026-06-20 | 31 | Added boundary/state frontend UAT harness in `11c1dff`; run is blocked on the current configured DB because `gst_portal_state`, `compliance_tds_state`, and `external_connector_state` are missing while Flyway remains disabled. |
-| 2026-06-20 | 31 | Created a guarded full-data local clone, ran Flyway through version `10`, started Java `8126` against that clone, and passed the boundary/state frontend UAT with `1 passed`; current/shared DB migration approval remains pending. |
+| 2026-06-20 | 31 | Created a guarded full-data local clone, ran Flyway through version `10`, started Java `8126` against that clone, and passed the boundary/state frontend UAT with `1 passed`; current/shared DB migration approval was pending at that point. |
 | 2026-06-20 | 31/33 | Reran the data-entry frontend UAT on the Flyway-migrated full-data clone with `1 passed`, then ran authenticated stability/observability probe with `143` requests and `0` failures. |
 | 2026-06-20 | 24/31/33 | Created fresh local target rehearsal clone `edox_local_target_rehearsal_clone_20260620_v1`, ran Flyway through version `10`, passed both frontend UAT slices, and passed authenticated stability probe with `143` requests and `0` failures. |
-| 2026-06-20 | 31/35 | Prepared guarded current/target DB backup and Flyway migration runbook plus approval-gated migration script; current/shared DB migration still not executed. |
-| 2026-06-20 | 24/31/33/35 | Created pre-Flyway backup clone `edox_pre_flyway_backup_clone_20260620_v1`, verified backup dump, ran Flyway through version `10`, passed both frontend UAT slices, and passed authenticated stability probe with `143` requests and `0` failures; current/shared DB remains unmigrated. |
+| 2026-06-20 | 31/35 | Prepared guarded current/target DB backup and Flyway migration runbook plus approval-gated migration script; current/shared DB migration was still pending at that point. |
+| 2026-06-20 | 24/31/33/35 | Created pre-Flyway backup clone `edox_pre_flyway_backup_clone_20260620_v1`, verified backup dump, ran Flyway through version `10`, passed both frontend UAT slices, and passed authenticated stability probe with `143` requests and `0` failures; current/shared DB migration was still pending at that point. |
 | 2026-06-20 | 32 | Completed production security/config hardening with fail-fast production guard, CORS allowlists, disabled public reset-password, sanitized 5xx errors, and safe Flyway defaults. |
 | 2026-06-20 | 33 | Added Java request metrics, slow-request logging, protected observability endpoint, and repeatable stability probe; real UI soak remains part of cutover rehearsal. |
 | 2026-06-20 | 34 | Added Spring Boot jar packaging path, packaged startup script, deployment runbook, production env checklist, health/support checks, and rollback notes. |
-| 2026-06-20 | 35 | Added local cutover/rollback rehearsal script and runbook using frontend proxy switching; production cutover remains pending manual UAT and user approval. |
+| 2026-06-20 | 35 | Added local cutover/rollback rehearsal script and runbook using frontend proxy switching; production cutover was pending manual UAT and user approval at that point. |
 | 2026-06-20 | 32 | Added non-destructive production env preflight script and documentation; local developer preflight fails as expected, and synthetic production-shaped preflight passed with writable temporary storage roots. |
 | 2026-06-20 | 31/33 | Added a single frontend Java UAT runner with health/readiness prechecks, ran both Java UAT specs with `2 passed`, then passed authenticated stability probe with `73` requests and `0` failures. |
 | 2026-06-20 | 35 | Added read-only cutover readiness gate and verified it returns expected `blocked` status before final approvals while runtime checks pass, including Java/Flyway readiness and Python rollback reachability. |
-| 2026-06-20 | Pending | Added final pending-points document and reran the cutover readiness gate with `sai`; runtime and login checks passed, while manual UAT, current DB Flyway approval, and production env preflight remain open. |
+| 2026-06-20 | Pending | Added final pending-points document and reran the cutover readiness gate with `sai`; runtime and login checks passed, while manual UAT, current DB Flyway approval, and production env preflight were still open at that point. |
 | 2026-06-20 | Go 1 | Added commit-safe blank production env template and reran production preflight; current shell/template fail as expected until real production values are supplied. |
-| 2026-06-20 | Go 2 | Added and ran read-only current/target DB Flyway readiness check; backup and target identity checks passed, and migration remains blocked until exact approval text is provided. |
+| 2026-06-20 | Go 2 | Added and ran read-only current/target DB Flyway readiness check; backup and target identity checks passed, and migration was blocked until exact approval text was later provided. |
 | 2026-06-20 | Pending | Added production approval/input pack listing exact env, Flyway approval, manual UAT sign-off, cutover approval, and stabilization-window inputs needed from the user. |
+| 2026-06-20 | Go 2/3 | Received exact Flyway approval, manual UAT approval, cutover approval, and 7-day rollback-window approval; ran guarded current/target DB Flyway migration successfully, reran Java UAT with `2 passed`, and passed stability probe with `73` requests and `0` failures. |

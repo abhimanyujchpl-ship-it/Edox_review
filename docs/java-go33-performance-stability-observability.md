@@ -116,3 +116,11 @@ Automated UI-over-Java slices from the Go31 UAT matrix have passed on the Flyway
   - failures: `0`
   - average duration: `42.64 ms`
   - maximum duration: `418 ms`
+- Current/target DB Java process on `8126` passed authenticated stability/observability probe after guarded Flyway migration and frontend UAT:
+  - database: current/target DB
+  - runtime Flyway: disabled for normal backend startup after migration
+  - iterations: `10`
+  - requests: `73`
+  - failures: `0`
+  - average duration: `374.22 ms`
+  - maximum duration: `813 ms`

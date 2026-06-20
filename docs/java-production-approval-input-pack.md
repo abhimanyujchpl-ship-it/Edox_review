@@ -12,11 +12,11 @@ Purpose: list the exact inputs needed from the user/business owner to close Java
 - Prepare command shapes and evidence tables.
 - Keep Python rollback and Java cutover docs ready.
 
-## What I Need From You
+## Remaining Input Needed
 
 ### 1. Real Production Or Target Env Values
 
-Needed to close Go 1 production preflight.
+Needed to close Go 1 production preflight. This is the remaining blocker before production traffic can honestly be switched to Java.
 
 Use the blank template:
 
@@ -54,29 +54,33 @@ Run command after values are filled:
 powershell -NoProfile -ExecutionPolicy Bypass -File "platform/java-backend/scripts/check_production_env_preflight.ps1" -EnvFile "<filled-untracked-env-file>" -RequireWritableStorage
 ```
 
+## Completed Approval Evidence
+
 ### 2. Current/Target DB Flyway Approval
 
-Needed to close Go 2 and actually apply Java Flyway migrations to the current/target DB.
+Completed on 2026-06-20. This section is retained as audit evidence.
 
-Current read-only readiness status:
+Final status:
 
 - backup file check: passed,
 - backup bytes: `83385959`,
 - target DB identity check: passed,
 - DB-name safety check: passed,
-- only blocker: approval text missing.
+- exact approval text received,
+- guarded Flyway migration exited with `BUILD SUCCESS`,
+- post-migration frontend UAT passed with `2 passed`.
 
-Exact approval phrase required:
+Approval phrase received:
 
 ```text
 I_APPROVE_FLYWAY_ON_CURRENT_DB_AFTER_BACKUP
 ```
 
-Without that exact phrase, Flyway must not be run against the current/shared DB.
+Without that exact phrase, Flyway would not have been run against the current/shared DB.
 
 ### 3. Manual Business UAT Sign-Off
 
-Needed to close Go 3 final acceptance.
+Completed on 2026-06-20.
 
 Use the matrix:
 
@@ -84,13 +88,13 @@ Use the matrix:
 docs/java-go31-module-uat-write-flow-matrix.md
 ```
 
-Minimum sign-off statement needed from you after testing:
+Sign-off statement received:
 
 ```text
 I approve Java backend manual UAT for production cutover. No blocker or critical defects remain.
 ```
 
-If there are defects, provide:
+If new defects are found during stabilization, provide:
 
 - module name,
 - screen/route,
@@ -100,9 +104,9 @@ If there are defects, provide:
 
 ### 4. Final Cutover Approval
 
-Needed only after env preflight, DB Flyway, automated UAT, readiness gate, and manual UAT sign-off pass.
+Completed on 2026-06-20, with actual traffic switch still blocked until production env preflight passes.
 
-Minimum approval statement:
+Approval statement received:
 
 ```text
 I approve switching production traffic to the Java backend while keeping Python rollback available.
@@ -112,7 +116,7 @@ I approve switching production traffic to the Java backend while keeping Python 
 
 Needed before Python backend retirement.
 
-Recommended default:
+Approved decision:
 
 ```text
 Keep Python rollback for 7 days after Java cutover.
@@ -125,11 +129,11 @@ Python cleanup should not start until this window is complete and user approval 
 | Blocker | Owner | Status |
 | --- | --- | --- |
 | Real production env values | User/deployment owner | Pending |
-| Exact Flyway approval phrase | User/DB owner | Pending |
-| Manual business UAT sign-off | User/business owner | Pending |
-| Final cutover approval | User/business owner | Pending |
-| Python rollback stabilization decision | User/technical owner | Pending |
+| Exact Flyway approval phrase | User/DB owner | Completed on 2026-06-20 |
+| Manual business UAT sign-off | User/business owner | Completed on 2026-06-20 |
+| Final cutover approval | User/business owner | Completed on 2026-06-20, blocked only by env preflight |
+| Python rollback stabilization decision | User/technical owner | Completed: 7 days after Java cutover |
 
 ## Guardrail
 
-Current/shared DB remains unmigrated by Flyway. Do not treat a casual "go ahead" as approval for current DB Flyway migration.
+Current/shared DB was migrated by Flyway on 2026-06-20 after the exact approval text was received. Future schema-changing current/production DB operations still require explicit backup evidence and approval; do not treat a casual "go ahead" as approval for a new destructive or schema-changing database operation.

@@ -77,7 +77,7 @@ Runtime checks passed:
 - frontend Java DB readiness reported Flyway version `10`, state `SUCCESS`,
 - Python rollback reachability returned HTTP `200`.
 
-Remaining blockers:
+Initial remaining blockers before approvals:
 
 - manual business UAT sign-off is not recorded,
 - current/target DB Flyway migration approval is not recorded,
@@ -88,4 +88,16 @@ Remaining blockers:
 - command included `-Username sai -Password "<password>"`,
 - direct Java login passed,
 - frontend-proxy login passed,
-- status remained `blocked` only because the same three approval/sign-off items are still open.
+- status remained `blocked` at that time only because the same three approval/sign-off items were still open.
+
+2026-06-20 post-migration rerun:
+
+- current/target DB Flyway migration approval recorded,
+- manual UAT approval recorded,
+- direct Java health passed,
+- direct Java DB readiness passed,
+- frontend `/api` proxy to Java passed,
+- Python rollback reachability passed,
+- direct Java login passed,
+- frontend-proxy login passed,
+- status remained `blocked` only because production environment preflight pass is not recorded.

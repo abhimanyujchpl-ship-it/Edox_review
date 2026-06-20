@@ -244,7 +244,7 @@ Do not migrate the current/target DB if any of these are true:
 
 ## Status
 
-Runbook prepared. Current/target DB Flyway migration has not been executed.
+Current/target DB Flyway migration executed on 2026-06-20 after exact approval text was provided.
 
 ## Latest Gate Evidence
 
@@ -269,7 +269,7 @@ Runbook prepared. Current/target DB Flyway migration has not been executed.
 - Boundary/state frontend UAT: `1 passed`
 - Authenticated stability probe: `143` requests, `0` failures, average `59.49 ms`, maximum `489 ms`
 
-2026-06-20 read-only current/target DB Flyway readiness:
+2026-06-20 read-only current/target DB Flyway readiness before approval:
 
 - Script added: `platform/java-backend/scripts/check_current_db_flyway_readiness.ps1`
 - Parser check: passed
@@ -277,8 +277,28 @@ Runbook prepared. Current/target DB Flyway migration has not been executed.
 - Backup bytes: `83385959`
 - Target DB identity check: passed
 - Database name safety check: passed
-- Result: `blocked`
-- Only blocker: exact approval text is not recorded
-- No Flyway migration was run
+- Initial result: `blocked`
+- Initial blocker: exact approval text was not yet recorded
+- No Flyway migration was run during this read-only precheck
 
-Current/shared DB remains unmigrated by Flyway.
+At that point the current/shared DB was still unmigrated by Flyway. The guarded migration was later executed after the exact approval text was received, as recorded below.
+
+## Current/Target DB Migration Execution
+
+2026-06-20:
+
+- Approval text received: `I_APPROVE_FLYWAY_ON_CURRENT_DB_AFTER_BACKUP`
+- Read-only readiness status before migration: `ready`
+- Target DB identity: `aws-1-ap-south-1.pooler.supabase.com:6543/postgres`
+- Backup dump: `.tmp/flyway-rehearsal/edox_pre_flyway_backup_clone_20260620_v1.dump`
+- Backup bytes: `83385959`
+- Guarded migration command: `platform/java-backend/scripts/run_current_db_flyway_migration.ps1`
+- Migration result: Maven/Spring Boot migration-only run exited with `BUILD SUCCESS`
+- Flyway baseline/migration result: baseline version `1`, migrations through version `10`
+- Post-migration Java `8126` restarted against the current/target DB with Flyway disabled for normal runtime
+- Direct Java readiness: `status=ready`, `database.connected=true`
+- Frontend proxy readiness through `5513`: `status=ready`, `database.connected=true`
+- Post-migration frontend UAT runner: `2 passed` in `33.5s`
+- Post-migration authenticated stability probe: `73` requests, `0` failures, average `374.22 ms`, maximum `813 ms`
+
+Current/target DB has now been migrated by Flyway. Keep the backup dump until the agreed stabilization window is complete.

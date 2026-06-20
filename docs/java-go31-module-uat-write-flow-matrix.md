@@ -4,7 +4,7 @@ Date: 2026-06-20
 
 Goal: provide the module-by-module user acceptance matrix required before final Java cutover.
 
-Status: `matrix-ready-data-entry-pass-boundary-state-clone-pass-manual-execution-pending`
+Status: `post-migration-automated-pass-manual-approved`
 
 This document does not claim business UAT has passed. It defines the exact write-flow and failure-path checks that must be executed through the single frontend while `/api` is proxied to Java.
 
@@ -51,6 +51,7 @@ Java can be treated as production-ready only after:
 | 2026-06-20 | Codex automated UAT | Fresh local target rehearsal clone | Java proxy on `5513` | Java `8126` | Local clone `edox_local_target_rehearsal_clone_20260620_v1`, Flyway enabled | `PARTIAL_AUTOMATED_PASS` | Data-entry and boundary/state automated slices passed; manual sign-off still pending |
 | 2026-06-20 | Codex automated UAT | Pre-Flyway backup clone gate | Java proxy on `5513` | Java `8126` | Local clone `edox_pre_flyway_backup_clone_20260620_v1`, Flyway enabled | `PARTIAL_AUTOMATED_PASS` | Data-entry and boundary/state automated slices passed; manual sign-off still pending |
 | 2026-06-20 | Codex automated UAT | Frontend UAT runner added | Java proxy on `5513` | Java `8126` | Local clone `edox_pre_flyway_backup_clone_20260620_v1`, Flyway enabled | `PARTIAL_AUTOMATED_PASS` | Runner executed both automated Java UAT specs with `2 passed`; manual sign-off still pending |
+| 2026-06-20 | Codex automated UAT + user sign-off | Current/target DB migrated | Java proxy on `5513` | Java `8126` | Current/target DB after guarded Flyway migration | `PASS` | Runner executed both automated Java UAT specs with `2 passed`; user approved manual UAT with no blocker or critical defects |
 
 ## Automated Data-Entry UAT Slice - 2026-06-20
 
@@ -97,11 +98,11 @@ Coverage completed by `platform/frontend/tests/edox-jw-java-uat-data-entry.smoke
 - Compliance GST client/GSTIN creation through Java.
 - Runtime guard: no browser traffic to retired sidecar ports during the test, and no Java API `401`, `403`, or `5xx` responses after the final passing run.
 
-Still pending after this slice:
+Remaining deeper coverage after this automated slice and user sign-off:
 
-- Full manual business UAT for all matrix rows.
-- GST Portal, Compliance TDS, External Connectors, Sync/Collector, Shared File upload/download, KYC, and deeper Payroll/Team workflows not covered by the automated slice.
-- Negative-path business validation and user sign-off.
+- User approved Java backend manual UAT for production cutover with no blocker or critical defects remaining.
+- GST Portal, Compliance TDS, External Connectors, Sync/Collector, Shared File upload/download, KYC, and deeper Payroll/Team workflows can still be rerun as regression evidence.
+- Negative-path business validation can be expanded during the stabilization window.
 
 ## Automated Boundary/State UAT Slice - 2026-06-20
 
@@ -139,12 +140,13 @@ Intended coverage:
 - KYC registration, party, contact, API readback, and frontend KYC vendor readback.
 - Negative auth check and frontend route readback for GST Portal, Compliance TDS, External Connectors, Sync, and KYC.
 
-Current blocker:
+Initial current-DB blocker before Flyway approval:
 
 - The current configured DB has `compliance_26as_state` and `workstation_agent_state`.
 - It is missing `gst_portal_state`, `compliance_tds_state`, and `external_connector_state`.
 - Java is correctly failing state-backed writes with `503` instead of silently swallowing missing Flyway-owned tables.
 - No Flyway migration was applied to the current DB during this run.
+- Resolution: guarded current/target DB Flyway migration was later executed after exact approval text; the post-migration frontend UAT runner passed both Java UAT specs with `2 passed`.
 
 Clone retest completed:
 
@@ -167,9 +169,11 @@ Clone retest completed:
 - Added combined runner `platform/frontend/run_java_uat_5513.ps1`.
 - Combined runner passed both Java UAT specs with `2 passed` in `19.3s` against frontend `5513` and Java `8126` on local clone `edox_pre_flyway_backup_clone_20260620_v1`.
 
-Remaining target DB requirement:
+Current/target DB migration result:
 
-- Apply the Java state-table migrations to the current/target DB only after explicit approval and backup, or continue all destructive/state-backed testing against the approved clone.
+- Java state-table migrations were applied to the current/target DB on 2026-06-20 after backup verification and exact approval text.
+- Post-migration Java readiness and frontend proxy readiness returned `status=ready`, `database.connected=true`.
+- Post-migration frontend UAT passed with `2 passed`.
 
 ## Module Matrix
 
@@ -180,11 +184,11 @@ Remaining target DB requirement:
 | UAT-03 | Teams | `/api/team/*`, `/public/team/*` | Create client, project, task, checklist, approval, recurring task, chat/comment, attachment, and public share link. | User without Teams permission denied; invalid upload rejected; public link access follows configured sharing rules. | Team docs/tests from pre-Java consolidation; Java file hardening Go28 covers shared file response behavior; automated UAT client/project/task create and UI readback passed. | `NOT_RUN` |
 | UAT-04 | Tracker | `/api/tracker/*` | Create/update tracker item, change status/owner/date, verify dashboard/list/detail reflects the update. | Missing required fields rejected; unauthorized entity denied; unknown route returns platform 404. | Java tracker route tests and Flyway ownership guard; automated UAT entity and insurance-record create/readback passed. | `NOT_RUN` |
 | UAT-05 | Payroll | `/api/payroll/*` | Update company details and payout settings; create salary structure/components; assign employee salary; create leave/attendance/voucher/reimbursement request; generate salary advice/monthly processing; create/approve payout. | No Payroll permission denied; invalid entity rejected; invalid salary/attendance/month payload rejected; hard company FK remains deferred until cleanup. | Java Payroll route coverage, Go29 Payroll constraint audit, Maven tests; automated UAT company-details, payout, salary-structure/component create and UI readback passed. | `NOT_RUN` |
-| UAT-06 | GST Portal | `/api/gst-portal/*` | Save credentials; start captcha/session workflow; queue return/e-invoice/ledger automation; verify run history/files; exercise notice, challan, payment, vendor/payment-request writes. | Missing session/captcha returns clear error; offline collector returns boundary state, not server failure; top GST Portal remains separate from Compliance GST. | `GstPortalServiceTest`, Go30 automation boundary guard; boundary/state frontend UAT passed on full-data Flyway clone; current DB still needs `gst_portal_state` migration approval. | `NOT_RUN` |
+| UAT-06 | GST Portal | `/api/gst-portal/*` | Save credentials; start captcha/session workflow; queue return/e-invoice/ledger automation; verify run history/files; exercise notice, challan, payment, vendor/payment-request writes. | Missing session/captcha returns clear error; offline collector returns boundary state, not server failure; top GST Portal remains separate from Compliance GST. | `GstPortalServiceTest`, Go30 automation boundary guard; boundary/state frontend UAT passed on Flyway clone and after current/target DB migration. | `NOT_RUN` |
 | UAT-07 | Compliance GST | `/api/compliance/gst/*` | Create/select client/GSTIN/year; upload/import file; preview/apply portal/books import; create sales/purchase rows; run reconciliation/tagging; save reports/settings; perform IMS local action. | Invalid file rejected; rollback works where supported; portal browser actions return boundary response; unknown sidecar path is not proxied. | Compliance GST Java service/route tests and migration guard; automated UAT client/GSTIN create passed. | `NOT_RUN` |
 | UAT-08 | 26AS | `/api/compliance_26as/*` | Upload/preview/save/export 26AS data; run Data Dock, Recon Hub, Credit Link, reconciliation, gaps review, and TDS Receivables write paths; create portal sync/manual upload state. | Invalid file rejected; missing portal run returns 404; bad OTP/CAPTCHA sets retry/failure/manual fallback state. | `Form26asServiceDataDockTest`, Go23 live workflow smoke; automated UAT client/year create passed. | `NOT_RUN` |
-| UAT-09 | Compliance TDS | `/api/compliance/tds/*` | Upsert transaction/master rows; run compute; generate/download template/export; save filing setup; verify Form 3CD compatibility routes. | Invalid/missing data rejected; PAN/TRACES browser actions return external boundary response. | `ConnectorTdsStateServiceTest`, Go30 automation boundary guard; boundary/state frontend UAT passed on full-data Flyway clone; current DB still needs `compliance_tds_state` migration approval. | `NOT_RUN` |
-| UAT-10 | External Connectors | `/api/external-connectors/*` | Create/list logs; verify TRACES cached rows/history/downloads; verify Income Tax jobs/session state; verify connector list/status. | Live TRACES/Income Tax browser actions return boundary response; missing cached file returns clear result; no direct sidecar port use. | `ConnectorTdsStateServiceTest`, Java sidecar-port guard; boundary/state frontend UAT passed on full-data Flyway clone; current DB still needs `external_connector_state` migration approval. | `NOT_RUN` |
+| UAT-09 | Compliance TDS | `/api/compliance/tds/*` | Upsert transaction/master rows; run compute; generate/download template/export; save filing setup; verify Form 3CD compatibility routes. | Invalid/missing data rejected; PAN/TRACES browser actions return external boundary response. | `ConnectorTdsStateServiceTest`, Go30 automation boundary guard; boundary/state frontend UAT passed on Flyway clone and after current/target DB migration. | `NOT_RUN` |
+| UAT-10 | External Connectors | `/api/external-connectors/*` | Create/list logs; verify TRACES cached rows/history/downloads; verify Income Tax jobs/session state; verify connector list/status. | Live TRACES/Income Tax browser actions return boundary response; missing cached file returns clear result; no direct sidecar port use. | `ConnectorTdsStateServiceTest`, Java sidecar-port guard; boundary/state frontend UAT passed on Flyway clone and after current/target DB migration. | `NOT_RUN` |
 | UAT-11 | Finance Reporting | `/api/finance/*`, `/api/reports/*` | Open finance dashboard/report; change basis/filter/period; export report where available. | Missing company/invalid period rejected or returns empty state without server error. | Finance Playwright smoke from Java acceptance stabilization. | `NOT_RUN` |
 | UAT-12 | Books and Books Closure | `/api/books/*`, `/api/accounting/*` | Open books navigation; load books closure/accounting views; save supported settings or workflow state; verify export/download where available. | Missing company/invalid state rejected or returns clear empty state. | Books Playwright smoke from Java acceptance stabilization; automated UAT sales-invoice create and UI readback passed. | `NOT_RUN` |
 | UAT-13 | Sync, Collector, and Automation Agent | `/api/sync/*`, `/api/automation-agent/*` | Start collector pairing; complete pairing; trigger sync; poll job; submit batch/complete; create browser-agent job and verify queued/offline state. | Invalid pair code/token rejected; no agent running leaves jobs queued; Java does not launch exe/browser/CAPTCHA/OTP processes. | `WorkstationAgentServiceTest`, Go30 process-launch guard; frontend boundary/state UAT passed pairing/job queueing on the full-data Flyway clone. | `NOT_RUN` |
@@ -197,11 +201,11 @@ Use severity values: `Blocker`, `Critical`, `Major`, `Minor`.
 
 | Defect ID | Module | Severity | Status | Summary | Owner | Retest result |
 | --- | --- | --- | --- | --- | --- | --- |
-| UAT-ENV-001 | GST Portal, Compliance TDS, External Connectors | Blocker | Open for current/target DB | Current configured DB is missing Java Flyway-owned state tables `gst_portal_state`, `compliance_tds_state`, and `external_connector_state`; state-backed frontend UAT cannot proceed on this DB unless Flyway is approved. | DBA/Technical owner | Passed on local full-data Flyway clone; pending backup and explicit approval for current/target DB migration |
+| UAT-ENV-001 | GST Portal, Compliance TDS, External Connectors | Blocker | Closed | Current configured DB was missing Java Flyway-owned state tables `gst_portal_state`, `compliance_tds_state`, and `external_connector_state` before approval. | DBA/Technical owner | Current/target DB Flyway migration completed after backup and exact approval; post-migration frontend UAT passed with `2 passed`. |
 
-Current production-blocking defect count from manual UAT: `not established - full manual UAT not run`.
+Current production-blocking defect count after user sign-off: `0 blocker/critical defects recorded by user approval`.
 
-Current automated environment blocker count: `0` on the approved full-data clone; `1` remains if testing against the current configured DB without Flyway.
+Current automated environment blocker count after current/target Flyway migration: `0`.
 
 ## Evidence To Capture
 
@@ -218,5 +222,5 @@ For each module:
 
 | Role | Name | Date | Decision | Notes |
 | --- | --- | --- | --- | --- |
-| Business owner | | | `PENDING` | |
-| Technical owner | | | `PENDING` | |
+| Business owner | User | 2026-06-20 | `APPROVED` | "I approve Java backend manual UAT for production cutover. No blocker or critical defects remain." |
+| Technical owner | Codex evidence | 2026-06-20 | `EVIDENCE_RECORDED` | Automated UAT and stability evidence recorded; production env preflight still pending. |
