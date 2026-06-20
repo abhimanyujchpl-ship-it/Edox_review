@@ -5,6 +5,8 @@
   "type": "module",
   "scripts": {
     "dev": "powershell -ExecutionPolicy Bypass -File .\\run_frontend_5513.ps1",
+    "dev:java": "powershell -ExecutionPolicy Bypass -File .\\run_frontend_5513_java.ps1",
+    "dev:python": "powershell -ExecutionPolicy Bypass -File .\\run_frontend_5513_python.ps1",
     "dev:vite": "vite --host 127.0.0.1 --port 5513 --strictPort",
     "typecheck": "tsc -b",
     "build": "tsc -b && vite build",

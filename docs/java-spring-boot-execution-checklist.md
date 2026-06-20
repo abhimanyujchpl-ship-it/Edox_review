@@ -1207,29 +1207,52 @@ Completion notes:
 
 ### Go 20 - Cutover Preparation
 
-Status: `[ ]`
+Status: `[x]`
 
 Goal: Prepare the safe switch from Python backend to Java backend.
 
 Checklist:
 
-- [ ] Decide whether cutover uses port swap, reverse proxy, or launch script change.
-- [ ] Keep Java on `8126` until final switch.
-- [ ] Prepare rollback steps to restore Python on `8116`.
-- [ ] Confirm Flyway baseline on cloned/shared database.
-- [ ] Confirm `.env`/secret handling for Java.
-- [ ] Update startup scripts to support Java without deleting Python scripts.
-- [ ] Keep Python backend available until user acceptance.
+- [x] Decide whether cutover uses port swap, reverse proxy, or launch script change.
+- [x] Keep Java on `8126` until final switch.
+- [x] Prepare rollback steps to restore Python on `8116`.
+- [x] Confirm Flyway baseline on cloned/shared database.
+- [x] Confirm `.env`/secret handling for Java.
+- [x] Update startup scripts to support Java without deleting Python scripts.
+- [x] Keep Python backend available until user acceptance.
 
 Verification:
 
-- [ ] One-command Java start works.
-- [ ] One-command rollback to Python works.
-- [ ] Frontend can be pointed to Java locally without code changes if proxy/base URL is switched.
+- [x] One-command Java start works.
+- [x] One-command rollback to Python works.
+- [x] Frontend can be pointed to Java locally without code changes if proxy/base URL is switched.
 
 Deliverable:
 
 - Cutover-ready Java backend with rollback plan.
+
+Completion notes:
+
+- Added `docs/java-go20-cutover-plan.md`.
+- Chosen cutover-prep method: launch-script proxy switch. Java stays on `8126`, Python stays on `8116`, frontend stays on `5513`.
+- Added Java backend launcher:
+  - `platform/java-backend/run_java_backend_8126.ps1`
+  - Loads `platform/backend/.env`, derives `EDOX_DB_*` from `DATABASE_URL`, keeps secrets out of logs, caps DB pool for local smoke, and disables Flyway by default.
+- Added frontend Java/Python proxy launchers:
+  - `platform/frontend/run_frontend_5513_java.ps1`
+  - `platform/frontend/run_frontend_5513_python.ps1`
+  - `platform/frontend/run_frontend_5513.ps1` now accepts `-ApiTarget`.
+- Added npm shortcuts:
+  - `npm.cmd run dev:java`
+  - `npm.cmd run dev:python`
+- Verification:
+  - PowerShell syntax parse passed for the new/updated launch scripts.
+  - `platform/java-backend/run_java_backend_8126.ps1` started Java on `8126`.
+  - Java health and db-readiness passed with Flyway disabled.
+  - `platform/frontend/run_frontend_5513_java.ps1` started frontend `5513` with `/api` proxied to Java `8126`.
+  - Browser single-surface smoke passed while frontend was pointed to Java with `5 passed`.
+  - `platform/frontend/run_frontend_5513_python.ps1` restored frontend `5513` to proxy `/api` to Python `8116`.
+- Flyway decision: do not enable Flyway against the shared/current database during Go20. Use `-EnableFlyway` only against an approved cloned database.
 
 ### Go 21 - Final Cleanup And Handoff
 

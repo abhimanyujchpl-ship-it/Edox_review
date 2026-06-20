@@ -20,6 +20,19 @@ cd platform/java-backend
 mvn spring-boot:run
 ```
 
+Go20 adds a safer cutover-prep launcher that loads `platform/backend/.env`, derives Java DB variables from `DATABASE_URL` when needed, keeps Java on `8126`, and leaves Flyway disabled unless explicitly requested:
+
+```powershell
+cd platform/java-backend
+.\run_java_backend_8126.ps1
+```
+
+Only run Flyway against an approved cloned database:
+
+```powershell
+.\run_java_backend_8126.ps1 -EnableFlyway
+```
+
 Health checks:
 
 - `http://127.0.0.1:8126/api/health`

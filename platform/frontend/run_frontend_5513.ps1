@@ -1,4 +1,17 @@
-$port = 5513
+param(
+  [int]$Port = 5513,
+  [string]$ApiTarget = ""
+)
+
+$port = $Port
+if ([string]::IsNullOrWhiteSpace($ApiTarget)) {
+  $ApiTarget = if ([string]::IsNullOrWhiteSpace($env:VITE_PLATFORM_API_PROXY_TARGET)) {
+    "http://127.0.0.1:8116"
+  } else {
+    $env:VITE_PLATFORM_API_PROXY_TARGET
+  }
+}
+$env:VITE_PLATFORM_API_PROXY_TARGET = $ApiTarget
 
 function Get-ListeningPids {
   try {
@@ -47,4 +60,5 @@ if (-not (Test-Path $vite)) {
 }
 
 Write-Host "Starting frontend on http://127.0.0.1:$port ..."
+Write-Host "Proxying /api to $ApiTarget"
 & $vite --host 127.0.0.1 --port $port --strictPort
