@@ -36,6 +36,26 @@ Breakdown:
 
 All other Payroll tables currently resolve their non-null `entity_id` values to existing `companies.id` rows.
 
+Java readiness wrapper:
+
+```powershell
+platform/java-backend/scripts/run_payroll_constraint_audit.ps1
+```
+
+Use `-FailOnOrphans` on an approved clone when this audit should act as a hard release gate.
+
+2026-06-20 Java readiness rerun:
+
+| Check | Value |
+| --- | --- |
+| Status | `blocked-by-orphans` |
+| Payroll rows with non-null `entity_id` | `341` |
+| Blocking table count | `1` |
+| Blocking row count | `10` |
+| Blocking table | `payroll_master_records` |
+
+The blocker remains the same: company IDs `16`, `17`, and `18` are missing from `companies(id)`.
+
 ## Constraint Decision
 
 Do not add hard foreign keys from Payroll tables to `companies(id)` until the audit exits with no `tables_with_missing_company_ids`.

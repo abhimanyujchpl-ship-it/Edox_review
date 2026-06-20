@@ -496,6 +496,17 @@ class EdoxJnbApiApplicationTests {
     }
 
     @Test
+    void payrollFlywayMigrationDefersHardCompanyForeignKeysUntilCleanupAuditIsClean() throws Exception {
+        String migration = Files.readString(java.nio.file.Path.of("src/main/resources/db/migration/V3__payroll_tables.sql"))
+                .toLowerCase();
+
+        assertThat(migration)
+                .doesNotContain("foreign key (entity_id)")
+                .doesNotContain("references companies")
+                .doesNotContain("references public.companies");
+    }
+
+    @Test
     void form26asFlywayMigrationIsOwnedByJavaPath() {
         assertThat(new ClassPathResource("db/migration/V7__compliance_26as_state.sql").exists()).isTrue();
     }
