@@ -1925,6 +1925,919 @@ public class Form26asService {
         return gapsCsvResponse(rows);
     }
 
+    public Map<String, Object> tdsReceivablesChartOfAccounts(Map<String, String> params) {
+        return tdsrChartOfAccountsResponse(loadState(), params == null ? Map.of() : params);
+    }
+
+    public Map<String, Object> tdsReceivablesTransactions(Map<String, String> params) {
+        return tdsrResponse(loadState(), params == null ? Map.of() : params, null);
+    }
+
+    public Map<String, Object> tdsReceivablesDeducted(Map<String, String> params) {
+        return tdsrResponse(loadState(), params == null ? Map.of() : params, "deducted");
+    }
+
+    public Map<String, Object> tdsReceivablesPaid(Map<String, String> params) {
+        return tdsrResponse(loadState(), params == null ? Map.of() : params, "paid");
+    }
+
+    public Map<String, Object> tdsReceivablesReconciliation(Map<String, String> params) {
+        return tdsrResponse(loadState(), params == null ? Map.of() : params, "reconciliation");
+    }
+
+    public Map<String, Object> saveTdsReceivablesWithoutExpenseTags(Authentication authentication, Map<String, Object> payload, Map<String, String> params) {
+        Map<String, Object> input = payloadOrEmpty(payload);
+        Map<String, List<Map<String, Object>>> state = loadState();
+        Map<String, Object> result = tdsrApplyWithoutExpenseTags(state, input, params == null ? Map.of() : params);
+        String companyId = defaultText(tdsrCompanyId(input), tdsrCompanyId(params));
+        pushAudit(
+                state,
+                actorId(authentication),
+                "TDS_RECEIVABLES_WITHOUT_EXPENSE_TAGS_SAVE",
+                "TdsReceivablesFinalRows",
+                companyId,
+                null,
+                result,
+                map("clientId", companyId)
+        );
+        saveState(state);
+        return result;
+    }
+
+    public Map<String, Object> tdsReceivablesSectionMaps(Map<String, String> params) {
+        Map<String, String> query = params == null ? Map.of() : params;
+        String companyId = tdsrCompanyId(query);
+        if (companyId.isBlank()) {
+            return map("rows", List.of());
+        }
+        List<Map<String, Object>> rows = new ArrayList<>();
+        for (Map<String, Object> row : loadState().get("tdsReceivablesSectionMaps")) {
+            if (clean(first(row, "company_id", "entity_id")).equals(companyId)) {
+                rows.add(new LinkedHashMap<>(row));
+            }
+        }
+        rows.sort(Comparator.comparing(this::updatedSortKey));
+        return map("rows", rows);
+    }
+
+    public Map<String, Object> saveTdsReceivablesSectionMaps(Authentication authentication, Map<String, Object> payload, Map<String, String> params) {
+        Map<String, List<Map<String, Object>>> state = loadState();
+        Map<String, Object> result = tdsrSaveSectionMaps(state, payloadOrEmpty(payload), params == null ? Map.of() : params, actorId(authentication));
+        saveState(state);
+        return result;
+    }
+
+    public Map<String, Object> saveTdsReceivablesFinalRows(Authentication authentication, Map<String, Object> payload, Map<String, String> params) {
+        Map<String, List<Map<String, Object>>> state = loadState();
+        Map<String, Object> result = tdsrSaveFinalRows(state, payloadOrEmpty(payload), params == null ? Map.of() : params);
+        pushAudit(
+                state,
+                actorId(authentication),
+                "TDS_RECEIVABLES_FINAL_ROWS_SAVE",
+                "TdsReceivablesFinalRows",
+                clean(result.get("company_id")),
+                null,
+                result,
+                map("clientId", result.get("company_id"))
+        );
+        saveState(state);
+        return result;
+    }
+
+    public FileResponse exportTdsReceivables(Map<String, String> params) {
+        Map<String, String> query = params == null ? Map.of() : params;
+        Map<String, Object> response = tdsrResponse(loadState(), query, null);
+        String view = defaultText(query.get("view"), asObjectMap(response.get("filters")).get("table"));
+        if (view.isBlank()) {
+            view = "deducted";
+        }
+        String exportFormat = defaultText(query.get("format"), "csv").toLowerCase(Locale.ROOT);
+        List<String> rows = new ArrayList<>();
+        List<String> headers = List.of(
+                "Date",
+                "Branch",
+                "Voucher Type",
+                "Voucher No",
+                "Ref Type",
+                "Ref No",
+                "Party Name",
+                "Party PAN",
+                "Party TAN",
+                "Ledger",
+                "Section",
+                "Taxable Value",
+                "TDS Receivable",
+                "Books Source",
+                "Remarks"
+        );
+        rows.add(String.join(",", headers));
+        for (Map<String, Object> row : mapList(response.get("rows"))) {
+            rows.add(csvLine(List.of(
+                    row.get("accounting_date"),
+                    row.get("branch"),
+                    row.get("voucher_type"),
+                    row.get("voucher_no"),
+                    row.get("ref_type"),
+                    row.get("ref_no"),
+                    row.get("party_name"),
+                    row.get("party_pan"),
+                    row.get("party_tan"),
+                    defaultText(row.get("tds_ledger_name"), row.get("nature_of_transaction_ledger_name")),
+                    defaultText(row.get("section_map"), row.get("section")),
+                    row.get("taxable_value"),
+                    firstNonZero(row.get("tds_accounted"), row.get("tds_receivable_amount")),
+                    row.get("books_source"),
+                    row.get("remarks")
+            )));
+        }
+        boolean asXlsx = "xlsx".equals(exportFormat);
+        return new FileResponse(
+                String.join("\n", rows).getBytes(StandardCharsets.UTF_8),
+                asXlsx ? "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" : "text/csv; charset=utf-8",
+                "tds_receivables_" + view + (asXlsx ? ".xlsx" : ".csv")
+        );
+    }
+
+    private Map<String, Object> tdsrResponse(Map<String, List<Map<String, Object>>> state, Map<String, String> query, String tableOverride) {
+        String companyId = tdsrCompanyId(query);
+        String financialYear = normalizeFinancialYear(firstParam(query, "financial_year", "tax_year"));
+        String booksSource = normalizeBooksSource(firstParam(query, "books_source", "booksSource"));
+        String table = tableOverride == null ? defaultText(firstParam(query, "table"), "all") : tableOverride;
+        if (!Set.of("deducted", "paid", "reconciliation", "all").contains(table)) {
+            table = "all";
+        }
+        String deductedSubview = defaultText(firstParam(query, "deducted_subview"), "all");
+        if (!Set.of("all", "with_expense_party", "with_expense_without_party", "without_expense", "final").contains(deductedSubview)) {
+            deductedSubview = "all";
+        }
+
+        List<Map<String, Object>> rows = tdsrFilterRows(tdsrSelectEntries(state, companyId, financialYear, booksSource), query);
+        List<Map<String, Object>> finalRows = copyRows(rows.stream().filter(this::tdsrIsFinal).toList());
+        List<Map<String, Object>> withoutExpenseRows = copyRows(rows.stream().filter(this::tdsrWithoutExpense).toList());
+        List<Map<String, Object>> withExpenseRows = copyRows(rows.stream().filter(row -> !tdsrWithoutExpense(row)).toList());
+        List<Map<String, Object>> withExpenseWithoutPartyRows = copyRows(withExpenseRows.stream()
+                .filter(row -> clean(row.get("party_name")).isBlank())
+                .toList());
+        List<Map<String, Object>> paidRows = List.of();
+        List<Map<String, Object>> reconciliationRows = new ArrayList<>();
+        for (Map<String, Object> row : rows) {
+            double tdsAccounted = number(row.get("tds_accounted"));
+            reconciliationRows.add(map(
+                    "branch", row.get("branch"),
+                    "tds_ledger_name", row.get("tds_ledger_name"),
+                    "financial_year", row.get("financial_year"),
+                    "total_tds_deducted", row.get("tds_accounted"),
+                    "total_tds_paid", 0,
+                    "difference", row.get("tds_accounted"),
+                    "reconciliation_status", tdsAccounted == 0.0 ? "Matched" : "Mismatch"
+            ));
+        }
+
+        List<Map<String, Object>> activeRows;
+        if ("paid".equals(table)) {
+            activeRows = paidRows;
+        } else if ("reconciliation".equals(table)) {
+            activeRows = reconciliationRows;
+        } else if ("final".equals(deductedSubview)) {
+            activeRows = finalRows;
+        } else if ("without_expense".equals(deductedSubview)) {
+            activeRows = withoutExpenseRows;
+        } else if ("with_expense_party".equals(deductedSubview)) {
+            activeRows = copyRows(withExpenseRows.stream().filter(row -> !clean(row.get("party_name")).isBlank()).toList());
+        } else if ("with_expense_without_party".equals(deductedSubview)) {
+            activeRows = withExpenseWithoutPartyRows;
+        } else {
+            activeRows = rows;
+        }
+        String selectedYear = financialYear;
+        if (selectedYear.isBlank() && !rows.isEmpty()) {
+            selectedYear = clean(rows.getFirst().get("financial_year"));
+        }
+
+        return map(
+                "filters", map(
+                        "financial_year", selectedYear,
+                        "tax_year", selectedYear,
+                        "assessment_year", assessmentYearFromFy(selectedYear),
+                        "month", defaultText(query.get("month"), "all"),
+                        "branch", defaultText(query.get("branch"), ""),
+                        "tds_ledger_name", defaultText(query.get("tds_ledger_name"), ""),
+                        "books_source", defaultText(query.get("books_source"), ""),
+                        "table", table
+                ),
+                "options", tdsrOptions(rows),
+                "summary", tdsrSummary(rows, paidRows, finalRows),
+                "deducted_rows", Set.of("deducted", "all").contains(table) ? activeRows : List.of(),
+                "deducted_with_expense_rows", "all".equals(deductedSubview) ? withExpenseRows : List.of(),
+                "deducted_with_expense_without_party_rows", "all".equals(deductedSubview) ? withExpenseWithoutPartyRows : List.of(),
+                "deducted_without_expense_rows", "all".equals(deductedSubview) ? withoutExpenseRows : List.of(),
+                "deducted_final_rows", Set.of("all", "final").contains(deductedSubview) ? finalRows : List.of(),
+                "paid_rows", Set.of("paid", "all").contains(table) ? paidRows : List.of(),
+                "reconciliation_rows", Set.of("reconciliation", "all").contains(table) ? reconciliationRows : List.of(),
+                "opening_balance_details", List.of(),
+                "uploaded_closing_balance_details", List.of(),
+                "rows", activeRows,
+                "count", activeRows.size(),
+                "opening_closing_reconciliation", Map.of(),
+                "meta", map(
+                        "fast_mode", asBoolean(query.get("fast")),
+                        "deducted_subview", Set.of("deducted", "all").contains(table) ? deductedSubview : "all",
+                        "tds_mapping_category", "tds_receivable",
+                        "tds_receivable_mapping_required", false,
+                        "tds_receivable_mapping_count", state.get("tdsReceivablesSectionMaps").size(),
+                        "tds_receivable_mapping_missing", false,
+                        "tds_receivable_mapping_message", "",
+                        "source", "platform_26as_state"
+                )
+        );
+    }
+
+    private Map<String, Object> tdsrSaveFinalRows(Map<String, List<Map<String, Object>>> state, Map<String, Object> payload, Map<String, String> query) {
+        String companyId = defaultText(tdsrCompanyId(payload), tdsrCompanyId(query));
+        if (companyId.isBlank()) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "Company/entity id is required to save final TDS Receivable rows.");
+        }
+        List<Map<String, Object>> inputRows = mapList(payload.get("rows"));
+        String financialYear = normalizeFinancialYear(firstNonBlank(
+                firstInput(payload, "financial_year", "financialYear", "tax_year"),
+                firstParam(query, "financial_year", "tax_year")
+        ));
+        if (financialYear.isBlank()) {
+            for (Map<String, Object> row : inputRows) {
+                financialYear = tdsrFinancialYear(row);
+                if (!financialYear.isBlank()) {
+                    break;
+                }
+            }
+        }
+        String booksSource = normalizeBooksSource(firstNonBlank(
+                firstInput(payload, "books_source", "booksSource"),
+                firstParam(query, "books_source", "booksSource")
+        ));
+        if (inputRows.isEmpty()) {
+            return map("received", 0, "saved", 0, "company_id", companyId, "financial_year", financialYear, "books_source", booksSource, "rows", List.of());
+        }
+
+        List<Map<String, Object>> scopedRows = new ArrayList<>();
+        for (int index = 0; index < inputRows.size(); index++) {
+            Map<String, Object> row = inputRows.get(index);
+            if (tdsrHasTaxableValue(row)) {
+                scopedRows.add(tdsrMaterializeRow(row, companyId, financialYear, booksSource, index));
+            }
+        }
+
+        int existingIndex = -1;
+        List<Map<String, Object>> finalRows = state.get("tdsReceivablesFinalRows");
+        for (int index = 0; index < finalRows.size(); index++) {
+            Map<String, Object> entry = finalRows.get(index);
+            if (clean(first(entry, "company_id", "entity_id")).equals(companyId)
+                    && normalizeFinancialYear(entry.get("financial_year")).equals(financialYear)
+                    && normalizeBooksSource(first(entry, "books_source", "booksSource")).equals(booksSource)) {
+                existingIndex = index;
+                break;
+            }
+        }
+
+        Map<String, Object> entryPayload = map(
+                "company_id", companyId,
+                "entity_id", companyId,
+                "financial_year", financialYear,
+                "books_source", booksSource,
+                "books_source_label", booksSource.isBlank() ? "All Sources" : tdsrBooksSourceLabel(booksSource),
+                "source_module", "26as_tds_receivables",
+                "rows", scopedRows,
+                "row_count", scopedRows.size(),
+                "cachedAt", System.currentTimeMillis()
+        );
+        if (existingIndex >= 0) {
+            finalRows.get(existingIndex).putAll(entryPayload);
+            finalRows.get(existingIndex).put("updatedAt", nowIso());
+        } else {
+            finalRows.add(createEntity(entryPayload));
+        }
+        List<Map<String, Object>> persisted = tdsrSelectEntries(state, companyId, financialYear, booksSource);
+        return map(
+                "received", inputRows.size(),
+                "skipped", Math.max(inputRows.size() - persisted.size(), 0),
+                "saved", persisted.size(),
+                "company_id", companyId,
+                "financial_year", financialYear,
+                "books_source", booksSource,
+                "rows", persisted
+        );
+    }
+
+    private Map<String, Object> tdsrSaveSectionMaps(Map<String, List<Map<String, Object>>> state, Map<String, Object> payload, Map<String, String> query, String actorId) {
+        String companyId = defaultText(tdsrCompanyId(payload), tdsrCompanyId(query));
+        if (companyId.isBlank()) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "Company/entity id is required to save TDS Receivables section maps.");
+        }
+        List<Map<String, Object>> inputRows = mapList(payload.get("rows"));
+        int inserted = 0;
+        int updated = 0;
+        int skipped = 0;
+        List<Map<String, Object>> changedRows = new ArrayList<>();
+        for (int index = 0; index < inputRows.size(); index++) {
+            Map<String, Object> row = inputRows.get(index);
+            String recordKey = tdsrRecordKey(row, index);
+            if (recordKey.isBlank()) {
+                skipped++;
+                continue;
+            }
+            Map<String, Object> nextPayload = tdsrSectionMapPayload(row, companyId, recordKey);
+            Map<String, Object> existing = null;
+            for (Map<String, Object> entry : state.get("tdsReceivablesSectionMaps")) {
+                if (clean(first(entry, "company_id", "entity_id")).equals(companyId) && clean(entry.get("record_key")).equals(recordKey)) {
+                    existing = entry;
+                    break;
+                }
+            }
+            if (existing != null) {
+                Map<String, Object> before = new LinkedHashMap<>(existing);
+                existing.putAll(nextPayload);
+                existing.put("updatedAt", nowIso());
+                changedRows.add(new LinkedHashMap<>(existing));
+                updated++;
+                pushAudit(state, actorId, "update", "tdsReceivablesSectionMap", clean(existing.get("id")), before, existing, map("clientId", companyId));
+                continue;
+            }
+            Map<String, Object> created = createEntity(nextPayload);
+            state.get("tdsReceivablesSectionMaps").add(created);
+            changedRows.add(new LinkedHashMap<>(created));
+            inserted++;
+            pushAudit(state, actorId, "create", "tdsReceivablesSectionMap", clean(created.get("id")), null, created, map("clientId", companyId));
+        }
+
+        List<Map<String, Object>> rows = new ArrayList<>();
+        for (Map<String, Object> row : state.get("tdsReceivablesSectionMaps")) {
+            if (clean(first(row, "company_id", "entity_id")).equals(companyId)) {
+                rows.add(new LinkedHashMap<>(row));
+            }
+        }
+        rows.sort(Comparator.comparing(this::updatedSortKey));
+        return map("received", inputRows.size(), "inserted", inserted, "updated", updated, "skipped", skipped, "rows", rows, "changed_rows", changedRows);
+    }
+
+    private Map<String, Object> tdsrApplyWithoutExpenseTags(Map<String, List<Map<String, Object>>> state, Map<String, Object> payload, Map<String, String> query) {
+        String companyId = defaultText(tdsrCompanyId(payload), tdsrCompanyId(query));
+        if (companyId.isBlank()) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "company_id is required");
+        }
+        List<Map<String, Object>> inputRows = mapList(payload.get("rows"));
+        int updated = 0;
+        int inserted = 0;
+        int skipped = 0;
+        for (Map<String, Object> row : inputRows) {
+            String recordKey = tdsrRecordKey(row, 0);
+            boolean matched = false;
+            for (Map<String, Object> entry : state.get("tdsReceivablesFinalRows")) {
+                if (!clean(first(entry, "company_id", "entity_id")).equals(companyId)) {
+                    continue;
+                }
+                for (Map<String, Object> savedRow : mapListRef(entry, "rows")) {
+                    if (!tdsrRecordKey(savedRow, 0).equals(recordKey)) {
+                        continue;
+                    }
+                    for (Map.Entry<String, Object> item : row.entrySet()) {
+                        if (item.getValue() != null && !clean(item.getValue()).isBlank()) {
+                            savedRow.put(item.getKey(), item.getValue());
+                        }
+                    }
+                    savedRow.put("updatedAt", nowIso());
+                    entry.put("updatedAt", nowIso());
+                    matched = true;
+                    updated++;
+                    break;
+                }
+                if (matched) {
+                    break;
+                }
+            }
+            if (matched) {
+                continue;
+            }
+            Map<String, Object> materialized = tdsrMaterializeRow(row, companyId, tdsrFinancialYear(row), tdsrBooksSource(row), 0);
+            Map<String, Object> targetEntry = null;
+            for (Map<String, Object> entry : state.get("tdsReceivablesFinalRows")) {
+                if (clean(first(entry, "company_id", "entity_id")).equals(companyId)
+                        && normalizeFinancialYear(entry.get("financial_year")).equals(tdsrFinancialYear(materialized))
+                        && normalizeBooksSource(entry.get("books_source")).equals(tdsrBooksSource(materialized))) {
+                    targetEntry = entry;
+                    break;
+                }
+            }
+            if (targetEntry == null) {
+                targetEntry = createEntity(map(
+                        "company_id", companyId,
+                        "entity_id", companyId,
+                        "financial_year", tdsrFinancialYear(materialized),
+                        "books_source", tdsrBooksSource(materialized),
+                        "source_module", "26as_tds_receivables",
+                        "rows", new ArrayList<Map<String, Object>>(),
+                        "row_count", 0
+                ));
+                state.get("tdsReceivablesFinalRows").add(targetEntry);
+            }
+            List<Map<String, Object>> targetRows = mapListRef(targetEntry, "rows");
+            targetRows.add(materialized);
+            targetEntry.put("row_count", targetRows.size());
+            targetEntry.put("updatedAt", nowIso());
+            inserted++;
+        }
+        return map("detail", "Saved", "received", inputRows.size(), "inserted", inserted, "updated", updated, "skipped", skipped);
+    }
+
+    private Map<String, Object> tdsrChartOfAccountsResponse(Map<String, List<Map<String, Object>>> state, Map<String, String> query) {
+        String companyId = tdsrCompanyId(query);
+        String view = defaultText(query.get("view"), "all");
+        String search = clean(query.get("search")).toLowerCase(Locale.ROOT);
+        List<Map<String, Object>> rows = new ArrayList<>();
+        for (Map<String, Object> row : tdsrSelectEntries(state, companyId, "", "")) {
+            String ledgerName = firstNonBlank(
+                    clean(row.get("tds_ledger_name")),
+                    clean(row.get("nature_of_transaction_ledger_name")),
+                    clean(row.get("party_name"))
+            );
+            if (ledgerName.isBlank()) {
+                continue;
+            }
+            Map<String, Object> out = map(
+                    "record_key", row.get("record_key"),
+                    "ledger_name", ledgerName,
+                    "Ledger Name", ledgerName,
+                    "books_ledger_name", ledgerName,
+                    "Books Ledger Name", ledgerName,
+                    "branch", row.get("branch"),
+                    "party_name", row.get("party_name"),
+                    "Party Name", row.get("party_name"),
+                    "pan", defaultText(row.get("party_pan"), row.get("pan")),
+                    "PAN", defaultText(row.get("party_pan"), row.get("pan")),
+                    "tan", defaultText(row.get("party_tan"), row.get("tan")),
+                    "TAN", defaultText(row.get("party_tan"), row.get("tan")),
+                    "category", "TDS Receivable",
+                    "source_module", "26as_tds_receivables"
+            );
+            StringBuilder haystack = new StringBuilder();
+            for (Object value : out.values()) {
+                haystack.append(clean(value).toLowerCase(Locale.ROOT)).append(" | ");
+            }
+            if (search.isBlank() || haystack.toString().contains(search)) {
+                rows.add(out);
+            }
+        }
+        List<Map<String, Object>> mappings = new ArrayList<>();
+        for (Map<String, Object> row : state.get("tdsReceivablesSectionMaps")) {
+            if (!companyId.isBlank() && !clean(first(row, "company_id", "entity_id")).equals(companyId)) {
+                continue;
+            }
+            mappings.add(map(
+                    "record_key", row.get("record_key"),
+                    "ledger_name", defaultText(row.get("tds_ledger_name"), row.get("party_name")),
+                    "section", row.get("section_map"),
+                    "section_code", row.get("section_map"),
+                    "mapping_update", defaultText(row.get("section_map_status"), "Manual"),
+                    "branch", row.get("branch")
+            ));
+        }
+        return map(
+                "ingestion_type", "chart_of_accounts",
+                "view", view,
+                "found", !rows.isEmpty() || !mappings.isEmpty(),
+                "rows", Set.of("all", "preview").contains(view) ? rows : List.of(),
+                "count", rows.size(),
+                "mappings", Set.of("all", "mapping").contains(view) ? mappings : List.of(),
+                "mapping_count", mappings.size()
+        );
+    }
+
+    private List<Map<String, Object>> tdsrSelectEntries(Map<String, List<Map<String, Object>>> state, String companyId, String financialYear, String booksSource) {
+        String requestedFinancialYear = normalizeFinancialYear(financialYear);
+        String requestedBooksSource = normalizeBooksSource(booksSource);
+        List<Map<String, Object>> rows = new ArrayList<>();
+        for (Map<String, Object> entry : state.get("tdsReceivablesFinalRows")) {
+            String entryCompanyId = clean(first(entry, "company_id", "entity_id"));
+            if (!companyId.isBlank() && !entryCompanyId.equals(companyId)) {
+                continue;
+            }
+            String entryFinancialYear = normalizeFinancialYear(first(entry, "financial_year", "financialYear"));
+            if (!requestedFinancialYear.isBlank() && !entryFinancialYear.isBlank() && !entryFinancialYear.equals(requestedFinancialYear)) {
+                continue;
+            }
+            String entryBooksSource = normalizeBooksSource(first(entry, "books_source", "booksSource"));
+            if (!requestedBooksSource.isBlank() && !entryBooksSource.isBlank() && !entryBooksSource.equals(requestedBooksSource)) {
+                continue;
+            }
+            List<Map<String, Object>> entryRows = mapList(entry.get("rows"));
+            for (int index = 0; index < entryRows.size(); index++) {
+                rows.add(tdsrMaterializeRow(
+                        entryRows.get(index),
+                        defaultText(companyId, entryCompanyId),
+                        defaultText(entryFinancialYear, requestedFinancialYear),
+                        defaultText(entryBooksSource, requestedBooksSource),
+                        index
+                ));
+            }
+        }
+        return tdsrDedupeRows(rows);
+    }
+
+    private List<Map<String, Object>> tdsrFilterRows(List<Map<String, Object>> rows, Map<String, String> query) {
+        List<Map<String, Object>> result = new ArrayList<>(rows);
+        String financialYear = normalizeFinancialYear(firstParam(query, "financial_year", "tax_year"));
+        if (!financialYear.isBlank()) {
+            result.removeIf(row -> !tdsrFinancialYear(row).isBlank() && !tdsrFinancialYear(row).equals(financialYear));
+        }
+        String month = clean(query.get("month"));
+        if (!month.isBlank() && !"all".equalsIgnoreCase(month)) {
+            String paddedMonth = month.length() == 1 ? "0" + month : month;
+            result.removeIf(row -> {
+                String rowMonth = tdsrMonthValue(row);
+                return !rowMonth.equals(month) && !rowMonth.endsWith("-" + paddedMonth);
+            });
+        }
+        String branch = clean(query.get("branch"));
+        if (!branch.isBlank()) {
+            result.removeIf(row -> !clean(row.get("branch")).equals(branch));
+        }
+        String ledgerName = clean(query.get("tds_ledger_name"));
+        if (!ledgerName.isBlank()) {
+            result.removeIf(row -> !clean(row.get("tds_ledger_name")).equals(ledgerName));
+        }
+        String booksSource = normalizeBooksSource(firstParam(query, "books_source", "booksSource"));
+        if (!booksSource.isBlank()) {
+            result.removeIf(row -> !tdsrBooksSource(row).isBlank() && !tdsrBooksSource(row).equals(booksSource));
+        }
+        return result;
+    }
+
+    private List<Map<String, Object>> tdsrDedupeRows(List<Map<String, Object>> rows) {
+        Set<String> seen = new LinkedHashSet<>();
+        List<Map<String, Object>> deduped = new ArrayList<>();
+        for (int index = 0; index < rows.size(); index++) {
+            Map<String, Object> row = rows.get(index);
+            String key = tdsrRecordKey(row, index);
+            if (seen.add(key)) {
+                deduped.add(row);
+            }
+        }
+        return deduped;
+    }
+
+    private Map<String, Object> tdsrMaterializeRow(Map<String, Object> row, String companyId, String financialYear, String booksSource, int index) {
+        Map<String, Object> sourceRow = new LinkedHashMap<>(row);
+        String rowFinancialYear = defaultText(tdsrFinancialYear(sourceRow), normalizeFinancialYear(financialYear));
+        String sourceLabel = defaultText(tdsrPick(sourceRow, "books_source", "booksSource", "data_source", "source"), tdsrBooksSourceLabel(booksSource));
+        String recordKey = tdsrRecordKey(sourceRow, index);
+        String accountingDate = dateKey(tdsrPick(sourceRow, "accounting_date", "transaction_date", "invoice_date", "date"));
+        String section = clean(tdsrPick(
+                sourceRow,
+                "section_map",
+                "manual_section",
+                "section",
+                "section_code",
+                "section_no",
+                "sectionNo",
+                "section_number",
+                "mapped_section",
+                "applicable_section",
+                "tds_section",
+                "tds_section_code",
+                "tds_tcs_section"
+        )).toUpperCase(Locale.ROOT);
+        double taxableValue = tdsrAmount(
+                sourceRow,
+                "taxable_value",
+                "taxableValue",
+                "booksTaxable",
+                "taxableAmount",
+                "transaction_section_taxable_value",
+                "mapped_taxable_value",
+                "amount_paid_or_credited",
+                "total_invoice_amount"
+        );
+        double tdsAmount = tdsrAmount(
+                sourceRow,
+                "tds_accounted",
+                "tds_tcs_accounted",
+                "tdsTcsAccounted",
+                "tds_receivable_amount",
+                "tds_deducted",
+                "tdsDeducted",
+                "tds_amount",
+                "tdsAmount",
+                "tax_deducted",
+                "booksTdsAmount"
+        );
+        String partyName = clean(tdsrPick(sourceRow, "party_name", "partyName", "Party Name", "deductee_name", "vendor_name", "customer_name", "name"));
+        String partyTan = clean(tdsrPick(sourceRow, "party_tan", "partyTan", "Party TAN", "tan", "TAN")).toUpperCase(Locale.ROOT);
+        String partyPan = clean(tdsrPick(sourceRow, "party_pan", "partyPan", "Party PAN", "pan", "PAN")).toUpperCase(Locale.ROOT);
+        String status = clean(first(sourceRow, "section_map_status", "status"));
+        Map<String, Object> materialized = new LinkedHashMap<>(sourceRow);
+        materialized.put("id", defaultText(sourceRow.get("id"), recordKey));
+        materialized.put("source", sourceLabel);
+        materialized.put("source_tag", defaultText(sourceRow.get("source_tag"), "TDS_RECEIVABLES"));
+        materialized.put("record_key", recordKey);
+        materialized.put("receivable_record_key", recordKey);
+        materialized.put("company_id", companyId);
+        materialized.put("entity_id", companyId);
+        materialized.put("client_id", firstNonBlank(clean(sourceRow.get("client_id")), clean(sourceRow.get("clientId")), companyId));
+        materialized.put("financial_year", rowFinancialYear);
+        materialized.put("assessment_year", defaultText(sourceRow.get("assessment_year"), assessmentYearFromFy(rowFinancialYear)));
+        materialized.put("books_source", defaultText(sourceRow.get("books_source"), sourceLabel));
+        materialized.put("data_source", defaultText(sourceRow.get("data_source"), sourceLabel));
+        materialized.put("accounting_date", defaultText(accountingDate, tdsrPick(sourceRow, "accounting_date", "transaction_date", "date")));
+        materialized.put("transaction_date", defaultText(accountingDate, tdsrPick(sourceRow, "transaction_date", "accounting_date", "date")));
+        materialized.put("invoice_date", defaultText(sourceRow.get("invoice_date"), accountingDate));
+        materialized.put("branch", clean(tdsrPick(sourceRow, "branch", "Branch")));
+        materialized.put("edox_id", clean(tdsrPick(sourceRow, "edox_id", "edoxId", "EDOX ID", "Edox ID")));
+        materialized.put("voucher_type", clean(tdsrPick(sourceRow, "voucher_type", "voucherType", "Voucher Type")));
+        materialized.put("voucher_no", clean(tdsrPick(sourceRow, "voucher_no", "voucherNo", "Voucher Number")));
+        materialized.put("ref_type", clean(tdsrPick(sourceRow, "ref_type", "refType", "Reference Type")));
+        materialized.put("ref_no", clean(tdsrPick(sourceRow, "ref_no", "refNo", "Reference Number")));
+        materialized.put("party_name", partyName);
+        materialized.put("party_tan", partyTan);
+        materialized.put("tan", partyTan);
+        materialized.put("party_pan", partyPan);
+        materialized.put("pan", partyPan);
+        materialized.put("tds_ledger_name", clean(tdsrPick(sourceRow, "tds_ledger_name", "tdsLedgerName", "TDS/TCS Ledger Name")));
+        materialized.put("nature_of_transaction_ledger_name", clean(tdsrPick(
+                sourceRow,
+                "nature_of_transaction_ledger_name",
+                "natureOfTransactionLedgerName",
+                "mapped_nature_of_expense",
+                "nature_of_expense",
+                "expense_ledger_name",
+                "sales_ledger_name",
+                "income_ledger_name",
+                "against_ledger"
+        )));
+        materialized.put("section_map", section);
+        materialized.put("section_map_status", "manual".equalsIgnoreCase(status) ? "Manual" : defaultText(sourceRow.get("section_map_status"), "Auto"));
+        materialized.put("section", section);
+        materialized.put("section_code", section);
+        materialized.put("taxable_value", round2(taxableValue));
+        materialized.put("taxableAmount", round2(taxableValue));
+        materialized.put("booksTaxable", round2(taxableValue));
+        materialized.put("amount_paid_or_credited", round2(taxableValue));
+        materialized.put("total_invoice_amount", round2(taxableValue));
+        materialized.put("tds_accounted", round2(tdsAmount));
+        materialized.put("tds_tcs_accounted", round2(tdsAmount));
+        materialized.put("tds_receivable_amount", round2(tdsAmount));
+        materialized.put("tds_payable_amount", 0);
+        materialized.put("tds_deducted", round2(tdsAmount));
+        materialized.put("tdsDeducted", round2(tdsAmount));
+        materialized.put("booksTdsAmount", round2(tdsAmount));
+        materialized.put("remarks", clean(sourceRow.get("remarks")));
+        materialized.put("source_module", defaultText(sourceRow.get("source_module"), "26as_tds_receivables"));
+        return materialized;
+    }
+
+    private Map<String, Object> tdsrSectionMapPayload(Map<String, Object> row, String companyId, String recordKey) {
+        return map(
+                "company_id", companyId,
+                "entity_id", companyId,
+                "record_key", recordKey,
+                "edox_id", clean(tdsrPick(row, "edox_id", "edoxId", "EDOX ID", "Edox ID")),
+                "branch", clean(tdsrPick(row, "branch", "Branch")),
+                "accounting_date", clean(tdsrPick(row, "accounting_date", "transaction_date", "date")),
+                "voucher_type", clean(tdsrPick(row, "voucher_type", "voucherType", "Voucher Type")),
+                "voucher_no", clean(tdsrPick(row, "voucher_no", "voucherNo", "Voucher Number")),
+                "ref_type", clean(tdsrPick(row, "ref_type", "refType", "Reference Type")),
+                "ref_no", clean(tdsrPick(row, "ref_no", "refNo", "Reference Number")),
+                "party_name", clean(tdsrPick(row, "party_name", "partyName", "Party Name")),
+                "party_tan", clean(tdsrPick(row, "party_tan", "partyTan", "Party TAN", "party_pan", "partyPan", "Party PAN")).toUpperCase(Locale.ROOT),
+                "tds_ledger_name", clean(tdsrPick(row, "tds_ledger_name", "tdsLedgerName", "TDS/TCS Ledger Name")),
+                "source", tdsrPick(row, "source", "books_source", "data_source"),
+                "books_source", tdsrPick(row, "books_source", "data_source", "source"),
+                "data_source", tdsrPick(row, "data_source", "books_source", "source"),
+                "taxable_value", tdsrAmount(row, "taxable_value", "taxableAmount", "mapped_taxable_value", "amount_paid_or_credited"),
+                "tds_accounted", tdsrAmount(row, "tds_accounted", "tds_tcs_accounted", "tds_receivable_amount", "tds_deducted", "tds_amount"),
+                "section_map", clean(tdsrPick(row, "section_map", "section", "section_code", "manual_section")).toUpperCase(Locale.ROOT),
+                "section_map_status", "manual".equalsIgnoreCase(clean(first(row, "section_map_status", "status"))) ? "Manual" : "Auto",
+                "remarks", clean(row.get("remarks")),
+                "financial_year", tdsrFinancialYear(row),
+                "month_bucket", defaultText(row.get("month_bucket"), row.get("month")),
+                "month_label", clean(row.get("month_label")),
+                "source_module", "26as_tds_receivables"
+        );
+    }
+
+    private Map<String, Object> tdsrOptions(List<Map<String, Object>> rows) {
+        List<String> years = tdsrUniqueSorted(rows.stream().map(this::tdsrFinancialYear).toList());
+        List<String> months = tdsrUniqueSorted(rows.stream().map(this::tdsrMonthValue).toList());
+        List<Map<String, Object>> monthOptions = new ArrayList<>();
+        monthOptions.add(map("value", "all", "label", "All"));
+        for (String month : months) {
+            if (!month.isBlank()) {
+                monthOptions.add(map("value", month, "label", month));
+            }
+        }
+        return map(
+                "financial_years", years,
+                "tax_years", years,
+                "months", monthOptions,
+                "branches", tdsrUniqueSorted(rows.stream().map(row -> clean(row.get("branch"))).toList()),
+                "tds_ledger_names", tdsrUniqueSorted(rows.stream().map(row -> clean(row.get("tds_ledger_name"))).toList()),
+                "books_sources", tdsrUniqueSorted(rows.stream().map(row -> defaultText(row.get("books_source"), row.get("data_source"))).toList())
+        );
+    }
+
+    private Map<String, Object> tdsrSummary(List<Map<String, Object>> deductedRows, List<Map<String, Object>> paidRows, List<Map<String, Object>> finalRows) {
+        double totalDeducted = round2(deductedRows.stream()
+                .mapToDouble(row -> number(firstNonZero(row.get("tds_accounted"), row.get("tds_receivable_amount"), row.get("tds_deducted"))))
+                .sum());
+        double totalPaid = round2(paidRows.stream()
+                .mapToDouble(row -> number(firstNonZero(row.get("tds_paid"), row.get("paid_amount"))))
+                .sum());
+        double difference = round2(totalDeducted - totalPaid);
+        List<Map<String, Object>> withoutExpense = deductedRows.stream().filter(this::tdsrWithoutExpense).toList();
+        List<Map<String, Object>> withExpense = deductedRows.stream().filter(row -> !tdsrWithoutExpense(row)).toList();
+        return map(
+                "opening_balance", 0,
+                "opening_balance_calculated", 0,
+                "uploaded_opening_balance", 0,
+                "total_tds_deducted", totalDeducted,
+                "closing_balance_calculated", difference,
+                "calculated_closing_balance", difference,
+                "total_tds_paid", totalPaid,
+                "uploaded_closing_balance", 0,
+                "difference", difference,
+                "reconciliation_status", Math.abs(difference) <= 1 ? "Matched" : "Mismatch",
+                "closing_difference_vs_uploaded", difference,
+                "closing_balance_matches_uploaded", Math.abs(difference) <= 1,
+                "tds_deducted_total", totalDeducted,
+                "tds_paid_total", totalPaid,
+                "deducted_count", deductedRows.size(),
+                "deducted_with_expense_count", withExpense.size(),
+                "deducted_with_expense_without_party_count", withExpense.stream().filter(row -> clean(row.get("party_name")).isBlank()).count(),
+                "deducted_without_expense_count", withoutExpense.size(),
+                "deducted_final_count", finalRows.size(),
+                "paid_count", paidRows.size(),
+                "active_count", deductedRows.size()
+        );
+    }
+
+    private boolean tdsrHasTaxableValue(Map<String, Object> row) {
+        return Math.abs(tdsrAmount(
+                row,
+                "taxable_value",
+                "taxableValue",
+                "booksTaxable",
+                "taxableAmount",
+                "transaction_section_taxable_value",
+                "mapped_taxable_value",
+                "amount_paid_or_credited",
+                "total_invoice_amount"
+        )) > 1e-9;
+    }
+
+    private boolean tdsrIsFinal(Map<String, Object> row) {
+        return tdsrHasTaxableValue(row) && !clean(first(row, "section_map", "section", "section_code")).isBlank();
+    }
+
+    private boolean tdsrWithoutExpense(Map<String, Object> row) {
+        return clean(first(row, "nature_of_transaction_ledger_name", "mapped_nature_of_expense", "expense_tag")).isBlank();
+    }
+
+    private String tdsrCompanyId(Object source) {
+        if (!(source instanceof Map<?, ?> rawMap)) {
+            return "";
+        }
+        Map<String, Object> map = new LinkedHashMap<>();
+        rawMap.forEach((key, value) -> map.put(String.valueOf(key), value));
+        return clean(first(map, "company_id", "companyId", "entity_id", "entityId", "client_id", "clientId"));
+    }
+
+    private String tdsrRecordKey(Map<String, Object> row, int index) {
+        String explicit = clean(tdsrPick(
+                row,
+                "record_key",
+                "receivable_record_key",
+                "without_expense_record_key",
+                "voucher_key",
+                "edox_id",
+                "edoxId",
+                "EDOX ID",
+                "Edox ID"
+        ));
+        if (!explicit.isBlank()) {
+            return explicit.startsWith("RCV|") ? explicit : "RCV|" + explicit;
+        }
+        List<String> parts = List.of(
+                clean(tdsrPick(row, "branch", "Branch")),
+                clean(tdsrPick(row, "accounting_date", "accountingDate", "Accounting Date", "transaction_date", "date")),
+                clean(tdsrPick(row, "voucher_type", "voucherType", "Voucher Type")),
+                clean(tdsrPick(row, "voucher_no", "voucherNo", "Voucher Number")),
+                clean(tdsrPick(row, "ref_type", "refType", "Reference Type")),
+                clean(tdsrPick(row, "ref_no", "refNo", "Reference Number")),
+                clean(tdsrPick(row, "party_name", "partyName", "Party Name")),
+                clean(tdsrPick(row, "party_tan", "partyTan", "Party TAN", "party_pan", "partyPan", "Party PAN")),
+                clean(tdsrPick(row, "tds_ledger_name", "tdsLedgerName", "TDS/TCS Ledger Name"))
+        );
+        if (parts.stream().anyMatch(part -> !part.isBlank())) {
+            return "RCV|" + String.join("|", parts);
+        }
+        return "RCV|row-" + (index + 1);
+    }
+
+    private String tdsrFinancialYear(Map<String, Object> row) {
+        String explicit = normalizeFinancialYear(first(row, "financial_year", "financialYear", "tax_year", "taxYear"));
+        if (!explicit.isBlank()) {
+            return explicit;
+        }
+        String dateValue = dateKey(tdsrPick(row, "accounting_date", "transaction_date", "invoice_date", "date"));
+        if (dateValue.length() < 7) {
+            return "";
+        }
+        try {
+            int year = Integer.parseInt(dateValue.substring(0, 4));
+            int month = Integer.parseInt(dateValue.substring(5, 7));
+            int start = month >= 4 ? year : year - 1;
+            return start + "-" + String.format("%02d", (start + 1) % 100);
+        } catch (RuntimeException exc) {
+            return "";
+        }
+    }
+
+    private String tdsrBooksSource(Map<String, Object> row) {
+        return normalizeBooksSource(tdsrPick(
+                row,
+                "books_source",
+                "booksSource",
+                "data_source",
+                "dataSource",
+                "source",
+                "Source",
+                "transaction_section_source",
+                "ledger_transaction_source"
+        ));
+    }
+
+    private String tdsrBooksSourceLabel(Object value) {
+        String normalized = normalizeBooksSource(value);
+        return switch (normalized) {
+            case "edox_connector" -> "Edox Connector";
+            case "edox_books" -> "Edox Books";
+            case "tally_ledger" -> "Tally-Ledger";
+            case "tally_transaction" -> "Tally-Transaction";
+            case "zoho_ledger" -> "Zoho-Ledger";
+            case "zoho_transaction" -> "Zoho-Transaction";
+            case "tally" -> "Tally";
+            case "zoho" -> "Zoho";
+            default -> clean(value);
+        };
+    }
+
+    private double tdsrAmount(Map<String, Object> row, String... keys) {
+        return firstAmount(row, keys);
+    }
+
+    private String tdsrMonthValue(Map<String, Object> row) {
+        String explicit = defaultText(row.get("month_bucket"), row.get("month"));
+        if (!explicit.isBlank() && !"all".equalsIgnoreCase(explicit)) {
+            return explicit;
+        }
+        String dateValue = dateKey(first(row, "accounting_date", "transaction_date", "invoice_date"));
+        return dateValue.length() >= 7 ? dateValue.substring(0, 7) : "";
+    }
+
+    private Object tdsrPick(Map<String, Object> row, String... keys) {
+        for (String key : keys) {
+            Object value = row.get(key);
+            if (value != null && !clean(value).isBlank()) {
+                return value;
+            }
+        }
+        Map<String, Object> lookup = new LinkedHashMap<>();
+        for (Map.Entry<String, Object> entry : row.entrySet()) {
+            lookup.put(tdsrToken(entry.getKey()), entry.getValue());
+        }
+        for (String key : keys) {
+            Object value = lookup.get(tdsrToken(key));
+            if (value != null && !clean(value).isBlank()) {
+                return value;
+            }
+        }
+        return "";
+    }
+
+    private String tdsrToken(String key) {
+        return clean(key).toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]+", "");
+    }
+
+    private List<String> tdsrUniqueSorted(List<String> values) {
+        Set<String> unique = new LinkedHashSet<>();
+        for (String value : values) {
+            String text = clean(value);
+            if (!text.isBlank()) {
+                unique.add(text);
+            }
+        }
+        List<String> result = new ArrayList<>(unique);
+        Collections.sort(result);
+        return result;
+    }
+
     private record ClientYearScope(String clientId, String financialYear, Set<String> clientYearIds, boolean hasYearFilter) {
     }
 

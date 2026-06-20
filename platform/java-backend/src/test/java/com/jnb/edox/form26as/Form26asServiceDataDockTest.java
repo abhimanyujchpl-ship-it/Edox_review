@@ -585,6 +585,180 @@ class Form26asServiceDataDockTest {
                 .isEqualTo(HttpStatus.BAD_REQUEST);
     }
 
+    @Test
+    void tdsReceivablesRoutesMatchPythonContract() {
+        AtomicReference<Map<String, Object>> state = stateReference(stateMap(
+                "tdsReceivablesFinalRows", List.of(stateMap(
+                        "id", "TDSR1",
+                        "company_id", "E1",
+                        "entity_id", "E1",
+                        "financial_year", "2025-26",
+                        "books_source", "edox_connector",
+                        "rows", List.of(
+                                stateMap(
+                                        "record_key", "ROW1",
+                                        "accounting_date", "2025-04-10",
+                                        "branch", "Bengaluru",
+                                        "voucher_type", "Journal",
+                                        "voucher_no", "JV-1",
+                                        "ref_type", "Invoice",
+                                        "ref_no", "INV-1",
+                                        "party_name", "Customer One",
+                                        "party_tan", "ABCD12345E",
+                                        "party_pan", "ABCDE1234F",
+                                        "tds_ledger_name", "TDS Receivable",
+                                        "nature_of_transaction_ledger_name", "Professional Fees",
+                                        "section_map", "194J",
+                                        "taxable_value", 1000,
+                                        "tds_accounted", 100,
+                                        "books_source", "edox_connector",
+                                        "remarks", "Booked"
+                                ),
+                                stateMap(
+                                        "record_key", "ROW2",
+                                        "accounting_date", "2025-05-11",
+                                        "branch", "Bengaluru",
+                                        "party_name", "",
+                                        "tds_ledger_name", "TDS Receivable",
+                                        "taxable_value", 500,
+                                        "tds_accounted", 50,
+                                        "books_source", "edox_connector"
+                                )
+                        )
+                )),
+                "tdsReceivablesSectionMaps", List.of(stateMap(
+                        "id", "MAP1",
+                        "company_id", "E1",
+                        "record_key", "RCV|ROW1",
+                        "tds_ledger_name", "TDS Receivable",
+                        "section_map", "194J",
+                        "section_map_status", "Manual",
+                        "updatedAt", "2026-01-01T00:00:00Z"
+                ))
+        ));
+        Form26asService service = service(state);
+
+        Map<String, Object> transactions = service.tdsReceivablesTransactions(Map.of(
+                "company_id", "E1",
+                "financial_year", "2025-26",
+                "books_source", "edox_connector"
+        ));
+        assertThat(transactions)
+                .containsEntry("count", 2);
+        assertThat(map(transactions, "summary"))
+                .containsEntry("total_tds_deducted", 150.0)
+                .containsEntry("deducted_final_count", 1);
+        assertThat(row(transactions, "rows", 0))
+                .containsEntry("record_key", "RCV|ROW1")
+                .containsEntry("section", "194J")
+                .containsEntry("tds_receivable_amount", 100.0);
+        assertThat(String.valueOf(map(transactions, "options").get("financial_years"))).contains("2025-26");
+
+        Map<String, Object> finalSubview = service.tdsReceivablesDeducted(Map.of("company_id", "E1", "deducted_subview", "final"));
+        assertThat(finalSubview).containsEntry("count", 1);
+        assertThat(row(finalSubview, "rows", 0)).containsEntry("record_key", "RCV|ROW1");
+
+        Map<String, Object> withoutExpense = service.tdsReceivablesDeducted(Map.of("company_id", "E1", "deducted_subview", "without_expense"));
+        assertThat(withoutExpense).containsEntry("count", 1);
+        assertThat(row(withoutExpense, "rows", 0)).containsEntry("record_key", "RCV|ROW2");
+
+        assertThat(service.tdsReceivablesPaid(Map.of("company_id", "E1"))).containsEntry("count", 0);
+        Map<String, Object> reconciliation = service.tdsReceivablesReconciliation(Map.of("company_id", "E1"));
+        assertThat(reconciliation).containsEntry("count", 2);
+        assertThat(row(reconciliation, "rows", 0)).containsEntry("reconciliation_status", "Mismatch");
+
+        Map<String, Object> chart = service.tdsReceivablesChartOfAccounts(Map.of("company_id", "E1", "search", "receivable"));
+        assertThat(chart)
+                .containsEntry("found", true)
+                .containsEntry("count", 2)
+                .containsEntry("mapping_count", 1);
+
+        Map<String, Object> savedMaps = service.tdsReceivablesSectionMaps(Map.of("company_id", "E1"));
+        assertThat(row(savedMaps, "rows", 0)).containsEntry("record_key", "RCV|ROW1");
+
+        Form26asService.FileResponse exported = service.exportTdsReceivables(Map.of("company_id", "E1", "format", "csv"));
+        String body = new String(exported.content(), StandardCharsets.UTF_8);
+        assertThat(exported.contentType()).isEqualTo("text/csv; charset=utf-8");
+        assertThat(exported.filename()).isEqualTo("tds_receivables_all.csv");
+        assertThat(body)
+                .contains("Date,Branch,Voucher Type")
+                .contains("\"Customer One\"")
+                .contains("\"TDS Receivable\"");
+    }
+
+    @Test
+    void tdsReceivablesMutationsAndValidationMatchPythonContract() {
+        AtomicReference<Map<String, Object>> state = stateReference(stateMap());
+        Form26asService service = service(state);
+
+        Map<String, Object> savedFinal = service.saveTdsReceivablesFinalRows(null, stateMap(
+                "company_id", "E2",
+                "financial_year", "2025-26",
+                "books_source", "edox_connector",
+                "rows", List.of(stateMap(
+                        "record_key", "ROW3",
+                        "accounting_date", "2025-06-12",
+                        "party_name", "Customer Two",
+                        "tds_ledger_name", "TDS Receivable",
+                        "section_map", "194J",
+                        "taxable_value", 700,
+                        "tds_accounted", 70
+                ))
+        ), Map.of());
+        assertThat(savedFinal)
+                .containsEntry("received", 1)
+                .containsEntry("saved", 1)
+                .containsEntry("company_id", "E2");
+        assertThat(lastAuditAction(state.get())).isEqualTo("TDS_RECEIVABLES_FINAL_ROWS_SAVE");
+
+        Map<String, Object> withoutExpense = service.saveTdsReceivablesWithoutExpenseTags(null, stateMap(
+                "company_id", "E2",
+                "rows", List.of(stateMap(
+                        "record_key", "RCV|ROW3",
+                        "nature_of_transaction_ledger_name", "Professional Fees",
+                        "remarks", "Tagged"
+                ))
+        ), Map.of());
+        assertThat(withoutExpense)
+                .containsEntry("detail", "Saved")
+                .containsEntry("updated", 1);
+        assertThat(lastAuditAction(state.get())).isEqualTo("TDS_RECEIVABLES_WITHOUT_EXPENSE_TAGS_SAVE");
+
+        Map<String, Object> savedMaps = service.saveTdsReceivablesSectionMaps(null, stateMap(
+                "company_id", "E2",
+                "rows", List.of(stateMap(
+                        "record_key", "RCV|ROW3",
+                        "tds_ledger_name", "TDS Receivable",
+                        "section_map", "194J",
+                        "taxable_value", 700,
+                        "tds_accounted", 70
+                ))
+        ), Map.of());
+        assertThat(savedMaps)
+                .containsEntry("received", 1)
+                .containsEntry("inserted", 1);
+        assertThat(row(savedMaps, "rows", 0)).containsEntry("record_key", "RCV|ROW3");
+        assertThat(lastAuditAction(state.get())).isEqualTo("create");
+
+        Map<String, Object> transactions = service.tdsReceivablesTransactions(Map.of("company_id", "E2"));
+        assertThat(row(transactions, "rows", 0))
+                .containsEntry("nature_of_transaction_ledger_name", "Professional Fees")
+                .containsEntry("remarks", "Tagged");
+
+        assertThatThrownBy(() -> service.saveTdsReceivablesFinalRows(null, stateMap("rows", List.of()), Map.of()))
+                .isInstanceOf(ApiException.class)
+                .extracting("status")
+                .isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThatThrownBy(() -> service.saveTdsReceivablesSectionMaps(null, stateMap("rows", List.of()), Map.of()))
+                .isInstanceOf(ApiException.class)
+                .extracting("status")
+                .isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThatThrownBy(() -> service.saveTdsReceivablesWithoutExpenseTags(null, stateMap("rows", List.of()), Map.of()))
+                .isInstanceOf(ApiException.class)
+                .extracting("status")
+                .isEqualTo(HttpStatus.BAD_REQUEST);
+    }
+
     @SuppressWarnings("unchecked")
     private Form26asService service(AtomicReference<Map<String, Object>> state) {
         JdbcTemplate jdbcTemplate = new JdbcTemplate() {

@@ -794,7 +794,7 @@ Checklist:
 - [x] Implement health/dashboard/client/year/profile foundation routes.
 - [x] Implement Books Data Dock routes.
 - [x] Implement 26AS Data Dock routes.
-- [~] Implement Recon Hub, Credit Link, reconciliation, gaps, and TDS Receivables routes.
+- [x] Implement Recon Hub, Credit Link, reconciliation, gaps, and TDS Receivables routes.
 - [ ] Implement Form 26AS portal sync state routes.
 - [~] Implement multipart parser routes for Books/26AS/TRACES uploads.
 - [x] Draft or move Flyway ownership for 26AS state tables before Java owns writes.
@@ -906,6 +906,17 @@ Go 13 findings:
   - `POST /api/compliance_26as/gaps/{gapId}/comment`
   - `PATCH /api/compliance_26as/gaps/bulk`
   - `POST /api/compliance_26as/gaps/export`
+- Added Java TDS Receivables route ownership:
+  - `GET /api/compliance_26as/tds-receivables/chart-of-accounts/saved`
+  - `GET /api/compliance_26as/tds-receivables/accounted/transactions`
+  - `GET /api/compliance_26as/tds-receivables/accounted/deducted`
+  - `GET /api/compliance_26as/tds-receivables/accounted/paid`
+  - `GET /api/compliance_26as/tds-receivables/accounted/reconciliation`
+  - `POST /api/compliance_26as/tds-receivables/accounted/without-expense-tags/save`
+  - `GET /api/compliance_26as/tds-receivables/accounted/section-maps/saved`
+  - `POST /api/compliance_26as/tds-receivables/accounted/section-maps/save`
+  - `POST /api/compliance_26as/tds-receivables/accounted/final-rows/save`
+  - `GET /api/compliance_26as/tds-receivables/accounted/export`
 - Recon Hub and Credilink Java parity tests now cover saved-table save/read, TaxBridge workspace shaping, mapped report summary, audit filtering, CSV export, route ownership, and Java-side state/audit writes.
 - Live Java-vs-Python Recon Hub and Credilink read smoke for user `sai` matched with Java on `8126`, Python on `8116`, DB profile enabled, Flyway disabled, and Java Hikari pool set to five for verification:
   - `/api/compliance_26as/recon-hub/saved-table?...`: `200` / `200`, both `found=false`.
@@ -928,9 +939,15 @@ Go 13 findings:
   - Missing review: `404` / `404`.
   - Ignore without reason: `400` / `400`.
   - Export with a missing id: `200` / `200`; Java follows the repository Python CSV header shape.
-- Remaining Go 13 work is the receivables and portal sync surface: TDS Receivables routes and portal Form 26AS sync state routes.
+- TDS Receivables Java parity tests now cover chart-of-accounts saved rows, transactions, deducted/final subviews, without-expense subviews, paid and reconciliation views, section-map reads/saves, final-row saves, without-expense tag saves, CSV export, validation failures, route ownership, and `TDS_RECEIVABLES_*` audit ownership.
+- Live Java-vs-Python TDS Receivables smoke for user `sai` matched safe read status behavior with Java on `8126`, Python on `8116`, DB profile enabled, Flyway disabled, and Java Hikari pool set to five for verification:
+  - Chart of accounts saved with `company_id=20`: `200` / `200`, both `count=0`, same top-level keys.
+  - Transactions with `company_id=20`: `200` / `200`; Java includes the repository `count` key, while the currently running Python process does not expose it on this view.
+  - Deducted final, paid, reconciliation, and section-map saved views with `company_id=20`: all `200` / `200`, empty safe rows.
+  - Export with `company_id=20&format=csv`: `200` / `200`; Java follows the repository Python `Date,Branch,Voucher Type,...` CSV header, while the currently running Python process still serves an older `Branch,EDOX ID,Accounting Date,...` header.
+- Remaining Go 13 work is now the portal Form 26AS sync state route surface.
 - Verification command: `..\..\.tmp\apache-maven-3.9.9\bin\mvn.cmd test`
-- Result after gaps review/export slice: `Tests run: 49, Failures: 0, Errors: 0, Skipped: 0`.
+- Result after TDS Receivables slice: `Tests run: 51, Failures: 0, Errors: 0, Skipped: 0`.
 
 ### Go 14 - GST Portal Module
 
@@ -1197,3 +1214,4 @@ Each domain go should satisfy this before being marked complete:
 | 2026-06-20 | Go 13 Credilink mutation routes added for save/delete mappings with split-allocation cleanup, audit ownership, 45 passing Java tests, and safe live `400/404` parity smoke. |
 | 2026-06-20 | Go 13 reconciliation routes added for run/list/metrics/dashboard/results/detail/confirm/reject/manual match/unmatch with 47 passing Java tests and safe live read/404 parity smoke. |
 | 2026-06-20 | Go 13 gaps review/export routes added for list/review/ignore/resolve/assign/comment/bulk/export with 49 passing Java tests and safe live status parity smoke. |
+| 2026-06-20 | Go 13 TDS Receivables routes added for chart/accounted reads, section maps, final rows, without-expense tags, and export with 51 passing Java tests and safe live `200` read/export smoke. |

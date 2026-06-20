@@ -309,6 +309,69 @@ public class Form26asController {
         return fileResponse(response);
     }
 
+    @GetMapping("/tds-receivables/chart-of-accounts/saved")
+    public Map<String, Object> tdsReceivablesChartOfAccounts(@RequestParam Map<String, String> params) {
+        return service.tdsReceivablesChartOfAccounts(params);
+    }
+
+    @GetMapping("/tds-receivables/accounted/transactions")
+    public Map<String, Object> tdsReceivablesTransactions(@RequestParam Map<String, String> params) {
+        return service.tdsReceivablesTransactions(params);
+    }
+
+    @GetMapping("/tds-receivables/accounted/deducted")
+    public Map<String, Object> tdsReceivablesDeducted(@RequestParam Map<String, String> params) {
+        return service.tdsReceivablesDeducted(params);
+    }
+
+    @GetMapping("/tds-receivables/accounted/paid")
+    public Map<String, Object> tdsReceivablesPaid(@RequestParam Map<String, String> params) {
+        return service.tdsReceivablesPaid(params);
+    }
+
+    @GetMapping("/tds-receivables/accounted/reconciliation")
+    public Map<String, Object> tdsReceivablesReconciliation(@RequestParam Map<String, String> params) {
+        return service.tdsReceivablesReconciliation(params);
+    }
+
+    @PostMapping("/tds-receivables/accounted/without-expense-tags/save")
+    public Map<String, Object> saveTdsReceivablesWithoutExpenseTags(
+            Authentication authentication,
+            @RequestParam Map<String, String> params,
+            @RequestBody(required = false) Map<String, Object> payload
+    ) {
+        return service.saveTdsReceivablesWithoutExpenseTags(authentication, payload, params);
+    }
+
+    @GetMapping("/tds-receivables/accounted/section-maps/saved")
+    public Map<String, Object> tdsReceivablesSectionMaps(@RequestParam Map<String, String> params) {
+        return service.tdsReceivablesSectionMaps(params);
+    }
+
+    @PostMapping("/tds-receivables/accounted/section-maps/save")
+    public Map<String, Object> saveTdsReceivablesSectionMaps(
+            Authentication authentication,
+            @RequestParam Map<String, String> params,
+            @RequestBody(required = false) Map<String, Object> payload
+    ) {
+        return service.saveTdsReceivablesSectionMaps(authentication, payload, params);
+    }
+
+    @PostMapping("/tds-receivables/accounted/final-rows/save")
+    public Map<String, Object> saveTdsReceivablesFinalRows(
+            Authentication authentication,
+            @RequestParam Map<String, String> params,
+            @RequestBody(required = false) Map<String, Object> payload
+    ) {
+        return service.saveTdsReceivablesFinalRows(authentication, payload, params);
+    }
+
+    @GetMapping("/tds-receivables/accounted/export")
+    public ResponseEntity<byte[]> exportTdsReceivables(@RequestParam Map<String, String> params) {
+        Form26asService.FileResponse response = service.exportTdsReceivables(params);
+        return fileResponse(response);
+    }
+
     private ResponseEntity<byte[]> fileResponse(Form26asService.FileResponse file) {
         return ResponseEntity.ok()
                 .contentType(MediaType.parseMediaType(file.contentType()))
