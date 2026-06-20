@@ -1434,3 +1434,4 @@ Each domain go should satisfy this before being marked complete:
 | 2026-06-20 | Added production-readiness pending plan with Go24-Go35 core work and optional Go36 post-cutover Python retirement cleanup. |
 | 2026-06-20 | Go 24 preparation added guarded Flyway clone-rehearsal script and launcher clone-confirmation guard; actual Flyway rehearsal remains pending cloned DB connection details. |
 | 2026-06-20 | Go 24 Flyway clone rehearsal completed against local public schema-only clone: Flyway baseline and migrations through version `10` succeeded, Java clone startup on `8127` passed, and DB readiness reported Flyway `SUCCESS`. |
+| 2026-06-20 | Go 25 state-write acceptance completed against local clone: added guarded state-write rehearsal script, narrowed missing-state-table write behavior, passed Java tests, and verified API write/readback for 26AS, GST Portal, Compliance GST, Compliance TDS, External Connectors, and Workstation Agent. |

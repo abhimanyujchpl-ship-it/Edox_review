@@ -1197,9 +1197,6 @@ public class ConnectorTdsStateService {
                     json(normalizeState(state, keys))
             );
         } catch (DataAccessException exc) {
-            if (isMissingStateTable(tableName, exc)) {
-                return;
-            }
             throw databaseUnavailable(tableName, exc);
         }
     }

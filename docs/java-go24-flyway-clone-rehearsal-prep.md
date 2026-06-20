@@ -81,6 +81,7 @@ To keep the Java backend running against the cloned DB after Flyway:
 - Expected Java-owned state tables were present after migration:
   - `compliance_26as_state`,
   - `compliance_tds_state`,
+  - `external_connector_state`,
   - `gst_portal_state`,
   - `workstation_agent_state`.
 - Java clone-backed startup passed on port `8127`.

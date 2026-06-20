@@ -1642,9 +1642,6 @@ public class GstPortalService {
                     json(normalizeState(state))
             );
         } catch (DataAccessException exc) {
-            if (isMissingStateTable(exc)) {
-                return;
-            }
             throw databaseUnavailable(exc);
         }
     }
