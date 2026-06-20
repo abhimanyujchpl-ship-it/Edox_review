@@ -14,6 +14,7 @@ Local clone used:
 
 - `edox_flyway_rehearsal_clone_public_v2_20260620`
 - `edox_full_data_clone_20260620_uat_v2`
+- `edox_local_target_rehearsal_clone_20260620_v1`
 
 Flyway result:
 
@@ -25,6 +26,9 @@ Flyway result:
 - Full-data clone Flyway history also reached version `10` with `SUCCESS`.
 - Full-data clone Java startup passed on port `8126` for frontend UAT.
 - Frontend boundary/state UAT passed through `5513 -> Java 8126` against the full-data clone.
+- Fresh local target rehearsal clone Flyway history reached version `10` with `SUCCESS`.
+- Fresh local target rehearsal clone Java startup passed on port `8126`.
+- Frontend data-entry and boundary/state UAT both passed through `5513 -> Java 8126` against the fresh local target rehearsal clone.
 
 ## Added Safety
 
@@ -75,6 +79,8 @@ To keep the Java backend running against the cloned DB after Flyway:
 - Full-data clone creation requires `-ConfirmLocalClone`, refuses target DB names without a clone/rehearsal/test marker, and refuses a target identity matching the current configured DB.
 - Full-data clone `edox_full_data_clone_20260620_uat_v2` restored with `354` public tables before Flyway and `360` public tables after Flyway.
 - Full-data clone preserved active business data checks including `global_users`, `companies`, `workspace_user_access`, and `sai` as `MASTER_ADMIN`.
+- Fresh local target rehearsal clone `edox_local_target_rehearsal_clone_20260620_v1` restored with `354` public tables before Flyway and `360` public tables after Flyway.
+- Fresh local target rehearsal clone had the same pre-Flyway state-table gap as the current configured DB: only `compliance_26as_state` and `workstation_agent_state` existed before migration.
 
 ## Verification Completed
 
@@ -108,6 +114,12 @@ To keep the Java backend running against the cloned DB after Flyway:
 - Full-data clone frontend boundary/state UAT passed:
   - command: `npx.cmd playwright test tests/edox-jw-java-uat-boundary-state.smoke.spec.ts --project=chromium`,
   - result: `1 passed`.
+- Fresh local target rehearsal clone verification passed:
+  - migration-only Flyway reached version `10` with all history rows successful,
+  - state tables confirmed: `compliance_26as_state`, `compliance_tds_state`, `external_connector_state`, `gst_portal_state`, and `workstation_agent_state`,
+  - frontend data-entry UAT result: `1 passed`,
+  - frontend boundary/state UAT result: `1 passed`,
+  - authenticated stability probe: `143` requests, `0` failures, average `35.62 ms`, maximum `464 ms`.
 
 ## Remaining Caution
 

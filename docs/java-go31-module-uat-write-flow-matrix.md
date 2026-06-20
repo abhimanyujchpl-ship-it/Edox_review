@@ -48,6 +48,7 @@ Java can be treated as production-ready only after:
 | 2026-06-20 | Codex automated UAT | Boundary/state UAT spec committed in `11c1dff` | Java proxy on `5513` | Java `8126` | Current configured DB, Flyway disabled | `BLOCKED` | Missing current-DB Java state tables |
 | 2026-06-20 | Codex automated UAT | Full-data clone rehearsal update | Java proxy on `5513` | Java `8126` | Local full-data clone `edox_full_data_clone_20260620_uat_v2`, Flyway enabled | `PARTIAL_AUTOMATED_PASS` | Boundary/state automated slice passed; manual sign-off still pending |
 | 2026-06-20 | Codex automated UAT | Full-data clone UAT refresh | Java proxy on `5513` | Java `8126` | Local full-data clone `edox_full_data_clone_20260620_uat_v2`, Flyway enabled | `PARTIAL_AUTOMATED_PASS` | Data-entry and boundary/state automated slices passed; manual sign-off still pending |
+| 2026-06-20 | Codex automated UAT | Fresh local target rehearsal clone | Java proxy on `5513` | Java `8126` | Local clone `edox_local_target_rehearsal_clone_20260620_v1`, Flyway enabled | `PARTIAL_AUTOMATED_PASS` | Data-entry and boundary/state automated slices passed; manual sign-off still pending |
 
 ## Automated Data-Entry UAT Slice - 2026-06-20
 
@@ -60,6 +61,8 @@ $env:PLAYWRIGHT_USERNAME='sai'; $env:PLAYWRIGHT_PASSWORD='<password>'; npx.cmd p
 Result: `1 passed`.
 
 Full-data clone rerun result: `1 passed`.
+
+Fresh local target rehearsal clone result: `1 passed`.
 
 Clone rerun command:
 
@@ -109,6 +112,8 @@ npx.cmd playwright test tests/edox-jw-java-uat-boundary-state.smoke.spec.ts --pr
 
 Full-data clone result: `1 passed`.
 
+Fresh local target rehearsal clone result: `1 passed`.
+
 Spec added in `11c1dff`: `platform/frontend/tests/edox-jw-java-uat-boundary-state.smoke.spec.ts`.
 
 Intended coverage:
@@ -138,6 +143,12 @@ Clone retest completed:
   - `gst_portal_state`,
   - `workstation_agent_state`.
 - Started Java `8126` against the clone and verified frontend `5513/api/java-backend/db-readiness` reported Flyway `SUCCESS`.
+- Boundary/state UAT passed with `1 passed`.
+- Created fresh local target rehearsal clone `edox_local_target_rehearsal_clone_20260620_v1`.
+- Confirmed this fresh clone had the same pre-Flyway state-table gap as the current configured DB.
+- Ran Java Flyway migrations through version `10` against that fresh local clone only.
+- Started Java `8126` against the fresh local clone and verified frontend `5513/api/java-backend/db-readiness` reported Flyway `SUCCESS`.
+- Data-entry UAT passed with `1 passed`.
 - Boundary/state UAT passed with `1 passed`.
 
 Remaining target DB requirement:
