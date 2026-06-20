@@ -88,7 +88,6 @@ public class WorkstationAgentService {
             String requestApiBaseUrl
     ) {
         String normalized = normalizePath(path);
-        Map<String, List<Map<String, Object>>> state = loadState();
 
         if (normalized.isBlank() || "health".equals(normalized)) {
             return map("status", "ok", "service", "sync", "runtime", "java-spring-boot");
@@ -102,6 +101,12 @@ public class WorkstationAgentService {
                     fileName
             );
         }
+        if (normalized.equals("collector/bootstrap") && firstText(xAgentToken).isBlank()) {
+            return collectorBootstrap(null, params, payload, xAgentToken, requestApiBaseUrl);
+        }
+
+        Map<String, List<Map<String, Object>>> state = loadState();
+
         if (normalized.equals("collector/bootstrap")) {
             return collectorBootstrap(state, params, payload, xAgentToken, requestApiBaseUrl);
         }
@@ -199,7 +204,6 @@ public class WorkstationAgentService {
             String requestApiBaseUrl
     ) {
         String normalized = normalizePath(path);
-        Map<String, List<Map<String, Object>>> state = loadState();
 
         if (normalized.isBlank() || "health".equals(normalized)) {
             return map("status", "ok", "service", "automation-agent", "runtime", "java-spring-boot");
@@ -212,6 +216,9 @@ public class WorkstationAgentService {
                     "browser-automation-agent-external.txt"
             );
         }
+
+        Map<String, List<Map<String, Object>>> state = loadState();
+
         if ("POST".equalsIgnoreCase(method) && normalized.equals("pair/start")) {
             return automationPairStart(state, payload);
         }
@@ -269,7 +276,7 @@ public class WorkstationAgentService {
             String requestApiBaseUrl
     ) {
         String agentId = firstText(params.get("agent_id"), params.get("agentId"), value(payload, "agent_id"), value(payload, "agentId"));
-        Map<String, Object> registration = findSyncRegistration(state, agentId, xAgentToken);
+        Map<String, Object> registration = state == null ? null : findSyncRegistration(state, agentId, xAgentToken);
         boolean hasAgentToken = registration != null && !isSharedToken(xAgentToken);
         return map(
                 "api_base_url", syncApiBaseUrl(requestApiBaseUrl),

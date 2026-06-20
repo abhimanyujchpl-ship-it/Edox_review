@@ -1073,8 +1073,9 @@ Implemented in Go 16:
 - Added `V10__workstation_agent_state.sql` in the Java Flyway migration path.
 - Collector Agent executable and browser automation executable are not embedded or launched by Java; download/source routes return explicit external-boundary behavior.
 - Added focused service tests covering Collector pairing -> token claim -> register -> trigger -> pull job -> batch -> complete, and Browser Agent pairing -> token claim -> queued job -> next job -> status -> complete.
+- Added no-database guard coverage so collector bootstrap without token and external-agent download placeholders remain available even before the Go 16 state table is applied.
 - Verification command: `..\..\.tmp\apache-maven-3.9.9\bin\mvn.cmd test`
-- Result after Go 16 workstation-agent slice: `Tests run: 65, Failures: 0, Errors: 0, Skipped: 0`.
+- Result after Go 16 workstation-agent slice: `Tests run: 66, Failures: 0, Errors: 0, Skipped: 0`.
 
 Remaining before Go 16 cutover:
 

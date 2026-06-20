@@ -149,6 +149,24 @@ class WorkstationAgentServiceTest {
         assertThat(map(detail.get("job"))).containsEntry("status", "completed");
     }
 
+    @Test
+    void statelessBootstrapAndDownloadsDoNotRequireWorkstationStateTable() {
+        WorkstationAgentService service = new WorkstationAgentService(emptyProvider(), mock(AuthService.class), "change-me-agent-token", "", "");
+
+        Map<String, Object> bootstrap = map(service.handleSync(null, "GET", "/collector/bootstrap", Map.of(
+                "agent_id", "collector-no-db"
+        ), Map.of(), null, "http://127.0.0.1:8126/api"));
+        assertThat(bootstrap)
+                .containsEntry("pairing_required", true)
+                .containsEntry("has_agent_token", false);
+
+        Object collectorDownload = service.handleSync(null, "GET", "/collector/download", Map.of(), Map.of(), null, "http://127.0.0.1:8126/api");
+        assertThat(collectorDownload).isInstanceOf(WorkstationAgentService.FileResponse.class);
+
+        Object browserDownload = service.handleAutomation(null, "GET", "/download", Map.of(), Map.of(), null, null, "http://127.0.0.1:8126/api");
+        assertThat(browserDownload).isInstanceOf(WorkstationAgentService.FileResponse.class);
+    }
+
     @SuppressWarnings("unchecked")
     private WorkstationAgentService service(Store store) {
         JdbcTemplate jdbcTemplate = new JdbcTemplate() {
@@ -176,6 +194,13 @@ class WorkstationAgentServiceTest {
         AuthService authService = mock(AuthService.class);
         when(authService.requireAuthenticated(any())).thenReturn(user());
         return new WorkstationAgentService(provider, authService, "change-me-agent-token", "", "");
+    }
+
+    @SuppressWarnings("unchecked")
+    private ObjectProvider<JdbcTemplate> emptyProvider() {
+        ObjectProvider<JdbcTemplate> provider = mock(ObjectProvider.class);
+        when(provider.getIfAvailable()).thenReturn(null);
+        return provider;
     }
 
     private UsernamePasswordAuthenticationToken authentication() {
