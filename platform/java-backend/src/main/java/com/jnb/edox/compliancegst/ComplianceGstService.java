@@ -2409,9 +2409,9 @@ public class ComplianceGstService {
         AuthenticatedUser user = corePlatformService.requireAuthenticated(authentication);
         long workspaceId = corePlatformService.currentWorkspaceId(authentication, workspaceHint);
         String workspaceName = "Workspace " + workspaceId;
-        List<Map<String, Object>> rows = jdbc().queryForList("SELECT id, license_name, name FROM workspace_licenses WHERE id = ? LIMIT 1", workspaceId);
+        List<Map<String, Object>> rows = jdbc().queryForList("SELECT * FROM workspace_licenses WHERE id = ? LIMIT 1", workspaceId);
         if (!rows.isEmpty()) {
-            workspaceName = firstText(rows.get(0).get("license_name"), rows.get(0).get("name"), workspaceName);
+            workspaceName = firstText(rows.get(0).get("license_name"), rows.get(0).get("name"), rows.get(0).get("workspace_name"), workspaceName);
         }
         return new Scope(user, workspaceId, workspaceName);
     }

@@ -861,7 +861,7 @@ class EdoxJnbApiApplicationTests {
         assertThat(payrollService.health())
                 .containsEntry("module", "Payroll")
                 .containsEntry("status", "ready")
-                .containsEntry("backend", "java-platform");
+                .containsEntry("backend", "platform");
         assertThat(payrollService.menu())
                 .containsEntry("module", "Payroll")
                 .containsKey("primary");

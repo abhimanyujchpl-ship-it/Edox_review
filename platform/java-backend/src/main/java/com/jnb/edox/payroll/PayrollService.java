@@ -147,7 +147,7 @@ public class PayrollService {
     }
 
     public Map<String, String> health() {
-        return Map.of("module", "Payroll", "status", "ready", "backend", "java-platform");
+        return Map.of("module", "Payroll", "status", "ready", "backend", "platform");
     }
 
     public Map<String, Object> menu() {
