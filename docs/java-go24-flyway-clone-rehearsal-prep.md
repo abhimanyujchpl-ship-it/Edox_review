@@ -6,13 +6,14 @@ Scope: prepare and execute the Flyway rehearsal path so Java migrations run only
 
 ## Result
 
-Go24 completed against a local PostgreSQL public-schema clone.
+Go24 completed first against a local PostgreSQL public-schema clone, then was repeated against a local full-data clone for state-backed frontend UAT.
 
 The active application `.env` points to a Supabase/PostgreSQL pooler database. A raw schema restore into local PostgreSQL failed on Supabase-managed extensions that are not installed locally, so the rehearsal used a public schema-only clone. No business data was copied.
 
 Local clone used:
 
 - `edox_flyway_rehearsal_clone_public_v2_20260620`
+- `edox_full_data_clone_20260620_uat_v2`
 
 Flyway result:
 
@@ -21,6 +22,9 @@ Flyway result:
 - Java started against the clone on port `8127`.
 - `/actuator/health` returned `UP`.
 - `/api/java-backend/db-readiness` returned `ready`, with Flyway `currentVersion` `10` and `currentState` `SUCCESS`.
+- Full-data clone Flyway history also reached version `10` with `SUCCESS`.
+- Full-data clone Java startup passed on port `8126` for frontend UAT.
+- Frontend boundary/state UAT passed through `5513 -> Java 8126` against the full-data clone.
 
 ## Added Safety
 
@@ -67,6 +71,10 @@ To keep the Java backend running against the cloned DB after Flyway:
 - A first raw schema restore attempt failed because the dump included Supabase-specific extensions such as `supabase_vault`.
 - A fresh local clone restored only the `public` application schema.
 - The local clone had `354` public tables before Flyway.
+- Added `platform/java-backend/scripts/create_local_full_data_clone.ps1` for guarded local full-data clone creation.
+- Full-data clone creation requires `-ConfirmLocalClone`, refuses target DB names without a clone/rehearsal/test marker, and refuses a target identity matching the current configured DB.
+- Full-data clone `edox_full_data_clone_20260620_uat_v2` restored with `354` public tables before Flyway and `360` public tables after Flyway.
+- Full-data clone preserved active business data checks including `global_users`, `companies`, `workspace_user_access`, and `sai` as `MASTER_ADMIN`.
 
 ## Verification Completed
 
@@ -87,7 +95,20 @@ To keep the Java backend running against the cloned DB after Flyway:
 - Java clone-backed startup passed on port `8127`.
 - Actuator health returned `UP`.
 - DB readiness returned Flyway enabled, current version `10`, state `SUCCESS`.
+- Full-data clone migration-only rehearsal passed with Flyway history rows:
+  - baseline version `1`,
+  - versions `2`, `3`, `6`, `7`, `8`, `9`, and `10`,
+  - all rows successful.
+- Full-data clone expected Java-owned state tables were present after migration:
+  - `compliance_26as_state`,
+  - `compliance_tds_state`,
+  - `external_connector_state`,
+  - `gst_portal_state`,
+  - `workstation_agent_state`.
+- Full-data clone frontend boundary/state UAT passed:
+  - command: `npx.cmd playwright test tests/edox-jw-java-uat-boundary-state.smoke.spec.ts --project=chromium`,
+  - result: `1 passed`.
 
 ## Remaining Caution
 
-This was a schema-only clone, not a data-bearing clone. It proves Flyway can baseline and migrate the current public schema shape locally. It does not prove business-data preservation across a full data copy. Before final production cutover, repeat this rehearsal against a full data-bearing clone if the production release decision requires data-preservation evidence.
+The full-data clone proves the Java Flyway migrations can apply on a data-bearing local copy and that the automated state-backed frontend UAT can pass after those state tables exist. This still does not authorize applying Flyway to the current/shared database. Before final production cutover, take a current backup, explicitly approve the target DB migration, and keep Python rollback available.
