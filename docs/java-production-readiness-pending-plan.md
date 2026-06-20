@@ -11,7 +11,7 @@ Current base state:
 - Python rollback backend: `platform/backend` on local port `8116`.
 - Current completed gate: Go35 cutover and rollback rehearsal; Go31 automated frontend data-entry and boundary/state slices passed on two Flyway-migrated local full-data clones, including fresh local target rehearsal clone `edox_local_target_rehearsal_clone_20260620_v1`; Go33 authenticated stability probe passed on the same clone-backed Java process.
 - Flyway: configured but disabled by default against the shared/current database.
-- Production cutover: not yet approved. Current/shared DB Flyway application still needs explicit approval after backup.
+- Production cutover: not yet approved. Current/shared DB Flyway application still needs explicit approval after backup; the guarded migration runbook is now prepared.
 
 ## Required Goes Summary
 
@@ -282,6 +282,8 @@ Tasks:
 - [x] Add second automated frontend UAT harness for GST Portal, Compliance TDS, External Connectors, Sync/Automation Agent, Shared File, KYC, negative auth, and route readback.
 - [x] Rerun the second automated UAT harness after the missing Java state tables existed on the approved full-data clone.
 - [ ] Approve and execute target/current DB migration only after backup, or keep testing on the clone until production cutover approval.
+- [x] Prepare guarded current/target DB backup and Flyway migration runbook.
+- [x] Add guarded current/target DB Flyway migration script requiring backup evidence and exact approval text.
 - [ ] Record user-accepted behavior and defects during manual UAT.
 - [ ] Fix defects before cutover.
 
@@ -310,6 +312,8 @@ Current verification:
 - [x] Clone-backed data-entry UAT rerun passed with `1 passed`.
 - [x] Fresh local target rehearsal clone `edox_local_target_rehearsal_clone_20260620_v1` passed data-entry UAT with `1 passed`.
 - [x] Fresh local target rehearsal clone `edox_local_target_rehearsal_clone_20260620_v1` passed boundary/state UAT with `1 passed`.
+- [x] Added `docs/java-current-db-flyway-migration-runbook.md`.
+- [x] Added `platform/java-backend/scripts/run_current_db_flyway_migration.ps1`.
 - [ ] Current/shared DB still needs explicit Flyway approval before it can support these same state-backed routes without the clone.
 - [ ] Full manual business UAT and sign-off remain pending.
 
@@ -507,6 +511,7 @@ After every future Java production-readiness update:
 | 2026-06-20 | 31 | Created a guarded full-data local clone, ran Flyway through version `10`, started Java `8126` against that clone, and passed the boundary/state frontend UAT with `1 passed`; current/shared DB migration approval remains pending. |
 | 2026-06-20 | 31/33 | Reran the data-entry frontend UAT on the Flyway-migrated full-data clone with `1 passed`, then ran authenticated stability/observability probe with `143` requests and `0` failures. |
 | 2026-06-20 | 24/31/33 | Created fresh local target rehearsal clone `edox_local_target_rehearsal_clone_20260620_v1`, ran Flyway through version `10`, passed both frontend UAT slices, and passed authenticated stability probe with `143` requests and `0` failures. |
+| 2026-06-20 | 31/35 | Prepared guarded current/target DB backup and Flyway migration runbook plus approval-gated migration script; current/shared DB migration still not executed. |
 | 2026-06-20 | 32 | Completed production security/config hardening with fail-fast production guard, CORS allowlists, disabled public reset-password, sanitized 5xx errors, and safe Flyway defaults. |
 | 2026-06-20 | 33 | Added Java request metrics, slow-request logging, protected observability endpoint, and repeatable stability probe; real UI soak remains part of cutover rehearsal. |
 | 2026-06-20 | 34 | Added Spring Boot jar packaging path, packaged startup script, deployment runbook, production env checklist, health/support checks, and rollback notes. |

@@ -92,6 +92,10 @@ The Go32 production guard will fail startup if production mode uses placeholder 
 
 Flyway remains disabled by default for shared/current DB startup.
 
+The current/target DB migration approval path is documented separately in:
+
+- `docs/java-current-db-flyway-migration-runbook.md`
+
 Only enable Flyway after:
 
 - database backup is taken and restorable,
@@ -104,6 +108,12 @@ Clone rehearsal command remains:
 ```powershell
 $env:EDOX_FLYWAY_REHEARSAL_DATABASE_URL = "postgresql://USER:PASSWORD@HOST:PORT/edox_clone"
 powershell -NoProfile -ExecutionPolicy Bypass -File "platform/java-backend/scripts/run_flyway_clone_rehearsal.ps1" -ConfirmClone
+```
+
+Current/target DB migration, after backup and explicit approval, must use the guarded script:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File "platform/java-backend/scripts/run_current_db_flyway_migration.ps1" -ConfirmCurrentDbMigration -ApprovalText "I_APPROVE_FLYWAY_ON_CURRENT_DB_AFTER_BACKUP" -BackupFile "<backup-dump-path>" -ExpectedDatabaseIdentity "<host>:<port>/<database>"
 ```
 
 ## Health And Support Checks
