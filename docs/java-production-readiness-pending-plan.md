@@ -230,23 +230,32 @@ Current verification:
 
 ## Go 30 - Collector And External Automation Boundary
 
-Status: `Pending`
+Status: `Completed`
 
 Goal: finalize what Java owns versus what remains local Python/exe/browser automation.
 
 Tasks:
 
-- [ ] Document Collector Agent exe startup and API contract.
-- [ ] Confirm Java exposes backend-facing status/job/history APIs.
-- [ ] Confirm Java does not start browser/CAPTCHA/OTP automation.
-- [ ] Confirm TRACES and Income Tax live automation boundaries.
-- [ ] Test Java behavior when collector/external automation is offline.
+- [x] Document Collector Agent exe startup and API contract.
+- [x] Confirm Java exposes backend-facing status/job/history APIs.
+- [x] Confirm Java does not start browser/CAPTCHA/OTP automation.
+- [x] Confirm TRACES and Income Tax live automation boundaries.
+- [x] Test Java behavior when collector/external automation is offline.
 
 Acceptance:
 
-- [ ] Java returns clear status/errors for unavailable local automation.
-- [ ] Collector exe remains independently runnable.
-- [ ] No production Java route depends on developer-only local browser state.
+- [x] Java returns clear status/errors for unavailable local automation.
+- [x] Collector exe remains independently runnable.
+- [x] No production Java route depends on developer-only local browser state.
+
+Current verification:
+
+- [x] Added `docs/java-go30-collector-external-automation-boundary.md`.
+- [x] Added offline Collector/browser-agent queued-state coverage in `WorkstationAgentServiceTest`.
+- [x] Added Java source guard blocking process/browser launch APIs from production Java source.
+- [x] Confirmed TRACES, Income Tax, TDS, GST Portal, and 26AS tests already cover boundary/manual-fallback behavior.
+- [x] Focused Go30 tests passed with `10` tests.
+- [x] Java Maven test suite passed with `82` tests.
 
 ## Go 31 - Module UAT Write-Flow Matrix
 

@@ -168,6 +168,45 @@ class WorkstationAgentServiceTest {
     }
 
     @Test
+    void offlineCollectorAndBrowserAutomationRemainQueuedBackendContracts() {
+        Store store = new Store();
+        WorkstationAgentService service = service(store);
+        UsernamePasswordAuthenticationToken authentication = authentication();
+
+        Map<String, Object> syncRun = map(service.handleSync(authentication, "POST", "/trigger", Map.of(), Map.of(
+                "company_id", 20,
+                "module", "vouchers"
+        ), null, "http://127.0.0.1:8126/api"));
+        assertThat(syncRun)
+                .containsEntry("status", "queued")
+                .containsEntry("progress_note", "Queued for Collector Agent.");
+
+        Map<String, Object> syncAgentStatus = map(service.handleSync(authentication, "GET", "/agent/status/20", Map.of(), Map.of(), null, "http://127.0.0.1:8126/api"));
+        assertThat((List<?>) syncAgentStatus.get("paired_agents")).isEmpty();
+        assertThat((List<?>) syncAgentStatus.get("active_jobs")).hasSize(1);
+        assertThat(map(syncAgentStatus.get("last_job"))).containsEntry("status", "queued");
+
+        Map<String, Object> queued = map(service.handleAutomation(authentication, "POST", "/jobs", Map.of(), Map.of(
+                "module", "gst",
+                "action", "open_login",
+                "requires_user", true,
+                "headless", false
+        ), null, null, "http://127.0.0.1:8126/api"));
+        Map<String, Object> queuedJob = map(queued.get("job"));
+        assertThat(queuedJob)
+                .containsEntry("status", "queued")
+                .containsEntry("assigned_agent_id", null);
+
+        Map<String, Object> browserAgents = map(service.handleAutomation(authentication, "GET", "/agents", Map.of(), Map.of(), null, null, "http://127.0.0.1:8126/api"));
+        assertThat((List<?>) browserAgents.get("items")).isEmpty();
+
+        Map<String, Object> browserJobDetail = map(service.handleAutomation(authentication, "GET", "/jobs/" + queuedJob.get("id"), Map.of(), Map.of(), null, null, "http://127.0.0.1:8126/api"));
+        assertThat(map(browserJobDetail.get("job")))
+                .containsEntry("status", "queued")
+                .containsEntry("status_message", "Queued for local browser automation agent.");
+    }
+
+    @Test
     void collectorPairCompleteAllowsMasterAdminWithoutWorkspaceContext() {
         Store store = new Store();
         WorkstationAgentService service = service(store, new AuthenticatedUser(

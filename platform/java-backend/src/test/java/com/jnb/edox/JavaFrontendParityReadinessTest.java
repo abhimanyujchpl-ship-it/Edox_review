@@ -68,6 +68,26 @@ class JavaFrontendParityReadinessTest {
     }
 
     @Test
+    void javaBackendDoesNotLaunchLocalAutomationProcesses() throws Exception {
+        String source = javaSource();
+
+        List<String> forbiddenLaunchApis = List.of(
+                "new ProcessBuilder",
+                "Runtime.getRuntime()",
+                ".exec(",
+                "Playwright.create",
+                "Desktop.getDesktop",
+                "new Robot("
+        );
+
+        for (String forbidden : forbiddenLaunchApis) {
+            assertThat(source)
+                    .as("local automation launch guard: " + forbidden)
+                    .doesNotContain(forbidden);
+        }
+    }
+
+    @Test
     void javaProductionSourceDoesNotCreateSchemaAtRuntime() throws Exception {
         List<String> forbiddenRuntimeDdl = List.of(
                 "create table",
