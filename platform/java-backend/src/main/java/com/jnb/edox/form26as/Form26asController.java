@@ -208,6 +208,16 @@ public class Form26asController {
         return fileResponse(response);
     }
 
+    @PostMapping("/credilink/mappings")
+    public ResponseEntity<Map<String, Object>> saveCredilinkMapping(Authentication authentication, @RequestBody(required = false) Map<String, Object> payload) {
+        return ResponseEntity.status(HttpStatus.CREATED).body(service.saveCredilinkMapping(authentication, payload));
+    }
+
+    @DeleteMapping("/credilink/mappings/{mappingId}")
+    public Map<String, Object> deleteCredilinkMapping(Authentication authentication, @PathVariable String mappingId) {
+        return service.deleteCredilinkMapping(authentication, mappingId);
+    }
+
     private ResponseEntity<byte[]> fileResponse(Form26asService.FileResponse file) {
         return ResponseEntity.ok()
                 .contentType(MediaType.parseMediaType(file.contentType()))

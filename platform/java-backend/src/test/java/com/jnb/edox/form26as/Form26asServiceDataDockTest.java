@@ -2,9 +2,11 @@ package com.jnb.edox.form26as;
 
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.jnb.edox.api.ApiException;
 import com.jnb.edox.platform.CorePlatformService;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.mock.web.MockMultipartFile;
 
@@ -18,6 +20,7 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -280,6 +283,77 @@ class Form26asServiceDataDockTest {
                 .contains("\"Date\",\"Branch\",\"EDOX ID\",\"Vch Type\"")
                 .contains("\"Customer One\"")
                 .contains("\"Connected\"");
+    }
+
+    @Test
+    void credilinkMappingMutationsMatchPythonContract() {
+        AtomicReference<Map<String, Object>> state = stateReference(stateMap(
+                "clientYears", List.of(Map.of("id", "Y1", "clientId", "C1", "financialYear", "2025-26", "assessmentYear", "2026-27")),
+                "booksDataEntries", List.of(creditLinkBookRow()),
+                "form26ASData", List.of(creditLinkDockRow())
+        ));
+        Form26asService service = service(state);
+
+        Map<String, Object> saved = service.saveCredilinkMapping(null, stateMap(
+                "entity_id", "E1",
+                "client_id", "C1",
+                "client_year_id", "Y1",
+                "financial_year", "2025-26",
+                "books_source", "edox_connector",
+                "action", "split-connect",
+                "booksIds", List.of("BOOK1"),
+                "dataDockIds", List.of("DOCK1"),
+                "notes", "Reviewed"
+        ));
+
+        assertThat(saved)
+                .containsEntry("saved", true)
+                .containsEntry("persisted", true);
+        Map<String, Object> mapping = map(saved, "mapping");
+        assertThat(mapping)
+                .containsEntry("action", "split_connect")
+                .containsEntry("status", "Partial")
+                .containsEntry("mapping_type", "One-to-one")
+                .containsEntry("confidence", 100)
+                .containsEntry("books_amount", 100.0)
+                .containsEntry("data_dock_amount", 100.0)
+                .containsEntry("variance", 0.0);
+        assertThat(mapping.get("books_ids")).isEqualTo(List.of("BOOK1"));
+        assertThat(mapping.get("data_dock_ids")).isEqualTo(List.of("DOCK1"));
+        assertThat(row(mapping, "allocations", 0))
+                .containsEntry("data_dock_id", "DOCK1")
+                .containsEntry("amount", 100.0)
+                .containsEntry("notes", "Auto allocation from selected 26AS row amount");
+        assertThat(list(state.get(), "taxBridgeMappings")).hasSize(1);
+        assertThat(row(state.get(), "taxBridgeSplitAllocations", 0))
+                .containsEntry("mapping_id", mapping.get("id"))
+                .containsEntry("data_dock_id", "DOCK1")
+                .containsEntry("amount", 100.0);
+        assertThat(lastAuditAction(state.get())).isEqualTo("TAXBRIDGE_MAPPING_SAVE");
+
+        Map<String, Object> deleted = service.deleteCredilinkMapping(null, String.valueOf(mapping.get("id")));
+
+        assertThat(deleted)
+                .containsEntry("deleted", true)
+                .containsEntry("persisted", true);
+        assertThat(map(deleted, "mapping")).containsEntry("id", mapping.get("id"));
+        assertThat(list(state.get(), "taxBridgeMappings")).isEmpty();
+        assertThat(list(state.get(), "taxBridgeSplitAllocations")).isEmpty();
+        assertThat(lastAuditAction(state.get())).isEqualTo("TAXBRIDGE_MAPPING_DELETE");
+    }
+
+    @Test
+    void credilinkMappingValidationMatchesPythonContract() {
+        Form26asService service = service(stateReference(stateMap()));
+
+        assertThatThrownBy(() -> service.saveCredilinkMapping(null, stateMap("entity_id", "E1")))
+                .isInstanceOf(ApiException.class)
+                .extracting("status")
+                .isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThatThrownBy(() -> service.deleteCredilinkMapping(null, "MISSING"))
+                .isInstanceOf(ApiException.class)
+                .extracting("status")
+                .isEqualTo(HttpStatus.NOT_FOUND);
     }
 
     @SuppressWarnings("unchecked")

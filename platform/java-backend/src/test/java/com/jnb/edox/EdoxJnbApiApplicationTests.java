@@ -543,7 +543,9 @@ class EdoxJnbApiApplicationTests {
                 .contains("/credilink/workspace")
                 .contains("/credilink/report")
                 .contains("/credilink/audit")
-                .contains("/credilink/export");
+                .contains("/credilink/export")
+                .contains("/credilink/mappings")
+                .contains("/credilink/mappings/{mappingId}");
         assertThat(service)
                 .contains("compliance_26as_state")
                 .contains("TaxLens 26AS")
@@ -570,6 +572,10 @@ class EdoxJnbApiApplicationTests {
                 .contains("credilinkReport")
                 .contains("credilinkAudit")
                 .contains("exportCredilink")
+                .contains("saveCredilinkMapping")
+                .contains("deleteCredilinkMapping")
+                .contains("TAXBRIDGE_MAPPING_SAVE")
+                .contains("TAXBRIDGE_MAPPING_DELETE")
                 .contains("RECONHUB_TABLE_SAVE")
                 .contains("FORM26AS_FILE_PARSED")
                 .contains("FORM26AS_RECORDS_SAVED")

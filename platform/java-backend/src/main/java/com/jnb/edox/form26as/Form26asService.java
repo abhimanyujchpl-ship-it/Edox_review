@@ -99,6 +99,7 @@ public class Form26asService {
     private static final Pattern PAN_RE = Pattern.compile("^[A-Z]{5}[0-9]{4}[A-Z]$");
     private static final Pattern TAN_RE = Pattern.compile("^[A-Z]{4}[0-9]{5}[A-Z]$");
     private static final Set<String> TAXBRIDGE_CONNECT_ACTIONS = Set.of("connect", "auto_connect", "split_connect", "bulk_connect");
+    private static final Set<String> TAXBRIDGE_ACTIONS = Set.of("connect", "auto_connect", "split_connect", "review", "ignore", "bulk_connect");
     private static final List<String> BOOKS_COLUMNS = List.of(
             "Accounting date",
             "Vch type",
@@ -1444,6 +1445,147 @@ public class Form26asService {
         );
     }
 
+    public Map<String, Object> saveCredilinkMapping(Authentication authentication, Map<String, Object> payload) {
+        Map<String, Object> input = payloadOrEmpty(payload);
+        Map<String, List<Map<String, Object>>> state = loadState();
+        Map<String, String> scope = taxbridgeScope(state, input);
+        if (scope.get("entityId").isBlank() && scope.get("clientId").isBlank()) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "entity_id or client_id is required");
+        }
+
+        String action = taxbridgeAction(input.get("action"));
+        List<String> booksIds = taxbridgeIdList(input.containsKey("books_ids") ? input.get("books_ids") : input.get("booksIds"));
+        List<String> dataDockIds = taxbridgeIdList(input.containsKey("data_dock_ids") ? input.get("data_dock_ids") : input.get("dataDockIds"));
+        if (booksIds.isEmpty()) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "At least one Books transaction is required");
+        }
+        if (TAXBRIDGE_CONNECT_ACTIONS.contains(action) && dataDockIds.isEmpty()) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "At least one 26AS transaction is required");
+        }
+
+        Map<String, Object> workspace = taxbridgeWorkspace(state, scope, firstMap(input, "period"));
+        Set<String> booksIdSet = new LinkedHashSet<>(booksIds);
+        Set<String> dataDockIdSet = new LinkedHashSet<>(dataDockIds);
+        List<Map<String, Object>> selectedBooks = new ArrayList<>();
+        for (Map<String, Object> row : mapList(workspace.get("booksRows"))) {
+            if (booksIdSet.contains(clean(row.get("id")))) {
+                selectedBooks.add(row);
+            }
+        }
+        List<Map<String, Object>> selectedDock = new ArrayList<>();
+        for (Map<String, Object> row : mapList(workspace.get("dataDockRows"))) {
+            if (dataDockIdSet.contains(clean(row.get("id")))) {
+                selectedDock.add(row);
+            }
+        }
+        if (selectedBooks.size() != booksIdSet.size()) {
+            throw new ApiException(HttpStatus.NOT_FOUND, "One or more Books transactions were not found for the selected scope");
+        }
+        if (!dataDockIds.isEmpty() && selectedDock.size() != dataDockIdSet.size()) {
+            throw new ApiException(HttpStatus.NOT_FOUND, "One or more 26AS transactions were not found for the selected scope");
+        }
+
+        Map<String, Boolean> indicators = selectedDock.isEmpty()
+                ? zeroTaxbridgeIndicators()
+                : taxbridgeIndicators(selectedBooks, selectedDock);
+        double suppliedConfidence = number(input.get("confidence"));
+        Object confidence;
+        if (suppliedConfidence == 0.0) {
+            confidence = taxbridgeConfidence(indicators, selectedBooks, selectedDock);
+        } else {
+            confidence = round2(suppliedConfidence);
+        }
+        double booksAmount = sumTds(selectedBooks);
+        double dataDockAmount = sumTds(selectedDock);
+        String mappingType = defaultText(first(input, "mapping_type", "mappingType"), taxbridgeMappingType(selectedBooks.size(), selectedDock.size()));
+        String statusValue = taxbridgeStatusForAction(action);
+        List<Map<String, Object>> allocations = taxbridgeAllocations(input.get("allocations"), selectedDock);
+        if ("split_connect".equals(action) && !selectedDock.isEmpty() && allocations.isEmpty()) {
+            for (Map<String, Object> row : selectedDock) {
+                allocations.add(map(
+                        "data_dock_id", clean(row.get("id")),
+                        "amount", round2(number(row.get("tdsAmount"))),
+                        "notes", "Auto allocation from selected 26AS row amount"
+                ));
+            }
+        }
+
+        Map<String, Object> record = createEntity(map(
+                "entity_id", firstNonBlank(scope.get("entityId"), scope.get("clientId")),
+                "client_id", firstNonBlank(scope.get("clientId"), scope.get("entityId")),
+                "client_year_id", scope.get("clientYearId"),
+                "financial_year", scope.get("financialYear"),
+                "assessment_year", scope.get("assessmentYear"),
+                "books_source", scope.get("booksSource"),
+                "action", action,
+                "status", statusValue,
+                "mapping_type", mappingType,
+                "confidence", confidence,
+                "indicators", indicators,
+                "books_ids", booksIds,
+                "data_dock_ids", dataDockIds,
+                "books_amount", booksAmount,
+                "data_dock_amount", dataDockAmount,
+                "variance", round2(Math.abs(booksAmount - dataDockAmount)),
+                "allocations", allocations,
+                "notes", clean(input.get("notes"))
+        ));
+        state.get("taxBridgeMappings").add(record);
+        for (Map<String, Object> allocation : allocations) {
+            state.get("taxBridgeSplitAllocations").add(createEntity(map(
+                    "mapping_id", record.get("id"),
+                    "entity_id", record.get("entity_id"),
+                    "financial_year", record.get("financial_year"),
+                    "data_dock_id", allocation.get("data_dock_id"),
+                    "amount", allocation.get("amount"),
+                    "notes", allocation.get("notes")
+            )));
+        }
+
+        pushAudit(
+                state,
+                actorId(authentication),
+                "TAXBRIDGE_MAPPING_SAVE",
+                "TaxBridgeMapping",
+                clean(record.get("id")),
+                null,
+                record,
+                map("clientId", record.get("entity_id"), "clientYearId", record.get("client_year_id"))
+        );
+        saveState(state);
+        return map("saved", true, "persisted", true, "mapping", record);
+    }
+
+    public Map<String, Object> deleteCredilinkMapping(Authentication authentication, String mappingId) {
+        Map<String, List<Map<String, Object>>> state = loadState();
+        List<Map<String, Object>> mappings = state.get("taxBridgeMappings");
+        int foundIndex = -1;
+        for (int index = 0; index < mappings.size(); index++) {
+            if (clean(mappings.get(index).get("id")).equals(clean(mappingId))) {
+                foundIndex = index;
+                break;
+            }
+        }
+        if (foundIndex < 0) {
+            throw new ApiException(HttpStatus.NOT_FOUND, "Mapping not found");
+        }
+        Map<String, Object> before = new LinkedHashMap<>(mappings.remove(foundIndex));
+        String deletedId = clean(before.get("id"));
+        state.get("taxBridgeSplitAllocations").removeIf(row -> clean(row.get("mapping_id")).equals(deletedId));
+        pushAudit(
+                state,
+                actorId(authentication),
+                "TAXBRIDGE_MAPPING_DELETE",
+                "TaxBridgeMapping",
+                deletedId,
+                before,
+                null,
+                map("clientId", before.get("entity_id"), "clientYearId", before.get("client_year_id"))
+        );
+        saveState(state);
+        return map("deleted", true, "persisted", true, "mapping", before);
+    }
+
     private record ClientYearScope(String clientId, String financialYear, Set<String> clientYearIds, boolean hasYearFilter) {
     }
 
@@ -2038,6 +2180,98 @@ public class Form26asService {
         }
         rows.sort(Comparator.comparing((Map<String, Object> row) -> defaultText(row.get("updatedAt"), row.get("createdAt"))).reversed());
         return rows;
+    }
+
+    private String taxbridgeAction(Object value) {
+        String action = defaultText(value, "connect").toLowerCase(Locale.ROOT).replaceAll("[\\s-]+", "_");
+        return TAXBRIDGE_ACTIONS.contains(action) ? action : "connect";
+    }
+
+    private List<String> taxbridgeIdList(Object value) {
+        List<String> result = new ArrayList<>();
+        if (value instanceof List<?> list) {
+            for (Object item : list) {
+                String id = clean(item);
+                if (!id.isBlank()) {
+                    result.add(id);
+                }
+            }
+            return result;
+        }
+        if (value instanceof String string && !string.isBlank()) {
+            for (String item : string.split(",")) {
+                String id = clean(item);
+                if (!id.isBlank()) {
+                    result.add(id);
+                }
+            }
+        }
+        return result;
+    }
+
+    private String taxbridgeMappingType(int bookCount, int dockCount) {
+        if (bookCount > 1 && dockCount > 1) {
+            return "Many-to-many";
+        }
+        if (bookCount > 1) {
+            return "Many-to-one";
+        }
+        if (dockCount > 1) {
+            return "One-to-many";
+        }
+        return "One-to-one";
+    }
+
+    private String taxbridgeStatusForAction(String action) {
+        if ("review".equals(action)) {
+            return "Review Required";
+        }
+        if ("ignore".equals(action)) {
+            return "Ignored";
+        }
+        if ("split_connect".equals(action)) {
+            return "Partial";
+        }
+        return "Connected";
+    }
+
+    private Map<String, Boolean> zeroTaxbridgeIndicators() {
+        return Map.of(
+                "amountMatch", false,
+                "taxableAmountMatch", false,
+                "tdsAmountMatch", false,
+                "sectionMatch", false,
+                "tanMatch", false,
+                "dateMatch", false
+        );
+    }
+
+    private List<Map<String, Object>> taxbridgeAllocations(Object allocations, List<Map<String, Object>> selectedDock) {
+        if (!(allocations instanceof List<?> list)) {
+            return new ArrayList<>();
+        }
+        Set<String> dockIds = new LinkedHashSet<>();
+        for (Map<String, Object> row : selectedDock) {
+            dockIds.add(clean(row.get("id")));
+        }
+        List<Map<String, Object>> normalized = new ArrayList<>();
+        for (Object item : list) {
+            if (!(item instanceof Map<?, ?> rawMap)) {
+                continue;
+            }
+            Map<String, Object> row = new LinkedHashMap<>();
+            rawMap.forEach((key, rowValue) -> row.put(String.valueOf(key), rowValue));
+            String dockId = clean(first(row, "data_dock_id", "dataDockId", "id"));
+            if (!dockIds.contains(dockId)) {
+                continue;
+            }
+            normalized.add(map(
+                    "data_dock_id", dockId,
+                    "amount", round2(number(row.get("amount"))),
+                    "notes", clean(row.get("notes"))
+            ));
+        }
+        return normalized;
     }
 
     private Map<String, Map<String, Map<String, String>>> taxbridgeStatusMaps(List<Map<String, Object>> mappings) {

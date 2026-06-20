@@ -883,6 +883,9 @@ Go 13 findings:
   - `GET /api/compliance_26as/credilink/report`
   - `GET /api/compliance_26as/credilink/audit`
   - `GET /api/compliance_26as/credilink/export`
+- Added Java Credilink mapping mutation route ownership:
+  - `POST /api/compliance_26as/credilink/mappings`
+  - `DELETE /api/compliance_26as/credilink/mappings/{mappingId}`
 - Recon Hub and Credilink Java parity tests now cover saved-table save/read, TaxBridge workspace shaping, mapped report summary, audit filtering, CSV export, route ownership, and Java-side state/audit writes.
 - Live Java-vs-Python Recon Hub and Credilink read smoke for user `sai` matched with Java on `8126`, Python on `8116`, DB profile enabled, Flyway disabled, and Java Hikari pool set to five for verification:
   - `/api/compliance_26as/recon-hub/saved-table?...`: `200` / `200`, both `found=false`.
@@ -890,9 +893,13 @@ Go 13 findings:
   - `/api/compliance_26as/credilink/report?...`: `200` / `200`, both `booksMapped=0`, `dataDockMapped=0`.
   - `/api/compliance_26as/credilink/audit?...&limit=5`: `200` / `200`, both with 5 audit rows.
   - `/api/compliance_26as/credilink/export?...`: `200` / `200`, both 187 bytes, byte-for-byte same content.
-- Remaining Go 13 work is the heavier mutation and review surface: Credilink mapping save/delete, reconciliation run/results/manual match routes, gaps review/export routes, TDS Receivables routes, and portal Form 26AS sync state routes.
+- Credilink mapping mutation Java parity tests now cover action normalization, camelCase id payloads, selected row validation, calculated integer confidence, auto split allocation, split-allocation cleanup on delete, validation errors, route ownership, and `TAXBRIDGE_MAPPING_SAVE` / `TAXBRIDGE_MAPPING_DELETE` audit ownership.
+- Live Java-vs-Python Credilink mutation smoke for user `sai` matched with Java on `8126`, Python on `8116`, DB profile enabled, Flyway disabled, and Java Hikari pool set to five for verification:
+  - Invalid empty Books transaction save: `400` / `400`.
+  - Missing mapping delete: `404` / `404`.
+- Remaining Go 13 work is the heavier reconciliation and review surface: reconciliation run/results/manual match routes, gaps review/export routes, TDS Receivables routes, and portal Form 26AS sync state routes.
 - Verification command: `..\..\.tmp\apache-maven-3.9.9\bin\mvn.cmd test`
-- Result after Recon Hub and Credilink read/export slice: `Tests run: 43, Failures: 0, Errors: 0, Skipped: 0`.
+- Result after Credilink mapping mutation slice: `Tests run: 45, Failures: 0, Errors: 0, Skipped: 0`.
 
 ### Go 14 - GST Portal Module
 
@@ -1156,3 +1163,4 @@ Each domain go should satisfy this before being marked complete:
 | 2026-06-19 | Go 12 live Payroll smoke found and fixed Java platform-admin Payroll access bypass; Java now matches Python denial behavior for unmapped user `sai`, and positive Payroll smoke remains blocked until a mapped Payroll user is available. |
 | 2026-06-19 | Go 12 live Payroll positive smoke added Payroll User Management mapping `95` for `sai`, confirmed Java/Python `200` parity on critical Payroll Admin read routes, and aligned salary-advice monthly-processing validation for required month and payment status. |
 | 2026-06-19 | Go 13 26AS foundation added Java-owned `V7__compliance_26as_state.sql`, Java health/dashboard/client/year/profile routes, no-DB safe-failure coverage, and live Java/Python read smoke parity for `sai`. |
+| 2026-06-20 | Go 13 Credilink mutation routes added for save/delete mappings with split-allocation cleanup, audit ownership, 45 passing Java tests, and safe live `400/404` parity smoke. |
