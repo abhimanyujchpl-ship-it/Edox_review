@@ -30,6 +30,8 @@ modules/compliance_tds/.npm-cache/
 
 # General local caches and logs
 .vite/
+.npm-cache/
+.runtime-logs/
 test-results/
 **/.npm-cache/
 **/.vite-cache/
@@ -54,6 +56,9 @@ test-results/
 
 # Local automation/test artifacts
 .playwright-mcp/
+dump/runtime-data/tmp-root/
+dump/runtime-data/vite-root/
+dump/test-artifacts/playwright-test-results/
 GSTDownloads/
 data/
 downloads/
@@ -79,10 +84,20 @@ tmp_*.ps1
 tmp_*.txt
 tmp_stock_report/
 module/compliance_26AS/backend/storage/temp/
+module/compliance_26AS/debug/**
+!module/compliance_26AS/debug/.gitkeep
+module/compliance_26AS/**/tests/.tmp/
 modules/External_Connectors/Traces/backend/downloads/
+modules/External_Connectors/Traces/backend/*.log
 modules/External_Connectors/Traces/backend/src/storage/entities/**/temp/
 modules/connectors/collector_agent/dotnet/*.lscache
+modules/connectors/collector_agent/dotnet/publish/
+modules/connectors/collector_agent_v2/dotnet/publish/
 modules/compliance_gst/Finance Tool/server/tmp_*
+
+# Local database snapshots
+master_admin/backend/*.db
+master_admin/backend/data/*.db
 
 # GST sidecar runtime/cache
 modules/compliance_gst/**/.git/
