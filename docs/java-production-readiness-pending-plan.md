@@ -30,7 +30,7 @@ Estimated remaining work: target DB migration approval, manual UAT, plus `1` opt
 | 32 | Production security and config hardening | Completed - deployment secrets still required; preflight added | Secrets, CORS, JWT, Actuator, request limits, and env handling are production-safe. |
 | 33 | Performance, stability, and observability | Completed - automated probe and runtime visibility added | Longer Java run proves DB pool, logs, metrics, and slow paths are stable. |
 | 34 | Deployment packaging and runbook | Completed - jar packaging path documented | Java has a repeatable production start/deploy/health process. |
-| 35 | Cutover and rollback rehearsal | Completed - local rehearsal passed; production approval pending | Switch to Java and rollback to Python are both proven. |
+| 35 | Cutover and rollback rehearsal | Completed - local rehearsal passed; readiness gate added; production approval pending | Switch to Java and rollback to Python are both proven. |
 | 36 | Post-cutover Python retirement cleanup | Optional pending | Remove or archive Python only after accepted production run. |
 
 ## Go 24 - Flyway Cloned-DB Rehearsal
@@ -460,6 +460,7 @@ Tasks:
 - [x] Rehearse rollback to Python.
 - [x] Record exact commands and expected checks.
 - [x] Define go/no-go criteria.
+- [x] Add read-only cutover readiness gate.
 - [ ] Production cutover approval remains pending user sign-off after manual UAT.
 
 Acceptance:
@@ -480,6 +481,10 @@ Current verification:
 - [x] Frontend Java-mode Playwright login smoke passed.
 - [x] Frontend Python rollback Playwright login smoke passed.
 - [x] Frontend was restored to Java mode after rehearsal.
+- [x] Added `platform/java-backend/scripts/check_cutover_readiness_gate.ps1`.
+- [x] Added `docs/java-cutover-readiness-gate.md`.
+- [x] Cutover readiness gate parser check passed.
+- [x] Cutover readiness gate returned expected `blocked` status with runtime checks passing and approval blockers listed.
 
 ## Go 36 - Post-Cutover Python Retirement Cleanup
 
@@ -538,3 +543,4 @@ After every future Java production-readiness update:
 | 2026-06-20 | 35 | Added local cutover/rollback rehearsal script and runbook using frontend proxy switching; production cutover remains pending manual UAT and user approval. |
 | 2026-06-20 | 32 | Added non-destructive production env preflight script and documentation; local developer preflight fails as expected, and synthetic production-shaped preflight passed with writable temporary storage roots. |
 | 2026-06-20 | 31/33 | Added a single frontend Java UAT runner with health/readiness prechecks, ran both Java UAT specs with `2 passed`, then passed authenticated stability probe with `73` requests and `0` failures. |
+| 2026-06-20 | 35 | Added read-only cutover readiness gate and verified it returns expected `blocked` status before final approvals while runtime checks pass, including Java/Flyway readiness and Python rollback reachability. |

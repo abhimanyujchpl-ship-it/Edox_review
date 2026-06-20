@@ -99,6 +99,20 @@ Production cutover still requires:
 - decision on whether/when Flyway runs against the production DB,
 - accepted rollback window for Python.
 
+## Readiness Gate
+
+Use the read-only cutover readiness gate to summarize runtime checks and remaining approval blockers:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File "platform/java-backend/scripts/check_cutover_readiness_gate.ps1" -RequireFlywayReady -RequirePythonRollback
+```
+
+Details:
+
+```text
+docs/java-cutover-readiness-gate.md
+```
+
 ## Current Verification
 
 Local rehearsal command:
@@ -130,3 +144,12 @@ Follow-up authenticated stability probe after packaged Java restart:
 - failures: `0`
 - average duration: `368.47 ms`
 - maximum duration: `5134 ms`
+
+Cutover readiness gate:
+
+- Script added: `platform/java-backend/scripts/check_cutover_readiness_gate.ps1`.
+- The gate is read-only and does not switch frontend mode or run Flyway.
+- Parser check passed.
+- Runtime gate returned expected status `blocked` before final approvals.
+- Runtime checks passed for direct Java health, direct Java DB readiness, frontend proxy to Java, Flyway version `10` state `SUCCESS`, and Python rollback reachability.
+- Remaining blockers are manual business UAT sign-off, current/target DB Flyway approval, and production env preflight pass.

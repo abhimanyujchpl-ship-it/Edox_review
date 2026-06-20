@@ -1,0 +1,84 @@
+# Java Cutover Readiness Gate
+
+Date: 2026-06-20
+
+Purpose: provide one read-only status check before Java cutover. The gate does not run Flyway, does not change frontend mode, and does not create business records.
+
+## Script
+
+```text
+platform/java-backend/scripts/check_cutover_readiness_gate.ps1
+```
+
+The script checks:
+
+- direct Java health,
+- direct Java DB readiness,
+- frontend `/api` proxy reaches Java,
+- optional Flyway readiness,
+- optional Python rollback reachability,
+- optional login smoke when credentials are supplied,
+- remaining decision gates: manual UAT sign-off, current/target DB Flyway approval, and production env preflight pass.
+
+## Local Runtime Check
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File "platform/java-backend/scripts/check_cutover_readiness_gate.ps1" -RequireFlywayReady -RequirePythonRollback
+```
+
+Expected status before final approvals:
+
+```text
+blocked
+```
+
+That is correct until the remaining decision gates are explicitly closed.
+
+## Final Gate Shape
+
+Only after manual UAT, production env preflight, and current/target DB migration approval are complete:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File "platform/java-backend/scripts/check_cutover_readiness_gate.ps1" -RequireFlywayReady -RequirePythonRollback -ManualUatSignedOff -CurrentDbFlywayApproved -ProductionEnvPreflightPassed -FailOnBlocker
+```
+
+Supplying `-Username` and `-Password` adds direct Java and frontend-proxy login smoke checks. Login may create a normal auth session row, but it does not create business data.
+
+## Important Boundary
+
+This gate does not approve or execute current DB migration. Current/shared DB Flyway migration still requires:
+
+```text
+docs/java-current-db-flyway-migration-runbook.md
+```
+
+and the exact guarded approval text:
+
+```text
+I_APPROVE_FLYWAY_ON_CURRENT_DB_AFTER_BACKUP
+```
+
+## Latest Verification
+
+2026-06-20:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File "platform/java-backend/scripts/check_cutover_readiness_gate.ps1" -RequireFlywayReady -RequirePythonRollback
+```
+
+Result: `blocked`, as expected before final approvals.
+
+Runtime checks passed:
+
+- direct Java health,
+- direct Java DB readiness,
+- Java Flyway readiness version `10`, state `SUCCESS`,
+- frontend `/api` proxy reached Java,
+- frontend Java DB readiness reported Flyway version `10`, state `SUCCESS`,
+- Python rollback reachability returned HTTP `200`.
+
+Remaining blockers:
+
+- manual business UAT sign-off is not recorded,
+- current/target DB Flyway migration approval is not recorded,
+- production environment preflight pass is not recorded.
