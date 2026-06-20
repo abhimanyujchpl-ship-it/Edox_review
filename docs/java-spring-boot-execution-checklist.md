@@ -1007,28 +1007,36 @@ Deliverable:
 
 ### Go 15 - Compliance TDS And External Connectors Backend-Owned APIs
 
-Status: `[ ]`
+Status: `[x]`
 
 Goal: Move server-owned connector and TDS data APIs while keeping live browser automation out of Java.
 
 Checklist:
 
-- [ ] Implement `/api/compliance/tds/*`.
-- [ ] Implement backend-owned `/api/external-connectors/*` routes.
-- [ ] Implement TRACES history/cache/file-serving routes.
-- [ ] Preserve explicit automation boundary for live TRACES browser work.
-- [ ] Implement Income Tax connector backend-owned routes.
-- [ ] Do not auto-start Node/Playwright.
+- [x] Implement `/api/compliance/tds/*`.
+- [x] Implement backend-owned `/api/external-connectors/*` routes.
+- [x] Implement TRACES history/cache/file-serving routes.
+- [x] Preserve explicit automation boundary for live TRACES browser work.
+- [x] Implement Income Tax connector backend-owned routes.
+- [x] Do not auto-start Node/Playwright.
 
 Verification:
 
-- [ ] TDS pages load through Java local mode.
-- [ ] External connector pages load server-owned data through Java.
-- [ ] Live portal/browser actions are rejected or routed through the approved automation-agent boundary.
+- [x] TDS pages load through Java local mode.
+- [x] External connector pages load server-owned data through Java.
+- [x] Live portal/browser actions are rejected or routed through the approved automation-agent boundary.
 
 Deliverable:
 
 - Java TDS and server-owned external connector route groups.
+
+Notes:
+
+- Added Java-owned `/api/compliance/tds/{*path}`, `/api/external-connectors/traces/{*path}`, `/api/external-connectors/income-tax/{*path}`, legacy `/api/external-connectors` list/log routes, and `/api/traces/session/{*path}` boundary routes.
+- Added Flyway draft `V9__external_connectors_and_tds_state.sql` for `external_connector_state` and `compliance_tds_state`. This was not applied during shared DB testing.
+- TRACES and Income Tax live browser actions return `boundary_pending` and identify `python_browser_automation_agent`; Java does not start Node, Playwright, or browser automation.
+- Verification command: `..\..\.tmp\apache-maven-3.9.9\bin\mvn.cmd test`
+- Result after Go 15 route group slice: `Tests run: 62, Failures: 0, Errors: 0, Skipped: 0`.
 
 ### Go 16 - Sync, Collector, And Automation Agent APIs
 
