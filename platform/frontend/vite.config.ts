@@ -8,7 +8,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, __dirname, "");
-  const platformApiProxyTarget = (env.VITE_PLATFORM_API_PROXY_TARGET || "http://127.0.0.1:8116").trim() || "http://127.0.0.1:8116";
+  const platformApiProxyTarget = (env.VITE_PLATFORM_API_PROXY_TARGET || "http://127.0.0.1:8126").trim() || "http://127.0.0.1:8126";
 
   return {
     plugins: [react(), tailwindcss()],

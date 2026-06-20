@@ -3,8 +3,8 @@
 ## Current Baseline
 
 - Canonical frontend: `platform/frontend` on `http://127.0.0.1:5513`.
-- Canonical backend surface today: `platform/backend` on `http://127.0.0.1:8116`.
-- Java Spring Boot cutover candidate: `platform/java-backend` on `http://127.0.0.1:8126`.
+- Canonical backend surface today: `platform/java-backend` on `http://127.0.0.1:8126`.
+- Retired Python backend reference: `dump/python-backend-reference/`.
 - Internal module services still running during migration: none for Tracker, Payroll, 26AS, GST Portal, or Compliance GST.
 - Local env files remain ignored and must not be committed.
 

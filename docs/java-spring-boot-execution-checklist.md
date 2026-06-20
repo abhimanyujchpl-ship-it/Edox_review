@@ -7,11 +7,11 @@ This document is the working checklist for moving the consolidated Edox_JW backe
 ## Current Decision
 
 - Current frontend stays as the single browser app: `platform/frontend` on `http://127.0.0.1:5513`.
-- Current Python backend stays as the source of truth during migration: `platform/backend` on `http://127.0.0.1:8116`.
-- Java Spring Boot will be built in parallel first, not as an immediate replacement.
+- Java Spring Boot is the active backend target and local runtime: `platform/java-backend` on `http://127.0.0.1:8126`.
+- Former Python backend sources are archived for reference under `dump/python-backend-reference/`; they are no longer a rollback runtime.
 - Java backend location: `platform/java-backend`.
 - Java development port: `8126`.
-- Final cutover target: Java owns the same public `/api/*` surface currently owned by FastAPI on `8116`.
+- Final cutover target: Java owns the public `/api/*` surface.
 - Starter source: `https://github.com/dangi-ai/Java-Spring-Boot-Starter.git`.
 - Starter branding change: replace Techno Boost naming with JNB/Edox naming where applicable.
 - Flyway starts with the accepted baseline decision: `baselineOnMigrate=true`, `baselineVersion=1`.
@@ -1445,3 +1445,4 @@ Each domain go should satisfy this before being marked complete:
 | 2026-06-20 | Go 33 performance/stability/observability completed: Java request timing, slow-request logging, protected runtime observability, Hikari pool visibility, and repeatable stability probe were added; real UI soak remains in cutover rehearsal. |
 | 2026-06-20 | Go 34 deployment packaging/runbook completed: Spring Boot executable jar is the first packaging target, package/start scripts were added, production env/log/health/rollback notes are documented, and Python rollback remains until Go35. |
 | 2026-06-20 | Go 35 cutover/rollback rehearsal completed: frontend proxy switching remains the local cutover method, a repeatable rehearsal script and runbook were added, Java mode and Python rollback smokes are captured, and production cutover still requires manual UAT/user approval. |
+| 2026-06-21 | Python backend runtime rollback retired by user decision: tracked Python backend sources, Python deployment files, and Python rollback launchers were moved to `dump/python-backend-reference/`; root launchers and frontend defaults now target Java `8126`. |

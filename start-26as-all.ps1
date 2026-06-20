@@ -65,7 +65,7 @@ if ($StopExisting) {
   Wait-ForPortFree -Port 5513
 }
 
-# 26AS is now served by platform/backend. This wrapper is kept for the old
+# 26AS is now served by the Java backend. This wrapper is kept for the old
 # workflow name, but it no longer starts module/compliance_26AS/backend.
 powershell -ExecutionPolicy Bypass -File (Join-Path $root 'start-backends.ps1')
 

@@ -2,12 +2,10 @@
   "name": "edox-master-admin",
   "private": true,
   "scripts": {
-    "master-admin:server": "powershell -ExecutionPolicy Bypass -File .\\run_master_admin_backend.ps1",
     "master-admin:client": "npm --prefix .\\frontend run dev",
     "master-admin:client:stable": "powershell -ExecutionPolicy Bypass -File .\\run_master_admin_frontend.ps1",
     "master-admin:client:dev": "powershell -ExecutionPolicy Bypass -File .\\run_master_admin_frontend.ps1 -UseDevServer",
     "master-admin:client:spa": "npm --prefix .\\frontend run serve:spa",
-    "master-admin:client:build": "npm --prefix .\\frontend run build",
-    "master-admin:dev": "powershell -ExecutionPolicy Bypass -File .\\run_master_admin_dev.ps1"
+    "master-admin:client:build": "npm --prefix .\\frontend run build"
   }
 }

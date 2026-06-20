@@ -1,11 +1,13 @@
 # Edox_JW Backend Consolidation Map
 
-This map is the working plan for making Edox_JW a single frontend and single backend surface before the Java Spring Boot and Flyway migration.
+This map is the historical working plan for making Edox_JW a single frontend and single backend surface before the Java Spring Boot and Flyway migration.
+
+Current status as of 2026-06-21: Java Spring Boot is the active backend target under `platform/java-backend`, and the retired Python backend sources are archived under `dump/python-backend-reference/` for reference only.
 
 The near-term target is:
 
 - One browser entry point: `platform/frontend` on `5513`.
-- One public API entry point: `platform/backend` on `8116`.
+- One public API entry point: Java backend on `8126` locally.
 - Remaining legacy services should be reference/parity sources unless they are workstation agents that must stay outside the backend.
 
 The later target is:

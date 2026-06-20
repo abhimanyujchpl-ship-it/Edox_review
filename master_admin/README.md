@@ -4,7 +4,7 @@ This folder is retained as the legacy standalone Master Admin app. For Edox_JW s
 
 `http://127.0.0.1:5513/master-admin/login`
 
-The canonical API surface is `platform/backend` under `/api/master-admin/*` and `/api/auth/master-admin/login`. Do not use this standalone app as the normal Edox_JW browser entry point unless you are intentionally debugging the legacy implementation.
+The canonical API surface is now implemented by `platform/java-backend` under `/api/master-admin/*` and `/api/auth/master-admin/login`. The standalone Python backend was archived under `dump/python-backend-reference/master-admin-backend/` and must not be used as a runtime service.
 
 ## Consolidation status
 

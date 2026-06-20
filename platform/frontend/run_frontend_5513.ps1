@@ -6,7 +6,7 @@ param(
 $port = $Port
 if ([string]::IsNullOrWhiteSpace($ApiTarget)) {
   $ApiTarget = if ([string]::IsNullOrWhiteSpace($env:VITE_PLATFORM_API_PROXY_TARGET)) {
-    "http://127.0.0.1:8116"
+    "http://127.0.0.1:8126"
   } else {
     $env:VITE_PLATFORM_API_PROXY_TARGET
   }

@@ -1,6 +1,6 @@
 param(
-    [int]$PlatformPort = 8116,
-    # Retained for command-line compatibility; Compliance GST now runs inside platform/backend.
+    [int]$PlatformPort = 8126,
+    # Retained for command-line compatibility; Compliance GST now runs inside Java backend.
     [int]$GstPort = 0,
     [int]$TrackerPort = 5201,
     [int]$Compliance26AsPort = 3310
@@ -121,15 +121,15 @@ $null = $GstPort
 Stop-ByPidFile -PidFile $trackerPidFile -Label "legacy Tracker sidecar"
 Stop-ByPidFile -PidFile $gstPidFile -Label "legacy GST sidecar"
 Stop-ByPidFile -PidFile $compliance26AsPidFile -Label "legacy 26AS sidecar"
-Stop-ByPidFile -PidFile $platformPidFile -Label "Platform backend"
+Stop-ByPidFile -PidFile $platformPidFile -Label "Java backend"
 
 # Safety fallback in case PID files were missing/stale.
 Stop-ByPort -Port $TrackerPort -Label "legacy Tracker sidecar"
 Stop-ByPort -Port $Compliance26AsPort -Label "legacy 26AS sidecar"
-Stop-ByPort -Port $PlatformPort -Label "Platform backend"
+Stop-ByPort -Port $PlatformPort -Label "Java backend"
 
 Wait-ForPortFree -Port $TrackerPort -TimeoutSeconds 10 -Label "legacy Tracker sidecar"
 Wait-ForPortFree -Port $Compliance26AsPort -TimeoutSeconds 10 -Label "legacy 26AS sidecar"
-Wait-ForPortFree -Port $PlatformPort -TimeoutSeconds 10 -Label "Platform backend"
+Wait-ForPortFree -Port $PlatformPort -TimeoutSeconds 10 -Label "Java backend"
 
 Write-Host "Stop complete."

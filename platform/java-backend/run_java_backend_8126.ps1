@@ -10,7 +10,15 @@ $ErrorActionPreference = "Stop"
 $root = $PSScriptRoot
 $repoRoot = Split-Path -Parent (Split-Path -Parent $root)
 if ([string]::IsNullOrWhiteSpace($EnvFile)) {
-    $EnvFile = Join-Path (Split-Path -Parent $root) "backend\.env"
+    $javaEnvFile = Join-Path $root ".env"
+    $legacyEnvFile = Join-Path (Split-Path -Parent $root) "backend\.env"
+    if (Test-Path $javaEnvFile) {
+        $EnvFile = $javaEnvFile
+    } elseif (Test-Path $legacyEnvFile) {
+        $EnvFile = $legacyEnvFile
+    } else {
+        $EnvFile = $javaEnvFile
+    }
 }
 
 function Get-ListenerPids([int]$ListenPort) {

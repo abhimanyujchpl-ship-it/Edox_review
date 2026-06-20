@@ -216,13 +216,7 @@ npx.cmd playwright test tests/edox-jw-java-uat-boundary-state.smoke.spec.ts --pr
 
 ## Rollback
 
-Traffic rollback:
-
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File "platform/frontend/run_frontend_5513_python.ps1"
-```
-
-Use this first if Java application behavior fails but the DB migration itself succeeded. Python rollback should remain available until final acceptance.
+Traffic rollback to Python is retired in this workspace. Use the archived Python sources under `dump/python-backend-reference/` only for reference while fixing Java behavior.
 
 Database rollback:
 
@@ -237,7 +231,7 @@ Do not migrate the current/target DB if any of these are true:
 - backup file is missing or restore verification failed,
 - latest clone Flyway run did not reach version `10`,
 - latest clone UAT has failures,
-- Python rollback is not available,
+- Java backend cannot pass health/UAT after migration,
 - target DB identity is unclear,
 - manual business owner has not approved the maintenance window,
 - production secrets/config are still placeholder values.

@@ -27,7 +27,7 @@ function normalizeBaseUrl(rawValue: unknown): string {
 const configuredEdoxBaseUrl = normalizeBaseUrl(import.meta.env.VITE_EDOX_API_BASE_URL);
 const sharedApiBaseUrl = normalizeBaseUrl(import.meta.env.VITE_API_BASE_URL);
 
-// Keep normal EDOX traffic on 8116; prevent accidental bleed into Master Admin backend on 8117.
+// Keep normal EDOX traffic on the shared API proxy; prevent accidental bleed into Master Admin backend on 8117.
 export const EDOX_API_BASE_URL = MASTER_ADMIN_LOCAL_BASE_PATTERN.test(configuredEdoxBaseUrl)
   ? DEFAULT_EDOX_API_BASE_URL
   : MASTER_ADMIN_LOCAL_BASE_PATTERN.test(sharedApiBaseUrl)

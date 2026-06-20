@@ -8,7 +8,7 @@ Current base state:
 
 - Java backend: `platform/java-backend` on local port `8126`.
 - Single frontend: `platform/frontend` on local port `5513`.
-- Python rollback backend: `platform/backend` on local port `8116`.
+- Python backend archive: `dump/python-backend-reference/` for reference only.
 - Current completed gate: Go35 cutover and rollback rehearsal; Go31 automated frontend data-entry and boundary/state slices passed on two Flyway-migrated local full-data clones, including fresh local target rehearsal clone `edox_local_target_rehearsal_clone_20260620_v1`; Go33 authenticated stability probe passed on the same clone-backed Java process.
 - Flyway: configured but disabled by default against the shared/current database.
 - Production cutover: approved by the user, but still blocked by production env preflight. Current/target DB Flyway migration has been executed after backup and exact approval; post-migration Java UAT passed.
@@ -30,8 +30,8 @@ Estimated remaining work: production env preflight with real values, final readi
 | 32 | Production security and config hardening | Completed - deployment secrets still required; preflight added | Secrets, CORS, JWT, Actuator, request limits, and env handling are production-safe. |
 | 33 | Performance, stability, and observability | Completed - automated probe and runtime visibility added | Longer Java run proves DB pool, logs, metrics, and slow paths are stable. |
 | 34 | Deployment packaging and runbook | Completed - jar packaging path documented | Java has a repeatable production start/deploy/health process. |
-| 35 | Cutover and rollback rehearsal | Completed - local rehearsal passed; production approval received; env preflight still blocking final gate | Switch to Java and rollback to Python are both proven. |
-| 36 | Post-cutover Python retirement cleanup | Optional pending | Remove or archive Python only after accepted production run. |
+| 35 | Cutover and rollback rehearsal | Completed - local rehearsal passed; production approval received; env preflight still blocking final gate | Switch to Java was proven before Python retirement. |
+| 36 | Post-cutover Python retirement cleanup | Completed - Python backend archived to `dump/python-backend-reference/` | Python remains reference-only; Java is the active backend target. |
 
 ## Current Pending Points
 

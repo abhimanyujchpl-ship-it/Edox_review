@@ -9,19 +9,19 @@ The original start gate has been executed through Go21.
 - Java backend location: `platform/java-backend`.
 - Java local port: `8126`.
 - Frontend single surface: `platform/frontend` on `5513`.
-- Python rollback API: `platform/backend` on `8116`.
+- Python reference archive: `dump/python-backend-reference/`.
 - Go21 final local handoff: `dump/docs/03-java-history/java-go21-final-handoff.md`.
-- Java can be run side-by-side with Python and selected by the frontend proxy launcher.
+- Java is the active local backend runtime; the frontend proxy launcher now targets Java by default.
 - Flyway remains disabled by default for the shared/current database launcher and is enabled only for an approved cloned database.
 
-Python is not retired by this document. It remains the rollback API until user acceptance after longer UI-over-Java workflows.
+Python backend runtime rollback is retired for this workspace. The archived Python code remains available only for behavior reference while fixing Java.
 
 ## Current Decision
 
 - Keep `platform/frontend` on `5513` as the only browser entry point.
-- Keep `platform/backend` on `8116` as the public API contract until Java cutover.
-- Build Java in parallel first; do not remove FastAPI until a domain has parity tests and a rollback path.
-- Use a separate local Java development port, for example `8126`, until cutover. The final replacement still owns the `8116` public API surface.
+- Use `platform/java-backend` on local port `8126` as the active backend.
+- Keep retired Python sources under `dump/python-backend-reference/` for comparison only.
+- Keep the frontend API contract stable while Java owns the implementation.
 - Preserve the `/api/*` route contract documented in `dump/docs/03-java-history/java-api-contract-readiness.md`.
 - Let Flyway own Java-era schema changes from the first Java foundation slice.
 

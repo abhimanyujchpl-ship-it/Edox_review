@@ -1,15 +1,14 @@
 # Edox JNB Java Backend
 
-This is the parallel Java Spring Boot backend for the Edox_JW migration.
+This is the Java Spring Boot backend for Edox_JW.
 
 Current status:
 
-- Go21 local handoff complete. Java is the local cutover candidate for the consolidated `/api/*` surface.
-- Runs separately from the Python backend.
+- Java is the active backend target for the consolidated `/api/*` surface.
+- Former Python backend sources are archived under `dump/python-backend-reference/` for reference only.
 - Default local port: `8126`.
-- Current Python backend remains the rollback API on `8116` until explicit acceptance.
 - Current frontend remains the single browser app on `5513`.
-- Frontend proxy switching is controlled by `platform/frontend/run_frontend_5513_java.ps1` and `platform/frontend/run_frontend_5513_python.ps1`.
+- Frontend proxy startup is controlled by `platform/frontend/run_frontend_5513.ps1`; it defaults to Java `8126`.
 - Database and Flyway are opt-in through the `db` profile. The local launcher leaves Flyway disabled unless `-EnableFlyway` is used against an approved cloned database.
 
 ## Run
@@ -21,7 +20,7 @@ cd platform/java-backend
 mvn spring-boot:run
 ```
 
-Go20 adds a safer cutover-prep launcher that loads `platform/backend/.env`, derives Java DB variables from `DATABASE_URL` when needed, keeps Java on `8126`, and leaves Flyway disabled unless explicitly requested:
+Go20 adds a safer cutover-prep launcher that loads `platform/java-backend/.env` by default, derives Java DB variables from `DATABASE_URL` when needed, keeps Java on `8126`, and leaves Flyway disabled unless explicitly requested:
 
 ```powershell
 cd platform/java-backend
@@ -47,18 +46,11 @@ Direct Flyway startup is guarded and should only be used after the DB is confirm
 .\run_java_backend_8126.ps1 -EnableFlyway -ConfirmFlywayClone
 ```
 
-Switch the single frontend to Java:
+Start the single frontend against Java:
 
 ```powershell
 cd ..\frontend
-.\run_frontend_5513_java.ps1
-```
-
-Rollback the single frontend to Python:
-
-```powershell
-cd ..\frontend
-.\run_frontend_5513_python.ps1
+.\run_frontend_5513.ps1
 ```
 
 Health checks:
@@ -190,7 +182,7 @@ Go 8 adds reusable Java services for safe file storage and report responses:
 - Attachment `Content-Disposition` filenames for browser downloads.
 - CSV and lightweight PDF response helpers.
 
-For side-by-side migration, point `EDOX_UPLOAD_ROOT` to the parent upload folder that contains the existing Python `team` upload directory. With the current Python default, that parent is usually `platform/backend/uploads`; Java will then write Team uploads under its `team` child folder and can read existing Python `platform/backend/uploads/team/...` attachment paths.
+For archived Python data reference, point `EDOX_UPLOAD_ROOT` to the parent upload folder that contains any preserved Python `team` upload directory. Java writes Team uploads under its `team` child folder.
 
 ## Tracker Foundation
 

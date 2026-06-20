@@ -9,10 +9,12 @@ $ErrorActionPreference = "Stop"
 
 $javaBackendRoot = Split-Path -Parent $PSScriptRoot
 if ([string]::IsNullOrWhiteSpace($BackendRoot)) {
-    $BackendRoot = Join-Path (Split-Path -Parent $javaBackendRoot) "backend"
+    $repoRoot = Split-Path -Parent (Split-Path -Parent $javaBackendRoot)
+    $BackendRoot = Join-Path $repoRoot "dump\python-backend-reference\platform-backend"
 }
 if ([string]::IsNullOrWhiteSpace($PythonPath)) {
-    $PythonPath = Join-Path $BackendRoot ".venv\Scripts\python.exe"
+    $legacyVenvPython = Join-Path (Split-Path -Parent $javaBackendRoot) "backend\.venv\Scripts\python.exe"
+    $PythonPath = if (Test-Path $legacyVenvPython) { $legacyVenvPython } else { "python" }
 }
 
 $auditTool = Join-Path $BackendRoot "tools\audit_payroll_entity_scope.py"
@@ -60,7 +62,7 @@ $status = if ($constraintReady) { "constraint-ready" } else { "blocked-by-orphan
 $result = [ordered]@{
     status = $status
     constraintReady = $constraintReady
-    sourceTool = "platform/backend/tools/audit_payroll_entity_scope.py"
+    sourceTool = "dump/python-backend-reference/platform-backend/tools/audit_payroll_entity_scope.py"
     companyCount = [int]$audit.company_count
     payrollEntityTableCount = [int]$audit.payroll_entity_table_count
     totalPayrollEntityRows = [int]$audit.total_payroll_entity_rows

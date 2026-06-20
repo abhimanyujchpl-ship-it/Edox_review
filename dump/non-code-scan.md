@@ -54,4 +54,4 @@ These files remain outside `dump/` because they are active assets, delivery arti
 ## Follow-Up Candidates
 
 - After Collector packaging is finalized, decide whether old publish EXEs should be removed from Git entirely and delivered only as release artifacts.
-- After Java production cutover and rollback-window closure, `platform/backend` can be archived or removed by a separate approved cleanup.
+- Python backend runtime rollback is closed. The former Python backend sources are archived under `dump/python-backend-reference/`.

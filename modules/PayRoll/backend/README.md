@@ -2,8 +2,8 @@
 
 This folder is retained as a legacy parity reference only.
 
-The canonical Payroll API is now served by `platform/backend` under
-`/api/payroll/*`. The platform backend no longer starts or proxies this Node
+The canonical Payroll API is now served by `platform/java-backend` under
+`/api/payroll/*`. The active backend no longer starts or proxies this Node
 service.
 
 ## Stack
