@@ -25,7 +25,7 @@ Go21 completes the Java handoff documentation and local cutover readiness state.
 - Java local runtime: `http://127.0.0.1:8126`.
 - Frontend cutover-prep path: `platform/frontend` remains on `5513` and can proxy `/api` to Java `8126` through `run_frontend_5513_java.ps1`.
 - Rollback path: the same frontend can proxy `/api` back to Python `8116` through `run_frontend_5513_python.ps1`.
-- Flyway is disabled by default in the shared/current database launcher. Use `platform/java-backend/run_java_backend_8126.ps1 -EnableFlyway` only against an approved cloned database.
+- Flyway is disabled by default in the shared/current database launcher. Use `platform/java-backend/scripts/run_flyway_clone_rehearsal.ps1 -ConfirmClone` only against an approved cloned database.
 - Java is the local cutover candidate for the consolidated `/api/*` surface. Python remains the rollback source until explicit acceptance after longer UI-over-Java workflow testing.
 
 ## Classification Rules
@@ -114,7 +114,7 @@ The Java Go21 handoff is tracked in `docs/java-go21-final-handoff.md`.
 Next operational slice:
 
 1. Run longer real workflows through `5513` while the frontend proxy points to Java `8126`.
-2. Run Flyway on a cloned database with `run_java_backend_8126.ps1 -EnableFlyway` after explicit approval.
+2. Run Flyway on a cloned database with `scripts/run_flyway_clone_rehearsal.ps1 -ConfirmClone` after explicit approval.
 3. Choose the final production-style switch: keep script-controlled proxy switching, swap backend ports, or add a reverse proxy.
 4. Keep Python `platform/backend` available as rollback until user acceptance is complete.
 

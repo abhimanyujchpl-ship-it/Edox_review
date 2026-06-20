@@ -1253,7 +1253,7 @@ Completion notes:
   - `platform/frontend/run_frontend_5513_java.ps1` started frontend `5513` with `/api` proxied to Java `8126`.
   - Browser single-surface smoke passed while frontend was pointed to Java with `5 passed`.
   - `platform/frontend/run_frontend_5513_python.ps1` restored frontend `5513` to proxy `/api` to Python `8116`.
-- Flyway decision: do not enable Flyway against the shared/current database during Go20. Use `-EnableFlyway` only against an approved cloned database.
+- Flyway decision: do not enable Flyway against the shared/current database during Go20. Use `scripts\run_flyway_clone_rehearsal.ps1 -ConfirmClone` only against an approved cloned database.
 
 ### Go 21 - Final Cleanup And Handoff
 
@@ -1288,7 +1288,7 @@ Completion notes:
 - Java remains side-by-side on `8126`.
 - Python remains rollback on `8116`.
 - Frontend remains the single browser surface on `5513` and can switch between Java and Python with launch scripts.
-- Flyway remains disabled by default against the shared/current database and must only run against an approved cloned database with `-EnableFlyway`.
+- Flyway remains disabled by default against the shared/current database and must only run against an approved cloned database with `scripts\run_flyway_clone_rehearsal.ps1 -ConfirmClone`.
 - No legacy folders or Python rollback code were removed in Go21.
 
 ### Go 22 - Java Mode Acceptance Stabilization
@@ -1432,3 +1432,4 @@ Each domain go should satisfy this before being marked complete:
 | 2026-06-20 | Go 22 Java-mode acceptance stabilization completed: SQL spacing, PostgreSQL prepared-statement behavior, Finance response shapes, frontend launcher working directory, Java tests, Playwright acceptance, and static single-surface guard are green. |
 | 2026-06-20 | Go 23 live Java workflow acceptance completed: authenticated route coverage, Master Admin single-frontend coverage, missing Flyway state-table fallback for shared-DB acceptance, Java tests, Playwright workflow acceptance, and static single-surface guard are green. |
 | 2026-06-20 | Added production-readiness pending plan with Go24-Go35 core work and optional Go36 post-cutover Python retirement cleanup. |
+| 2026-06-20 | Go 24 preparation added guarded Flyway clone-rehearsal script and launcher clone-confirmation guard; actual Flyway rehearsal remains pending cloned DB connection details. |

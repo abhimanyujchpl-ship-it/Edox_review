@@ -108,6 +108,6 @@ For Java acceptance, keep:
 ## Remaining Acceptance Work
 
 - Run user-led workflow testing through the same single frontend while pointed to Java.
-- Run Flyway on an approved cloned database with `-EnableFlyway`.
+- Run Flyway on an approved cloned database with `scripts\run_flyway_clone_rehearsal.ps1 -ConfirmClone`.
 - Confirm state-backed writes after Flyway creates the Java-owned state tables.
 - Decide the final production cutover path only after user acceptance and Flyway clone rehearsal are both complete.

@@ -46,7 +46,7 @@ Only run Flyway on an approved cloned database:
 
 ```powershell
 cd platform/java-backend
-.\run_java_backend_8126.ps1 -EnableFlyway
+.\scripts\run_flyway_clone_rehearsal.ps1 -ConfirmClone
 ```
 
 ## Ownership Summary
@@ -129,6 +129,6 @@ Go22 added a Java-mode acceptance stabilization pass after this handoff.
 
 1. Run real user workflows through `5513` while proxied to Java `8126`.
 2. Confirm login, Master Admin, Teams, Payroll, Tracker, GST Portal, Compliance GST, 26AS, TDS, external connectors, sync, and file download/upload paths.
-3. Run Flyway against an approved cloned database with `-EnableFlyway`.
+3. Run Flyway against an approved cloned database with `scripts\run_flyway_clone_rehearsal.ps1 -ConfirmClone`.
 4. Decide the final switch method: keep proxy script, swap backend ports, or introduce a reverse proxy.
 5. Only after acceptance, choose whether Python can be retired or retained as a reference source.

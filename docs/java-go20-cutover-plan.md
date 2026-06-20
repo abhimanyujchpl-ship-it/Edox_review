@@ -58,7 +58,7 @@ From `platform/frontend`:
 Do not enable Flyway against the shared/current database during cutover preparation.
 
 - `run_java_backend_8126.ps1` starts Java with Flyway disabled by default.
-- Use `.\run_java_backend_8126.ps1 -EnableFlyway` only against a cloned database after explicit approval.
+- Use `.\scripts\run_flyway_clone_rehearsal.ps1 -ConfirmClone` only against a cloned database after explicit approval.
 - Java `db-readiness` confirmed database connectivity with Flyway disabled.
 
 ## Secret Handling

@@ -28,10 +28,23 @@ cd platform/java-backend
 .\run_java_backend_8126.ps1
 ```
 
-Only run Flyway against an approved cloned database:
+Only run Flyway against an approved cloned database. The preferred rehearsal command is:
 
 ```powershell
-.\run_java_backend_8126.ps1 -EnableFlyway
+$env:EDOX_FLYWAY_REHEARSAL_DATABASE_URL = "postgresql://USER:PASSWORD@HOST:PORT/edox_clone"
+.\scripts\run_flyway_clone_rehearsal.ps1 -ConfirmClone
+```
+
+To start Java against the clone after the migration:
+
+```powershell
+.\scripts\run_flyway_clone_rehearsal.ps1 -ConfirmClone -StartBackend -Port 8127
+```
+
+Direct Flyway startup is guarded and should only be used after the DB is confirmed as a clone:
+
+```powershell
+.\run_java_backend_8126.ps1 -EnableFlyway -ConfirmFlywayClone
 ```
 
 Switch the single frontend to Java:
@@ -278,7 +291,7 @@ Flyway settings in the `db` profile:
 - `db/migration/V2__tracker_tables.sql` is present for Java-owned Tracker schema migration.
 - `db/migration/V3__payroll_tables.sql` is present for Java-owned Payroll schema migration without hard company foreign keys.
 
-Do not point the `db` profile at the shared Edox database until the Java/Flyway baseline is approved for that environment.
+Do not point the `db` profile at the shared Edox database until the Java/Flyway baseline is approved for that environment. Use `scripts\run_flyway_clone_rehearsal.ps1` for clone rehearsals so the script can compare the clone target against the current DB identity before Flyway starts.
 
 Optional disposable auth smoke:
 

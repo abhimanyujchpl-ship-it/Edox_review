@@ -1,7 +1,8 @@
 param(
     [int]$Port = 8126,
     [string]$EnvFile = "",
-    [switch]$EnableFlyway
+    [switch]$EnableFlyway,
+    [switch]$ConfirmFlywayClone
 )
 
 $ErrorActionPreference = "Stop"
@@ -74,6 +75,13 @@ function Set-JavaDatabaseEnvironment {
 
 Import-DotEnv $EnvFile
 Set-JavaDatabaseEnvironment
+
+if ($EnableFlyway) {
+    $approvedClone = $ConfirmFlywayClone -or $env:EDOX_FLYWAY_APPROVED_CLONE -eq "true"
+    if (-not $approvedClone) {
+        throw "Flyway is guarded for shared/current DB safety. Use scripts\run_flyway_clone_rehearsal.ps1 with EDOX_FLYWAY_REHEARSAL_DATABASE_URL, or pass -ConfirmFlywayClone only after verifying this DB is an approved clone."
+    }
+}
 
 $env:SPRING_PROFILES_ACTIVE = "db"
 $env:SERVER_PORT = [string]$Port

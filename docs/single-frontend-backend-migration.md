@@ -51,7 +51,7 @@ These folders are retained for reference or bridge parity while the app is conso
 ## Next Slices
 
 1. Run longer real workflows through `5513` while `/api` is proxied to Java `8126`.
-2. Run Flyway only against an approved cloned database using `platform/java-backend/run_java_backend_8126.ps1 -EnableFlyway`.
+2. Run Flyway only against an approved cloned database using `platform/java-backend/scripts/run_flyway_clone_rehearsal.ps1 -ConfirmClone`.
 3. Choose the final production-style switch after acceptance: script-controlled proxy, backend port swap, or reverse proxy.
 4. Keep tightening guards around legacy standalone folders without deleting them prematurely.
 5. Keep FastAPI/Python `8116` as rollback until acceptance is complete.

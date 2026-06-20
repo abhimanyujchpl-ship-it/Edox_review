@@ -81,5 +81,5 @@ cd platform/frontend
 ## Remaining Acceptance Work
 
 - User workflow testing through the real browser UI while pointed to Java.
-- Flyway rehearsal against an approved cloned database with `-EnableFlyway`.
+- Flyway rehearsal against an approved cloned database with `scripts\run_flyway_clone_rehearsal.ps1 -ConfirmClone`.
 - Final decision on production cutover method after user acceptance.
