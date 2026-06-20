@@ -30,6 +30,14 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "platform/java-backend/scrip
 
 Do not commit the env file.
 
+A commit-safe blank template is available at:
+
+```text
+platform/java-backend/production.env.example
+```
+
+Copy it to an untracked file, fill in real values, then run the preflight against that local file. The filled file should stay ignored/uncommitted.
+
 ## Normal Startup Expectations
 
 The preflight expects:
@@ -78,3 +86,7 @@ A production-ready result must return JSON with:
   "errors": []
 }
 ```
+
+## Go 1 Closure Requirement
+
+Go 1 can close only when the script passes against real production or approved target values. A synthetic pass is useful for script validation, but it does not close production readiness.

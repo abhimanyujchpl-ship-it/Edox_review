@@ -43,7 +43,7 @@ docs/java-production-final-pending-points.md
 
 Open blockers before Java can be called production-ready:
 
-- Production environment preflight must pass with real production values.
+- Production environment preflight must pass with real production values; blank template is available at `platform/java-backend/production.env.example`.
 - Current/target DB Flyway migration must be explicitly approved after backup and run through the guarded script.
 - Manual business UAT sign-off must be recorded, with no open `Blocker` or `Critical` defects.
 - Final production cutover approval must be given after the above gates pass.
@@ -382,9 +382,11 @@ Current verification:
 - [x] Java config scan found no unsafe production exposure patterns.
 - [x] Added `platform/java-backend/scripts/check_production_env_preflight.ps1`.
 - [x] Added `docs/java-production-env-preflight.md`.
+- [x] Added commit-safe blank production env template `platform/java-backend/production.env.example`.
 - [x] Preflight script parser check passed.
 - [x] Local developer preflight fails as expected until production profiles, HTTPS origins, secrets, DB pool settings, and storage roots are supplied.
 - [x] Synthetic production-shaped preflight passed with Flyway disabled and writable temporary storage roots; no database connection or migration was attempted.
+- [x] Go 1 preflight preparation rerun: current shell and blank template both fail as expected because real production values are not supplied.
 
 ## Go 33 - Performance, Stability, And Observability
 
@@ -562,3 +564,4 @@ After every future Java production-readiness update:
 | 2026-06-20 | 31/33 | Added a single frontend Java UAT runner with health/readiness prechecks, ran both Java UAT specs with `2 passed`, then passed authenticated stability probe with `73` requests and `0` failures. |
 | 2026-06-20 | 35 | Added read-only cutover readiness gate and verified it returns expected `blocked` status before final approvals while runtime checks pass, including Java/Flyway readiness and Python rollback reachability. |
 | 2026-06-20 | Pending | Added final pending-points document and reran the cutover readiness gate with `sai`; runtime and login checks passed, while manual UAT, current DB Flyway approval, and production env preflight remain open. |
+| 2026-06-20 | Go 1 | Added commit-safe blank production env template and reran production preflight; current shell/template fail as expected until real production values are supplied. |

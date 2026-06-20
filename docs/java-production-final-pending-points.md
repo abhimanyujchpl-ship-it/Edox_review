@@ -8,7 +8,7 @@ Current status: Java runtime and frontend-over-Java automated checks are passing
 
 | ID | Pending point | Why it matters | Current status |
 | --- | --- | --- | --- |
-| P1 | Production environment preflight with real values | Confirms production profiles, DB env, HTTPS CORS, secrets, request limits, and storage roots before startup. | Pending real production env/secrets. Synthetic preflight passed only for script validation. |
+| P1 | Production environment preflight with real values | Confirms production profiles, DB env, HTTPS CORS, secrets, request limits, and storage roots before startup. | In progress. Blank template added at `platform/java-backend/production.env.example`; pending real production env/secrets. Synthetic preflight passed only for script validation. |
 | P2 | Current/target DB Flyway approval and execution | Current/shared DB still needs Java Flyway state tables before state-backed routes can fully run there. | Pending exact approval phrase and backup-backed execution. Current/shared DB remains untouched. |
 | P3 | Manual business UAT sign-off | Automated UAT passed, but business owner still needs to accept workflows module by module. | Pending user/business sign-off and defect register closure. |
 | P4 | Final cutover approval | Switch production traffic to Java only after P1 to P3 are closed. | Pending approval. Local cutover/rollback rehearsal passed. |
@@ -39,6 +39,50 @@ Gate status remains `blocked` because:
 - manual business UAT sign-off is not recorded,
 - current/target DB Flyway migration approval is not recorded,
 - production environment preflight pass is not recorded.
+
+## Go 1 Status
+
+Go 1 production env preflight is prepared but cannot be closed without real values.
+
+Latest checks on 2026-06-20:
+
+- Current shell preflight result: `failed`, expected because production env values are not loaded.
+- Blank template preflight result: `failed`, expected because values are intentionally empty.
+- Parser check result: `passed`.
+
+Use this command after filling an untracked env file:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File "platform/java-backend/scripts/check_production_env_preflight.ps1" -EnvFile "<filled-untracked-env-file>" -RequireWritableStorage
+```
+
+The commit-safe blank template is:
+
+```text
+platform/java-backend/production.env.example
+```
+
+Values still required to close Go 1:
+
+- `SPRING_PROFILES_ACTIVE`
+- `EDOX_PRODUCTION_MODE`
+- `SERVER_PORT`
+- `EDOX_DB_JDBC_URL`
+- `EDOX_DB_USERNAME`
+- `EDOX_DB_PASSWORD`
+- `EDOX_DB_MAX_POOL_SIZE`
+- `EDOX_DB_MIN_IDLE`
+- `EDOX_DB_CONNECTION_TIMEOUT_MS`
+- `EDOX_DB_PREPARE_THRESHOLD`
+- `EDOX_CORS_ALLOWED_ORIGINS`
+- `AGENT_SHARED_TOKEN`
+- `EDOX_AUTH_ACCESS_TOKEN_EXPIRE_MINUTES`
+- `EDOX_AUTH_PUBLIC_RESET_PASSWORD_ENABLED`
+- `EDOX_MAX_FILE_SIZE`
+- `EDOX_MAX_REQUEST_SIZE`
+- `EDOX_UPLOAD_ROOT`
+- `EDOX_EXPORT_ROOT`
+- `EDOX_DOWNLOAD_ROOT`
 
 ## Required Close Order
 
