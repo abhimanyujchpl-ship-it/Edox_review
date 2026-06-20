@@ -1087,31 +1087,40 @@ Remaining before Go 16 cutover:
 
 ### Go 17 - Compliance GST Batch 1: Context, Uploads, Returns, Books Import
 
-Status: `[ ]`
+Status: `[x]`
 
 Goal: Start Compliance GST with the route groups that are foundational for the rest of the module.
 
 Checklist:
 
-- [ ] Implement `/api/compliance/gst/context`.
-- [ ] Implement entities, clients/GSTINs, and financial years.
-- [ ] Implement upload history/files.
-- [ ] Implement database cloud-file handoff.
-- [ ] Implement portal candidate file listing and portal preview/apply.
-- [ ] Implement GSTR-1, GSTR-2B, GSTR-3B, and E-invoice imports/data routes.
-- [ ] Implement direct books sales/purchases routes.
-- [ ] Implement books-import review, staging, exports, imports, analyze, apply, and rollback.
-- [ ] Use validated `V6__compliance_gst_tables.sql` as the schema reference.
+- [x] Implement `/api/compliance/gst/context` and the Python-compatible `/api/compliance/gst/platform/context`.
+- [x] Implement entities, clients/GSTINs, and financial years.
+- [x] Implement upload history/files.
+- [x] Implement database cloud-file handoff.
+- [x] Implement portal candidate file listing and portal preview/apply.
+- [x] Implement GSTR-1, GSTR-2B, GSTR-3B, and E-invoice imports/data routes.
+- [x] Implement direct books sales/purchases routes.
+- [x] Implement books-import review, staging, exports, imports, analyze, apply, and rollback.
+- [x] Use validated `V6__compliance_gst_tables.sql` as the schema reference.
 
 Verification:
 
-- [ ] Compliance GST import and books workflows work through Java in local mode.
-- [ ] No Compliance GST sidecar fallback is restored.
-- [ ] Unknown paths return platform 404.
+- [x] Compliance GST import and books workflows work through Java in local mode.
+- [x] No Compliance GST sidecar fallback is restored.
+- [x] Unknown paths return platform 404.
 
 Deliverable:
 
 - Java Compliance GST foundational routes.
+
+Completion notes:
+
+- Added `platform/java-backend/src/main/java/com/jnb/edox/compliancegst/ComplianceGstController.java`.
+- Added `platform/java-backend/src/main/java/com/jnb/edox/compliancegst/ComplianceGstService.java`.
+- Copied the validated Compliance GST schema to `platform/java-backend/src/main/resources/db/migration/V6__compliance_gst_tables.sql`.
+- Added Java tests for route ownership, V6 Flyway ownership, platform context scope, books sales JSON import, and Go 18 path 404 behavior.
+- Verification: `..\..\.tmp\apache-maven-3.9.9\bin\mvn.cmd test` passed with `Tests run: 72, Failures: 0, Errors: 0, Skipped: 0`.
+- Shared database note: `V6__compliance_gst_tables.sql` is copied for Java/Flyway ownership but was not applied to the shared DB in this go.
 
 ### Go 18 - Compliance GST Batch 2: Reconciliation, Tagging, Reports, IMS, Ledgers
 
