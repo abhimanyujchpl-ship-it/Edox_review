@@ -33,6 +33,22 @@ Estimated remaining work: target DB migration approval, manual UAT, plus `1` opt
 | 35 | Cutover and rollback rehearsal | Completed - local rehearsal passed; readiness gate added; production approval pending | Switch to Java and rollback to Python are both proven. |
 | 36 | Post-cutover Python retirement cleanup | Optional pending | Remove or archive Python only after accepted production run. |
 
+## Current Pending Points
+
+Detailed current pending list:
+
+```text
+docs/java-production-final-pending-points.md
+```
+
+Open blockers before Java can be called production-ready:
+
+- Production environment preflight must pass with real production values.
+- Current/target DB Flyway migration must be explicitly approved after backup and run through the guarded script.
+- Manual business UAT sign-off must be recorded, with no open `Blocker` or `Critical` defects.
+- Final production cutover approval must be given after the above gates pass.
+- Python rollback must remain available through the agreed stabilization window.
+
 ## Go 24 - Flyway Cloned-DB Rehearsal
 
 Status: `Completed - schema-only and full-data local clones`
@@ -485,6 +501,7 @@ Current verification:
 - [x] Added `docs/java-cutover-readiness-gate.md`.
 - [x] Cutover readiness gate parser check passed.
 - [x] Cutover readiness gate returned expected `blocked` status with runtime checks passing and approval blockers listed.
+- [x] Credentialed cutover readiness gate passed direct Java login and frontend-proxy login; status remains `blocked` only on approval/sign-off gates.
 
 ## Go 36 - Post-Cutover Python Retirement Cleanup
 
@@ -544,3 +561,4 @@ After every future Java production-readiness update:
 | 2026-06-20 | 32 | Added non-destructive production env preflight script and documentation; local developer preflight fails as expected, and synthetic production-shaped preflight passed with writable temporary storage roots. |
 | 2026-06-20 | 31/33 | Added a single frontend Java UAT runner with health/readiness prechecks, ran both Java UAT specs with `2 passed`, then passed authenticated stability probe with `73` requests and `0` failures. |
 | 2026-06-20 | 35 | Added read-only cutover readiness gate and verified it returns expected `blocked` status before final approvals while runtime checks pass, including Java/Flyway readiness and Python rollback reachability. |
+| 2026-06-20 | Pending | Added final pending-points document and reran the cutover readiness gate with `sai`; runtime and login checks passed, while manual UAT, current DB Flyway approval, and production env preflight remain open. |

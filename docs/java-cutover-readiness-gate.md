@@ -82,3 +82,10 @@ Remaining blockers:
 - manual business UAT sign-off is not recorded,
 - current/target DB Flyway migration approval is not recorded,
 - production environment preflight pass is not recorded.
+
+2026-06-20 credentialed rerun:
+
+- command included `-Username sai -Password "<password>"`,
+- direct Java login passed,
+- frontend-proxy login passed,
+- status remained `blocked` only because the same three approval/sign-off items are still open.
