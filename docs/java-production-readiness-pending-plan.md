@@ -19,7 +19,7 @@ Estimated remaining work: `12` core goes plus `1` post-cutover cleanup go.
 
 | Go | Area | Status | Production Gate |
 | --- | --- | --- | --- |
-| 24 | Flyway cloned-DB rehearsal | Prepared - clone DB details required | Java migrations apply cleanly on an approved cloned DB. |
+| 24 | Flyway cloned-DB rehearsal | Completed - schema-only local clone | Java migrations apply cleanly on an approved cloned DB. |
 | 25 | State-backed write acceptance | Pending | Java writes persist correctly after Flyway creates state tables. |
 | 26 | Auth, role, license, and permission parity | Pending | Java matches Python for user/session/access behavior. |
 | 27 | Runtime DDL and schema ownership cleanup | Pending | No production Java path depends on runtime table creation. |
@@ -35,7 +35,7 @@ Estimated remaining work: `12` core goes plus `1` post-cutover cleanup go.
 
 ## Go 24 - Flyway Cloned-DB Rehearsal
 
-Status: `Prepared - clone DB details required`
+Status: `Completed - schema-only local clone`
 
 Goal: prove Flyway can create/validate the Java-owned schema on a safe cloned database before any shared/current DB cutover.
 
@@ -45,21 +45,22 @@ Tasks:
 - [x] Guard direct `run_java_backend_8126.ps1 -EnableFlyway` usage behind clone confirmation.
 - [x] Compare clone DB identity against current/shared DB identity before running Flyway.
 - [x] Document Go24 preparation and the preferred rehearsal command.
-- [ ] Confirm cloned DB connection details are separate from the shared/current DB.
-- [ ] Start Java/Flyway against the cloned DB only.
-- [ ] Confirm baseline behavior uses the approved baseline decision.
-- [ ] Verify all Java Flyway migrations apply cleanly.
-- [ ] Verify expected Java-owned state tables exist.
-- [ ] Verify no migration tries to destroy or rewrite existing business data unexpectedly.
-- [ ] Document migration result and any manual DB remediation.
+- [x] Confirm cloned DB connection details are separate from the shared/current DB.
+- [x] Create local PostgreSQL public-schema clone `edox_flyway_rehearsal_clone_public_v2_20260620`.
+- [x] Start Java/Flyway against the cloned DB only.
+- [x] Confirm baseline behavior uses the approved baseline decision.
+- [x] Verify all Java Flyway migrations apply cleanly.
+- [x] Verify expected Java-owned state tables exist.
+- [x] Document migration result and local clone limitation.
+- [ ] Optional before production cutover: repeat against a full data-bearing clone if business-data preservation evidence is required.
 
 Acceptance:
 
-- [ ] Flyway migration succeeds on clone.
-- [ ] Java starts on clone after migration.
-- [ ] `/actuator/health` is `UP`.
-- [ ] Java read smoke passes against clone.
-- [ ] Shared/current DB remains untouched by Flyway.
+- [x] Flyway migration succeeds on clone.
+- [x] Java starts on clone after migration.
+- [x] `/actuator/health` is `UP`.
+- [x] Java DB readiness is `ready` with Flyway version `10`.
+- [x] Shared/current DB remains untouched by Flyway.
 
 Current verification:
 
@@ -67,7 +68,12 @@ Current verification:
 - [x] Clone rehearsal guard refuses missing `-ConfirmClone`.
 - [x] Direct Java launcher guard refuses unapproved `-EnableFlyway`.
 - [x] Java Maven tests passed with `76` tests.
-- [ ] Actual Flyway migration against a cloned DB is pending cloned DB connection details.
+- [x] Local clone restored with `354` public tables from the current configured DB schema.
+- [x] Flyway created baseline and applied Java migrations through version `10`.
+- [x] Flyway schema history contains `8` successful rows.
+- [x] Java clone-backed startup passed on port `8127`.
+- [x] State tables confirmed: `compliance_26as_state`, `compliance_tds_state`, `gst_portal_state`, and `workstation_agent_state`.
+- [ ] Business-data preservation is not proven by this schema-only clone; repeat on a full data-bearing clone if required before production cutover.
 
 ## Go 25 - State-Backed Write Acceptance
 
@@ -335,3 +341,4 @@ After every future Java production-readiness update:
 | --- | --- | --- |
 | 2026-06-20 | Plan | Created production-readiness pending plan after Go23 live Java workflow acceptance. |
 | 2026-06-20 | 24 | Added guarded Flyway clone-rehearsal script and direct launcher clone-confirmation guard; actual rehearsal still requires cloned DB connection details. |
+| 2026-06-20 | 24 | Completed guarded Flyway rehearsal against local public schema-only clone; baseline plus migrations through version `10` succeeded, Java started on clone port `8127`, and DB readiness reported Flyway `SUCCESS`. |

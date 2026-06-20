@@ -1,12 +1,26 @@
-# Java Go24 Flyway Clone Rehearsal Preparation
+# Java Go24 Flyway Clone Rehearsal
 
 Date: 2026-06-20
 
-Scope: prepare the Flyway rehearsal path so Java migrations can be run only against an explicitly approved cloned database.
+Scope: prepare and execute the Flyway rehearsal path so Java migrations run only against an explicitly approved cloned database.
 
 ## Result
 
-Go24 is prepared but not completed. The repository now has a guarded clone-rehearsal path, but the actual Flyway run still requires cloned database connection details.
+Go24 completed against a local PostgreSQL public-schema clone.
+
+The active application `.env` points to a Supabase/PostgreSQL pooler database. A raw schema restore into local PostgreSQL failed on Supabase-managed extensions that are not installed locally, so the rehearsal used a public schema-only clone. No business data was copied.
+
+Local clone used:
+
+- `edox_flyway_rehearsal_clone_public_v2_20260620`
+
+Flyway result:
+
+- Baseline created at version `1`.
+- Migrations applied successfully through version `10`.
+- Java started against the clone on port `8127`.
+- `/actuator/health` returned `UP`.
+- `/api/java-backend/db-readiness` returned `ready`, with Flyway `currentVersion` `10` and `currentState` `SUCCESS`.
 
 ## Added Safety
 
@@ -46,16 +60,15 @@ To keep the Java backend running against the cloned DB after Flyway:
 .\scripts\run_flyway_clone_rehearsal.ps1 -ConfirmClone -StartBackend -Port 8127
 ```
 
-## Pending For Go24 Completion
+## Clone Creation Notes
 
-- Cloned DB URL.
-- Confirmation that the clone is separate from the shared/current database.
-- Run the migration-only rehearsal.
-- Start Java against the clone and verify `/actuator/health`.
-- Run Java read smoke against the clone.
-- Confirm Flyway-created state tables exist.
+- Local PostgreSQL default user was used with the provided local password.
+- Existing local databases `edox` and `edox_local` were inspected and were not current app clones.
+- A first raw schema restore attempt failed because the dump included Supabase-specific extensions such as `supabase_vault`.
+- A fresh local clone restored only the `public` application schema.
+- The local clone had `354` public tables before Flyway.
 
-## Verification Completed In This Prep Step
+## Verification Completed
 
 - PowerShell parser check passed for:
   - `platform/java-backend/run_java_backend_8126.ps1`,
@@ -63,7 +76,17 @@ To keep the Java backend running against the cloned DB after Flyway:
 - Negative guard check passed: clone rehearsal refuses to run without `-ConfirmClone`.
 - Negative guard check passed: direct Java launcher refuses `-EnableFlyway` without clone approval.
 - Java Maven test suite passed with `76` tests.
-- Documentation updated.
-- Go24 tracker marked as prepared but blocked on cloned DB details.
+- Guarded migration-only Flyway rehearsal passed against the local clone.
+- Flyway history has `8` successful rows: baseline plus versions `2`, `3`, `6`, `7`, `8`, `9`, and `10`.
+- Expected Java-owned state tables were present after migration:
+  - `compliance_26as_state`,
+  - `compliance_tds_state`,
+  - `gst_portal_state`,
+  - `workstation_agent_state`.
+- Java clone-backed startup passed on port `8127`.
+- Actuator health returned `UP`.
+- DB readiness returned Flyway enabled, current version `10`, state `SUCCESS`.
 
-The actual Flyway migration was not run in this step because no cloned database URL was provided.
+## Remaining Caution
+
+This was a schema-only clone, not a data-bearing clone. It proves Flyway can baseline and migrate the current public schema shape locally. It does not prove business-data preservation across a full data copy. Before final production cutover, repeat this rehearsal against a full data-bearing clone if the production release decision requires data-preservation evidence.

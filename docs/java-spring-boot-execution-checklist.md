@@ -1433,3 +1433,4 @@ Each domain go should satisfy this before being marked complete:
 | 2026-06-20 | Go 23 live Java workflow acceptance completed: authenticated route coverage, Master Admin single-frontend coverage, missing Flyway state-table fallback for shared-DB acceptance, Java tests, Playwright workflow acceptance, and static single-surface guard are green. |
 | 2026-06-20 | Added production-readiness pending plan with Go24-Go35 core work and optional Go36 post-cutover Python retirement cleanup. |
 | 2026-06-20 | Go 24 preparation added guarded Flyway clone-rehearsal script and launcher clone-confirmation guard; actual Flyway rehearsal remains pending cloned DB connection details. |
+| 2026-06-20 | Go 24 Flyway clone rehearsal completed against local public schema-only clone: Flyway baseline and migrations through version `10` succeeded, Java clone startup on `8127` passed, and DB readiness reported Flyway `SUCCESS`. |
