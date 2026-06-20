@@ -41,6 +41,12 @@ Detailed current pending list:
 docs/java-production-final-pending-points.md
 ```
 
+User approval/input pack:
+
+```text
+docs/java-production-approval-input-pack.md
+```
+
 Open blockers before Java can be called production-ready:
 
 - Production environment preflight must pass with real production values; blank template is available at `platform/java-backend/production.env.example`.
@@ -569,3 +575,4 @@ After every future Java production-readiness update:
 | 2026-06-20 | Pending | Added final pending-points document and reran the cutover readiness gate with `sai`; runtime and login checks passed, while manual UAT, current DB Flyway approval, and production env preflight remain open. |
 | 2026-06-20 | Go 1 | Added commit-safe blank production env template and reran production preflight; current shell/template fail as expected until real production values are supplied. |
 | 2026-06-20 | Go 2 | Added and ran read-only current/target DB Flyway readiness check; backup and target identity checks passed, and migration remains blocked until exact approval text is provided. |
+| 2026-06-20 | Pending | Added production approval/input pack listing exact env, Flyway approval, manual UAT sign-off, cutover approval, and stabilization-window inputs needed from the user. |

@@ -4,6 +4,12 @@ Date: 2026-06-20
 
 Current status: Java runtime and frontend-over-Java automated checks are passing on the Flyway-migrated local clone. Final production readiness is blocked by approval and environment gates, not by an open Java build failure.
 
+Approval/input pack:
+
+```text
+docs/java-production-approval-input-pack.md
+```
+
 ## Pending Points
 
 | ID | Pending point | Why it matters | Current status |
