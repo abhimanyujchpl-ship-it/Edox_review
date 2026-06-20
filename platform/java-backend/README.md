@@ -4,12 +4,13 @@ This is the parallel Java Spring Boot backend for the Edox_JW migration.
 
 Current status:
 
-- Go 11 Payroll foundation route ownership and Java-owned Payroll Flyway draft.
+- Go21 local handoff complete. Java is the local cutover candidate for the consolidated `/api/*` surface.
 - Runs separately from the Python backend.
 - Default local port: `8126`.
-- Current Python backend remains the source of truth on `8116`.
+- Current Python backend remains the rollback API on `8116` until explicit acceptance.
 - Current frontend remains the single browser app on `5513`.
-- Database, Flyway, and live route verification are opt-in through the `db` profile.
+- Frontend proxy switching is controlled by `platform/frontend/run_frontend_5513_java.ps1` and `platform/frontend/run_frontend_5513_python.ps1`.
+- Database and Flyway are opt-in through the `db` profile. The local launcher leaves Flyway disabled unless `-EnableFlyway` is used against an approved cloned database.
 
 ## Run
 
@@ -31,6 +32,20 @@ Only run Flyway against an approved cloned database:
 
 ```powershell
 .\run_java_backend_8126.ps1 -EnableFlyway
+```
+
+Switch the single frontend to Java:
+
+```powershell
+cd ..\frontend
+.\run_frontend_5513_java.ps1
+```
+
+Rollback the single frontend to Python:
+
+```powershell
+cd ..\frontend
+.\run_frontend_5513_python.ps1
 ```
 
 Health checks:

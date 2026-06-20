@@ -13,8 +13,10 @@ Current baseline decision:
 - `V3__payroll_tables.sql` intentionally avoids hard Payroll `entity_id -> companies(id)` foreign keys until the documented orphan `payroll_master_records` cleanup is complete.
 - Compliance GST foundation moved in Go 17, so the validated `V6__compliance_gst_tables.sql` draft is now copied into this Java migration folder. It has not been applied to the shared database without explicit approval.
 - 26AS foundation moved in Go 13 as `V7__compliance_26as_state.sql`. This intentionally keeps the current JSONB state table shape. It uses `V7` instead of the earlier conceptual `V4` slot because a Compliance GST `V6` draft already exists in the Python-side migration inventory.
+- GST Portal moved as `V8__gst_portal_state.sql`.
+- External Connectors and Compliance TDS state moved as `V9__external_connectors_and_tds_state.sql`.
+- Workstation agent, sync, and collector state moved as `V10__workstation_agent_state.sql`.
 
 Expected later Java migrations:
 
-- `V8__gst_portal_tables.sql`
 - Domain-specific additive migrations after `V10` should use the next free Flyway version and avoid renumbering existing Java migrations.

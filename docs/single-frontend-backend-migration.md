@@ -4,6 +4,7 @@
 
 - Canonical frontend: `platform/frontend` on `http://127.0.0.1:5513`.
 - Canonical backend surface today: `platform/backend` on `http://127.0.0.1:8116`.
+- Java Spring Boot cutover candidate: `platform/java-backend` on `http://127.0.0.1:8126`.
 - Internal module services still running during migration: none for Tracker, Payroll, 26AS, GST Portal, or Compliance GST.
 - Local env files remain ignored and must not be committed.
 
@@ -29,6 +30,7 @@
 | Tracker backend | Tracker routes run inside `platform/backend`; legacy Node source is not launched by platform scripts; first Flyway draft exists at `platform/backend/db/migration/V2__tracker_tables.sql` | Validate Tracker Flyway ownership and retire legacy source after parity acceptance |
 | 26AS backend | Known 26AS public route groups now run in `platform/backend`, including profile, generic data/import/demo, Data Dock upload/preview/save/export, Recon Hub, Credit Link, reconciliation, gaps, TDS Receivables, and Form 26AS portal sync state routes; the proxy fallback and `3310` launch dependency were removed | Keep legacy Node source reference-only until parity acceptance and plan Flyway-owned table split later |
 | Master Admin backend | Platform Master Admin routes are the active contract; standalone backend is reference-only after Go 4 parity audit | Java/Spring Boot should implement `/api/master-admin/*` and `/api/auth/master-admin/login`, not the standalone `8117` service |
+| Java Spring Boot backend | Go21 local handoff is complete under `platform/java-backend`; Java runs on `8126`, the frontend can proxy `/api` to Java with `platform/frontend/run_frontend_5513_java.ps1`, and rollback to Python uses `platform/frontend/run_frontend_5513_python.ps1` | Keep Java as the local cutover candidate while Python `8116` remains rollback until explicit user acceptance; keep Flyway disabled on the shared/current DB unless running against an approved clone |
 
 Detailed backend classification, merge order, and Flyway preparation are tracked in `docs/backend-consolidation-map.md`.
 
@@ -48,11 +50,11 @@ These folders are retained for reference or bridge parity while the app is conso
 
 ## Next Slices
 
-1. Start the Java Spring Boot foundation from `docs/java-spring-boot-handoff.md` without changing frontend API URLs.
-2. Keep tightening guards around legacy standalone folders without deleting them prematurely.
-3. Use `docs/runtime-ddl-cleanup-plan.md` while drafting new Flyway migrations.
-4. Use `docs/flyway-validation-compliance-gst.md` while planning the Java/Spring Boot Flyway runner for Compliance GST.
-5. Keep FastAPI as the source of truth and rollback path until Java route groups pass parity tests.
+1. Run longer real workflows through `5513` while `/api` is proxied to Java `8126`.
+2. Run Flyway only against an approved cloned database using `platform/java-backend/run_java_backend_8126.ps1 -EnableFlyway`.
+3. Choose the final production-style switch after acceptance: script-controlled proxy, backend port swap, or reverse proxy.
+4. Keep tightening guards around legacy standalone folders without deleting them prematurely.
+5. Keep FastAPI/Python `8116` as rollback until acceptance is complete.
 
 ## Completed Slices
 
@@ -119,3 +121,5 @@ These folders are retained for reference or bridge parity while the app is conso
 - Compliance GST Go 8 moved IMS summary, records, export, local actions, approval queue/decision, and portal fetch-history list/download into `platform/backend`; IMS portal browser operations now return explicit platform browser-automation boundary responses.
 - Compliance GST Go 9 moved ledgers and month-close workflows into `platform/backend`; all audited public Compliance GST route groups are now platform-native.
 - Compliance GST Go 10 added the first Flyway draft at `platform/backend/db/migration/V6__compliance_gst_tables.sql`, removed the catch-all proxy fallback, removed the Compliance GST sidecar env defaults, and removed the legacy GST sidecar launch/watch dependency from platform scripts.
+- Java Spring Boot Go20 added the safe local cutover launch scripts: Java backend on `8126`, frontend-to-Java proxy on `5513`, and frontend rollback to Python `8116`.
+- Java Spring Boot Go21 records the final local handoff in `docs/java-go21-final-handoff.md`; Java is the local cutover candidate, Python remains rollback, and shared DB Flyway stays opt-in for approved cloned databases only.

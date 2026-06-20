@@ -2,6 +2,20 @@
 
 This is the final handoff for starting the Java Spring Boot backend after the single frontend/backend consolidation.
 
+## Current Handoff Status
+
+The original start gate has been executed through Go21.
+
+- Java backend location: `platform/java-backend`.
+- Java local port: `8126`.
+- Frontend single surface: `platform/frontend` on `5513`.
+- Python rollback API: `platform/backend` on `8116`.
+- Go21 final local handoff: `docs/java-go21-final-handoff.md`.
+- Java can be run side-by-side with Python and selected by the frontend proxy launcher.
+- Flyway remains disabled by default for the shared/current database launcher and is enabled only for an approved cloned database.
+
+Python is not retired by this document. It remains the rollback API until user acceptance after longer UI-over-Java workflows.
+
 ## Current Decision
 
 - Keep `platform/frontend` on `5513` as the only browser entry point.
@@ -19,6 +33,7 @@ This is the final handoff for starting the Java Spring Boot backend after the si
 | `docs/single-frontend-backend-migration.md` | User-facing single frontend/backend migration status. |
 | `docs/java-api-contract-readiness.md` | Route prefixes, router mounts, guard matrix, and non-negotiable Java API rules. |
 | `docs/java-spring-boot-execution-checklist.md` | Operational go-by-go Java migration checklist and running status tracker. |
+| `docs/java-go21-final-handoff.md` | Final local cutover commands, rollback path, ownership summary, and acceptance gates. |
 | `docs/flyway-schema-ownership-inventory.md` | Domain schema ownership and current Flyway drafts. |
 | `docs/runtime-ddl-cleanup-plan.md` | Remaining runtime DDL that must be moved under Flyway before each Java domain owns it. |
 | `docs/flyway-baseline-decision.md` | Existing database baseline decision: use `baselineOnMigrate` with baseline version `1`. |
@@ -63,8 +78,8 @@ Recommended initial Java dependencies:
 | 1 | Core platform/auth/tenancy/Master Admin | Preserve `/api/auth/*`, `/api/auth/master-admin/login`, `/api/me`, `/api/companies`, and `/api/master-admin/*`; keep standalone Master Admin out of Java. |
 | 2 | Tracker | Existing `V2__tracker_tables.sql` is the pattern for domain Flyway ownership; preserve platform 404 for unknown Tracker paths. |
 | 3 | Accounting/Books/KYC/Reports/Finance Reporting | Move after core context is stable; retire the Retail MIS runtime DDL through Flyway before Java owns this area. |
-| 4 | 26AS | `V7__compliance_26as_state.sql` now owns the JSONB state table shape for Java; foundation, Books Data Dock, and 26AS Data Dock routes are Java-owned; continue remaining route-group migration before frontend cutover. |
-| 5 | GST Portal | Keep top-level GST Portal separate from Compliance GST and preserve platform 404 for unknown GST Portal paths. |
+| 4 | 26AS | `V7__compliance_26as_state.sql` owns the JSONB state table shape for Java; route foundations are present, and any later relational split should be additive after acceptance. |
+| 5 | GST Portal | Keep top-level GST Portal separate from Compliance GST, preserve platform 404 for unknown GST Portal paths, and use `V8__gst_portal_state.sql` for Java-owned state. |
 | 6 | Payroll | Move only after `tools/audit_payroll_entity_scope.py` exits cleanly and business-approved remap/delete decisions are complete. |
 | 7 | Compliance TDS | Preserve the platform bridge contracts under `/api/compliance/tds/*`. |
 | 8 | External Connectors | Move backend-owned data/cache/history/file serving; keep TRACES live browser work outside Spring Boot. |
@@ -77,7 +92,8 @@ Recommended initial Java dependencies:
 | --- | --- |
 | Payroll orphan company references | Hard Payroll company FKs remain blocked until the cleanup plan is executed and the audit exits cleanly. |
 | Runtime DDL still exists | Do not remove FastAPI `metadata.create_all` globally until core/auth/tenancy and every listed runtime-DDL source has Flyway coverage. |
-| GST Portal Flyway draft is still pending; 26AS relational split remains pending | 26AS has the minimal Java JSONB state migration in `V7__compliance_26as_state.sql` plus Java Books and 26AS Data Dock route parity coverage; add GST Portal migration before Java owns that domain, and design 26AS relational tables only after route parity is accepted. |
+| 26AS relational split remains pending | 26AS has the minimal Java JSONB state migration in `V7__compliance_26as_state.sql`; design relational tables only after route parity is accepted. |
+| GST Portal state is Java-owned but not applied to shared DB | `V8__gst_portal_state.sql` is in the Java Flyway folder; apply only against an approved cloned database before shared DB cutover. |
 | TRACES automation is a workstation/browser boundary | Spring Boot must not auto-start Node/Playwright or absorb CAPTCHA/OTP browser automation. |
 | Compliance GST is large | Split by existing route groups and keep the current contract guard as the acceptance baseline. |
 | Domain-specific file/download storage paths | Go 8 added the shared Java file/report baseline. Portal, 26AS, GST, and TRACES must still map their own storage roots before those domain file-serving routes move. |
@@ -94,10 +110,12 @@ Recommended initial Java dependencies:
 5. Legacy sidecar ports remain blocked from browser code.
 6. No `.env` or local secret file is committed.
 
-## Ready To Start Java When
+## Historical Start Gate
 
 - `docs/java-spring-boot-readiness-cleanup.md` shows all 9 cleanup goes completed.
 - `platform/backend/tests/test_java_api_contract_readiness.py` passes.
 - `platform/backend/tests/test_java_spring_boot_handoff.py` passes.
 - The frontend single-surface static guard passes.
 - The first Java foundation scope above is accepted as the starting boundary.
+
+This gate is complete. Current local handoff and acceptance gates are tracked in `docs/java-go21-final-handoff.md`.

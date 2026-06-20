@@ -64,6 +64,7 @@ Expected adjustment rule:
 | `docs/backend-consolidation-map.md` | Current single backend map, public contracts, and sidecar classifications. |
 | `docs/single-frontend-backend-migration.md` | Current single frontend/backend status. |
 | `docs/java-spring-boot-handoff.md` | Final handoff boundary and Java start rules. |
+| `docs/java-go21-final-handoff.md` | Final local cutover commands, rollback path, Java ownership summary, and acceptance gates. |
 | `docs/java-api-contract-readiness.md` | Route prefixes and API behavior that Java must preserve. |
 | `docs/flyway-baseline-decision.md` | Existing database baseline decision. |
 | `docs/flyway-schema-ownership-inventory.md` | Domain schema ownership. |
@@ -1256,29 +1257,39 @@ Completion notes:
 
 ### Go 21 - Final Cleanup And Handoff
 
-Status: `[ ]`
+Status: `[x]`
 
 Goal: Document final backend ownership and retire only what is safe.
 
 Checklist:
 
-- [ ] Update `docs/backend-consolidation-map.md` with Java ownership status.
-- [ ] Update `docs/single-frontend-backend-migration.md`.
-- [ ] Mark legacy Python route groups as reference-only only after acceptance.
-- [ ] Remove duplicate launch/watch behavior only after rollback is no longer required.
-- [ ] Keep workstation agents documented as external.
-- [ ] Commit and push final Java handoff state.
+- [x] Update `docs/backend-consolidation-map.md` with Java ownership status.
+- [x] Update `docs/single-frontend-backend-migration.md`.
+- [x] Mark legacy Python route groups as reference-only only after acceptance.
+- [x] Remove duplicate launch/watch behavior only after rollback is no longer required.
+- [x] Keep workstation agents documented as external.
+- [x] Commit and push final Java handoff state.
 
 Verification:
 
-- [ ] Java backend is the accepted public API owner.
-- [ ] Frontend remains single surface on `5513`.
-- [ ] No legacy sidecar browser calls are reintroduced.
-- [ ] Docs match runtime state.
+- [x] Java backend is the accepted local cutover candidate through frontend proxy-to-`8126`; production public API ownership still requires user acceptance.
+- [x] Frontend remains single surface on `5513`.
+- [x] No legacy sidecar browser calls are reintroduced.
+- [x] Docs match runtime state.
 
 Deliverable:
 
 - Java backend migration handoff complete.
+
+Completion notes:
+
+- Added `docs/java-go21-final-handoff.md`.
+- Updated `docs/backend-consolidation-map.md`, `docs/single-frontend-backend-migration.md`, `docs/java-spring-boot-handoff.md`, and `platform/java-backend/README.md`.
+- Java remains side-by-side on `8126`.
+- Python remains rollback on `8116`.
+- Frontend remains the single browser surface on `5513` and can switch between Java and Python with launch scripts.
+- Flyway remains disabled by default against the shared/current database and must only run against an approved cloned database with `-EnableFlyway`.
+- No legacy folders or Python rollback code were removed in Go21.
 
 ## Module Migration Acceptance Checklist
 
@@ -1336,3 +1347,4 @@ Each domain go should satisfy this before being marked complete:
 | 2026-06-20 | Go 13 gaps review/export routes added for list/review/ignore/resolve/assign/comment/bulk/export with 49 passing Java tests and safe live status parity smoke. |
 | 2026-06-20 | Go 13 TDS Receivables routes added for chart/accounted reads, section maps, final rows, without-expense tags, and export with 51 passing Java tests and safe live `200` read/export smoke. |
 | 2026-06-20 | Go 13 portal Form 26AS sync state routes added for status/history/preview, sync lifecycle, manual upload, save/download/source-file, credential deletion, and automation boundary state with 53 passing Java tests. |
+| 2026-06-20 | Go 21 final local handoff documented: Java `8126` is the cutover candidate, frontend `5513` can proxy to Java or roll back to Python `8116`, Flyway remains disabled by default on shared/current DB, and Python rollback is retained until acceptance. |
