@@ -1,6 +1,5 @@
 package com.jnb.edox.files;
 
-import org.springframework.http.ContentDisposition;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -17,7 +16,7 @@ public class ReportExportService {
     public ResponseEntity<byte[]> csv(String filename, List<Map<String, Object>> rows) {
         String body = buildCsv(rows == null ? List.of() : rows);
         return ResponseEntity.ok()
-                .header(HttpHeaders.CONTENT_DISPOSITION, attachment(filename))
+                .header(HttpHeaders.CONTENT_DISPOSITION, FileResponseSupport.attachment(filename))
                 .contentType(MediaType.parseMediaType("text/csv; charset=utf-8"))
                 .body(body.getBytes(StandardCharsets.UTF_8));
     }
@@ -25,7 +24,7 @@ public class ReportExportService {
     public ResponseEntity<byte[]> pdf(String filename, List<String> lines) {
         byte[] body = buildSimplePdf(lines == null ? List.of() : lines).getBytes(StandardCharsets.ISO_8859_1);
         return ResponseEntity.ok()
-                .header(HttpHeaders.CONTENT_DISPOSITION, attachment(filename))
+                .header(HttpHeaders.CONTENT_DISPOSITION, FileResponseSupport.attachment(filename))
                 .contentType(MediaType.APPLICATION_PDF)
                 .body(body);
     }
@@ -110,10 +109,4 @@ public class ReportExportService {
                 .replace(")", "\\)");
     }
 
-    private String attachment(String filename) {
-        return ContentDisposition.attachment()
-                .filename(filename, StandardCharsets.UTF_8)
-                .build()
-                .toString();
-    }
 }

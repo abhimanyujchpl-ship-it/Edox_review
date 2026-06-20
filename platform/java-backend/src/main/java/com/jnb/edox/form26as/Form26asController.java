@@ -1,7 +1,7 @@
 package com.jnb.edox.form26as;
 
+import com.jnb.edox.files.FileResponseSupport;
 import org.springframework.http.HttpStatus;
-import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.Authentication;
@@ -455,8 +455,7 @@ public class Form26asController {
 
     private ResponseEntity<byte[]> fileResponse(Form26asService.FileResponse file) {
         return ResponseEntity.ok()
-                .contentType(MediaType.parseMediaType(file.contentType()))
-                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + file.filename() + "\"")
+                .headers(FileResponseSupport.attachmentHeaders(file.filename(), file.contentType()))
                 .body(file.content());
     }
 }

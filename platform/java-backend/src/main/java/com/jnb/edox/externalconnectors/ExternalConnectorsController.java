@@ -1,8 +1,7 @@
 package com.jnb.edox.externalconnectors;
 
+import com.jnb.edox.files.FileResponseSupport;
 import jakarta.servlet.http.HttpServletRequest;
-import org.springframework.http.HttpHeaders;
-import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.DeleteMapping;
@@ -68,8 +67,7 @@ public class ExternalConnectorsController {
     private ResponseEntity<?> response(Object result) {
         if (result instanceof ConnectorTdsStateService.FileResponse file) {
             return ResponseEntity.ok()
-                    .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + file.filename() + "\"")
-                    .contentType(MediaType.parseMediaType(file.contentType()))
+                    .headers(FileResponseSupport.attachmentHeaders(file.filename(), file.contentType()))
                     .body(file.content());
         }
         return ResponseEntity.ok(result);

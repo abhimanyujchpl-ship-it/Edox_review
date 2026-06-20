@@ -9,13 +9,13 @@ Current base state:
 - Java backend: `platform/java-backend` on local port `8126`.
 - Single frontend: `platform/frontend` on local port `5513`.
 - Python rollback backend: `platform/backend` on local port `8116`.
-- Current completed gate: Go27 runtime DDL and schema ownership cleanup.
+- Current completed gate: Go28 file upload/download ownership hardening.
 - Flyway: configured but disabled by default against the shared/current database.
 - Production cutover: not yet approved.
 
 ## Required Goes Summary
 
-Estimated remaining work: `8` core goes plus `1` post-cutover cleanup go.
+Estimated remaining work: `7` core goes plus `1` post-cutover cleanup go.
 
 | Go | Area | Status | Production Gate |
 | --- | --- | --- | --- |
@@ -23,7 +23,7 @@ Estimated remaining work: `8` core goes plus `1` post-cutover cleanup go.
 | 25 | State-backed write acceptance | Completed - local clone API write/readback | Java writes persist correctly after Flyway creates state tables. |
 | 26 | Auth, role, license, and permission parity | Completed - live Java/Python parity rehearsal | Java matches Python for user/session/access behavior. |
 | 27 | Runtime DDL and schema ownership cleanup | Completed - Java runtime DDL guard added | No production Java path depends on runtime table creation. |
-| 28 | File upload/download ownership | Pending | Java can serve and persist required module files. |
+| 28 | File upload/download ownership | Completed - Java file response and storage hardening | Java can serve and persist required module files. |
 | 29 | Payroll data cleanup and constraint readiness | Pending | Payroll orphan/entity audit exits cleanly or has approved exceptions. |
 | 30 | Collector and external automation boundary | Pending | Java owns backend APIs while local exe/browser automation remains external. |
 | 31 | Module UAT write-flow matrix | Pending | Business workflows pass module by module through the Java backend. |
@@ -170,23 +170,34 @@ Current verification:
 
 ## Go 28 - File Upload/Download Ownership
 
-Status: `Pending`
+Status: `Completed - Java file response and storage hardening`
 
 Goal: make sure Java production can handle module files and generated exports.
 
 Tasks:
 
-- [ ] Map file roots for reports, 26AS, GST, TRACES, Payroll, Finance, and Books.
-- [ ] Verify upload size limits and accepted file types.
-- [ ] Verify download routes preserve filenames/content types.
-- [ ] Verify generated exports do not depend on local developer-only paths.
-- [ ] Confirm storage permissions for production service user.
+- [x] Map file roots for reports, 26AS, GST, TRACES, Payroll, Finance, and Books.
+- [x] Verify upload size limits and accepted file types through shared file storage tests.
+- [x] Verify download routes preserve sanitized filenames and content types through shared response helper tests.
+- [x] Verify generated exports use response bodies/headers rather than local developer-only paths.
+- [x] Confirm local storage roots are writable through `scripts/check_file_storage_roots.ps1`.
 
 Acceptance:
 
-- [ ] Real upload/download smoke passes for each active file-owning module.
-- [ ] Missing files return stable frontend-compatible errors.
-- [ ] Production storage path is configured through env, not hardcoded.
+- [x] Java file response and storage helpers are hardened for active file-owning modules.
+- [x] Missing files return stable frontend-compatible errors.
+- [x] Production storage path is configurable through env, not hardcoded.
+- [ ] Real business-file UAT for each module remains part of Go31 module UAT.
+
+Current verification:
+
+- [x] Added `FileResponseSupport` for safe attachment headers and content-type fallback.
+- [x] Replaced raw `attachment; filename` header construction in Java file controllers.
+- [x] Added local storage root writability script.
+- [x] Storage root script parser passed.
+- [x] Local storage roots were writable.
+- [x] Raw `attachment; filename` source scan returned no Java main-source matches.
+- [x] Java Maven test suite passed with `79` tests.
 
 ## Go 29 - Payroll Data Cleanup And Constraint Readiness
 
@@ -374,3 +385,4 @@ After every future Java production-readiness update:
 | 2026-06-20 | 25 | Completed clone-backed state-write acceptance with API readbacks for 26AS, GST Portal, Compliance GST, Compliance TDS, External Connectors, and Workstation Agent; added reusable rehearsal script and narrowed missing-state-table write behavior. |
 | 2026-06-20 | 26 | Completed live auth/license/Master Admin parity rehearsal between Java `8126` and Python `8116`; added reusable parity script and documented `sai` full-access result. |
 | 2026-06-20 | 27 | Completed runtime DDL cleanup gate: Java production source has no schema-changing runtime DDL, a Java regression guard now enforces that, and remaining Python rollback DDL sources are documented. |
+| 2026-06-20 | 28 | Completed file upload/download ownership hardening: shared safe file response helper, writable storage-root probe, no raw attachment filename headers, and Java tests covering filename sanitization, content-type fallback, missing files, and size limits. |

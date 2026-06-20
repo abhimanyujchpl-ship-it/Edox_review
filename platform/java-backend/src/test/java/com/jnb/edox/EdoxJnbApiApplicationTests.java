@@ -12,6 +12,7 @@ import com.jnb.edox.context.RequestContext;
 import com.jnb.edox.context.RequestContextController;
 import com.jnb.edox.context.RequestContextHolder;
 import com.jnb.edox.files.FileStorageService;
+import com.jnb.edox.files.FileResponseSupport;
 import com.jnb.edox.files.ReportExportService;
 import com.jnb.edox.files.StoredUpload;
 import com.jnb.edox.form26as.Form26asService;
@@ -398,6 +399,35 @@ class EdoxJnbApiApplicationTests {
                 .isInstanceOf(ApiException.class)
                 .extracting("status")
                 .isEqualTo(HttpStatus.NOT_FOUND);
+    }
+
+    @Test
+    void fileStorageRejectsOversizeUploadsWithConfiguredLimit() {
+        assertThatThrownBy(() -> fileStorageService.storeUpload(
+                "team",
+                new MockMultipartFile("files", "large.txt", "text/plain", "too-large".getBytes(StandardCharsets.UTF_8)),
+                Set.of(".txt"),
+                Set.of("text/plain"),
+                4
+        ))
+                .isInstanceOf(ApiException.class)
+                .hasMessageContaining("4 bytes limit")
+                .extracting("status")
+                .isEqualTo(HttpStatus.UNPROCESSABLE_CONTENT);
+    }
+
+    @Test
+    void fileResponseHeadersSanitizeFilenamesAndFallbackContentType() {
+        HttpHeaders headers = FileResponseSupport.attachmentHeaders("..\\bad\"\r\nname.csv", "not a content type");
+
+        assertThat(FileResponseSupport.safeFilename("..\\bad\"\r\nname.csv")).isEqualTo("bad___name.csv");
+        assertThat(headers.getContentDisposition().toString())
+                .contains("attachment")
+                .contains("bad___name.csv")
+                .doesNotContain("\r")
+                .doesNotContain("\n");
+        assertThat(headers.getContentType()).isNotNull();
+        assertThat(headers.getContentType().toString()).isEqualTo("application/octet-stream");
     }
 
     @Test

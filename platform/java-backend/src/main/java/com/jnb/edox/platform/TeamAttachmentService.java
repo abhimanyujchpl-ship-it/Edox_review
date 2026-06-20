@@ -3,16 +3,15 @@ package com.jnb.edox.platform;
 import com.jnb.edox.api.ApiException;
 import com.jnb.edox.auth.AuthenticatedUser;
 import com.jnb.edox.files.FileStorageService;
+import com.jnb.edox.files.FileResponseSupport;
 import com.jnb.edox.files.ReportExportService;
 import com.jnb.edox.files.StoredUpload;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.core.io.Resource;
 import org.springframework.core.io.UrlResource;
 import org.springframework.dao.DataAccessException;
-import org.springframework.http.ContentDisposition;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
-import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.core.Authentication;
@@ -20,7 +19,6 @@ import org.springframework.stereotype.Service;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.net.MalformedURLException;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.Timestamp;
@@ -185,10 +183,9 @@ public class TeamAttachmentService {
                     String.valueOf(row.get("original_file_name")),
                     String.valueOf(row.get("stored_file_name"))
             );
-            MediaType mediaType = mediaType(String.valueOf(row.get("mime_type")));
             return ResponseEntity.ok()
-                    .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.attachment().filename(filename, StandardCharsets.UTF_8).build().toString())
-                    .contentType(mediaType)
+                    .header(HttpHeaders.CONTENT_DISPOSITION, FileResponseSupport.attachment(filename))
+                    .contentType(FileResponseSupport.mediaType(String.valueOf(row.get("mime_type"))))
                     .body(resource);
         } catch (MalformedURLException exc) {
             throw new ApiException(HttpStatus.NOT_FOUND, "Attachment file not found.");
@@ -415,17 +412,6 @@ public class TeamAttachmentService {
             return date.toLocalDate().atStartOfDay().atOffset(ZoneOffset.UTC).toInstant().toString();
         }
         return String.valueOf(value);
-    }
-
-    private MediaType mediaType(String mimeType) {
-        try {
-            if (mimeType != null && !mimeType.isBlank() && !"null".equalsIgnoreCase(mimeType)) {
-                return MediaType.parseMediaType(mimeType);
-            }
-        } catch (IllegalArgumentException ignored) {
-            return MediaType.APPLICATION_OCTET_STREAM;
-        }
-        return MediaType.APPLICATION_OCTET_STREAM;
     }
 
     private record EntityTarget(String entityType, long entityId, Long companyId) {

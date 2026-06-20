@@ -1,6 +1,6 @@
 package com.jnb.edox.gstportal;
 
-import org.springframework.http.HttpHeaders;
+import com.jnb.edox.files.FileResponseSupport;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.Authentication;
@@ -421,8 +421,7 @@ public class GstPortalController {
 
     private ResponseEntity<byte[]> file(GstPortalService.FileResponse response) {
         return ResponseEntity.ok()
-                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + response.filename().replace("\"", "") + "\"")
-                .contentType(MediaType.parseMediaType(response.contentType()))
+                .headers(FileResponseSupport.attachmentHeaders(response.filename(), response.contentType()))
                 .body(response.content());
     }
 }

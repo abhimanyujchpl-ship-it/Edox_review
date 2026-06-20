@@ -68,7 +68,7 @@ public class FileStorageService {
             throw new ApiException(HttpStatus.UNPROCESSABLE_CONTENT, originalName + " is empty.");
         }
         if (content.length > maxBytes) {
-            throw new ApiException(HttpStatus.UNPROCESSABLE_CONTENT, originalName + " exceeds the 10MB limit.");
+            throw new ApiException(HttpStatus.UNPROCESSABLE_CONTENT, originalName + " exceeds the " + readableBytes(maxBytes) + " limit.");
         }
 
         Path directory = uploadRoot.resolve(sanitizePathSegment(module)).normalize();
@@ -110,17 +110,8 @@ public class FileStorageService {
     }
 
     public String sanitizeOriginalFilename(String filename, String fallback) {
-        String cleaned = filename == null ? "" : filename.replace("\\", "/");
-        int lastSlash = cleaned.lastIndexOf('/');
-        if (lastSlash >= 0) {
-            cleaned = cleaned.substring(lastSlash + 1);
-        }
-        cleaned = cleaned.replace("\u0000", "").trim();
-        cleaned = cleaned.replaceAll("[^A-Za-z0-9._()\\[\\] -]", "_");
-        if (cleaned.length() > 180) {
-            cleaned = cleaned.substring(0, 180);
-        }
-        return cleaned.isBlank() ? fallback : cleaned;
+        String cleaned = FileResponseSupport.safeFilename(filename);
+        return "download.bin".equals(cleaned) ? fallback : cleaned;
     }
 
     private Path configuredRoot(String configured, String area) {
@@ -181,6 +172,16 @@ public class FileStorageService {
             return null;
         }
         return fallback.isBlank() ? "application/octet-stream" : fallback;
+    }
+
+    private String readableBytes(long maxBytes) {
+        if (maxBytes > 0 && maxBytes % (1024L * 1024L) == 0) {
+            return (maxBytes / (1024L * 1024L)) + "MB";
+        }
+        if (maxBytes > 0 && maxBytes % 1024L == 0) {
+            return (maxBytes / 1024L) + "KB";
+        }
+        return maxBytes + " bytes";
     }
 
     private void ensureInside(Path candidate, Path root) {
