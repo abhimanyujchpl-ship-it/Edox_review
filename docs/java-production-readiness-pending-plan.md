@@ -1,0 +1,324 @@
+# Java Production Readiness Pending Plan
+
+Date created: 2026-06-20
+
+Purpose: track the remaining work required before the Java Spring Boot backend can be treated as production-ready and replace the Python backend as the primary `/api/*` service.
+
+Current base state:
+
+- Java backend: `platform/java-backend` on local port `8126`.
+- Single frontend: `platform/frontend` on local port `5513`.
+- Python rollback backend: `platform/backend` on local port `8116`.
+- Current completed gate: Go23 live Java workflow acceptance.
+- Flyway: configured but disabled by default against the shared/current database.
+- Production cutover: not yet approved.
+
+## Required Goes Summary
+
+Estimated remaining work: `12` core goes plus `1` post-cutover cleanup go.
+
+| Go | Area | Status | Production Gate |
+| --- | --- | --- | --- |
+| 24 | Flyway cloned-DB rehearsal | Pending | Java migrations apply cleanly on an approved cloned DB. |
+| 25 | State-backed write acceptance | Pending | Java writes persist correctly after Flyway creates state tables. |
+| 26 | Auth, role, license, and permission parity | Pending | Java matches Python for user/session/access behavior. |
+| 27 | Runtime DDL and schema ownership cleanup | Pending | No production Java path depends on runtime table creation. |
+| 28 | File upload/download ownership | Pending | Java can serve and persist required module files. |
+| 29 | Payroll data cleanup and constraint readiness | Pending | Payroll orphan/entity audit exits cleanly or has approved exceptions. |
+| 30 | Collector and external automation boundary | Pending | Java owns backend APIs while local exe/browser automation remains external. |
+| 31 | Module UAT write-flow matrix | Pending | Business workflows pass module by module through the Java backend. |
+| 32 | Production security and config hardening | Pending | Secrets, CORS, JWT, Actuator, request limits, and env handling are production-safe. |
+| 33 | Performance, stability, and observability | Pending | Longer Java run proves DB pool, logs, metrics, and slow paths are stable. |
+| 34 | Deployment packaging and runbook | Pending | Java has a repeatable production start/deploy/health process. |
+| 35 | Cutover and rollback rehearsal | Pending | Switch to Java and rollback to Python are both proven. |
+| 36 | Post-cutover Python retirement cleanup | Optional pending | Remove or archive Python only after accepted production run. |
+
+## Go 24 - Flyway Cloned-DB Rehearsal
+
+Status: `Pending`
+
+Goal: prove Flyway can create/validate the Java-owned schema on a safe cloned database before any shared/current DB cutover.
+
+Tasks:
+
+- [ ] Confirm cloned DB connection details are separate from the shared/current DB.
+- [ ] Start Java with `-EnableFlyway` against the cloned DB only.
+- [ ] Confirm baseline behavior uses the approved baseline decision.
+- [ ] Verify all Java Flyway migrations apply cleanly.
+- [ ] Verify expected Java-owned state tables exist.
+- [ ] Verify no migration tries to destroy or rewrite existing business data unexpectedly.
+- [ ] Document migration result and any manual DB remediation.
+
+Acceptance:
+
+- [ ] Flyway migration succeeds on clone.
+- [ ] Java starts on clone after migration.
+- [ ] `/actuator/health` is `UP`.
+- [ ] Java read smoke passes against clone.
+- [ ] Shared/current DB remains untouched by Flyway.
+
+## Go 25 - State-Backed Write Acceptance
+
+Status: `Pending`
+
+Goal: verify Java-owned state writes are durable after Go24 creates the required tables.
+
+Tasks:
+
+- [ ] Test 26AS save/update/delete/sync-state writes.
+- [ ] Test GST Portal workspace/company/state writes.
+- [ ] Test Compliance TDS state writes.
+- [ ] Test Compliance GST key write paths.
+- [ ] Test External Connectors state/history/cache writes.
+- [ ] Test Workstation Agent state writes.
+- [ ] Remove or narrow temporary missing-table acceptance behavior where appropriate.
+
+Acceptance:
+
+- [ ] Each tested write can be read back after page refresh.
+- [ ] Java logs do not show swallowed DB errors.
+- [ ] Playwright or API smoke covers at least one durable write per state-backed domain.
+
+## Go 26 - Auth, Role, License, And Permission Parity
+
+Status: `Pending`
+
+Goal: confirm Java matches Python for authentication, authorization, license context, and Master Admin behavior.
+
+Tasks:
+
+- [ ] Compare login/current-user behavior.
+- [ ] Compare JWT/session expiration behavior.
+- [ ] Confirm `sai` has intended full access: Master Admin, Teams, Payroll, and licensed modules.
+- [ ] Confirm normal Admin remains license-scoped and is not treated as Master Admin.
+- [ ] Confirm `x-license-id`, selected company, workspace, and module permissions are honored.
+- [ ] Confirm no-license and access-denied routes match expected frontend behavior.
+- [ ] Add focused tests for negative access cases.
+
+Acceptance:
+
+- [ ] Java and Python parity is documented for protected routes.
+- [ ] Master Admin cannot be reached by non-Master Admin users.
+- [ ] Full-access `sai` workflow passes without bypass hacks.
+
+## Go 27 - Runtime DDL And Schema Ownership Cleanup
+
+Status: `Pending`
+
+Goal: remove production dependency on runtime schema creation and move required Java-owned schema to Flyway.
+
+Tasks:
+
+- [ ] Re-audit Python runtime DDL and `metadata.create_all` sources.
+- [ ] Classify remaining runtime DDL as migrated, obsolete, or still required.
+- [ ] Add missing Flyway migrations for Java-owned tables.
+- [ ] Keep risky constraints deferred until data cleanup is complete.
+- [ ] Document any schema still owned by Python rollback.
+
+Acceptance:
+
+- [ ] Production Java startup does not need runtime DDL.
+- [ ] Flyway inventory matches Java route ownership.
+- [ ] Shared/current DB migration plan is explicit and reversible through backup/restore.
+
+## Go 28 - File Upload/Download Ownership
+
+Status: `Pending`
+
+Goal: make sure Java production can handle module files and generated exports.
+
+Tasks:
+
+- [ ] Map file roots for reports, 26AS, GST, TRACES, Payroll, Finance, and Books.
+- [ ] Verify upload size limits and accepted file types.
+- [ ] Verify download routes preserve filenames/content types.
+- [ ] Verify generated exports do not depend on local developer-only paths.
+- [ ] Confirm storage permissions for production service user.
+
+Acceptance:
+
+- [ ] Real upload/download smoke passes for each active file-owning module.
+- [ ] Missing files return stable frontend-compatible errors.
+- [ ] Production storage path is configured through env, not hardcoded.
+
+## Go 29 - Payroll Data Cleanup And Constraint Readiness
+
+Status: `Pending`
+
+Goal: prepare Payroll data for production-grade referential integrity without breaking existing records.
+
+Tasks:
+
+- [ ] Run Payroll entity/company audit.
+- [ ] Identify orphan company references.
+- [ ] Decide remap/delete/exception handling with business approval.
+- [ ] Apply cleanup only after approval.
+- [ ] Add or defer hard foreign keys based on audit result.
+
+Acceptance:
+
+- [ ] Payroll audit exits cleanly or approved exceptions are documented.
+- [ ] Payroll workflows still pass after cleanup.
+- [ ] No hard Payroll FK is added before data is ready.
+
+## Go 30 - Collector And External Automation Boundary
+
+Status: `Pending`
+
+Goal: finalize what Java owns versus what remains local Python/exe/browser automation.
+
+Tasks:
+
+- [ ] Document Collector Agent exe startup and API contract.
+- [ ] Confirm Java exposes backend-facing status/job/history APIs.
+- [ ] Confirm Java does not start browser/CAPTCHA/OTP automation.
+- [ ] Confirm TRACES and Income Tax live automation boundaries.
+- [ ] Test Java behavior when collector/external automation is offline.
+
+Acceptance:
+
+- [ ] Java returns clear status/errors for unavailable local automation.
+- [ ] Collector exe remains independently runnable.
+- [ ] No production Java route depends on developer-only local browser state.
+
+## Go 31 - Module UAT Write-Flow Matrix
+
+Status: `Pending`
+
+Goal: validate real business workflows module by module through the Java backend.
+
+Tasks:
+
+- [ ] Create module-by-module UAT matrix.
+- [ ] Cover happy paths and key failure paths.
+- [ ] Include Master Admin, Teams, Payroll, Tracker, GST Portal, Compliance GST, 26AS, TDS, Finance, Books, and external connectors.
+- [ ] Record user-accepted behavior and defects.
+- [ ] Fix defects before cutover.
+
+Acceptance:
+
+- [ ] Each critical module has pass/fail status.
+- [ ] Open production-blocking defects are zero.
+- [ ] User acceptance is recorded.
+
+## Go 32 - Production Security And Config Hardening
+
+Status: `Pending`
+
+Goal: remove local-only defaults and lock down production behavior.
+
+Tasks:
+
+- [ ] Configure production JWT secret and token policy.
+- [ ] Configure allowed CORS origins.
+- [ ] Protect or restrict Actuator endpoints.
+- [ ] Remove reliance on generated Spring security password behavior.
+- [ ] Set DB pool limits and timeouts.
+- [ ] Set request body/file size limits.
+- [ ] Confirm `.env` and secrets are not committed.
+- [ ] Review error responses for sensitive data leakage.
+
+Acceptance:
+
+- [ ] Production env checklist is complete.
+- [ ] Actuator and admin APIs are not publicly exposed beyond intended access.
+- [ ] Security negative tests pass.
+
+## Go 33 - Performance, Stability, And Observability
+
+Status: `Pending`
+
+Goal: prove Java can run long enough and visibly enough for production support.
+
+Tasks:
+
+- [ ] Run longer UI-over-Java session.
+- [ ] Run repeated login/current-user/company/module calls.
+- [ ] Watch DB connections and pool behavior.
+- [ ] Check logs for repeated errors.
+- [ ] Identify slow endpoints and heavy list pages.
+- [ ] Confirm health/readiness and basic metrics are useful.
+
+Acceptance:
+
+- [ ] No connection leak is observed.
+- [ ] No repeated server-side exception pattern remains.
+- [ ] Slow endpoints are documented or improved before cutover.
+
+## Go 34 - Deployment Packaging And Runbook
+
+Status: `Pending`
+
+Goal: make production Java deployment repeatable.
+
+Tasks:
+
+- [ ] Decide packaging: jar, Windows service, Linux service, or container.
+- [ ] Document production start/stop/restart commands.
+- [ ] Document required env vars.
+- [ ] Document log location and rotation.
+- [ ] Document backup expectations before migration/cutover.
+- [ ] Document health check and support checks.
+
+Acceptance:
+
+- [ ] A fresh environment can start Java using the runbook.
+- [ ] Health check confirms readiness.
+- [ ] Rollback steps are included in the same runbook.
+
+## Go 35 - Cutover And Rollback Rehearsal
+
+Status: `Pending`
+
+Goal: prove switching production traffic to Java and rolling back to Python are both operationally safe.
+
+Tasks:
+
+- [ ] Choose final cutover method: port swap, reverse proxy, service config, or frontend proxy target.
+- [ ] Rehearse switch to Java.
+- [ ] Run post-switch smoke tests.
+- [ ] Rehearse rollback to Python.
+- [ ] Record exact commands and expected checks.
+- [ ] Define go/no-go criteria.
+
+Acceptance:
+
+- [ ] Java cutover smoke passes.
+- [ ] Python rollback smoke passes.
+- [ ] User approves cutover plan.
+
+## Go 36 - Post-Cutover Python Retirement Cleanup
+
+Status: `Optional pending`
+
+Goal: remove or archive Python backend only after Java has been accepted in production.
+
+Tasks:
+
+- [ ] Keep Python rollback for the agreed stabilization window.
+- [ ] Archive Python-only reference docs.
+- [ ] Remove duplicate launch scripts only after rollback is no longer required.
+- [ ] Remove retired sidecar references from operational docs.
+- [ ] Keep Collector Agent exe boundary intact if still Python-based.
+
+Acceptance:
+
+- [ ] Production has run successfully on Java for the agreed period.
+- [ ] User approves Python retirement.
+- [ ] Rollback requirement is formally closed.
+
+## Update Rules For This File
+
+After every future Java production-readiness update:
+
+- [ ] Update the relevant Go status.
+- [ ] Add completed tasks and remaining blockers.
+- [ ] Add verification commands and results.
+- [ ] Add commit hash after push.
+- [ ] Add a row to the update log below.
+
+## Update Log
+
+| Date | Go | Update |
+| --- | --- | --- |
+| 2026-06-20 | Plan | Created production-readiness pending plan after Go23 live Java workflow acceptance. |

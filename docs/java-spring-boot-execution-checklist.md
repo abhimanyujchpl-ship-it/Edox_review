@@ -1366,6 +1366,12 @@ Completion notes:
 - Added Compliance TDS `kpis` and `submodule_status` landing fields for frontend parity.
 - Flyway remains disabled by default on the shared/current database; state-backed writes require cloned-DB Flyway rehearsal before acceptance.
 
+### Production Readiness Tracker
+
+The pending production-readiness work after Go23 is tracked separately in `docs/java-production-readiness-pending-plan.md`.
+
+Current estimate: `12` core goes plus `1` post-cutover cleanup go.
+
 ## Module Migration Acceptance Checklist
 
 Each domain go should satisfy this before being marked complete:
@@ -1425,3 +1431,4 @@ Each domain go should satisfy this before being marked complete:
 | 2026-06-20 | Go 21 final local handoff documented: Java `8126` is the cutover candidate, frontend `5513` can proxy to Java or roll back to Python `8116`, Flyway remains disabled by default on shared/current DB, and Python rollback is retained until acceptance. |
 | 2026-06-20 | Go 22 Java-mode acceptance stabilization completed: SQL spacing, PostgreSQL prepared-statement behavior, Finance response shapes, frontend launcher working directory, Java tests, Playwright acceptance, and static single-surface guard are green. |
 | 2026-06-20 | Go 23 live Java workflow acceptance completed: authenticated route coverage, Master Admin single-frontend coverage, missing Flyway state-table fallback for shared-DB acceptance, Java tests, Playwright workflow acceptance, and static single-surface guard are green. |
+| 2026-06-20 | Added production-readiness pending plan with Go24-Go35 core work and optional Go36 post-cutover Python retirement cleanup. |

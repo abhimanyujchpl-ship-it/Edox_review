@@ -33,6 +33,7 @@ Python is not retired by this document. It remains the rollback API until user a
 | `docs/single-frontend-backend-migration.md` | User-facing single frontend/backend migration status. |
 | `docs/java-api-contract-readiness.md` | Route prefixes, router mounts, guard matrix, and non-negotiable Java API rules. |
 | `docs/java-spring-boot-execution-checklist.md` | Operational go-by-go Java migration checklist and running status tracker. |
+| `docs/java-production-readiness-pending-plan.md` | Pending production-readiness goes after Go23, including Flyway, writes, security, deployment, cutover, and rollback. |
 | `docs/java-go21-final-handoff.md` | Final local cutover commands, rollback path, ownership summary, and acceptance gates. |
 | `docs/flyway-schema-ownership-inventory.md` | Domain schema ownership and current Flyway drafts. |
 | `docs/runtime-ddl-cleanup-plan.md` | Remaining runtime DDL that must be moved under Flyway before each Java domain owns it. |
