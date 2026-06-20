@@ -9,7 +9,7 @@ Current base state:
 - Java backend: `platform/java-backend` on local port `8126`.
 - Single frontend: `platform/frontend` on local port `5513`.
 - Python rollback backend: `platform/backend` on local port `8116`.
-- Current completed gate: Go35 cutover and rollback rehearsal.
+- Current completed gate: Go35 cutover and rollback rehearsal; Go31 automated frontend data-entry slice passed.
 - Flyway: configured but disabled by default against the shared/current database.
 - Production cutover: not yet approved.
 
@@ -26,7 +26,7 @@ Estimated remaining work: manual UAT plus `1` optional post-cutover cleanup go.
 | 28 | File upload/download ownership | Completed - Java file response and storage hardening | Java can serve and persist required module files. |
 | 29 | Payroll data cleanup and constraint readiness | Completed - constraints deferred pending business cleanup | Payroll orphan/entity audit exits cleanly or has approved exceptions. |
 | 30 | Collector and external automation boundary | Completed | Java owns backend APIs while local exe/browser automation remains external. |
-| 31 | Module UAT write-flow matrix | Completed - matrix created; manual execution pending | Business workflows pass module by module through the Java backend. |
+| 31 | Module UAT write-flow matrix | Completed - matrix created; automated data-entry slice passed; manual execution pending | Business workflows pass module by module through the Java backend. |
 | 32 | Production security and config hardening | Completed - deployment secrets still required | Secrets, CORS, JWT, Actuator, request limits, and env handling are production-safe. |
 | 33 | Performance, stability, and observability | Completed - automated probe and runtime visibility added | Longer Java run proves DB pool, logs, metrics, and slow paths are stable. |
 | 34 | Deployment packaging and runbook | Completed - jar packaging path documented | Java has a repeatable production start/deploy/health process. |
@@ -259,7 +259,7 @@ Current verification:
 
 ## Go 31 - Module UAT Write-Flow Matrix
 
-Status: `Completed - matrix created; frontend login/module visibility passed`
+Status: `Completed - matrix created; frontend login/module visibility and automated data-entry slice passed`
 
 Goal: validate real business workflows module by module through the Java backend.
 
@@ -285,6 +285,9 @@ Current verification:
 - [x] Matrix separates existing automated evidence from manual business acceptance.
 - [x] Cutover gate requires zero open `Blocker` or `Critical` defects before Java is treated as production-ready.
 - [x] User confirmed frontend-over-Java login works and modules are visible with the `sai` user.
+- [x] Added automated frontend UAT spec `platform/frontend/tests/edox-jw-java-uat-data-entry.smoke.spec.ts`.
+- [x] Automated UAT passed with Java backend `8126` and frontend `5513`: Master Admin license create; Team client/project/task create and UI readback; Tracker entity/insurance create and selector readback; Payroll company details/payout/salary structure create and UI readback; Books sales invoice create and UI readback; 26AS client/year create; Compliance GST client/GSTIN create.
+- [ ] Full manual business UAT and sign-off remain pending.
 
 ## Go 32 - Production Security And Config Hardening
 
@@ -473,6 +476,7 @@ After every future Java production-readiness update:
 | 2026-06-20 | 29 | Completed Payroll constraint readiness: read-only audit documented `payroll_master_records` orphan company references, hard Payroll company FKs remain deferred pending approved cleanup, and Java tests guard against premature FK enforcement. |
 | 2026-06-20 | 30 | Completed Collector and external automation boundary: Java owns backend API contracts while browser/CAPTCHA/OTP/exe execution stays outside Spring Boot. |
 | 2026-06-20 | 31 | Completed module UAT matrix creation; manual user execution and defect sign-off remain required before final cutover. |
+| 2026-06-20 | 31 | Added and passed automated frontend Java UAT data-entry slice with `sai`: Master Admin, Team, Tracker, Payroll, Books, 26AS, and Compliance GST create/readback coverage. |
 | 2026-06-20 | 32 | Completed production security/config hardening with fail-fast production guard, CORS allowlists, disabled public reset-password, sanitized 5xx errors, and safe Flyway defaults. |
 | 2026-06-20 | 33 | Added Java request metrics, slow-request logging, protected observability endpoint, and repeatable stability probe; real UI soak remains part of cutover rehearsal. |
 | 2026-06-20 | 34 | Added Spring Boot jar packaging path, packaged startup script, deployment runbook, production env checklist, health/support checks, and rollback notes. |
