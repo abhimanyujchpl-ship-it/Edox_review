@@ -476,6 +476,11 @@ class EdoxJnbApiApplicationTests {
     }
 
     @Test
+    void workstationAgentFlywayMigrationIsOwnedByJavaPath() {
+        assertThat(new ClassPathResource("db/migration/V10__workstation_agent_state.sql").exists()).isTrue();
+    }
+
+    @Test
     void payrollOperationsRoutesAreOwnedByJavaController() throws Exception {
         String controller = Files.readString(java.nio.file.Path.of("src/main/java/com/jnb/edox/payroll/PayrollOperationsController.java"));
         String service = Files.readString(java.nio.file.Path.of("src/main/java/com/jnb/edox/payroll/PayrollService.java"));

@@ -26,6 +26,12 @@ management:
 edox:
   auth:
     access-token-expire-minutes: ${EDOX_AUTH_ACCESS_TOKEN_EXPIRE_MINUTES:480}
+  agent:
+    shared-token: ${AGENT_SHARED_TOKEN:change-me-agent-token}
+  collector:
+    public-api-base-url: ${COLLECTOR_PUBLIC_API_BASE_URL:}
+  browser-agent:
+    public-api-base-url: ${BROWSER_AGENT_PUBLIC_API_BASE_URL:}
   cors:
     allowed-origin: ${EDOX_FRONTEND_ORIGIN:http://127.0.0.1:5513}
   files:

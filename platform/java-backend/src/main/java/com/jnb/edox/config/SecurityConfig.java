@@ -63,6 +63,36 @@ public class SecurityConfig {
                         .requestMatchers(HttpMethod.POST, "/api/auth/master-admin/login").permitAll()
                         .requestMatchers(HttpMethod.POST, "/api/auth/register").permitAll()
                         .requestMatchers(HttpMethod.POST, "/api/auth/reset-password").permitAll()
+                        .requestMatchers(
+                                "/api/sync/collector/bootstrap",
+                                "/sync/collector/bootstrap",
+                                "/api/sync/collector/download",
+                                "/api/sync/collector/v2/download",
+                                "/sync/collector/download",
+                                "/sync/collector/v2/download"
+                        ).permitAll()
+                        .requestMatchers(HttpMethod.POST,
+                                "/api/sync/collector/pair/start",
+                                "/api/sync/collector/pair/poll",
+                                "/sync/collector/pair/start",
+                                "/sync/collector/pair/poll",
+                                "/api/sync/agent/**",
+                                "/sync/agent/**",
+                                "/api/automation-agent/pair/start",
+                                "/api/automation-agent/pair/poll",
+                                "/api/automation-agent/register",
+                                "/api/automation-agent/heartbeat",
+                                "/api/automation-agent/jobs/next",
+                                "/api/automation-agent/jobs/*/status",
+                                "/api/automation-agent/jobs/*/complete",
+                                "/api/automation-agent/jobs/*/fail"
+                        ).permitAll()
+                        .requestMatchers(HttpMethod.GET,
+                                "/api/sync/agent/**",
+                                "/sync/agent/**",
+                                "/api/automation-agent/download",
+                                "/api/automation-agent/workflows/**"
+                        ).permitAll()
                         .anyRequest().authenticated())
                 .exceptionHandling(exceptions -> exceptions
                         .authenticationEntryPoint((request, response, exc) ->
@@ -80,7 +110,7 @@ public class SecurityConfig {
         CorsConfiguration configuration = new CorsConfiguration();
         configuration.setAllowedOrigins(List.of(allowedOrigin));
         configuration.setAllowedMethods(List.of("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"));
-        configuration.setAllowedHeaders(List.of("Authorization", "Content-Type", "X-License-Id", "X-Workspace-Id", "X-Request-Id"));
+        configuration.setAllowedHeaders(List.of("Authorization", "Content-Type", "X-License-Id", "X-Workspace-Id", "X-Request-Id", "X-Agent-Id", "X-Agent-Token"));
         configuration.setExposedHeaders(List.of("Authorization", "X-Request-Id", "x-entity-can-manage"));
         configuration.setAllowCredentials(true);
         configuration.setMaxAge(3600L);

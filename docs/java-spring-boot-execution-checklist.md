@@ -1040,29 +1040,47 @@ Notes:
 
 ### Go 16 - Sync, Collector, And Automation Agent APIs
 
-Status: `[ ]`
+Status: `[~]`
 
 Goal: Move backend APIs used by workstation agents while keeping the workstation agents external.
 
 Checklist:
 
-- [ ] Implement `/api/sync/*`.
-- [ ] Implement legacy sync compatibility routes mounted by Python.
-- [ ] Implement collector/Tally sync contracts used by Collector Agent exe.
-- [ ] Implement `/api/automation-agent/*`.
-- [ ] Preserve pairing/job/status contracts.
-- [ ] Keep Collector Agent exe Python-based.
-- [ ] Keep browser automation agent external.
+- [x] Implement `/api/sync/*`.
+- [x] Implement legacy sync compatibility routes mounted by Python.
+- [x] Implement collector/Tally sync contracts used by Collector Agent exe.
+- [x] Implement `/api/automation-agent/*`.
+- [x] Preserve pairing/job/status contracts.
+- [x] Keep Collector Agent exe Python-based.
+- [x] Keep browser automation agent external.
 
 Verification:
 
-- [ ] Collector Agent can call Java API in local test mode.
-- [ ] Automation agent pairing/status routes work.
-- [ ] No desktop-only responsibility is moved into Java.
+- [~] Collector Agent can call Java API in local test mode. Service-level lifecycle test is complete; live Collector Agent smoke still requires `V10__workstation_agent_state.sql` on a non-shared test database.
+- [x] Automation agent pairing/status routes work.
+- [x] No desktop-only responsibility is moved into Java.
 
 Deliverable:
 
 - Java workstation-agent and sync API compatibility.
+
+Implemented in Go 16:
+
+- Added `com.jnb.edox.workstation.WorkstationAgentService` with JSONB-backed compatibility state for sync runs, collector pairings, collector registrations/jobs/batches, browser-agent pairings, agents, jobs, and events.
+- Added `SyncController` for `/api/sync/*` and legacy `/sync/*` contracts.
+- Added `AutomationAgentController` for `/api/automation-agent/*` contracts.
+- Added security/CORS allowlisting for external agent pairing, polling, heartbeat, next-job, job status/complete/fail, workflow manifest, and collector bootstrap/download routes.
+- Added `V10__workstation_agent_state.sql` in the Java Flyway migration path.
+- Collector Agent executable and browser automation executable are not embedded or launched by Java; download/source routes return explicit external-boundary behavior.
+- Added focused service tests covering Collector pairing -> token claim -> register -> trigger -> pull job -> batch -> complete, and Browser Agent pairing -> token claim -> queued job -> next job -> status -> complete.
+- Verification command: `..\..\.tmp\apache-maven-3.9.9\bin\mvn.cmd test`
+- Result after Go 16 workstation-agent slice: `Tests run: 65, Failures: 0, Errors: 0, Skipped: 0`.
+
+Remaining before Go 16 cutover:
+
+- Apply `V10__workstation_agent_state.sql` only on an approved test/cutover database, then run live HTTP smoke against Java `8126`.
+- Point Collector Agent local test mode at Java and verify bootstrap, pair, job polling, batch submit, complete/fail, and company-name routes.
+- Point Browser Automation Agent local test mode at Java and verify pair, heartbeat, next-job, workflow manifest, status, complete, and fail routes.
 
 ### Go 17 - Compliance GST Batch 1: Context, Uploads, Returns, Books Import
 
