@@ -55,7 +55,7 @@ Latest Go 7 database audit on 2026-06-19:
   - `entity_id = 17`: 1 `payroll_user`.
   - `entity_id = 18`: 1 `payroll_user`.
 
-Do not add hard foreign keys from Payroll tables to `companies(id)` until those rows are remapped to valid companies, deleted after export, or remapped to an approved archival company after business confirmation. Cleanup details are in `docs/payroll-data-cleanup-before-constraints.md`.
+Do not add hard foreign keys from Payroll tables to `companies(id)` until those rows are remapped to valid companies, deleted after export, or remapped to an approved archival company after business confirmation. Cleanup details are in `dump/docs/02-flyway-database-history/payroll-data-cleanup-before-constraints.md`.
 
 Reusable audit:
 
@@ -83,7 +83,7 @@ The Java rewrite must preserve these Payroll side effects and calculations:
 
 Before Java Flyway is enabled against a shared database:
 
-1. Execute the approved cleanup from `docs/payroll-data-cleanup-before-constraints.md` for the 10 orphan `payroll_master_records` rows.
+1. Execute the approved cleanup from `dump/docs/02-flyway-database-history/payroll-data-cleanup-before-constraints.md` for the 10 orphan `payroll_master_records` rows.
 2. Run `tools/audit_payroll_entity_scope.py` until it reports no missing company IDs.
 3. Run `tools/validate_flyway_drafts.py` against a fresh scratch database.
 4. Start Spring Boot with Flyway `baselineOnMigrate=true` for existing databases.

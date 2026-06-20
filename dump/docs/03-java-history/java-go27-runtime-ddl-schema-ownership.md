@@ -73,8 +73,8 @@ These sources still create or alter schema from Python rollback/reference paths:
 
 This is consistent with:
 
-- `docs/flyway-schema-ownership-inventory.md`
-- `docs/runtime-ddl-cleanup-plan.md`
+- `dump/docs/02-flyway-database-history/flyway-schema-ownership-inventory.md`
+- `dump/docs/02-flyway-database-history/runtime-ddl-cleanup-plan.md`
 
 ## Acceptance
 

@@ -89,7 +89,7 @@ These tests are the current contract locks Spring Boot must preserve or intentio
 3. Do not restore sidecar catch-all proxy behavior for Tracker, Payroll, 26AS, GST Portal, or Compliance GST.
 4. Do not expose legacy standalone ports to browser code.
 5. Do not auto-start Node/Playwright from Spring Boot for TRACES or portal automation; route those operations through an explicit workstation/browser automation boundary.
-6. Keep Flyway as the owner of new Java schema changes. Runtime DDL cleanup remains governed by `docs/runtime-ddl-cleanup-plan.md`.
+6. Keep Flyway as the owner of new Java schema changes. Runtime DDL cleanup remains governed by `dump/docs/02-flyway-database-history/runtime-ddl-cleanup-plan.md`.
 7. Keep Payroll hard company foreign keys blocked until `tools/audit_payroll_entity_scope.py` exits cleanly after business-approved data cleanup.
 
 ## First Java Contract Slice

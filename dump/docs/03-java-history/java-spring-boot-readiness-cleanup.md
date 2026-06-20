@@ -36,7 +36,7 @@ Current classification:
 
 ## Go 2 Result
 
-The External Connectors/TRACES audit is recorded in `docs/external-connectors-traces-audit.md`.
+The External Connectors/TRACES audit is recorded in `dump/docs/01-consolidation-history/external-connectors-traces-audit.md`.
 
 Decision for Java readiness:
 
@@ -69,7 +69,7 @@ Java readiness decision:
 
 ## Go 4 Result
 
-The Master Admin Java target is now the platform API contract only. Details are recorded in `docs/master-admin-parity-audit.md`.
+The Master Admin Java target is now the platform API contract only. Details are recorded in `dump/docs/01-consolidation-history/master-admin-parity-audit.md`.
 
 Code and docs changes:
 
@@ -85,7 +85,7 @@ Java readiness decision:
 
 ## Go 5 Result
 
-The Flyway schema ownership inventory is recorded in `docs/flyway-schema-ownership-inventory.md`.
+The Flyway schema ownership inventory is recorded in `dump/docs/02-flyway-database-history/flyway-schema-ownership-inventory.md`.
 
 Code and docs changes:
 
@@ -101,7 +101,7 @@ Java readiness decision:
 
 ## Go 6 Result
 
-The runtime DDL cleanup plan is recorded in `docs/runtime-ddl-cleanup-plan.md`.
+The runtime DDL cleanup plan is recorded in `dump/docs/02-flyway-database-history/runtime-ddl-cleanup-plan.md`.
 
 Code and docs changes:
 
@@ -117,7 +117,7 @@ Java readiness decision:
 
 ## Go 7 Result
 
-The Payroll cleanup gate before hard constraints is recorded in `docs/payroll-data-cleanup-before-constraints.md`.
+The Payroll cleanup gate before hard constraints is recorded in `dump/docs/02-flyway-database-history/payroll-data-cleanup-before-constraints.md`.
 
 Code and docs changes:
 
@@ -133,7 +133,7 @@ Java readiness decision:
 
 ## Go 8 Result
 
-The Java API contract readiness index is recorded in `docs/java-api-contract-readiness.md`.
+The Java API contract readiness index is recorded in `dump/docs/03-java-history/java-api-contract-readiness.md`.
 
 Code and docs changes:
 

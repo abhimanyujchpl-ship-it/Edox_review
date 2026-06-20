@@ -103,7 +103,7 @@ Payroll schema is currently created by `ensurePayrollSchema()` in `modules/PayRo
 
 ## Open Checks Before Java/Flyway Ownership
 
-- Payroll `entity_id` is confirmed as platform `companies.id` by design. Go 7 re-audit found 10 active orphan `payroll_master_records` rows for missing company IDs `16`, `17`, and `18`; clean or remap them before hard FK enforcement. Details are in `docs/payroll-data-cleanup-before-constraints.md`.
-- Payroll Flyway validation against an empty PostgreSQL database and the current database shape was completed on 2026-06-18. Details are in `docs/flyway-validation-tracker-payroll.md`.
-- Heavyweight attendance reconciliation behavior is inventoried in `docs/flyway-baseline-decision.md` and must be preserved in Java.
-- Flyway baseline strategy is decided in `docs/flyway-baseline-decision.md`: use `baselineOnMigrate` for the existing database, then let Java/Spring Boot own future Flyway migrations.
+- Payroll `entity_id` is confirmed as platform `companies.id` by design. Go 7 re-audit found 10 active orphan `payroll_master_records` rows for missing company IDs `16`, `17`, and `18`; clean or remap them before hard FK enforcement. Details are in `dump/docs/02-flyway-database-history/payroll-data-cleanup-before-constraints.md`.
+- Payroll Flyway validation against an empty PostgreSQL database and the current database shape was completed on 2026-06-18. Details are in `dump/docs/02-flyway-database-history/flyway-validation-tracker-payroll.md`.
+- Heavyweight attendance reconciliation behavior is inventoried in `dump/docs/02-flyway-database-history/flyway-baseline-decision.md` and must be preserved in Java.
+- Flyway baseline strategy is decided in `dump/docs/02-flyway-database-history/flyway-baseline-decision.md`: use `baselineOnMigrate` for the existing database, then let Java/Spring Boot own future Flyway migrations.

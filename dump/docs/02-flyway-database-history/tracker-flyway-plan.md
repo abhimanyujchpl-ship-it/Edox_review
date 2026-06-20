@@ -63,7 +63,7 @@ Also compare the draft with the current live schema for:
 - Legacy LIKE tables currently have `0` rows and will receive nullable `entity_id` columns when the draft is applied.
 - `fixed_asset_schedule_master` and `fixed_asset_status_history` are new draft-owned tables and are not in the current database yet.
 
-Detailed validation notes are in `docs/flyway-validation-tracker-payroll.md`.
+Detailed validation notes are in `dump/docs/02-flyway-database-history/flyway-validation-tracker-payroll.md`.
 
 ## Acceptance
 

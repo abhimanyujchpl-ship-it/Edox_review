@@ -85,7 +85,7 @@ Completed on 2026-06-20.
 Use the matrix:
 
 ```text
-docs/java-go31-module-uat-write-flow-matrix.md
+dump/docs/03-java-history/java-go31-module-uat-write-flow-matrix.md
 ```
 
 Sign-off statement received:

@@ -64,14 +64,14 @@ Expected adjustment rule:
 | `docs/backend-consolidation-map.md` | Current single backend map, public contracts, and sidecar classifications. |
 | `docs/single-frontend-backend-migration.md` | Current single frontend/backend status. |
 | `docs/java-spring-boot-handoff.md` | Final handoff boundary and Java start rules. |
-| `docs/java-go21-final-handoff.md` | Final local cutover commands, rollback path, Java ownership summary, and acceptance gates. |
-| `docs/java-api-contract-readiness.md` | Route prefixes and API behavior that Java must preserve. |
-| `docs/flyway-baseline-decision.md` | Existing database baseline decision. |
-| `docs/flyway-schema-ownership-inventory.md` | Domain schema ownership. |
-| `docs/runtime-ddl-cleanup-plan.md` | Runtime DDL items to move under Flyway per domain. |
-| `docs/payroll-data-cleanup-before-constraints.md` | Payroll FK/data cleanup gate. |
-| `docs/master-admin-parity-audit.md` | Master Admin platform parity decision. |
-| `docs/external-connectors-traces-audit.md` | External Connectors and TRACES automation boundary. |
+| `dump/docs/03-java-history/java-go21-final-handoff.md` | Final local cutover commands, rollback path, Java ownership summary, and acceptance gates. |
+| `dump/docs/03-java-history/java-api-contract-readiness.md` | Route prefixes and API behavior that Java must preserve. |
+| `dump/docs/02-flyway-database-history/flyway-baseline-decision.md` | Existing database baseline decision. |
+| `dump/docs/02-flyway-database-history/flyway-schema-ownership-inventory.md` | Domain schema ownership. |
+| `dump/docs/02-flyway-database-history/runtime-ddl-cleanup-plan.md` | Runtime DDL items to move under Flyway per domain. |
+| `dump/docs/02-flyway-database-history/payroll-data-cleanup-before-constraints.md` | Payroll FK/data cleanup gate. |
+| `dump/docs/01-consolidation-history/master-admin-parity-audit.md` | Master Admin platform parity decision. |
+| `dump/docs/01-consolidation-history/external-connectors-traces-audit.md` | External Connectors and TRACES automation boundary. |
 
 ## Default Java Technical Choices
 
@@ -737,10 +737,10 @@ Checklist:
 - [x] Implement payouts.
 - [x] Implement salary advice generation/draft/monthly processing/import.
 - [x] Implement Payroll reports, notifications, and tickets.
-- [x] Preserve approved leave, approved WFH, and approved missed-punch attendance-row side effects documented in `docs/flyway-baseline-decision.md`.
-- [x] Preserve leave balance/ledger recalculation for leave applications documented in `docs/flyway-baseline-decision.md`.
+- [x] Preserve approved leave, approved WFH, and approved missed-punch attendance-row side effects documented in `dump/docs/02-flyway-database-history/flyway-baseline-decision.md`.
+- [x] Preserve leave balance/ledger recalculation for leave applications documented in `dump/docs/02-flyway-database-history/flyway-baseline-decision.md`.
 - [x] Preserve monthly payroll generation calculations for assignment, component, attendance, recovery, statutory, and net-pay fields.
-- [x] Preserve self check-in/out repeat/checkout-before-checkin edge cases and manual attendance duplicate merge/block behavior documented in `docs/flyway-baseline-decision.md`.
+- [x] Preserve self check-in/out repeat/checkout-before-checkin edge cases and manual attendance duplicate merge/block behavior documented in `dump/docs/02-flyway-database-history/flyway-baseline-decision.md`.
 - [x] Add Java route ownership for the frontend-used Payroll operations/output routes under `/api/payroll/*`.
 - [x] Keep side-effect-heavy behavior explicitly pending instead of silently removing Python parity requirements.
 
@@ -1189,7 +1189,7 @@ Deliverable:
 
 Completion notes:
 
-- Added `docs/java-go19-parity-report.md`.
+- Added `dump/docs/03-java-history/java-go19-parity-report.md`.
 - Added Java frontend parity readiness tests for high-risk route prefixes and sidecar-port guards.
 - Fixed live parity issues found during smoke:
   - Compliance GST catch-all controller now accepts plain GET requests without requiring a request `Content-Type`.
@@ -1234,7 +1234,7 @@ Deliverable:
 
 Completion notes:
 
-- Added `docs/java-go20-cutover-plan.md`.
+- Added `dump/docs/03-java-history/java-go20-cutover-plan.md`.
 - Chosen cutover-prep method: launch-script proxy switch. Java stays on `8126`, Python stays on `8116`, frontend stays on `5513`.
 - Added Java backend launcher:
   - `platform/java-backend/run_java_backend_8126.ps1`
@@ -1283,7 +1283,7 @@ Deliverable:
 
 Completion notes:
 
-- Added `docs/java-go21-final-handoff.md`.
+- Added `dump/docs/03-java-history/java-go21-final-handoff.md`.
 - Updated `docs/backend-consolidation-map.md`, `docs/single-frontend-backend-migration.md`, `docs/java-spring-boot-handoff.md`, and `platform/java-backend/README.md`.
 - Java remains side-by-side on `8126`.
 - Python remains rollback on `8116`.
@@ -1322,7 +1322,7 @@ Deliverable:
 
 Completion notes:
 
-- Added `docs/java-go22-acceptance-stabilization.md`.
+- Added `dump/docs/03-java-history/java-go22-acceptance-stabilization.md`.
 - Added PostgreSQL driver `prepareThreshold` default of `0` for the Java DB profile to avoid proxy-side prepared statement bind-format failures.
 - Batched company delete-readiness metadata in Java and added safe fallback metadata when optional dependency checks are unavailable.
 - Fixed dynamic SQL spacing in Auth, Master Admin, Core Platform, and Accounting route groups.
@@ -1360,7 +1360,7 @@ Deliverable:
 
 Completion notes:
 
-- Added `docs/java-go23-live-workflow-acceptance.md`.
+- Added `dump/docs/03-java-history/java-go23-live-workflow-acceptance.md`.
 - Added `platform/frontend/tests/edox-jw-java-user-workflows.smoke.spec.ts`.
 - Added missing-state-table fallback for Java JSONB state services used by Compliance TDS, 26AS, GST Portal, and workstation agent routes.
 - Added Compliance TDS `kpis` and `submodule_status` landing fields for frontend parity.

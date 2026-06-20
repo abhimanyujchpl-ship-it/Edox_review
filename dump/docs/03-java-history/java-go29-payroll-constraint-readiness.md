@@ -23,7 +23,7 @@ The existing read-only Payroll audit still documents the blocker:
 | Payroll rows with non-null `entity_id` | `341` |
 | Other Payroll `entity_id` tables | No missing company IDs in the 2026-06-20 audit rerun |
 
-Detailed row review SQL and cleanup options are in `docs/payroll-data-cleanup-before-constraints.md`.
+Detailed row review SQL and cleanup options are in `dump/docs/02-flyway-database-history/payroll-data-cleanup-before-constraints.md`.
 
 ## Added Readiness Gate
 

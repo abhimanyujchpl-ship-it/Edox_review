@@ -201,7 +201,7 @@ Current verification:
 - [x] Runtime DDL scan over `platform/java-backend/src/main/java` returned no production Java matches.
 - [x] Added Java regression guard `javaProductionSourceDoesNotCreateSchemaAtRuntime`.
 - [x] Java Maven test suite passed with `77` tests.
-- [x] Python rollback runtime DDL inventory documented in `docs/java-go27-runtime-ddl-schema-ownership.md`.
+- [x] Python rollback runtime DDL inventory documented in `dump/docs/03-java-history/java-go27-runtime-ddl-schema-ownership.md`.
 - [x] No shared/current DB Flyway migration was run in this go.
 
 ## Go 28 - File Upload/Download Ownership
@@ -251,7 +251,7 @@ Tasks:
 
 Acceptance:
 
-- [x] Payroll audit blocker is documented in `docs/java-go29-payroll-constraint-readiness.md`.
+- [x] Payroll audit blocker is documented in `dump/docs/03-java-history/java-go29-payroll-constraint-readiness.md`.
 - [x] Payroll workflow cleanup remains pending because no approved data write exists yet.
 - [x] No hard Payroll FK is added before data is ready.
 
@@ -286,7 +286,7 @@ Acceptance:
 
 Current verification:
 
-- [x] Added `docs/java-go30-collector-external-automation-boundary.md`.
+- [x] Added `dump/docs/03-java-history/java-go30-collector-external-automation-boundary.md`.
 - [x] Added offline Collector/browser-agent queued-state coverage in `WorkstationAgentServiceTest`.
 - [x] Added Java source guard blocking process/browser launch APIs from production Java source.
 - [x] Confirmed TRACES, Income Tax, TDS, GST Portal, and 26AS tests already cover boundary/manual-fallback behavior.
@@ -316,13 +316,13 @@ Tasks:
 
 Acceptance:
 
-- [x] Each critical module has a pass/fail field in `docs/java-go31-module-uat-write-flow-matrix.md`.
+- [x] Each critical module has a pass/fail field in `dump/docs/03-java-history/java-go31-module-uat-write-flow-matrix.md`.
 - [x] Open production-blocking defects are zero after manual UAT execution per user approval.
 - [x] User acceptance is recorded.
 
 Current verification:
 
-- [x] Added `docs/java-go31-module-uat-write-flow-matrix.md`.
+- [x] Added `dump/docs/03-java-history/java-go31-module-uat-write-flow-matrix.md`.
 - [x] Matrix covers `15` acceptance areas, including the explicitly requested critical modules.
 - [x] Matrix separates existing automated evidence from manual business acceptance.
 - [x] Cutover gate requires zero open `Blocker` or `Critical` defects before Java is treated as production-ready.
@@ -346,7 +346,7 @@ Current verification:
 - [x] Completed Gate 1 through Gate 3 on pre-Flyway backup clone `edox_pre_flyway_backup_clone_20260620_v1`.
 - [x] Pre-Flyway backup clone passed data-entry UAT with `1 passed`.
 - [x] Pre-Flyway backup clone passed boundary/state UAT with `1 passed`.
-- [x] Added `platform/frontend/run_java_uat_5513.ps1` and `docs/java-frontend-uat-runner.md`.
+- [x] Added `platform/frontend/run_java_uat_5513.ps1` and `dump/docs/03-java-history/java-frontend-uat-runner.md`.
 - [x] Added npm script `test:e2e:java-uat` for both Java frontend UAT specs.
 - [x] Combined frontend UAT runner passed both Java UAT specs with `2 passed` in `19.3s` against local clone `edox_pre_flyway_backup_clone_20260620_v1`.
 - [x] Current/target DB Flyway migration executed after exact approval text; migration-only run exited with `BUILD SUCCESS`.
@@ -375,7 +375,7 @@ Tasks:
 
 Acceptance:
 
-- [x] Production env checklist is complete in `docs/java-go32-production-security-config-hardening.md`.
+- [x] Production env checklist is complete in `dump/docs/03-java-history/java-go32-production-security-config-hardening.md`.
 - [x] Actuator and admin APIs are not publicly exposed beyond intended access.
 - [x] Security negative tests pass.
 
@@ -464,7 +464,7 @@ Acceptance:
 
 Current verification:
 
-- [x] Added `docs/java-go34-deployment-packaging-runbook.md`.
+- [x] Added `dump/docs/03-java-history/java-go34-deployment-packaging-runbook.md`.
 - [x] Added `platform/java-backend/scripts/package_java_backend.ps1`.
 - [x] Added `platform/java-backend/scripts/run_packaged_java_backend.ps1`.
 - [x] Updated `scripts/build.ps1` to use workspace Maven fallback.
@@ -504,7 +504,7 @@ Acceptance:
 Current verification:
 
 - [x] Added `platform/java-backend/scripts/run_cutover_rollback_rehearsal.ps1`.
-- [x] Added `docs/java-go35-cutover-rollback-rehearsal.md`.
+- [x] Added `dump/docs/03-java-history/java-go35-cutover-rollback-rehearsal.md`.
 - [x] Rehearsal script parser check passed.
 - [x] Local cutover/rollback rehearsal passed with Java backend `8126`, Python rollback `8116`, and frontend `5513`.
 - [x] Java API login passed for `sai`.

@@ -119,7 +119,7 @@ Go21 final verification should keep these checks green:
 
 Go22 added a Java-mode acceptance stabilization pass after this handoff.
 
-- Details: `docs/java-go22-acceptance-stabilization.md`.
+- Details: `dump/docs/03-java-history/java-go22-acceptance-stabilization.md`.
 - Java Maven tests passed with `76` tests.
 - Full Java-mode frontend acceptance slice passed with `13` Playwright tests.
 - Frontend single-surface static guard passed with `3` tests.

@@ -333,7 +333,7 @@ Legacy chat endpoints also exist: `GET /api/team/chat` and `POST /api/team/chat`
 
 ## 5. Permission Matrix Summary
 
-Detailed matrix: `docs/team-permission-matrix.md`.
+Detailed matrix: `dump/docs/04-team-history/team-permission-matrix.md`.
 
 Summary:
 
@@ -586,7 +586,7 @@ Test at least:
 - Normal licensed user.
 - Public share viewer.
 
-Use `docs/team-permission-matrix.md` as the expected behavior reference.
+Use `dump/docs/04-team-history/team-permission-matrix.md` as the expected behavior reference.
 
 ## 10. Known Limitations
 
@@ -599,5 +599,5 @@ Use `docs/team-permission-matrix.md` as the expected behavior reference.
 
 ## Related Documentation
 
-- `docs/team-permission-matrix.md`
-- `docs/team-demo-seed.md`
+- `dump/docs/04-team-history/team-permission-matrix.md`
+- `dump/docs/04-team-history/team-demo-seed.md`

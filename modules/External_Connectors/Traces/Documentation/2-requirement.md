@@ -44,6 +44,6 @@ npm install
 - [ ] Selected entity is set in UI
 - [ ] Login session opened before fetch/download actions
 
-For the current consolidation plan, public browser and API traffic must continue to use `platform/frontend` and `platform/backend`; do not expose `4105` as a public backend. The Java-readiness audit is tracked in `docs/external-connectors-traces-audit.md`.
+For the current consolidation plan, public browser and API traffic must continue to use `platform/frontend` and `platform/backend`; do not expose `4105` as a public backend. The Java-readiness audit is tracked in `dump/docs/01-consolidation-history/external-connectors-traces-audit.md`.
 
 Set `TRACES_LOCAL_AUTOMATION_AUTO_START=false` to stop FastAPI from launching the Node adapter. Set `TRACES_LOCAL_AUTOMATION_ENABLED=false` when live TRACES browser actions are routed through a dedicated automation-agent boundary.

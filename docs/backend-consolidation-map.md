@@ -13,9 +13,9 @@ The later target is:
 - A Spring Boot backend that preserves the same public API contracts.
 - Flyway-owned database migrations for every domain before or during each domain move.
 
-The cleanup sequence before Java work is tracked in `docs/java-spring-boot-readiness-cleanup.md`.
+The cleanup sequence before Java work is tracked in `dump/docs/03-java-history/java-spring-boot-readiness-cleanup.md`.
 
-The Flyway schema ownership inventory is tracked in `docs/flyway-schema-ownership-inventory.md`. Runtime DDL cleanup sequencing is tracked in `docs/runtime-ddl-cleanup-plan.md`. The Spring Boot API handoff index is tracked in `docs/java-api-contract-readiness.md`, and the final Java start plan is tracked in `docs/java-spring-boot-handoff.md`.
+The Flyway schema ownership inventory is tracked in `dump/docs/02-flyway-database-history/flyway-schema-ownership-inventory.md`. Runtime DDL cleanup sequencing is tracked in `dump/docs/02-flyway-database-history/runtime-ddl-cleanup-plan.md`. The Spring Boot API handoff index is tracked in `dump/docs/03-java-history/java-api-contract-readiness.md`, and the final Java start plan is tracked in `docs/java-spring-boot-handoff.md`.
 
 ## Java Handoff Status
 
@@ -51,8 +51,8 @@ Go21 completes the Java handoff documentation and local cutover readiness state.
 | `modules/compliance_gst/Finance Tool/server` | Legacy/parity source | Node/Express | Not launched by platform scripts | Platform-native `/api/compliance/gst/*` | All audited public Compliance GST route groups are platform-native; the catch-all proxy and legacy launch/watch dependency are removed. First Flyway draft exists and validates at `platform/backend/db/migration/V6__compliance_gst_tables.sql`. |
 | `platform/backend/app/modules/external_portals/gst_portal.py` | Platform-owned module source | Python | `8116` via platform backend | Platform route `/api/gst-portal/*` | GST Portal runtime consolidation is complete. There is no Compliance GST compatibility catch-all; unknown GST Portal paths return platform 404. |
 | `modules/gst portal/backend` | Legacy shim/source folder | Python | None directly from `start-backends.ps1` | Compatibility import for platform GST Portal router | Keep as reference/compatibility only until final retirement. Do not add new GST Portal backend logic here. |
-| `master_admin/backend` | Legacy standalone/reference-only | FastAPI | `8117` | Platform replacement `/api/master-admin/*` and `/api/auth/master-admin/login` | Go 4 parity audit complete in `docs/master-admin-parity-audit.md`. Do not migrate this standalone backend to Java; use it only for historical parity checks until final retirement. |
-| `modules/External_Connectors/Traces/backend` | Temporary local automation adapter | Node/Express + Playwright | `4105` | Platform replacement `/api/external-connectors/traces/*` | Audit and classification complete in `docs/external-connectors-traces-audit.md`. FastAPI now gates the local adapter with `TRACES_LOCAL_AUTOMATION_ENABLED` and `TRACES_LOCAL_AUTOMATION_AUTO_START`. Do not port Playwright automation into Spring Boot. |
+| `master_admin/backend` | Legacy standalone/reference-only | FastAPI | `8117` | Platform replacement `/api/master-admin/*` and `/api/auth/master-admin/login` | Go 4 parity audit complete in `dump/docs/01-consolidation-history/master-admin-parity-audit.md`. Do not migrate this standalone backend to Java; use it only for historical parity checks until final retirement. |
+| `modules/External_Connectors/Traces/backend` | Temporary local automation adapter | Node/Express + Playwright | `4105` | Platform replacement `/api/external-connectors/traces/*` | Audit and classification complete in `dump/docs/01-consolidation-history/external-connectors-traces-audit.md`. FastAPI now gates the local adapter with `TRACES_LOCAL_AUTOMATION_ENABLED` and `TRACES_LOCAL_AUTOMATION_AUTO_START`. Do not port Playwright automation into Spring Boot. |
 | `modules/External_Connectors/Income_Tax/backend` | Router/source package | Node modules | No standalone listener in `src/index.js` | Platform replacement `/api/external-connectors/income-tax/*` | Use as source/reference only. The platform external-connectors router already owns the public contract. |
 | `platform/backend/app/modules/external-connectors` | Platform-native module | FastAPI | `8116` | `/api/external-connectors/*` | Already in the canonical backend. Needs Flyway ownership later because it still creates or alters some tables from service code. |
 | `modules/Compliance_TDS` | Platform-bridged module source | Python | None direct | Mounted through platform compliance bridge | Keep under platform backend routing. Include in database ownership inventory before Java. |
@@ -109,7 +109,7 @@ Required preparation:
 
 ## Immediate Next Slice
 
-The Java Go21 handoff is tracked in `docs/java-go21-final-handoff.md`.
+The Java Go21 handoff is tracked in `dump/docs/03-java-history/java-go21-final-handoff.md`.
 
 Next operational slice:
 
@@ -120,14 +120,14 @@ Next operational slice:
 
 Earlier consolidation prep references remain:
 
-- Tracker consolidation prep: `docs/tracker-consolidation-prep.md`.
-- Payroll consolidation prep: `docs/payroll-consolidation-prep.md`.
+- Tracker consolidation prep: `dump/docs/01-consolidation-history/tracker-consolidation-prep.md`.
+- Payroll consolidation prep: `dump/docs/01-consolidation-history/payroll-consolidation-prep.md`.
 
 The Tracker API behavior-locking slice is now in place. Tracker platform-native extraction phase 1 moved read-only `health`, `ping`, `entities`, and `dashboard` behavior into `platform/backend`. Phase 2 moved validation TB mock and fixed-assets read/report/status/master GET routes into `platform/backend`. Phase 3 moved fixed-assets master mutations into `platform/backend`. Phase 4 moved fixed-assets delete, attachment append, and tracker-status update into `platform/backend`. Phase 5 moved fixed-assets asset create/update into `platform/backend`. Phase 6 moved fixed-assets import into `platform/backend`. Phase 7 moved core rent record routes into `platform/backend`. Phase 8 moved entity writes, rent import/upload-batch history, and generic Tracker module records/imports/upload batches into `platform/backend`. Phase 9 removed Tracker sidecar startup/watch behavior from the platform launch scripts. Phase 10 removed the remaining unknown-path sidecar fallback and Tracker sidecar config. Phase 11 added the Tracker Flyway draft at `platform/backend/db/migration/V2__tracker_tables.sql`.
 
-Tracker and Payroll Flyway validation is complete. Details are in `docs/flyway-validation-tracker-payroll.md`.
+Tracker and Payroll Flyway validation is complete. Details are in `dump/docs/02-flyway-database-history/flyway-validation-tracker-payroll.md`.
 
-Flyway baseline decision is complete. Use Flyway `baselineOnMigrate` with baseline version `1` for the existing database instead of creating a large `V1__baseline_existing_schema.sql` snapshot right now. Details are in `docs/flyway-baseline-decision.md`.
+Flyway baseline decision is complete. Use Flyway `baselineOnMigrate` with baseline version `1` for the existing database instead of creating a large `V1__baseline_existing_schema.sql` snapshot right now. Details are in `dump/docs/02-flyway-database-history/flyway-baseline-decision.md`.
 
 The Java readiness cleanup is complete. The next implementation slice is the Java Spring Boot foundation described in `docs/java-spring-boot-handoff.md`:
 
@@ -143,10 +143,10 @@ The Java readiness cleanup is complete. The next implementation slice is the Jav
 | --- | --- |
 | Master Admin | Go 4 parity audit complete. Platform route/static import guards and backend contract lock are in place; standalone `master_admin` is reference-only and must not be migrated as a separate Java service. |
 | Tracker | Frontend calls platform route; Tracker routes for health, ping, entity list/write, dashboard, validation TB mock, rent, generic modules, upload batches, and fixed-assets now run natively in `platform/backend`; platform launch scripts no longer start/watch `5201`; unknown Tracker paths return platform 404; first Flyway draft exists at `platform/backend/db/migration/V2__tracker_tables.sql`. |
-| Payroll | All known Payroll routes now run natively in `platform/backend`; the platform catch-all sidecar proxy and auto-start settings were removed; unknown Payroll paths return platform 404; first Flyway draft exists at `platform/backend/db/migration/V3__payroll_tables.sql`; Tracker/Payroll Flyway validation passed on 2026-06-18; Payroll `entity_id` is confirmed as platform `companies.id` by design; Go 7 cleanup plan is in `docs/payroll-data-cleanup-before-constraints.md` and hard FK enforcement remains blocked until the audit exits cleanly; single-surface tests still block browser calls to `5106`. |
+| Payroll | All known Payroll routes now run natively in `platform/backend`; the platform catch-all sidecar proxy and auto-start settings were removed; unknown Payroll paths return platform 404; first Flyway draft exists at `platform/backend/db/migration/V3__payroll_tables.sql`; Tracker/Payroll Flyway validation passed on 2026-06-18; Payroll `entity_id` is confirmed as platform `companies.id` by design; Go 7 cleanup plan is in `dump/docs/02-flyway-database-history/payroll-data-cleanup-before-constraints.md` and hard FK enforcement remains blocked until the audit exits cleanly; single-surface tests still block browser calls to `5106`. |
 | 26AS | Frontend uses platform route; known public route groups now run natively in `platform/backend`; the proxy fallback and launch dependency are removed; single-surface tests keep `3310` as a forbidden legacy sidecar port. |
 | Compliance GST | Go 10 completed: native platform context, entities, clients/GSTINs, financial years, upload history/files, database cloud-file handoff, portal candidate file listing, portal preview/apply, return imports/data routes, E-invoice routes, direct books sales/purchases routes/exports/imports, generated GSTR-1 downloads, selected Books Sales GSTR-1 JSON, File GSTR-1 helpers, all books-import routes, optimized reconciliation-v2 reads, all standard reconciliation routes, all tagging review/manual/auto-tag/restore/all/B2C workflows, foundational reconciliation report reads, compliance/filing-summary data report reads, base dashboard/settings/control/quality/audit report routes, filing report views, advanced/core/operational report groups, IMS summary/records/export/actions/approvals/fetch-history routes, and ledgers/month-close workflows now run inside `platform/backend`; contract guards lock sidecar inventory, native route ordering, no catch-all fallback, no sidecar env defaults, no legacy launch/watch dependency, and the validated first Flyway draft. |
 | GST Portal | Runtime consolidation is complete for the top-level GST Portal module; source is platform-owned under `external_portals`; route registration lock tracks native groups, no Compliance GST catch-all fallback, and the legacy backend shim-only status. |
 | External Connector workstation agents | Correctly separate by design; remaining work is documentation/config cleanup and contract hardening. Single-surface frontend guards block direct browser calls to TRACES `4105`; Go 3 made the server-side TRACES local adapter explicit/config-gated before Java. |
-| Java API handoff | Go 8 route-contract index is in `docs/java-api-contract-readiness.md`; static backend guard locks the Spring Boot route prefixes, current router mounts, guard matrix, not-found behavior, sidecar-port boundary, and no implicit Node/Playwright automation startup. |
-| Java Spring Boot handoff | Go21 final handoff is in `docs/java-go21-final-handoff.md`; `docs/java-spring-boot-handoff.md` remains the planning boundary. Launch scripts support Java `8126`, frontend-to-Java proxy mode, frontend rollback to Python `8116`, and Flyway-disabled-by-default shared DB safety. |
+| Java API handoff | Go 8 route-contract index is in `dump/docs/03-java-history/java-api-contract-readiness.md`; static backend guard locks the Spring Boot route prefixes, current router mounts, guard matrix, not-found behavior, sidecar-port boundary, and no implicit Node/Playwright automation startup. |
+| Java Spring Boot handoff | Go21 final handoff is in `dump/docs/03-java-history/java-go21-final-handoff.md`; `docs/java-spring-boot-handoff.md` remains the planning boundary. Launch scripts support Java `8126`, frontend-to-Java proxy mode, frontend rollback to Python `8116`, and Flyway-disabled-by-default shared DB safety. |

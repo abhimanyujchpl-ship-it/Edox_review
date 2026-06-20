@@ -77,7 +77,7 @@ Compliance GST database ownership is now split:
 - Go 9 ledgers and month-close workflows are platform-routed and covered by the draft: ledger, month-close, upload, return, books, tag, IMS, activity, and portal download tables.
 - Startup schema functions in `index.js`: `ensureAuthSchema`, `ensureUploadsSchema`, `ensureBooksSchema`, `ensureTaggingSchema`, `ensureGstinsSchema`, `ensureLedgersSchema`, `createBooksImportSchema`, and `runSchemaMigrations`.
 - Core sidecar tables include `users`, `workspaces`, `workspace_members`, `clients`, `financial_years`, `client_gstins`, `uploads`, `upload_validations`, `gstr1_data`, `gstr2b_data`, `gstr3b_data`, `e_invoice_data`, `books_sales`, `books_purchases`, `compliance_settings`, tagging tables, ledger tables, and books import staging/result tables.
-- `V6__compliance_gst_tables.sql` is the first additive draft. Disposable PostgreSQL validation and configured database read-only drift coverage are recorded in `docs/flyway-validation-compliance-gst.md`.
+- `V6__compliance_gst_tables.sql` is the first additive draft. Disposable PostgreSQL validation and configured database read-only drift coverage are recorded in `dump/docs/02-flyway-database-history/flyway-validation-compliance-gst.md`.
 
 ## Planned Goes
 

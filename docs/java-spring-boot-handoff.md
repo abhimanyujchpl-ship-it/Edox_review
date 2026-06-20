@@ -10,7 +10,7 @@ The original start gate has been executed through Go21.
 - Java local port: `8126`.
 - Frontend single surface: `platform/frontend` on `5513`.
 - Python rollback API: `platform/backend` on `8116`.
-- Go21 final local handoff: `docs/java-go21-final-handoff.md`.
+- Go21 final local handoff: `dump/docs/03-java-history/java-go21-final-handoff.md`.
 - Java can be run side-by-side with Python and selected by the frontend proxy launcher.
 - Flyway remains disabled by default for the shared/current database launcher and is enabled only for an approved cloned database.
 
@@ -22,7 +22,7 @@ Python is not retired by this document. It remains the rollback API until user a
 - Keep `platform/backend` on `8116` as the public API contract until Java cutover.
 - Build Java in parallel first; do not remove FastAPI until a domain has parity tests and a rollback path.
 - Use a separate local Java development port, for example `8126`, until cutover. The final replacement still owns the `8116` public API surface.
-- Preserve the `/api/*` route contract documented in `docs/java-api-contract-readiness.md`.
+- Preserve the `/api/*` route contract documented in `dump/docs/03-java-history/java-api-contract-readiness.md`.
 - Let Flyway own Java-era schema changes from the first Java foundation slice.
 
 ## Handoff Inputs
@@ -31,18 +31,18 @@ Python is not retired by this document. It remains the rollback API until user a
 | --- | --- |
 | `docs/backend-consolidation-map.md` | Single-backend surface, sidecar classification, public contracts, and current guard coverage. |
 | `docs/single-frontend-backend-migration.md` | User-facing single frontend/backend migration status. |
-| `docs/java-api-contract-readiness.md` | Route prefixes, router mounts, guard matrix, and non-negotiable Java API rules. |
+| `dump/docs/03-java-history/java-api-contract-readiness.md` | Route prefixes, router mounts, guard matrix, and non-negotiable Java API rules. |
 | `docs/java-spring-boot-execution-checklist.md` | Operational go-by-go Java migration checklist and running status tracker. |
 | `docs/java-production-readiness-pending-plan.md` | Pending production-readiness goes after Go23, including Flyway, writes, security, deployment, cutover, and rollback. |
-| `docs/java-go21-final-handoff.md` | Final local cutover commands, rollback path, ownership summary, and acceptance gates. |
-| `docs/flyway-schema-ownership-inventory.md` | Domain schema ownership and current Flyway drafts. |
-| `docs/runtime-ddl-cleanup-plan.md` | Remaining runtime DDL that must be moved under Flyway before each Java domain owns it. |
-| `docs/flyway-baseline-decision.md` | Existing database baseline decision: use `baselineOnMigrate` with baseline version `1`. |
-| `docs/payroll-data-cleanup-before-constraints.md` | Payroll orphan data cleanup gate before hard company foreign keys. |
-| `docs/external-connectors-traces-audit.md` | TRACES split between backend-owned data/history and workstation/browser automation. |
-| `docs/master-admin-parity-audit.md` | Master Admin platform-contract decision. |
-| `docs/flyway-validation-tracker-payroll.md` | Tracker and Payroll Flyway validation record. |
-| `docs/flyway-validation-compliance-gst.md` | Compliance GST Flyway validation record. |
+| `dump/docs/03-java-history/java-go21-final-handoff.md` | Final local cutover commands, rollback path, ownership summary, and acceptance gates. |
+| `dump/docs/02-flyway-database-history/flyway-schema-ownership-inventory.md` | Domain schema ownership and current Flyway drafts. |
+| `dump/docs/02-flyway-database-history/runtime-ddl-cleanup-plan.md` | Remaining runtime DDL that must be moved under Flyway before each Java domain owns it. |
+| `dump/docs/02-flyway-database-history/flyway-baseline-decision.md` | Existing database baseline decision: use `baselineOnMigrate` with baseline version `1`. |
+| `dump/docs/02-flyway-database-history/payroll-data-cleanup-before-constraints.md` | Payroll orphan data cleanup gate before hard company foreign keys. |
+| `dump/docs/01-consolidation-history/external-connectors-traces-audit.md` | TRACES split between backend-owned data/history and workstation/browser automation. |
+| `dump/docs/01-consolidation-history/master-admin-parity-audit.md` | Master Admin platform-contract decision. |
+| `dump/docs/02-flyway-database-history/flyway-validation-tracker-payroll.md` | Tracker and Payroll Flyway validation record. |
+| `dump/docs/02-flyway-database-history/flyway-validation-compliance-gst.md` | Compliance GST Flyway validation record. |
 
 ## First Java Foundation Scope
 
@@ -113,10 +113,10 @@ Recommended initial Java dependencies:
 
 ## Historical Start Gate
 
-- `docs/java-spring-boot-readiness-cleanup.md` shows all 9 cleanup goes completed.
+- `dump/docs/03-java-history/java-spring-boot-readiness-cleanup.md` shows all 9 cleanup goes completed.
 - `platform/backend/tests/test_java_api_contract_readiness.py` passes.
 - `platform/backend/tests/test_java_spring_boot_handoff.py` passes.
 - The frontend single-surface static guard passes.
 - The first Java foundation scope above is accepted as the starting boundary.
 
-This gate is complete. Current local handoff, acceptance, and production-readiness gates are tracked in `docs/java-go21-final-handoff.md`, `docs/java-go22-acceptance-stabilization.md`, `docs/java-go23-live-workflow-acceptance.md`, and `docs/java-go24-flyway-clone-rehearsal-prep.md`.
+This gate is complete. Current local handoff, acceptance, and production-readiness gates are tracked in `dump/docs/03-java-history/java-go21-final-handoff.md`, `dump/docs/03-java-history/java-go22-acceptance-stabilization.md`, `dump/docs/03-java-history/java-go23-live-workflow-acceptance.md`, and `dump/docs/03-java-history/java-go24-flyway-clone-rehearsal-prep.md`.

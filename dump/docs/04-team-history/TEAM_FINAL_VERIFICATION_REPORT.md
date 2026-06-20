@@ -185,7 +185,7 @@ Status: **Manual script prepared; automated preflight passed**
 
 Manual E2E runbook:
 
-- `docs/TEAM_E2E_MANUAL_QA_SCRIPT.md`
+- `dump/docs/04-team-history/TEAM_E2E_MANUAL_QA_SCRIPT.md`
 
 Automated checks passed:
 
@@ -375,4 +375,4 @@ python .\scripts\seed_team_demo.py --workspace-name "Default License"
 
 Source-level, build-level, permission-test, and route-structure verification confirm that the TEAM module is integrated as a top-level EDOX module without introducing build regressions in the platform or Master Admin frontends.
 
-Final live-browser confirmation, including the exact statement “TEAM module is fully integrated and working end-to-end without affecting existing EDOX modules,” should be signed off only after executing `docs/TEAM_E2E_MANUAL_QA_SCRIPT.md` against a running QA workspace with Master Admin/Admin/User credentials.
+Final live-browser confirmation, including the exact statement “TEAM module is fully integrated and working end-to-end without affecting existing EDOX modules,” should be signed off only after executing `dump/docs/04-team-history/TEAM_E2E_MANUAL_QA_SCRIPT.md` against a running QA workspace with Master Admin/Admin/User credentials.

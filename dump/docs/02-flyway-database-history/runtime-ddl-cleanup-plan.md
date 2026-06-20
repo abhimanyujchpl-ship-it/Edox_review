@@ -46,4 +46,4 @@ This list is guarded by `platform/backend/tests/test_runtime_ddl_cleanup_plan.py
 
 ## Go 7 Output
 
-Go 7 documented the Payroll data cleanup gate in `docs/payroll-data-cleanup-before-constraints.md`. The actual database cleanup still requires business confirmation for remap/delete decisions, but API contract/readiness guard work can continue in Go 8 while hard Payroll foreign keys remain blocked.
+Go 7 documented the Payroll data cleanup gate in `dump/docs/02-flyway-database-history/payroll-data-cleanup-before-constraints.md`. The actual database cleanup still requires business confirmation for remap/delete decisions, but API contract/readiness guard work can continue in Go 8 while hard Payroll foreign keys remain blocked.

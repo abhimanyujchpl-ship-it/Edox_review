@@ -6,7 +6,7 @@ This inventory is Go 5 of the Java Spring Boot readiness cleanup. It maps the cu
 
 ## Baseline Rule
 
-Use the existing `docs/flyway-baseline-decision.md` decision:
+Use the existing `dump/docs/02-flyway-database-history/flyway-baseline-decision.md` decision:
 
 - Existing shared databases should start Java Flyway with `baselineOnMigrate=true` and baseline version `1`.
 - Current draft migrations are post-baseline alignment migrations, not the historical source of every existing table.
@@ -32,7 +32,7 @@ Migration numbering caution: `V4` and `V5` were previously used as conceptual sl
 | Accounting/Books/Finance Reporting | SQLAlchemy models and limited startup DDL in `platform/backend/app/main.py`; additional retail MIS DDL in `platform/backend/app/modules/finance_reporting/api/retail_mis.py` | Voucher tables, master tables, raw XML store, mapping tables, trial balance tables, adjustment tables, Books tables, financial statement tables, disclosure tables, stock cache/adjustment tables, books closure tables, retail MIS tables, Metalco MIS tables | Split into reviewed migrations by bounded feature area before Java changes table shape. |
 | TEAM | `platform/backend/app/main.py` `_team_schema_migrations()` plus `platform/backend/app/models/team.py` | `team_clients`, `team_projects`, project/client/member link tables, `team_tasks`, task link/collaborator tables, approvals/audit/activity/notification tables, recurring/checklist/chat/attachment/share/saved-view/settings tables and indexes | Dedicated TEAM migration. Remove startup DDL only after Flyway owns these tables. |
 | Tracker | `platform/backend/db/migration/V2__tracker_tables.sql`; legacy source SQL under `modules/tracker/sql` is parity-only | `tracker_entities`, `tracker_rents`, legacy tracker LIKE tables, `tracker_module_records`, `tracker_upload_batches`, fixed-asset tables and indexes | Already drafted and validated. Keep future Tracker changes in Flyway. |
-| Payroll | `platform/backend/db/migration/V3__payroll_tables.sql`; legacy `modules/PayRoll/backend/src/config/schema.js` is parity-only | `payroll_*` company, settings, salary, master, attendance, leave, approval, payout, report, notification, ticket, and monthly processing tables | Already drafted and validated. Go 7 cleanup gate is documented in `docs/payroll-data-cleanup-before-constraints.md`; hard FKs to `companies(id)` remain blocked until the audit exits cleanly. |
+| Payroll | `platform/backend/db/migration/V3__payroll_tables.sql`; legacy `modules/PayRoll/backend/src/config/schema.js` is parity-only | `payroll_*` company, settings, salary, master, attendance, leave, approval, payout, report, notification, ticket, and monthly processing tables | Already drafted and validated. Go 7 cleanup gate is documented in `dump/docs/02-flyway-database-history/payroll-data-cleanup-before-constraints.md`; hard FKs to `companies(id)` remain blocked until the audit exits cleanly. |
 | 26AS | Runtime JSONB state table in `platform/backend/app/modules/compliance/services/form26as_state.py`; Java migration `V7__compliance_26as_state.sql` now owns the table shape for Java | `compliance_26as_state` by default, with JSON arrays for clients, profile upload config, books/26AS records, recon, TDS receivables, portal sync, and report artifacts | Keep as JSONB state for the Java migration milestone. Design relational Flyway tables later only after the 26AS data model is reviewed. |
 | GST Portal | Platform source `platform/backend/app/modules/external_portals/gst_portal.py`; local file stores under `GSTDownloads`; shared platform tables queried through SQLAlchemy | Shared `companies`, `entity_gstins`, `admin_financial_years`, `system_settings`; file-backed automation runs, portal credentials, notices/orders, challan history, ledger parses, payment module store, and generated GSTR-1 files | No dedicated relational migration yet. Review file-backed stores before creating a GST Portal Flyway draft. Keep distinct from Compliance GST. |
 | Compliance GST | `platform/backend/db/migration/V6__compliance_gst_tables.sql`; legacy Node schema utilities are reference-only | Sidecar-era GST workspace/client/year/GSTIN tables, uploads, GSTR/e-invoice/books tables, reconciliation/tagging tables, filing/report/settings tables, `gst_portal_download_files`, books-import tables, IMS tables, ledger/month-close tables | Already drafted and validated. Later tighten nullable drift columns only after data backfill decisions. |
@@ -44,7 +44,7 @@ Migration numbering caution: `V4` and `V5` were previously used as conceptual sl
 
 ## Runtime DDL Still Present
 
-These are not fixed in Go 5. Go 6 turned this inventory into the source-by-source cleanup plan in `docs/runtime-ddl-cleanup-plan.md`.
+These are not fixed in Go 5. Go 6 turned this inventory into the source-by-source cleanup plan in `dump/docs/02-flyway-database-history/runtime-ddl-cleanup-plan.md`.
 
 | Source file | Current DDL behavior | Owner bucket |
 | --- | --- | --- |

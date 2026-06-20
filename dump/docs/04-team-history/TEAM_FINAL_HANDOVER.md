@@ -161,8 +161,8 @@ Backend enforcement is mandatory and implemented through TEAM permission helpers
 
 Permission documentation:
 
-- `docs/team-permission-matrix.md`
-- `docs/TEAM_MODULE_DOCUMENTATION.md`
+- `dump/docs/04-team-history/team-permission-matrix.md`
+- `dump/docs/04-team-history/TEAM_MODULE_DOCUMENTATION.md`
 
 Permission tests:
 
@@ -467,7 +467,7 @@ The TEAM demo seed is optional and is safe-gated for local/dev/test use only.
 
 Documentation:
 
-- `docs/team-demo-seed.md`
+- `dump/docs/04-team-history/team-demo-seed.md`
 
 Seed script:
 

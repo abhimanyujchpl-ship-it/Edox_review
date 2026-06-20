@@ -390,7 +390,7 @@ Run packaged jar locally with Flyway disabled:
 powershell -NoProfile -ExecutionPolicy Bypass -File "platform/java-backend/scripts/run_packaged_java_backend.ps1" -Port 8126 -StopExisting
 ```
 
-The production deployment runbook is tracked in `docs/java-go34-deployment-packaging-runbook.md`.
+The production deployment runbook is tracked in `dump/docs/03-java-history/java-go34-deployment-packaging-runbook.md`.
 
 ## Migration Rules
 

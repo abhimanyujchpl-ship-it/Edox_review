@@ -2,7 +2,7 @@
 
 This document captures the Tracker backend contract after moving known implementation routes from the Node sidecar into `platform/backend`.
 
-The goal is to preserve browser routes and public API URLs while moving Tracker database ownership into Flyway. The first Tracker Flyway draft is tracked in `platform/backend/db/migration/V2__tracker_tables.sql`; review notes are in `docs/tracker-flyway-plan.md`.
+The goal is to preserve browser routes and public API URLs while moving Tracker database ownership into Flyway. The first Tracker Flyway draft is tracked in `platform/backend/db/migration/V2__tracker_tables.sql`; review notes are in `dump/docs/02-flyway-database-history/tracker-flyway-plan.md`.
 
 ## Current Runtime Shape
 
