@@ -285,6 +285,7 @@ Tasks:
 - [x] Add fields for user-accepted behavior and defects.
 - [x] Add second automated frontend UAT harness for GST Portal, Compliance TDS, External Connectors, Sync/Automation Agent, Shared File, KYC, negative auth, and route readback.
 - [x] Rerun the second automated UAT harness after the missing Java state tables existed on the approved full-data clone.
+- [x] Add a single frontend UAT runner for both Java UAT specs with health/readiness prechecks.
 - [ ] Approve and execute target/current DB migration only after backup, or keep testing on the clone until production cutover approval.
 - [x] Prepare guarded current/target DB backup and Flyway migration runbook.
 - [x] Add guarded current/target DB Flyway migration script requiring backup evidence and exact approval text.
@@ -321,6 +322,9 @@ Current verification:
 - [x] Completed Gate 1 through Gate 3 on pre-Flyway backup clone `edox_pre_flyway_backup_clone_20260620_v1`.
 - [x] Pre-Flyway backup clone passed data-entry UAT with `1 passed`.
 - [x] Pre-Flyway backup clone passed boundary/state UAT with `1 passed`.
+- [x] Added `platform/frontend/run_java_uat_5513.ps1` and `docs/java-frontend-uat-runner.md`.
+- [x] Added npm script `test:e2e:java-uat` for both Java frontend UAT specs.
+- [x] Combined frontend UAT runner passed both Java UAT specs with `2 passed` in `19.3s` against local clone `edox_pre_flyway_backup_clone_20260620_v1`.
 - [ ] Current/shared DB still needs explicit Flyway approval before it can support these same state-backed routes without the clone.
 - [ ] Full manual business UAT and sign-off remain pending.
 
@@ -403,6 +407,7 @@ Current verification:
 - [x] Authenticated stability/observability probe passed after clone-backed frontend UAT with `143` requests, `0` failures, average `44.01 ms`, maximum `463 ms`.
 - [x] Authenticated stability/observability probe passed after fresh local target rehearsal clone frontend UAT with `143` requests, `0` failures, average `35.62 ms`, maximum `464 ms`.
 - [x] Authenticated stability/observability probe passed after pre-Flyway backup clone frontend UAT with `143` requests, `0` failures, average `59.49 ms`, maximum `489 ms`.
+- [x] Authenticated stability/observability probe passed after combined frontend UAT runner with `73` requests, `0` failures, average `42.64 ms`, maximum `418 ms`.
 
 ## Go 34 - Deployment Packaging And Runbook
 
@@ -532,3 +537,4 @@ After every future Java production-readiness update:
 | 2026-06-20 | 34 | Added Spring Boot jar packaging path, packaged startup script, deployment runbook, production env checklist, health/support checks, and rollback notes. |
 | 2026-06-20 | 35 | Added local cutover/rollback rehearsal script and runbook using frontend proxy switching; production cutover remains pending manual UAT and user approval. |
 | 2026-06-20 | 32 | Added non-destructive production env preflight script and documentation; local developer preflight fails as expected, and synthetic production-shaped preflight passed with writable temporary storage roots. |
+| 2026-06-20 | 31/33 | Added a single frontend Java UAT runner with health/readiness prechecks, ran both Java UAT specs with `2 passed`, then passed authenticated stability probe with `73` requests and `0` failures. |

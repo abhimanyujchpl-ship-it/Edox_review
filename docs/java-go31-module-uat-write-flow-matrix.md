@@ -50,6 +50,7 @@ Java can be treated as production-ready only after:
 | 2026-06-20 | Codex automated UAT | Full-data clone UAT refresh | Java proxy on `5513` | Java `8126` | Local full-data clone `edox_full_data_clone_20260620_uat_v2`, Flyway enabled | `PARTIAL_AUTOMATED_PASS` | Data-entry and boundary/state automated slices passed; manual sign-off still pending |
 | 2026-06-20 | Codex automated UAT | Fresh local target rehearsal clone | Java proxy on `5513` | Java `8126` | Local clone `edox_local_target_rehearsal_clone_20260620_v1`, Flyway enabled | `PARTIAL_AUTOMATED_PASS` | Data-entry and boundary/state automated slices passed; manual sign-off still pending |
 | 2026-06-20 | Codex automated UAT | Pre-Flyway backup clone gate | Java proxy on `5513` | Java `8126` | Local clone `edox_pre_flyway_backup_clone_20260620_v1`, Flyway enabled | `PARTIAL_AUTOMATED_PASS` | Data-entry and boundary/state automated slices passed; manual sign-off still pending |
+| 2026-06-20 | Codex automated UAT | Frontend UAT runner added | Java proxy on `5513` | Java `8126` | Local clone `edox_pre_flyway_backup_clone_20260620_v1`, Flyway enabled | `PARTIAL_AUTOMATED_PASS` | Runner executed both automated Java UAT specs with `2 passed`; manual sign-off still pending |
 
 ## Automated Data-Entry UAT Slice - 2026-06-20
 
@@ -66,6 +67,14 @@ Full-data clone rerun result: `1 passed`.
 Fresh local target rehearsal clone result: `1 passed`.
 
 Pre-Flyway backup clone result: `1 passed`.
+
+Combined runner result:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File "platform/frontend/run_java_uat_5513.ps1" -BaseUrl "http://127.0.0.1:5513" -Username "sai" -Password "<password>" -RequireFlywayReady
+```
+
+Result: `2 passed` in `19.3s` on local clone `edox_pre_flyway_backup_clone_20260620_v1`.
 
 Clone rerun command:
 
@@ -155,6 +164,8 @@ Clone retest completed:
 - Started Java `8126` against the fresh local clone and verified frontend `5513/api/java-backend/db-readiness` reported Flyway `SUCCESS`.
 - Data-entry UAT passed with `1 passed`.
 - Boundary/state UAT passed with `1 passed`.
+- Added combined runner `platform/frontend/run_java_uat_5513.ps1`.
+- Combined runner passed both Java UAT specs with `2 passed` in `19.3s` against frontend `5513` and Java `8126` on local clone `edox_pre_flyway_backup_clone_20260620_v1`.
 
 Remaining target DB requirement:
 
