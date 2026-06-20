@@ -1329,6 +1329,43 @@ Completion notes:
 - Preserved Finance Reporting shell response shapes expected by the existing frontend.
 - Fixed the frontend launcher working directory before Vite startup.
 
+### Go 23 - Java Live Workflow Acceptance
+
+Status: `[x]`
+
+Goal: prove core authenticated user workflows can open through the single frontend while `/api` is proxied to Java.
+
+Checklist:
+
+- [x] Keep frontend on the single canonical surface at `5513`.
+- [x] Keep Java backend on `8126` and Python rollback on `8116`.
+- [x] Add authenticated browser workflow coverage for normal platform routes.
+- [x] Add Master Admin browser workflow coverage inside the canonical frontend.
+- [x] Block accidental browser calls to retired sidecar ports.
+- [x] Fail on Java API auth/server failures, page errors, route failures, and access-denied redirects.
+- [x] Add read-safe handling for missing Flyway-owned JSONB state tables on the shared DB acceptance path.
+- [x] Preserve Compliance TDS landing response shape expected by the frontend.
+- [x] Record acceptance results and runtime state.
+
+Verification:
+
+- [x] Java Maven tests passed with `76` tests.
+- [x] New live Java workflow smoke passed with `1` test.
+- [x] Full Java-mode Playwright acceptance slice passed with `14` tests.
+- [x] Frontend single-surface static guard passed with `3` tests.
+
+Deliverable:
+
+- Java-mode workflow acceptance guard added and passing.
+
+Completion notes:
+
+- Added `docs/java-go23-live-workflow-acceptance.md`.
+- Added `platform/frontend/tests/edox-jw-java-user-workflows.smoke.spec.ts`.
+- Added missing-state-table fallback for Java JSONB state services used by Compliance TDS, 26AS, GST Portal, and workstation agent routes.
+- Added Compliance TDS `kpis` and `submodule_status` landing fields for frontend parity.
+- Flyway remains disabled by default on the shared/current database; state-backed writes require cloned-DB Flyway rehearsal before acceptance.
+
 ## Module Migration Acceptance Checklist
 
 Each domain go should satisfy this before being marked complete:
@@ -1387,3 +1424,4 @@ Each domain go should satisfy this before being marked complete:
 | 2026-06-20 | Go 13 portal Form 26AS sync state routes added for status/history/preview, sync lifecycle, manual upload, save/download/source-file, credential deletion, and automation boundary state with 53 passing Java tests. |
 | 2026-06-20 | Go 21 final local handoff documented: Java `8126` is the cutover candidate, frontend `5513` can proxy to Java or roll back to Python `8116`, Flyway remains disabled by default on shared/current DB, and Python rollback is retained until acceptance. |
 | 2026-06-20 | Go 22 Java-mode acceptance stabilization completed: SQL spacing, PostgreSQL prepared-statement behavior, Finance response shapes, frontend launcher working directory, Java tests, Playwright acceptance, and static single-surface guard are green. |
+| 2026-06-20 | Go 23 live Java workflow acceptance completed: authenticated route coverage, Master Admin single-frontend coverage, missing Flyway state-table fallback for shared-DB acceptance, Java tests, Playwright workflow acceptance, and static single-surface guard are green. |

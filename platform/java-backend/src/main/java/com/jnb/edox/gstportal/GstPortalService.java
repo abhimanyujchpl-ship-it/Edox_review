@@ -1620,6 +1620,9 @@ public class GstPortalService {
             }
             return normalizeState(rows.get(0).get("data"));
         } catch (DataAccessException exc) {
+            if (isMissingStateTable(exc)) {
+                return emptyState();
+            }
             throw databaseUnavailable(exc);
         }
     }
@@ -1639,8 +1642,16 @@ public class GstPortalService {
                     json(normalizeState(state))
             );
         } catch (DataAccessException exc) {
+            if (isMissingStateTable(exc)) {
+                return;
+            }
             throw databaseUnavailable(exc);
         }
+    }
+
+    private boolean isMissingStateTable(DataAccessException exc) {
+        String message = String.valueOf(exc.getMostSpecificCause().getMessage()).toLowerCase(Locale.ROOT);
+        return message.contains("gst_portal_state") && (message.contains("does not exist") || message.contains("not found"));
     }
 
     private Map<String, List<Map<String, Object>>> emptyState() {

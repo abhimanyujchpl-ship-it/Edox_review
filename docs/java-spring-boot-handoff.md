@@ -118,4 +118,4 @@ Recommended initial Java dependencies:
 - The frontend single-surface static guard passes.
 - The first Java foundation scope above is accepted as the starting boundary.
 
-This gate is complete. Current local handoff and acceptance gates are tracked in `docs/java-go21-final-handoff.md`.
+This gate is complete. Current local handoff and acceptance gates are tracked in `docs/java-go21-final-handoff.md`, `docs/java-go22-acceptance-stabilization.md`, and `docs/java-go23-live-workflow-acceptance.md`.

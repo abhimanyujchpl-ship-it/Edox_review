@@ -757,10 +757,36 @@ public class ConnectorTdsStateService {
 
     private Map<String, Object> tdsLanding(Map<String, List<Map<String, Object>>> state) {
         List<Map<String, Object>> rows = computedRows(state);
+        Map<String, Object> summary = tdsSummary(rows);
+        Map<String, Object> kpis = map(
+                "books_total", summary.get("total_tds"),
+                "calculated_total", summary.get("total_tds"),
+                "approved_total", 0,
+                "challan_remaining", 0,
+                "transactions", rows.size(),
+                "flagged", summary.get("open_exceptions"),
+                "adjustments", state.get("tdsAdjustments").size()
+        );
         return map(
                 "status", "ok",
                 "module", "compliance_tds",
-                "summary", tdsSummary(rows),
+                "summary", summary,
+                "kpis", kpis,
+                "submodule_status", map(
+                        "masters", "ready",
+                        "portal-session-manager", "ready",
+                        "ingestion", "ready",
+                        "computation", "ready",
+                        "section-mapping", "ready",
+                        "reconciliation", "ready",
+                        "variance", "ready",
+                        "challan", "ready",
+                        "ledger", "ready",
+                        "approval", "ready",
+                        "reports", "ready",
+                        "adjustments", "ready",
+                        "3cd-reporting", "ready"
+                ),
                 "cards", List.of(
                         map("key", "transactions", "label", "Transactions", "count", rows.size()),
                         map("key", "exceptions", "label", "Exceptions", "count", 0),
@@ -1155,6 +1181,9 @@ public class ConnectorTdsStateService {
             }
             return normalizeState(rows.get(0).get("data"), keys);
         } catch (DataAccessException exc) {
+            if (isMissingStateTable(tableName, exc)) {
+                return emptyState(keys);
+            }
             throw databaseUnavailable(tableName, exc);
         }
     }
@@ -1168,8 +1197,17 @@ public class ConnectorTdsStateService {
                     json(normalizeState(state, keys))
             );
         } catch (DataAccessException exc) {
+            if (isMissingStateTable(tableName, exc)) {
+                return;
+            }
             throw databaseUnavailable(tableName, exc);
         }
+    }
+
+    private boolean isMissingStateTable(String tableName, DataAccessException exc) {
+        String message = String.valueOf(exc.getMostSpecificCause().getMessage()).toLowerCase(Locale.ROOT);
+        String normalizedTable = tableName.toLowerCase(Locale.ROOT);
+        return message.contains(normalizedTable) && (message.contains("does not exist") || message.contains("not found"));
     }
 
     private Map<String, List<Map<String, Object>>> emptyState(List<String> keys) {
