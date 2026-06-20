@@ -49,6 +49,7 @@ Java can be treated as production-ready only after:
 | 2026-06-20 | Codex automated UAT | Full-data clone rehearsal update | Java proxy on `5513` | Java `8126` | Local full-data clone `edox_full_data_clone_20260620_uat_v2`, Flyway enabled | `PARTIAL_AUTOMATED_PASS` | Boundary/state automated slice passed; manual sign-off still pending |
 | 2026-06-20 | Codex automated UAT | Full-data clone UAT refresh | Java proxy on `5513` | Java `8126` | Local full-data clone `edox_full_data_clone_20260620_uat_v2`, Flyway enabled | `PARTIAL_AUTOMATED_PASS` | Data-entry and boundary/state automated slices passed; manual sign-off still pending |
 | 2026-06-20 | Codex automated UAT | Fresh local target rehearsal clone | Java proxy on `5513` | Java `8126` | Local clone `edox_local_target_rehearsal_clone_20260620_v1`, Flyway enabled | `PARTIAL_AUTOMATED_PASS` | Data-entry and boundary/state automated slices passed; manual sign-off still pending |
+| 2026-06-20 | Codex automated UAT | Pre-Flyway backup clone gate | Java proxy on `5513` | Java `8126` | Local clone `edox_pre_flyway_backup_clone_20260620_v1`, Flyway enabled | `PARTIAL_AUTOMATED_PASS` | Data-entry and boundary/state automated slices passed; manual sign-off still pending |
 
 ## Automated Data-Entry UAT Slice - 2026-06-20
 
@@ -63,6 +64,8 @@ Result: `1 passed`.
 Full-data clone rerun result: `1 passed`.
 
 Fresh local target rehearsal clone result: `1 passed`.
+
+Pre-Flyway backup clone result: `1 passed`.
 
 Clone rerun command:
 
@@ -113,6 +116,8 @@ npx.cmd playwright test tests/edox-jw-java-uat-boundary-state.smoke.spec.ts --pr
 Full-data clone result: `1 passed`.
 
 Fresh local target rehearsal clone result: `1 passed`.
+
+Pre-Flyway backup clone result: `1 passed`.
 
 Spec added in `11c1dff`: `platform/frontend/tests/edox-jw-java-uat-boundary-state.smoke.spec.ts`.
 

@@ -11,7 +11,7 @@ Current base state:
 - Python rollback backend: `platform/backend` on local port `8116`.
 - Current completed gate: Go35 cutover and rollback rehearsal; Go31 automated frontend data-entry and boundary/state slices passed on two Flyway-migrated local full-data clones, including fresh local target rehearsal clone `edox_local_target_rehearsal_clone_20260620_v1`; Go33 authenticated stability probe passed on the same clone-backed Java process.
 - Flyway: configured but disabled by default against the shared/current database.
-- Production cutover: not yet approved. Current/shared DB Flyway application still needs explicit approval after backup; the guarded migration runbook is now prepared.
+- Production cutover: not yet approved. Current/shared DB Flyway application still needs explicit approval after backup; the guarded migration runbook is prepared and the latest pre-Flyway backup clone gate passed.
 
 ## Required Goes Summary
 
@@ -84,6 +84,10 @@ Current verification:
 - [x] Flyway ran cleanly on the fresh local target rehearsal clone and finished at version `10` with state `SUCCESS`.
 - [x] Fresh local target rehearsal clone had `360` public tables after Flyway.
 - [x] Fresh local target rehearsal clone state tables confirmed: `compliance_26as_state`, `compliance_tds_state`, `external_connector_state`, `gst_portal_state`, and `workstation_agent_state`.
+- [x] Pre-Flyway backup clone `edox_pre_flyway_backup_clone_20260620_v1` restored with `354` public tables and backup dump size `83385959` bytes.
+- [x] Pre-Flyway backup clone had only `compliance_26as_state` and `workstation_agent_state` before Flyway.
+- [x] Flyway ran cleanly on the pre-Flyway backup clone and finished at version `10` with state `SUCCESS`.
+- [x] Pre-Flyway backup clone had `360` public tables after Flyway and all five Java state tables.
 
 ## Go 25 - State-Backed Write Acceptance
 
@@ -314,6 +318,9 @@ Current verification:
 - [x] Fresh local target rehearsal clone `edox_local_target_rehearsal_clone_20260620_v1` passed boundary/state UAT with `1 passed`.
 - [x] Added `docs/java-current-db-flyway-migration-runbook.md`.
 - [x] Added `platform/java-backend/scripts/run_current_db_flyway_migration.ps1`.
+- [x] Completed Gate 1 through Gate 3 on pre-Flyway backup clone `edox_pre_flyway_backup_clone_20260620_v1`.
+- [x] Pre-Flyway backup clone passed data-entry UAT with `1 passed`.
+- [x] Pre-Flyway backup clone passed boundary/state UAT with `1 passed`.
 - [ ] Current/shared DB still needs explicit Flyway approval before it can support these same state-backed routes without the clone.
 - [ ] Full manual business UAT and sign-off remain pending.
 
@@ -389,6 +396,7 @@ Current verification:
 - [x] Authenticated stability/observability probe passed after packaged Java restart with `73` requests, `0` failures, average `368.47 ms`, maximum `5134 ms`.
 - [x] Authenticated stability/observability probe passed after clone-backed frontend UAT with `143` requests, `0` failures, average `44.01 ms`, maximum `463 ms`.
 - [x] Authenticated stability/observability probe passed after fresh local target rehearsal clone frontend UAT with `143` requests, `0` failures, average `35.62 ms`, maximum `464 ms`.
+- [x] Authenticated stability/observability probe passed after pre-Flyway backup clone frontend UAT with `143` requests, `0` failures, average `59.49 ms`, maximum `489 ms`.
 
 ## Go 34 - Deployment Packaging And Runbook
 
@@ -512,6 +520,7 @@ After every future Java production-readiness update:
 | 2026-06-20 | 31/33 | Reran the data-entry frontend UAT on the Flyway-migrated full-data clone with `1 passed`, then ran authenticated stability/observability probe with `143` requests and `0` failures. |
 | 2026-06-20 | 24/31/33 | Created fresh local target rehearsal clone `edox_local_target_rehearsal_clone_20260620_v1`, ran Flyway through version `10`, passed both frontend UAT slices, and passed authenticated stability probe with `143` requests and `0` failures. |
 | 2026-06-20 | 31/35 | Prepared guarded current/target DB backup and Flyway migration runbook plus approval-gated migration script; current/shared DB migration still not executed. |
+| 2026-06-20 | 24/31/33/35 | Created pre-Flyway backup clone `edox_pre_flyway_backup_clone_20260620_v1`, verified backup dump, ran Flyway through version `10`, passed both frontend UAT slices, and passed authenticated stability probe with `143` requests and `0` failures; current/shared DB remains unmigrated. |
 | 2026-06-20 | 32 | Completed production security/config hardening with fail-fast production guard, CORS allowlists, disabled public reset-password, sanitized 5xx errors, and safe Flyway defaults. |
 | 2026-06-20 | 33 | Added Java request metrics, slow-request logging, protected observability endpoint, and repeatable stability probe; real UI soak remains part of cutover rehearsal. |
 | 2026-06-20 | 34 | Added Spring Boot jar packaging path, packaged startup script, deployment runbook, production env checklist, health/support checks, and rollback notes. |

@@ -235,3 +235,28 @@ Do not migrate the current/target DB if any of these are true:
 ## Status
 
 Runbook prepared. Current/target DB Flyway migration has not been executed.
+
+## Latest Gate Evidence
+
+2026-06-20 pre-Flyway backup clone:
+
+- Local verification DB: `edox_pre_flyway_backup_clone_20260620_v1`
+- Backup dump: `.tmp/flyway-rehearsal/edox_pre_flyway_backup_clone_20260620_v1.dump`
+- Backup dump size: `83385959` bytes
+- Pre-Flyway public table count: `354`
+- Pre-Flyway Java state tables present: `compliance_26as_state`, `workstation_agent_state`
+- Flyway migration-only result: success through version `10`
+- Post-Flyway public table count: `360`
+- Post-Flyway Java state tables present:
+  - `compliance_26as_state`
+  - `compliance_tds_state`
+  - `external_connector_state`
+  - `gst_portal_state`
+  - `workstation_agent_state`
+- Java `8126` started against this clone and reported Flyway `SUCCESS`, current version `10`
+- Frontend `5513` proxied to this Java process
+- Data-entry frontend UAT: `1 passed`
+- Boundary/state frontend UAT: `1 passed`
+- Authenticated stability probe: `143` requests, `0` failures, average `59.49 ms`, maximum `489 ms`
+
+Current/shared DB remains unmigrated by Flyway.

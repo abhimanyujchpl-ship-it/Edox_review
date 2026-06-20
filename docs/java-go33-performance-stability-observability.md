@@ -100,3 +100,11 @@ Automated UI-over-Java slices from the Go31 UAT matrix have passed on the Flyway
   - failures: `0`
   - average duration: `35.62 ms`
   - maximum duration: `464 ms`
+- Pre-Flyway backup clone Java process on `8126` passed authenticated stability/observability probe after frontend UAT:
+  - database: local clone `edox_pre_flyway_backup_clone_20260620_v1`
+  - Flyway: enabled, version `10`, state `SUCCESS`
+  - iterations: `20`
+  - requests: `143`
+  - failures: `0`
+  - average duration: `59.49 ms`
+  - maximum duration: `489 ms`
