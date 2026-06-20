@@ -218,6 +218,56 @@ public class Form26asController {
         return service.deleteCredilinkMapping(authentication, mappingId);
     }
 
+    @PostMapping("/reconciliation/run")
+    public ResponseEntity<Map<String, Object>> runReconciliation(Authentication authentication, @RequestBody(required = false) Map<String, Object> payload) {
+        return ResponseEntity.status(HttpStatus.CREATED).body(service.runReconciliation(authentication, payload));
+    }
+
+    @GetMapping("/reconciliation/runs")
+    public List<Map<String, Object>> listReconciliationRuns(@RequestParam Map<String, String> params) {
+        return service.listReconciliationRuns(params);
+    }
+
+    @GetMapping("/reconciliation/metrics/{runId}")
+    public Map<String, Object> reconciliationMetrics(@PathVariable String runId) {
+        return service.reconciliationMetrics(runId);
+    }
+
+    @GetMapping("/reconciliation/dashboard")
+    public Map<String, Object> reconciliationDashboard(@RequestParam Map<String, String> params) {
+        return service.reconciliationDashboard(params);
+    }
+
+    @GetMapping("/reconciliation/results/{runId}")
+    public Map<String, Object> reconciliationResults(@PathVariable String runId) {
+        return service.reconciliationResults(runId);
+    }
+
+    @GetMapping("/reconciliation/match/{matchId}")
+    public Map<String, Object> reconciliationMatch(@PathVariable String matchId) {
+        return service.reconciliationMatch(matchId);
+    }
+
+    @PatchMapping("/reconciliation/match/{matchId}/confirm")
+    public Map<String, Object> confirmReconciliationMatch(Authentication authentication, @PathVariable String matchId, @RequestBody(required = false) Map<String, Object> payload) {
+        return service.confirmReconciliationMatch(authentication, matchId, payload);
+    }
+
+    @PatchMapping("/reconciliation/match/{matchId}/reject")
+    public Map<String, Object> rejectReconciliationMatch(Authentication authentication, @PathVariable String matchId, @RequestBody(required = false) Map<String, Object> payload) {
+        return service.rejectReconciliationMatch(authentication, matchId, payload);
+    }
+
+    @PostMapping("/reconciliation/manual-match")
+    public ResponseEntity<Map<String, Object>> createManualMatch(Authentication authentication, @RequestBody(required = false) Map<String, Object> payload) {
+        return ResponseEntity.status(HttpStatus.CREATED).body(service.createManualMatch(authentication, payload));
+    }
+
+    @PostMapping("/reconciliation/manual-unmatch")
+    public Map<String, Object> manualUnmatch(Authentication authentication, @RequestBody(required = false) Map<String, Object> payload) {
+        return service.manualUnmatch(authentication, payload);
+    }
+
     private ResponseEntity<byte[]> fileResponse(Form26asService.FileResponse file) {
         return ResponseEntity.ok()
                 .contentType(MediaType.parseMediaType(file.contentType()))

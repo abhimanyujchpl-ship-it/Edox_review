@@ -1586,6 +1586,240 @@ public class Form26asService {
         return map("deleted", true, "persisted", true, "mapping", before);
     }
 
+    public Map<String, Object> runReconciliation(Authentication authentication, Map<String, Object> payload) {
+        Map<String, Object> input = payloadOrEmpty(payload);
+        Map<String, Object> config = firstMap(input, "config");
+        Map<String, Object> scopeInput = new LinkedHashMap<>(config);
+        scopeInput.putAll(input);
+        Map<String, List<Map<String, Object>>> state = loadState();
+        Map<String, String> scope = taxbridgeScope(state, scopeInput);
+        Map<String, List<Map<String, Object>>> sourceRows = taxbridgeSourceRows(state, scope, Map.of());
+        String timestamp = nowIso();
+        Map<String, Object> run = createEntity(map(
+                "clientId", firstNonBlank(firstInput(input, "clientId", "client_id"), scope.get("clientId")),
+                "clientYearId", firstNonBlank(firstInput(input, "clientYearId", "client_year_id"), scope.get("clientYearId")),
+                "entity_id", scope.get("entityId"),
+                "financial_year", scope.get("financialYear"),
+                "assessment_year", scope.get("assessmentYear"),
+                "books_source", scope.get("booksSource"),
+                "initiatedBy", firstNonBlank(clean(input.get("initiatedBy")), actorId(authentication)),
+                "preset", input.get("preset"),
+                "config", config,
+                "status", "Completed",
+                "startedAt", timestamp,
+                "completedAt", timestamp,
+                "total26Rows", sourceRows.get("dataDockRows").size(),
+                "totalBooksRows", sourceRows.get("booksRows").size()
+        ));
+        double tolerance = number(config.get("tdsTolerance"));
+        if (tolerance == 0.0) {
+            tolerance = 1.0;
+        }
+        Map<String, List<Map<String, Object>>> rows = runSimpleReconciliation(state, scope, clean(run.get("id")), tolerance);
+        List<Map<String, Object>> matches = rows.get("matches");
+        List<Map<String, Object>> mismatches = rows.get("mismatches");
+        run.put("matchedCount", matches.size());
+        run.put("mismatchCount", mismatches.size());
+        int denominator = Math.max(Math.max(sourceRows.get("booksRows").size(), sourceRows.get("dataDockRows").size()), Math.max(matches.size() + mismatches.size(), 1));
+        run.put("matchPercentage", round2((matches.size() / (double) denominator) * 100));
+        state.get("reconciliationRuns").add(run);
+        state.get("matchResults").addAll(matches);
+        state.get("mismatches").addAll(mismatches);
+        pushAudit(
+                state,
+                actorId(authentication),
+                "RECONCILIATION_RUN",
+                "ReconciliationRun",
+                clean(run.get("id")),
+                null,
+                run,
+                map("clientId", run.get("clientId"), "clientYearId", run.get("clientYearId"), "reconciliationRunId", run.get("id"))
+        );
+        saveState(state);
+        return run;
+    }
+
+    public List<Map<String, Object>> listReconciliationRuns(Map<String, String> params) {
+        Map<String, List<Map<String, Object>>> state = loadState();
+        return reconciliationRuns(
+                state,
+                firstParam(params, "clientId", "client_id"),
+                firstParam(params, "clientYearId", "client_year_id")
+        );
+    }
+
+    public Map<String, Object> reconciliationMetrics(String runId) {
+        Map<String, Object> metrics = reconciliationMetrics(loadState(), runId);
+        if (metrics == null) {
+            throw new ApiException(HttpStatus.NOT_FOUND, "Reconciliation run not found");
+        }
+        return metrics;
+    }
+
+    public Map<String, Object> reconciliationDashboard(Map<String, String> params) {
+        Map<String, List<Map<String, Object>>> state = loadState();
+        List<Map<String, Object>> runs = reconciliationRuns(
+                state,
+                firstParam(params, "clientId", "client_id"),
+                firstParam(params, "clientYearId", "client_year_id")
+        );
+        if (runs.isEmpty()) {
+            return zeroReconciliationDashboard();
+        }
+        Map<String, Object> metrics = reconciliationMetrics(state, clean(runs.getFirst().get("id")));
+        if (metrics == null) {
+            return zeroReconciliationDashboard();
+        }
+        Map<String, Object> impact = firstMap(metrics, "reconciliationImpact");
+        return map(
+                "total26Rows", metrics.getOrDefault("total26Rows", 0),
+                "totalBooksRows", metrics.getOrDefault("totalBooksRows", 0),
+                "matchedCount", metrics.getOrDefault("matchedCount", 0),
+                "partialCount", metrics.getOrDefault("partialCount", 0),
+                "needsReviewCount", metrics.getOrDefault("needsReviewCount", 0),
+                "missingBooksCount", metrics.getOrDefault("missingBooksCount", 0),
+                "missing26ASCount", metrics.getOrDefault("missing26ASCount", 0),
+                "duplicateCount", metrics.getOrDefault("duplicateCount", 0),
+                "groupedMatchCount", metrics.getOrDefault("groupedMatchCount", 0),
+                "totalMismatchValue", metrics.getOrDefault("totalMismatchValue", 0),
+                "total26ASTDS", metrics.getOrDefault("total26ASTDS", 0),
+                "totalBooksTDS", metrics.getOrDefault("totalBooksTDS", 0),
+                "claimableTDS", firstNonZero(impact.get("claimableTds"), impact.get("claimableTDS")),
+                "blockedTDS", firstNonZero(impact.get("blockedTds"), impact.get("blockedTDS")),
+                "matchPercentage", metrics.getOrDefault("matchPercentage", 0),
+                "riskScore", firstNonZero(impact.get("clientRiskScore"), metrics.get("riskScore")),
+                "riskLevel", defaultText(impact.get("riskLevel"), defaultText(metrics.get("riskLevel"), "Low")),
+                "run", runs.getFirst()
+        );
+    }
+
+    public Map<String, Object> reconciliationResults(String runId) {
+        Map<String, List<Map<String, Object>>> state = loadState();
+        Map<String, Object> run = findById(state.get("reconciliationRuns"), runId);
+        if (run == null) {
+            throw new ApiException(HttpStatus.NOT_FOUND, "Reconciliation run not found");
+        }
+        return map("run", run, "matches", runMatches(state, runId), "mismatches", runMismatches(state, runId));
+    }
+
+    public Map<String, Object> reconciliationMatch(String matchId) {
+        Map<String, Object> match = findById(loadState().get("matchResults"), matchId);
+        if (match == null) {
+            throw new ApiException(HttpStatus.NOT_FOUND, "Match result not found");
+        }
+        return match;
+    }
+
+    public Map<String, Object> confirmReconciliationMatch(Authentication authentication, String matchId, Map<String, Object> payload) {
+        Map<String, Object> input = payloadOrEmpty(payload);
+        Map<String, List<Map<String, Object>>> state = loadState();
+        Map<String, Object> match = findById(state.get("matchResults"), matchId);
+        if (match == null) {
+            throw new ApiException(HttpStatus.NOT_FOUND, "Match result not found");
+        }
+        Map<String, Object> before = new LinkedHashMap<>(match);
+        String timestamp = nowIso();
+        match.put("status", "Matched");
+        match.put("manualOverride", true);
+        match.put("confirmedBy", actorId(authentication));
+        match.put("confirmedAt", timestamp);
+        match.put("updatedAt", timestamp);
+        pushAudit(
+                state,
+                actorId(authentication),
+                "MANUAL_MATCH_OVERRIDE",
+                "MatchResult",
+                clean(match.get("id")),
+                before,
+                match,
+                map("reconciliationRunId", match.get("runId"), "clientId", input.get("clientId"), "clientYearId", input.get("clientYearId"))
+        );
+        saveState(state);
+        return match;
+    }
+
+    public Map<String, Object> rejectReconciliationMatch(Authentication authentication, String matchId, Map<String, Object> payload) {
+        Map<String, Object> input = payloadOrEmpty(payload);
+        Map<String, List<Map<String, Object>>> state = loadState();
+        Map<String, Object> match = findById(state.get("matchResults"), matchId);
+        if (match == null) {
+            throw new ApiException(HttpStatus.NOT_FOUND, "Match result not found");
+        }
+        Map<String, Object> before = new LinkedHashMap<>(match);
+        String timestamp = nowIso();
+        match.put("status", "Needs Review");
+        match.put("manualOverride", true);
+        match.put("rejectedBy", actorId(authentication));
+        match.put("rejectedAt", timestamp);
+        match.put("rejectionReason", defaultText(input.get("reason"), "Rejected by reviewer"));
+        match.put("updatedAt", timestamp);
+        pushAudit(
+                state,
+                actorId(authentication),
+                "MANUAL_MATCH_REJECT",
+                "MatchResult",
+                clean(match.get("id")),
+                before,
+                match,
+                map("reconciliationRunId", match.get("runId"))
+        );
+        saveState(state);
+        return match;
+    }
+
+    public Map<String, Object> createManualMatch(Authentication authentication, Map<String, Object> payload) {
+        Map<String, Object> input = new LinkedHashMap<>(payloadOrEmpty(payload));
+        Map<String, List<Map<String, Object>>> state = loadState();
+        Map<String, Object> match = createEntity(input);
+        match.put("matchType", defaultText(match.get("matchType"), "Manual"));
+        match.put("matchingType", "Manual match");
+        match.put("status", "Matched");
+        match.put("confidence", 100);
+        match.put("finalScore", 100);
+        match.put("explanation", defaultText(input.get("explanation"), "Manual override"));
+        match.put("matchReasonCodes", List.of("MANUAL_OVERRIDE"));
+        match.put("trace", "Manual override");
+        state.get("matchResults").add(match);
+        pushAudit(
+                state,
+                actorId(authentication),
+                "MANUAL_MATCH",
+                "MatchResult",
+                clean(match.get("id")),
+                null,
+                match,
+                map("reconciliationRunId", match.get("runId"))
+        );
+        saveState(state);
+        return match;
+    }
+
+    public Map<String, Object> manualUnmatch(Authentication authentication, Map<String, Object> payload) {
+        Map<String, Object> input = payloadOrEmpty(payload);
+        Map<String, List<Map<String, Object>>> state = loadState();
+        Map<String, Object> match = findById(state.get("matchResults"), clean(input.get("matchResultId")));
+        if (match == null) {
+            throw new ApiException(HttpStatus.NOT_FOUND, "Match result not found");
+        }
+        Map<String, Object> before = new LinkedHashMap<>(match);
+        match.put("status", "Needs Review");
+        match.put("matchingType", "Manual unmatch");
+        match.put("manualOverride", true);
+        match.put("updatedAt", nowIso());
+        pushAudit(
+                state,
+                actorId(authentication),
+                "MANUAL_UNMATCH",
+                "MatchResult",
+                clean(match.get("id")),
+                before,
+                match,
+                map("reconciliationRunId", match.get("runId"))
+        );
+        saveState(state);
+        return match;
+    }
+
     private record ClientYearScope(String clientId, String financialYear, Set<String> clientYearIds, boolean hasYearFilter) {
     }
 
@@ -2182,6 +2416,285 @@ public class Form26asService {
         return rows;
     }
 
+    private List<Map<String, Object>> reconciliationRuns(Map<String, List<Map<String, Object>>> state, String clientId, String clientYearId) {
+        List<Map<String, Object>> rows = new ArrayList<>();
+        for (Map<String, Object> row : state.get("reconciliationRuns")) {
+            if (!clean(clientId).isBlank() && !clean(first(row, "clientId", "client_id")).equals(clean(clientId))) {
+                continue;
+            }
+            if (!clean(clientYearId).isBlank() && !clean(first(row, "clientYearId", "client_year_id")).equals(clean(clientYearId))) {
+                continue;
+            }
+            rows.add(new LinkedHashMap<>(row));
+        }
+        rows.sort(Comparator.comparing((Map<String, Object> row) -> defaultText(row.get("startedAt"), defaultText(row.get("createdAt"), row.get("updatedAt")))).reversed());
+        return rows;
+    }
+
+    private List<Map<String, Object>> runMatches(Map<String, List<Map<String, Object>>> state, String runId) {
+        List<Map<String, Object>> rows = new ArrayList<>();
+        for (Map<String, Object> row : state.get("matchResults")) {
+            if (clean(row.get("runId")).equals(clean(runId))) {
+                rows.add(new LinkedHashMap<>(row));
+            }
+        }
+        return rows;
+    }
+
+    private List<Map<String, Object>> runMismatches(Map<String, List<Map<String, Object>>> state, String runId) {
+        List<Map<String, Object>> rows = new ArrayList<>();
+        for (Map<String, Object> row : state.get("mismatches")) {
+            if (clean(row.get("runId")).equals(clean(runId))) {
+                rows.add(new LinkedHashMap<>(row));
+            }
+        }
+        return rows;
+    }
+
+    private Map<String, Object> impactSummary(Map<String, List<Map<String, Object>>> state, String runId) {
+        for (Map<String, Object> row : state.get("reconciliationImpactSummaries")) {
+            if (clean(first(row, "runId", "reconciliationRunId")).equals(clean(runId))) {
+                return new LinkedHashMap<>(row);
+            }
+        }
+        return Map.of();
+    }
+
+    private Map<String, Object> reconciliationMetrics(Map<String, List<Map<String, Object>>> state, String runId) {
+        Map<String, Object> run = findById(state.get("reconciliationRuns"), runId);
+        if (run == null) {
+            return null;
+        }
+        List<Map<String, Object>> matches = runMatches(state, runId);
+        List<Map<String, Object>> mismatches = runMismatches(state, runId);
+        Map<String, Object> impact = impactSummary(state, runId);
+        int matchedCount = 0;
+        int partialCount = 0;
+        for (Map<String, Object> row : matches) {
+            String status = defaultText(row.get("status"), "Matched").toLowerCase(Locale.ROOT);
+            if (Set.of("matched", "confirmed", "auto matched").contains(status)) {
+                matchedCount += 1;
+            }
+            String typeText = (clean(row.get("matchType")) + " " + clean(row.get("matchingType")) + " " + clean(row.get("status"))).toLowerCase(Locale.ROOT);
+            if (typeText.contains("partial")) {
+                partialCount += 1;
+            }
+        }
+        int needsReviewCount = 0;
+        for (Map<String, Object> row : combinedRows(matches, mismatches)) {
+            String status = defaultText(row.get("workflowStatus"), row.get("status")).toLowerCase(Locale.ROOT);
+            if (Set.of("needs review", "in review", "review required").contains(status)) {
+                needsReviewCount += 1;
+            }
+        }
+        int missingBooksCount = 0;
+        int missing26asCount = 0;
+        int duplicateCount = 0;
+        for (Map<String, Object> row : mismatches) {
+            String type = gapType(row).toLowerCase(Locale.ROOT);
+            if (type.contains("book")) {
+                missingBooksCount += 1;
+            }
+            if (type.contains("26") || type.contains("form") || type.contains("as")) {
+                missing26asCount += 1;
+            }
+            if (type.contains("duplicate")) {
+                duplicateCount += 1;
+            }
+        }
+        int groupedMatchCount = 0;
+        for (Map<String, Object> row : matches) {
+            if ((clean(row.get("matchType")) + " " + clean(row.get("matchingType"))).toLowerCase(Locale.ROOT).contains("group")) {
+                groupedMatchCount += 1;
+            }
+        }
+        double totalMismatchValue = 0.0;
+        for (Map<String, Object> row : mismatches) {
+            totalMismatchValue += gapFinancialImpact(row);
+        }
+        int total26Rows = (int) number(firstNonZero(run.get("total26Rows"), run.get("total26ASRows"), run.get("total_26as_rows")));
+        if (total26Rows == 0) {
+            total26Rows = matches.size() + missingBooksCount;
+        }
+        int totalBooksRows = (int) number(firstNonZero(run.get("totalBooksRows"), run.get("total_books_rows")));
+        if (totalBooksRows == 0) {
+            totalBooksRows = matches.size() + missing26asCount;
+        }
+        int denominator = Math.max(Math.max(total26Rows, totalBooksRows), Math.max(matches.size() + mismatches.size(), 1));
+        double matchPercentage = number(firstNonZero(run.get("matchPercentage"), run.get("match_percentage")));
+        if (matchPercentage == 0.0) {
+            matchPercentage = round2((matchedCount / (double) denominator) * 100);
+        }
+        Map<String, Double> taxTotals = reconciliationTaxTotals(matches, mismatches, impact);
+        double riskScore = number(firstNonZero(impact.get("clientRiskScore"), run.get("riskScore"), run.get("risk_score")));
+        if (riskScore == 0.0 && !mismatches.isEmpty()) {
+            int highCount = 0;
+            for (Map<String, Object> row : mismatches) {
+                if ("high".equals(clean(row.get("riskLevel")).toLowerCase(Locale.ROOT))) {
+                    highCount += 1;
+                }
+            }
+            riskScore = Math.min(100, highCount * 20 + mismatches.size() * 5);
+        }
+        return map(
+                "run", run,
+                "total26Rows", total26Rows,
+                "totalBooksRows", totalBooksRows,
+                "matchedCount", matchedCount,
+                "partialCount", partialCount,
+                "needsReviewCount", needsReviewCount,
+                "missingBooksCount", missingBooksCount,
+                "missing26ASCount", missing26asCount,
+                "duplicateCount", duplicateCount,
+                "groupedMatchCount", groupedMatchCount,
+                "totalMismatchValue", round2(totalMismatchValue),
+                "total26ASTDS", taxTotals.get("total26AS"),
+                "totalBooksTDS", taxTotals.get("totalBooks"),
+                "matchPercentage", matchPercentage,
+                "reconciliationImpact", impact,
+                "riskScore", riskScore,
+                "riskLevel", defaultText(impact.get("riskLevel"), defaultText(run.get("riskLevel"), riskLevelFromScore(riskScore)))
+        );
+    }
+
+    private Map<String, Double> reconciliationTaxTotals(List<Map<String, Object>> matches, List<Map<String, Object>> mismatches, Map<String, Object> impact) {
+        double impact26as = number(firstNonZero(impact.get("total26AS"), impact.get("total26as"), impact.get("total26ASTDS")));
+        double impactBooks = number(firstNonZero(impact.get("totalBooks"), impact.get("totalBooksTDS")));
+        if (impact26as != 0.0 || impactBooks != 0.0) {
+            return Map.of("total26AS", round2(impact26as), "totalBooks", round2(impactBooks));
+        }
+        double total26as = 0.0;
+        for (Map<String, Object> row : combinedRows(matches, mismatches)) {
+            total26as += firstAmount(row, "row26Tds", "row26ASTds", "tdsDelta", "tdsAmount", "tds_amount");
+        }
+        double totalBooks = 0.0;
+        for (Map<String, Object> row : matches) {
+            totalBooks += firstAmount(row, "rowBooksTds", "booksTds", "booksAmount", "tdsAmount", "tds_amount");
+        }
+        return Map.of("total26AS", round2(total26as), "totalBooks", round2(totalBooks));
+    }
+
+    private List<Map<String, Object>> combinedRows(List<Map<String, Object>> firstRows, List<Map<String, Object>> secondRows) {
+        List<Map<String, Object>> rows = new ArrayList<>(firstRows);
+        rows.addAll(secondRows);
+        return rows;
+    }
+
+    private String gapType(Map<String, Object> row) {
+        return clean(first(row, "type", "gapType"));
+    }
+
+    private double gapFinancialImpact(Map<String, Object> row) {
+        return firstAmount(row, "financialImpact", "tdsImpact", "tdsDelta", "row26Tds", "amount");
+    }
+
+    private String riskLevelFromScore(double score) {
+        if (score >= 70) {
+            return "High";
+        }
+        if (score >= 30) {
+            return "Medium";
+        }
+        return "Low";
+    }
+
+    private Map<String, Object> zeroReconciliationDashboard() {
+        return map(
+                "total26Rows", 0,
+                "totalBooksRows", 0,
+                "matchedCount", 0,
+                "partialCount", 0,
+                "needsReviewCount", 0,
+                "missingBooksCount", 0,
+                "missing26ASCount", 0,
+                "duplicateCount", 0,
+                "groupedMatchCount", 0,
+                "totalMismatchValue", 0,
+                "total26ASTDS", 0,
+                "totalBooksTDS", 0,
+                "claimableTDS", 0,
+                "blockedTDS", 0,
+                "matchPercentage", 0,
+                "riskScore", 0,
+                "riskLevel", "Low"
+        );
+    }
+
+    private Map<String, List<Map<String, Object>>> runSimpleReconciliation(Map<String, List<Map<String, Object>>> state, Map<String, String> scope, String runId, double tolerance) {
+        Map<String, Object> workspace = taxbridgeWorkspace(state, scope, Map.of());
+        List<Map<String, Object>> booksRows = mapList(workspace.get("booksRows"));
+        List<Map<String, Object>> remainingDock = new ArrayList<>(mapList(workspace.get("dataDockRows")));
+        List<Map<String, Object>> matches = new ArrayList<>();
+        List<Map<String, Object>> mismatches = new ArrayList<>();
+        for (Map<String, Object> book : booksRows) {
+            List<Map<String, Object>> candidates = new ArrayList<>();
+            for (Map<String, Object> dock : remainingDock) {
+                if (clean(dock.get("tan")).equalsIgnoreCase(clean(book.get("tan"))) && clean(dock.get("section")).equalsIgnoreCase(clean(book.get("section")))) {
+                    candidates.add(dock);
+                }
+            }
+            candidates.sort(Comparator.comparingDouble(dock -> Math.abs(number(dock.get("tdsAmount")) - number(book.get("tdsAmount")))));
+            Map<String, Object> best = candidates.isEmpty() ? null : candidates.getFirst();
+            if (best != null && Math.abs(number(best.get("tdsAmount")) - number(book.get("tdsAmount"))) <= tolerance) {
+                String dockId = clean(best.get("id"));
+                remainingDock.removeIf(dock -> clean(dock.get("id")).equals(dockId));
+                Map<String, Boolean> indicators = taxbridgeIndicators(List.of(book), List.of(best));
+                int confidence = taxbridgeConfidence(indicators, List.of(book), List.of(best));
+                matches.add(createEntity(map(
+                        "runId", runId,
+                        "rowBooksId", book.get("id"),
+                        "row26ASId", best.get("id"),
+                        "rowBooksTds", book.get("tdsAmount"),
+                        "row26Tds", best.get("tdsAmount"),
+                        "matchType", "Auto",
+                        "matchingType", "Auto match",
+                        "status", "Matched",
+                        "confidence", confidence,
+                        "finalScore", confidence,
+                        "explanation", "Matched by TAN, section, and TDS amount tolerance",
+                        "matchReasonCodes", List.of("TAN_SECTION_TDS_MATCH"),
+                        "trace", "Native platform reconciliation"
+                )));
+            } else {
+                mismatches.add(createEntity(map(
+                        "runId", runId,
+                        "type", "Missing 26AS",
+                        "gapType", "Missing 26AS",
+                        "riskLevel", "Medium",
+                        "workflowStatus", "Needs Review",
+                        "status", "Needs Review",
+                        "sectionGroup", book.get("section"),
+                        "deductorGroup", book.get("partyName"),
+                        "financialImpact", book.get("tdsAmount"),
+                        "tdsImpact", book.get("tdsAmount"),
+                        "rowBooksId", book.get("id"),
+                        "rowBooksTds", book.get("tdsAmount"),
+                        "description", "Books TDS row was not matched with a 26AS row",
+                        "suggestedAction", "Review 26AS data or mark as timing difference"
+                )));
+            }
+        }
+        for (Map<String, Object> dock : remainingDock) {
+            mismatches.add(createEntity(map(
+                    "runId", runId,
+                    "type", "Missing Books",
+                    "gapType", "Missing Books",
+                    "riskLevel", "Medium",
+                    "workflowStatus", "Needs Review",
+                    "status", "Needs Review",
+                    "sectionGroup", dock.get("section"),
+                    "deductorGroup", dock.get("deductorName"),
+                    "financialImpact", dock.get("tdsAmount"),
+                    "tdsImpact", dock.get("tdsAmount"),
+                    "row26ASId", dock.get("id"),
+                    "row26Tds", dock.get("tdsAmount"),
+                    "description", "26AS row was not matched with a Books row",
+                    "suggestedAction", "Review books entry or claim treatment"
+            )));
+        }
+        return Map.of("matches", matches, "mismatches", mismatches);
+    }
+
     private String taxbridgeAction(Object value) {
         String action = defaultText(value, "connect").toLowerCase(Locale.ROOT).replaceAll("[\\s-]+", "_");
         return TAXBRIDGE_ACTIONS.contains(action) ? action : "connect";
@@ -2743,6 +3256,15 @@ public class Form26asService {
             }
         }
         return "";
+    }
+
+    private Object firstNonZero(Object... values) {
+        for (Object value : values) {
+            if (number(value) != 0.0) {
+                return value;
+            }
+        }
+        return 0;
     }
 
     private double round2(double value) {

@@ -356,6 +356,137 @@ class Form26asServiceDataDockTest {
                 .isEqualTo(HttpStatus.NOT_FOUND);
     }
 
+    @Test
+    void reconciliationRoutesMatchPythonContract() {
+        AtomicReference<Map<String, Object>> state = stateReference(stateMap(
+                "clientYears", List.of(Map.of("id", "Y1", "clientId", "C1", "financialYear", "2025-26", "assessmentYear", "2026-27")),
+                "booksDataEntries", List.of(creditLinkBookRow()),
+                "form26ASData", List.of(creditLinkDockRow())
+        ));
+        Form26asService service = service(state);
+
+        Map<String, Object> run = service.runReconciliation(null, stateMap(
+                "entity_id", "E1",
+                "clientId", "C1",
+                "clientYearId", "Y1",
+                "financial_year", "2025-26",
+                "books_source", "edox_connector",
+                "preset", "standard",
+                "config", stateMap("tdsTolerance", 1)
+        ));
+
+        assertThat(run)
+                .containsEntry("status", "Completed")
+                .containsEntry("total26Rows", 1)
+                .containsEntry("totalBooksRows", 1)
+                .containsEntry("matchedCount", 1)
+                .containsEntry("mismatchCount", 0)
+                .containsEntry("matchPercentage", 100.0);
+        assertThat(list(state.get(), "reconciliationRuns")).hasSize(1);
+        assertThat(list(state.get(), "matchResults")).hasSize(1);
+        assertThat(list(state.get(), "mismatches")).isEmpty();
+        assertThat(lastAuditAction(state.get())).isEqualTo("RECONCILIATION_RUN");
+
+        String runId = String.valueOf(run.get("id"));
+        List<Map<String, Object>> runs = service.listReconciliationRuns(Map.of("clientId", "C1", "clientYearId", "Y1"));
+        assertThat(runs).hasSize(1);
+        assertThat(runs.getFirst()).containsEntry("id", runId);
+
+        Map<String, Object> metrics = service.reconciliationMetrics(runId);
+        assertThat(metrics)
+                .containsEntry("matchedCount", 1)
+                .containsEntry("missingBooksCount", 0)
+                .containsEntry("missing26ASCount", 0)
+                .containsEntry("total26ASTDS", 100.0)
+                .containsEntry("totalBooksTDS", 100.0)
+                .containsEntry("riskLevel", "Low");
+
+        Map<String, Object> dashboard = service.reconciliationDashboard(Map.of("clientId", "C1", "clientYearId", "Y1"));
+        assertThat(dashboard)
+                .containsEntry("matchedCount", 1)
+                .containsEntry("total26Rows", 1)
+                .containsEntry("totalBooksRows", 1)
+                .containsEntry("claimableTDS", 0)
+                .containsEntry("blockedTDS", 0);
+        assertThat(map(dashboard, "run")).containsEntry("id", runId);
+
+        Map<String, Object> results = service.reconciliationResults(runId);
+        assertThat(map(results, "run")).containsEntry("id", runId);
+        Map<String, Object> match = row(results, "matches", 0);
+        assertThat(match)
+                .containsEntry("rowBooksId", "BOOK1")
+                .containsEntry("row26ASId", "DOCK1")
+                .containsEntry("matchingType", "Auto match")
+                .containsEntry("confidence", 100);
+        assertThat(service.reconciliationMatch(String.valueOf(match.get("id")))).containsEntry("id", match.get("id"));
+
+        Map<String, Object> rejected = service.rejectReconciliationMatch(null, String.valueOf(match.get("id")), stateMap("reason", "Check manually"));
+        assertThat(rejected)
+                .containsEntry("status", "Needs Review")
+                .containsEntry("manualOverride", true)
+                .containsEntry("rejectionReason", "Check manually");
+        assertThat(lastAuditAction(state.get())).isEqualTo("MANUAL_MATCH_REJECT");
+
+        Map<String, Object> confirmed = service.confirmReconciliationMatch(null, String.valueOf(match.get("id")), stateMap("clientId", "C1"));
+        assertThat(confirmed)
+                .containsEntry("status", "Matched")
+                .containsEntry("manualOverride", true);
+        assertThat(lastAuditAction(state.get())).isEqualTo("MANUAL_MATCH_OVERRIDE");
+
+        Map<String, Object> manualUnmatch = service.manualUnmatch(null, stateMap("matchResultId", match.get("id")));
+        assertThat(manualUnmatch)
+                .containsEntry("status", "Needs Review")
+                .containsEntry("matchingType", "Manual unmatch")
+                .containsEntry("manualOverride", true);
+        assertThat(lastAuditAction(state.get())).isEqualTo("MANUAL_UNMATCH");
+
+        Map<String, Object> manualMatch = service.createManualMatch(null, stateMap("runId", runId, "rowBooksId", "BOOK1", "row26ASId", "DOCK1"));
+        assertThat(manualMatch)
+                .containsEntry("runId", runId)
+                .containsEntry("matchType", "Manual")
+                .containsEntry("matchingType", "Manual match")
+                .containsEntry("status", "Matched")
+                .containsEntry("confidence", 100)
+                .containsEntry("finalScore", 100)
+                .containsEntry("explanation", "Manual override")
+                .containsEntry("trace", "Manual override");
+        assertThat(lastAuditAction(state.get())).isEqualTo("MANUAL_MATCH");
+    }
+
+    @Test
+    void reconciliationValidationMatchesPythonContract() {
+        Form26asService service = service(stateReference(stateMap()));
+
+        assertThat(service.reconciliationDashboard(Map.of()))
+                .containsEntry("total26Rows", 0)
+                .containsEntry("matchedCount", 0)
+                .containsEntry("riskLevel", "Low");
+        assertThatThrownBy(() -> service.reconciliationMetrics("MISSING"))
+                .isInstanceOf(ApiException.class)
+                .extracting("status")
+                .isEqualTo(HttpStatus.NOT_FOUND);
+        assertThatThrownBy(() -> service.reconciliationResults("MISSING"))
+                .isInstanceOf(ApiException.class)
+                .extracting("status")
+                .isEqualTo(HttpStatus.NOT_FOUND);
+        assertThatThrownBy(() -> service.reconciliationMatch("MISSING"))
+                .isInstanceOf(ApiException.class)
+                .extracting("status")
+                .isEqualTo(HttpStatus.NOT_FOUND);
+        assertThatThrownBy(() -> service.confirmReconciliationMatch(null, "MISSING", stateMap()))
+                .isInstanceOf(ApiException.class)
+                .extracting("status")
+                .isEqualTo(HttpStatus.NOT_FOUND);
+        assertThatThrownBy(() -> service.rejectReconciliationMatch(null, "MISSING", stateMap()))
+                .isInstanceOf(ApiException.class)
+                .extracting("status")
+                .isEqualTo(HttpStatus.NOT_FOUND);
+        assertThatThrownBy(() -> service.manualUnmatch(null, stateMap("matchResultId", "MISSING")))
+                .isInstanceOf(ApiException.class)
+                .extracting("status")
+                .isEqualTo(HttpStatus.NOT_FOUND);
+    }
+
     @SuppressWarnings("unchecked")
     private Form26asService service(AtomicReference<Map<String, Object>> state) {
         JdbcTemplate jdbcTemplate = new JdbcTemplate() {

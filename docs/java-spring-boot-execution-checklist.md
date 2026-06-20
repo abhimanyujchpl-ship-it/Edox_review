@@ -886,6 +886,17 @@ Go 13 findings:
 - Added Java Credilink mapping mutation route ownership:
   - `POST /api/compliance_26as/credilink/mappings`
   - `DELETE /api/compliance_26as/credilink/mappings/{mappingId}`
+- Added Java reconciliation route ownership:
+  - `POST /api/compliance_26as/reconciliation/run`
+  - `GET /api/compliance_26as/reconciliation/runs`
+  - `GET /api/compliance_26as/reconciliation/metrics/{runId}`
+  - `GET /api/compliance_26as/reconciliation/dashboard`
+  - `GET /api/compliance_26as/reconciliation/results/{runId}`
+  - `GET /api/compliance_26as/reconciliation/match/{matchId}`
+  - `PATCH /api/compliance_26as/reconciliation/match/{matchId}/confirm`
+  - `PATCH /api/compliance_26as/reconciliation/match/{matchId}/reject`
+  - `POST /api/compliance_26as/reconciliation/manual-match`
+  - `POST /api/compliance_26as/reconciliation/manual-unmatch`
 - Recon Hub and Credilink Java parity tests now cover saved-table save/read, TaxBridge workspace shaping, mapped report summary, audit filtering, CSV export, route ownership, and Java-side state/audit writes.
 - Live Java-vs-Python Recon Hub and Credilink read smoke for user `sai` matched with Java on `8126`, Python on `8116`, DB profile enabled, Flyway disabled, and Java Hikari pool set to five for verification:
   - `/api/compliance_26as/recon-hub/saved-table?...`: `200` / `200`, both `found=false`.
@@ -897,9 +908,14 @@ Go 13 findings:
 - Live Java-vs-Python Credilink mutation smoke for user `sai` matched with Java on `8126`, Python on `8116`, DB profile enabled, Flyway disabled, and Java Hikari pool set to five for verification:
   - Invalid empty Books transaction save: `400` / `400`.
   - Missing mapping delete: `404` / `404`.
-- Remaining Go 13 work is the heavier reconciliation and review surface: reconciliation run/results/manual match routes, gaps review/export routes, TDS Receivables routes, and portal Form 26AS sync state routes.
+- Reconciliation Java parity tests now cover run creation, TaxBridge simple matching, run listing, metrics, dashboard shaping, results/detail reads, confirm/reject/manual match/manual unmatch mutations, validation failures, route ownership, and `RECONCILIATION_RUN` / manual match audit ownership.
+- Live Java-vs-Python reconciliation smoke for user `sai` matched with Java on `8126`, Python on `8116`, DB profile enabled, Flyway disabled, and Java Hikari pool set to five for verification:
+  - `/api/compliance_26as/reconciliation/runs?clientId=20`: `200` / `200`, both 0 rows.
+  - `/api/compliance_26as/reconciliation/dashboard?clientId=20`: `200` / `200`, both 17 keys and `matchedCount=0`.
+  - Missing metrics, results, match detail, confirm, reject, and manual-unmatch paths: all `404` / `404`.
+- Remaining Go 13 work is the heavier review/export and receivables surface: gaps review/export routes, TDS Receivables routes, and portal Form 26AS sync state routes.
 - Verification command: `..\..\.tmp\apache-maven-3.9.9\bin\mvn.cmd test`
-- Result after Credilink mapping mutation slice: `Tests run: 45, Failures: 0, Errors: 0, Skipped: 0`.
+- Result after reconciliation route slice: `Tests run: 47, Failures: 0, Errors: 0, Skipped: 0`.
 
 ### Go 14 - GST Portal Module
 
@@ -1164,3 +1180,4 @@ Each domain go should satisfy this before being marked complete:
 | 2026-06-19 | Go 12 live Payroll positive smoke added Payroll User Management mapping `95` for `sai`, confirmed Java/Python `200` parity on critical Payroll Admin read routes, and aligned salary-advice monthly-processing validation for required month and payment status. |
 | 2026-06-19 | Go 13 26AS foundation added Java-owned `V7__compliance_26as_state.sql`, Java health/dashboard/client/year/profile routes, no-DB safe-failure coverage, and live Java/Python read smoke parity for `sai`. |
 | 2026-06-20 | Go 13 Credilink mutation routes added for save/delete mappings with split-allocation cleanup, audit ownership, 45 passing Java tests, and safe live `400/404` parity smoke. |
+| 2026-06-20 | Go 13 reconciliation routes added for run/list/metrics/dashboard/results/detail/confirm/reject/manual match/unmatch with 47 passing Java tests and safe live read/404 parity smoke. |
