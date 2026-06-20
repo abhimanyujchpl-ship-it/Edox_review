@@ -136,6 +136,16 @@ The exact approval phrase required by the guarded migration script is:
 I_APPROVE_FLYWAY_ON_CURRENT_DB_AFTER_BACKUP
 ```
 
+Read-only readiness check before approval:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File "platform/java-backend/scripts/check_current_db_flyway_readiness.ps1" `
+  -BackupFile ".tmp/flyway-rehearsal/edox_pre_flyway_backup_clone_YYYYMMDD_v1.dump" `
+  -ExpectedDatabaseIdentity "<host>:<port>/<database>"
+```
+
+This readiness check does not run Flyway. It validates database identity, backup evidence, clone/test database-name safety, and whether the exact approval text has been supplied.
+
 ## Gate 5 - Current/Target DB Flyway Migration
 
 The guarded current DB migration script is:
@@ -258,5 +268,17 @@ Runbook prepared. Current/target DB Flyway migration has not been executed.
 - Data-entry frontend UAT: `1 passed`
 - Boundary/state frontend UAT: `1 passed`
 - Authenticated stability probe: `143` requests, `0` failures, average `59.49 ms`, maximum `489 ms`
+
+2026-06-20 read-only current/target DB Flyway readiness:
+
+- Script added: `platform/java-backend/scripts/check_current_db_flyway_readiness.ps1`
+- Parser check: passed
+- Backup file check: passed
+- Backup bytes: `83385959`
+- Target DB identity check: passed
+- Database name safety check: passed
+- Result: `blocked`
+- Only blocker: exact approval text is not recorded
+- No Flyway migration was run
 
 Current/shared DB remains unmigrated by Flyway.

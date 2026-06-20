@@ -45,6 +45,7 @@ Open blockers before Java can be called production-ready:
 
 - Production environment preflight must pass with real production values; blank template is available at `platform/java-backend/production.env.example`.
 - Current/target DB Flyway migration must be explicitly approved after backup and run through the guarded script.
+- Current/target DB Flyway readiness can be checked read-only with `platform/java-backend/scripts/check_current_db_flyway_readiness.ps1`.
 - Manual business UAT sign-off must be recorded, with no open `Blocker` or `Critical` defects.
 - Final production cutover approval must be given after the above gates pass.
 - Python rollback must remain available through the agreed stabilization window.
@@ -335,6 +336,8 @@ Current verification:
 - [x] Fresh local target rehearsal clone `edox_local_target_rehearsal_clone_20260620_v1` passed boundary/state UAT with `1 passed`.
 - [x] Added `docs/java-current-db-flyway-migration-runbook.md`.
 - [x] Added `platform/java-backend/scripts/run_current_db_flyway_migration.ps1`.
+- [x] Added read-only current/target DB Flyway readiness check `platform/java-backend/scripts/check_current_db_flyway_readiness.ps1`.
+- [x] Read-only current/target DB Flyway readiness check passed backup, target identity, and DB-name safety; result remains `blocked` only because exact approval text is not recorded.
 - [x] Completed Gate 1 through Gate 3 on pre-Flyway backup clone `edox_pre_flyway_backup_clone_20260620_v1`.
 - [x] Pre-Flyway backup clone passed data-entry UAT with `1 passed`.
 - [x] Pre-Flyway backup clone passed boundary/state UAT with `1 passed`.
@@ -565,3 +568,4 @@ After every future Java production-readiness update:
 | 2026-06-20 | 35 | Added read-only cutover readiness gate and verified it returns expected `blocked` status before final approvals while runtime checks pass, including Java/Flyway readiness and Python rollback reachability. |
 | 2026-06-20 | Pending | Added final pending-points document and reran the cutover readiness gate with `sai`; runtime and login checks passed, while manual UAT, current DB Flyway approval, and production env preflight remain open. |
 | 2026-06-20 | Go 1 | Added commit-safe blank production env template and reran production preflight; current shell/template fail as expected until real production values are supplied. |
+| 2026-06-20 | Go 2 | Added and ran read-only current/target DB Flyway readiness check; backup and target identity checks passed, and migration remains blocked until exact approval text is provided. |
