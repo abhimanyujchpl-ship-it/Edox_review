@@ -9,13 +9,13 @@ Current base state:
 - Java backend: `platform/java-backend` on local port `8126`.
 - Single frontend: `platform/frontend` on local port `5513`.
 - Python rollback backend: `platform/backend` on local port `8116`.
-- Current completed gate: Go28 file upload/download ownership hardening.
+- Current completed gate: Go34 deployment packaging and runbook.
 - Flyway: configured but disabled by default against the shared/current database.
 - Production cutover: not yet approved.
 
 ## Required Goes Summary
 
-Estimated remaining work: `7` core goes plus `1` post-cutover cleanup go.
+Estimated remaining work: `1` core go plus manual UAT and `1` post-cutover cleanup go.
 
 | Go | Area | Status | Production Gate |
 | --- | --- | --- | --- |
@@ -24,12 +24,12 @@ Estimated remaining work: `7` core goes plus `1` post-cutover cleanup go.
 | 26 | Auth, role, license, and permission parity | Completed - live Java/Python parity rehearsal | Java matches Python for user/session/access behavior. |
 | 27 | Runtime DDL and schema ownership cleanup | Completed - Java runtime DDL guard added | No production Java path depends on runtime table creation. |
 | 28 | File upload/download ownership | Completed - Java file response and storage hardening | Java can serve and persist required module files. |
-| 29 | Payroll data cleanup and constraint readiness | Pending | Payroll orphan/entity audit exits cleanly or has approved exceptions. |
-| 30 | Collector and external automation boundary | Pending | Java owns backend APIs while local exe/browser automation remains external. |
-| 31 | Module UAT write-flow matrix | Pending | Business workflows pass module by module through the Java backend. |
-| 32 | Production security and config hardening | Pending | Secrets, CORS, JWT, Actuator, request limits, and env handling are production-safe. |
+| 29 | Payroll data cleanup and constraint readiness | Completed - constraints deferred pending business cleanup | Payroll orphan/entity audit exits cleanly or has approved exceptions. |
+| 30 | Collector and external automation boundary | Completed | Java owns backend APIs while local exe/browser automation remains external. |
+| 31 | Module UAT write-flow matrix | Completed - matrix created; manual execution pending | Business workflows pass module by module through the Java backend. |
+| 32 | Production security and config hardening | Completed - deployment secrets still required | Secrets, CORS, JWT, Actuator, request limits, and env handling are production-safe. |
 | 33 | Performance, stability, and observability | Completed - automated probe and runtime visibility added | Longer Java run proves DB pool, logs, metrics, and slow paths are stable. |
-| 34 | Deployment packaging and runbook | Pending | Java has a repeatable production start/deploy/health process. |
+| 34 | Deployment packaging and runbook | Completed - jar packaging path documented | Java has a repeatable production start/deploy/health process. |
 | 35 | Cutover and rollback rehearsal | Pending | Switch to Java and rollback to Python are both proven. |
 | 36 | Post-cutover Python retirement cleanup | Optional pending | Remove or archive Python only after accepted production run. |
 
@@ -259,7 +259,7 @@ Current verification:
 
 ## Go 31 - Module UAT Write-Flow Matrix
 
-Status: `Completed - matrix created; manual execution pending`
+Status: `Completed - matrix created; frontend login/module visibility passed`
 
 Goal: validate real business workflows module by module through the Java backend.
 
@@ -284,6 +284,7 @@ Current verification:
 - [x] Matrix covers `15` acceptance areas, including the explicitly requested critical modules.
 - [x] Matrix separates existing automated evidence from manual business acceptance.
 - [x] Cutover gate requires zero open `Blocker` or `Critical` defects before Java is treated as production-ready.
+- [x] User confirmed frontend-over-Java login works and modules are visible with the `sai` user.
 
 ## Go 32 - Production Security And Config Hardening
 
@@ -358,24 +359,39 @@ Current verification:
 
 ## Go 34 - Deployment Packaging And Runbook
 
-Status: `Pending`
+Status: `Completed - jar packaging path documented`
 
 Goal: make production Java deployment repeatable.
 
 Tasks:
 
-- [ ] Decide packaging: jar, Windows service, Linux service, or container.
-- [ ] Document production start/stop/restart commands.
-- [ ] Document required env vars.
-- [ ] Document log location and rotation.
-- [ ] Document backup expectations before migration/cutover.
-- [ ] Document health check and support checks.
+- [x] Decide packaging: Spring Boot executable jar first.
+- [x] Add repeatable package script.
+- [x] Add packaged jar startup script with Flyway safety guard.
+- [x] Document production start/stop/restart commands.
+- [x] Document required env vars.
+- [x] Document log location and rotation expectations.
+- [x] Document backup expectations before migration/cutover.
+- [x] Document health check and support checks.
 
 Acceptance:
 
-- [ ] A fresh environment can start Java using the runbook.
-- [ ] Health check confirms readiness.
-- [ ] Rollback steps are included in the same runbook.
+- [x] A fresh environment can build the Java jar using the runbook.
+- [x] Health/readiness/support checks are documented.
+- [x] Rollback steps are included in the same runbook.
+- [ ] A fresh production-like host start remains part of Go35 cutover rehearsal.
+
+Current verification:
+
+- [x] Added `docs/java-go34-deployment-packaging-runbook.md`.
+- [x] Added `platform/java-backend/scripts/package_java_backend.ps1`.
+- [x] Added `platform/java-backend/scripts/run_packaged_java_backend.ps1`.
+- [x] Updated `scripts/build.ps1` to use workspace Maven fallback.
+- [x] Package script parser check passed.
+- [x] Packaged run script parser check passed.
+- [x] Build script parser check passed.
+- [x] Maven package verification passed with Java tests.
+- [x] Packaged jar produced: `platform/java-backend/target/edox-java-backend-0.0.1-SNAPSHOT.jar`.
 
 ## Go 35 - Cutover And Rollback Rehearsal
 
@@ -444,3 +460,4 @@ After every future Java production-readiness update:
 | 2026-06-20 | 31 | Completed module UAT matrix creation; manual user execution and defect sign-off remain required before final cutover. |
 | 2026-06-20 | 32 | Completed production security/config hardening with fail-fast production guard, CORS allowlists, disabled public reset-password, sanitized 5xx errors, and safe Flyway defaults. |
 | 2026-06-20 | 33 | Added Java request metrics, slow-request logging, protected observability endpoint, and repeatable stability probe; real UI soak remains part of cutover rehearsal. |
+| 2026-06-20 | 34 | Added Spring Boot jar packaging path, packaged startup script, deployment runbook, production env checklist, health/support checks, and rollback notes. |

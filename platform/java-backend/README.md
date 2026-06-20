@@ -378,6 +378,20 @@ cd platform/java-backend
 .\scripts\build.ps1
 ```
 
+Package executable jar:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File "platform/java-backend/scripts/package_java_backend.ps1"
+```
+
+Run packaged jar locally with Flyway disabled:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File "platform/java-backend/scripts/run_packaged_java_backend.ps1" -Port 8126 -StopExisting
+```
+
+The production deployment runbook is tracked in `docs/java-go34-deployment-packaging-runbook.md`.
+
 ## Migration Rules
 
 - Do not copy the starter `V1__init_schema.sql`.
