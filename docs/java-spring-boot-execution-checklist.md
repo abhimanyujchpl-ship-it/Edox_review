@@ -971,27 +971,39 @@ Go 13 findings:
 
 ### Go 14 - GST Portal Module
 
-Status: `[ ]`
+Status: `[x]`
 
 Goal: Move top-level GST Portal separately from Compliance GST.
 
 Checklist:
 
-- [ ] Implement `/api/gst-portal/*`.
-- [ ] Preserve top-level GST Portal contracts from the platform-owned Python module.
-- [ ] Keep Compliance GST routes under `/api/compliance/gst/*`, not mixed into GST Portal.
-- [ ] Preserve platform 404 for unknown GST Portal paths.
-- [ ] Keep portal browser automation as a boundary response or agent job, not embedded browser automation in Java.
+- [x] Implement `/api/gst-portal/*`.
+- [x] Preserve top-level GST Portal contracts from the platform-owned Python module.
+- [x] Keep Compliance GST routes under `/api/compliance/gst/*`, not mixed into GST Portal.
+- [x] Preserve platform 404 for unknown GST Portal paths.
+- [x] Keep portal browser automation as a boundary response or agent job, not embedded browser automation in Java.
 
 Verification:
 
 - [ ] GST Portal frontend routes work against Java in local mode.
-- [ ] Compliance GST still remains separate.
-- [ ] No GST Portal legacy shim dependency is restored.
+- [x] Compliance GST still remains separate.
+- [x] No GST Portal legacy shim dependency is restored.
 
 Deliverable:
 
 - Java GST Portal route group.
+- Added Java package `com.jnb.edox.gstportal` with explicit route ownership for the platform GST Portal paths: platform context/entities, credentials, captcha/session boundary, notices, challan history, returns/e-invoice/ledger automation boundary, automation files/history/version, electronic liability register, and payment module workflow routes.
+- Added Flyway draft `V8__gst_portal_state.sql` for Java-owned GST Portal JSONB state. This was not applied during live smoke because Flyway was intentionally disabled against the shared DB.
+- Added service-level tests for GST Portal context/credentials/automation boundary and payment workflow draft/submit/approval/closing/report/export behavior.
+- Added Spring route ownership checks to keep GST Portal under `/api/gst-portal` and out of `/api/compliance/gst`.
+- Live safe smoke with Java on `8126`, DB profile enabled, and Flyway disabled:
+  - Login: `200`.
+  - `GET /api/gst-portal/automation/version`: `200`.
+  - `GET /api/gst-portal/platform/context`: `200`.
+  - Unknown `/api/gst-portal/legacy-sidecar-check`: `404`, preserving platform 404.
+  - `GET /api/gst-portal/payments/module/bootstrap`: `503` because `gst_portal_state` was not applied while Flyway was disabled. Stateful GST Portal runtime smoke requires applying `V8__gst_portal_state.sql` in the target DB or using a disposable DB with Flyway enabled.
+- Verification command: `..\..\.tmp\apache-maven-3.9.9\bin\mvn.cmd test`
+- Result after GST Portal route group slice: `Tests run: 58, Failures: 0, Errors: 0, Skipped: 0`.
 
 ### Go 15 - Compliance TDS And External Connectors Backend-Owned APIs
 

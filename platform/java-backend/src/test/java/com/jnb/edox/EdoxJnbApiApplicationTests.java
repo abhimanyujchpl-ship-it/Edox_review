@@ -15,6 +15,7 @@ import com.jnb.edox.files.FileStorageService;
 import com.jnb.edox.files.ReportExportService;
 import com.jnb.edox.files.StoredUpload;
 import com.jnb.edox.form26as.Form26asService;
+import com.jnb.edox.gstportal.GstPortalService;
 import com.jnb.edox.health.JavaBackendHealthController;
 import com.jnb.edox.health.DatabaseReadinessController;
 import com.jnb.edox.masteradmin.MasterAdminService;
@@ -93,6 +94,9 @@ class EdoxJnbApiApplicationTests {
 
     @Autowired
     private Form26asService form26asService;
+
+    @Autowired
+    private GstPortalService gstPortalService;
 
     @Autowired
     private ObjectProvider<JdbcTemplate> jdbcTemplateProvider;
@@ -467,6 +471,11 @@ class EdoxJnbApiApplicationTests {
     }
 
     @Test
+    void gstPortalFlywayMigrationIsOwnedByJavaPath() {
+        assertThat(new ClassPathResource("db/migration/V8__gst_portal_state.sql").exists()).isTrue();
+    }
+
+    @Test
     void payrollOperationsRoutesAreOwnedByJavaController() throws Exception {
         String controller = Files.readString(java.nio.file.Path.of("src/main/java/com/jnb/edox/payroll/PayrollOperationsController.java"));
         String service = Files.readString(java.nio.file.Path.of("src/main/java/com/jnb/edox/payroll/PayrollService.java"));
@@ -690,6 +699,42 @@ class EdoxJnbApiApplicationTests {
     }
 
     @Test
+    void gstPortalRoutesAreOwnedByJavaControllerAndSeparateFromComplianceGst() throws Exception {
+        String controller = Files.readString(java.nio.file.Path.of("src/main/java/com/jnb/edox/gstportal/GstPortalController.java"));
+        String service = Files.readString(java.nio.file.Path.of("src/main/java/com/jnb/edox/gstportal/GstPortalService.java"));
+
+        assertThat(controller)
+                .contains("/api/gst-portal")
+                .contains("/platform/context")
+                .contains("/platform/entities")
+                .contains("/automation/credentials")
+                .contains("/session/start-captcha")
+                .contains("/session/submit-captcha-and-run")
+                .contains("/notices/fetch")
+                .contains("/notices/view")
+                .contains("/payments/challan-history/fetch")
+                .contains("/payments/challan-history/{clientId}")
+                .contains("/automation/fetch")
+                .contains("/automation/history")
+                .contains("/automation/files")
+                .contains("/automation/ledgers/fetch")
+                .contains("/ledgers/electronic-liability-register/fetch")
+                .contains("/payments/module/bootstrap")
+                .contains("/payments/module/settings")
+                .contains("/payments/module/vendors/quick-create")
+                .contains("/payments/module/requests")
+                .contains("/payments/approvals")
+                .contains("/payments/closing")
+                .contains("/payments/module/excel/import")
+                .doesNotContain("/api/compliance/gst");
+        assertThat(service)
+                .contains("gst_portal_state")
+                .contains("python_collector_agent")
+                .contains("boundary_pending")
+                .doesNotContain("/api/compliance/gst");
+    }
+
+    @Test
     void form26asRoutesFailSafelyWhenDatabaseIsNotConfigured() {
         if (Boolean.TRUE.equals(databaseReadinessController.dbReadiness().getBody().get("configured"))) {
             return;
@@ -700,6 +745,35 @@ class EdoxJnbApiApplicationTests {
                 .containsEntry("ok", true)
                 .containsEntry("backend", "platform");
         assertThatThrownBy(() -> form26asService.clients())
+                .isInstanceOf(ApiException.class)
+                .extracting("status")
+                .isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
+    }
+
+    @Test
+    void gstPortalRoutesFailSafelyWhenDatabaseIsNotConfigured() {
+        if (Boolean.TRUE.equals(databaseReadinessController.dbReadiness().getBody().get("configured"))) {
+            return;
+        }
+
+        AuthenticatedUser user = new AuthenticatedUser(
+                10L,
+                "gst_user",
+                "gst_user@example.test",
+                "GST User",
+                "ADMIN",
+                true,
+                10,
+                10,
+                List.of(),
+                List.of("gst_portal"),
+                Map.of()
+        );
+        UsernamePasswordAuthenticationToken authentication = new UsernamePasswordAuthenticationToken(user, null);
+
+        assertThat(gstPortalService.automationVersion(authentication))
+                .containsEntry("success", true);
+        assertThatThrownBy(() -> gstPortalService.platformEntities(authentication, Map.of("company_id", "20")))
                 .isInstanceOf(ApiException.class)
                 .extracting("status")
                 .isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
