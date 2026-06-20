@@ -9,13 +9,13 @@ Current base state:
 - Java backend: `platform/java-backend` on local port `8126`.
 - Single frontend: `platform/frontend` on local port `5513`.
 - Python rollback backend: `platform/backend` on local port `8116`.
-- Current completed gate: Go34 deployment packaging and runbook.
+- Current completed gate: Go35 cutover and rollback rehearsal.
 - Flyway: configured but disabled by default against the shared/current database.
 - Production cutover: not yet approved.
 
 ## Required Goes Summary
 
-Estimated remaining work: `1` core go plus manual UAT and `1` post-cutover cleanup go.
+Estimated remaining work: manual UAT plus `1` optional post-cutover cleanup go.
 
 | Go | Area | Status | Production Gate |
 | --- | --- | --- | --- |
@@ -30,7 +30,7 @@ Estimated remaining work: `1` core go plus manual UAT and `1` post-cutover clean
 | 32 | Production security and config hardening | Completed - deployment secrets still required | Secrets, CORS, JWT, Actuator, request limits, and env handling are production-safe. |
 | 33 | Performance, stability, and observability | Completed - automated probe and runtime visibility added | Longer Java run proves DB pool, logs, metrics, and slow paths are stable. |
 | 34 | Deployment packaging and runbook | Completed - jar packaging path documented | Java has a repeatable production start/deploy/health process. |
-| 35 | Cutover and rollback rehearsal | Pending | Switch to Java and rollback to Python are both proven. |
+| 35 | Cutover and rollback rehearsal | Completed - local rehearsal passed; production approval pending | Switch to Java and rollback to Python are both proven. |
 | 36 | Post-cutover Python retirement cleanup | Optional pending | Remove or archive Python only after accepted production run. |
 
 ## Go 24 - Flyway Cloned-DB Rehearsal
@@ -355,7 +355,7 @@ Current verification:
 - [x] Focused Go33 observability tests passed.
 - [x] Java Maven test suite passed.
 - [x] Existing Java process on `8126` passed unauthenticated stability probe with `42` requests, `0` failures, average `34.9 ms`, maximum `124 ms`.
-- [ ] Authenticated live probe against `/api/java-backend/observability` should be rerun after restarting Java with this commit; the pre-existing process on `8126` returned `404` for the new endpoint.
+- [x] Authenticated stability/observability probe passed after packaged Java restart with `73` requests, `0` failures, average `368.47 ms`, maximum `5134 ms`.
 
 ## Go 34 - Deployment Packaging And Runbook
 
@@ -379,7 +379,7 @@ Acceptance:
 - [x] A fresh environment can build the Java jar using the runbook.
 - [x] Health/readiness/support checks are documented.
 - [x] Rollback steps are included in the same runbook.
-- [ ] A fresh production-like host start remains part of Go35 cutover rehearsal.
+- [x] A production-like packaged Java start passed as part of Go35 local rehearsal.
 
 Current verification:
 
@@ -395,24 +395,39 @@ Current verification:
 
 ## Go 35 - Cutover And Rollback Rehearsal
 
-Status: `Pending`
+Status: `Completed - local rehearsal passed; production approval pending`
 
 Goal: prove switching production traffic to Java and rolling back to Python are both operationally safe.
 
 Tasks:
 
-- [ ] Choose final cutover method: port swap, reverse proxy, service config, or frontend proxy target.
-- [ ] Rehearse switch to Java.
-- [ ] Run post-switch smoke tests.
-- [ ] Rehearse rollback to Python.
-- [ ] Record exact commands and expected checks.
-- [ ] Define go/no-go criteria.
+- [x] Choose final local cutover method: frontend proxy target switch.
+- [x] Add repeatable cutover/rollback rehearsal script.
+- [x] Rehearse switch to Java.
+- [x] Run post-switch smoke tests.
+- [x] Rehearse rollback to Python.
+- [x] Record exact commands and expected checks.
+- [x] Define go/no-go criteria.
+- [ ] Production cutover approval remains pending user sign-off after manual UAT.
 
 Acceptance:
 
-- [ ] Java cutover smoke passes.
-- [ ] Python rollback smoke passes.
-- [ ] User approves cutover plan.
+- [x] Java cutover smoke passes.
+- [x] Python rollback smoke passes.
+- [x] Rollback steps are documented.
+- [ ] User approves final production cutover plan.
+
+Current verification:
+
+- [x] Added `platform/java-backend/scripts/run_cutover_rollback_rehearsal.ps1`.
+- [x] Added `docs/java-go35-cutover-rollback-rehearsal.md`.
+- [x] Rehearsal script parser check passed.
+- [x] Local cutover/rollback rehearsal passed with Java backend `8126`, Python rollback `8116`, and frontend `5513`.
+- [x] Java API login passed for `sai`.
+- [x] Python rollback API login passed for `sai`.
+- [x] Frontend Java-mode Playwright login smoke passed.
+- [x] Frontend Python rollback Playwright login smoke passed.
+- [x] Frontend was restored to Java mode after rehearsal.
 
 ## Go 36 - Post-Cutover Python Retirement Cleanup
 
@@ -461,3 +476,4 @@ After every future Java production-readiness update:
 | 2026-06-20 | 32 | Completed production security/config hardening with fail-fast production guard, CORS allowlists, disabled public reset-password, sanitized 5xx errors, and safe Flyway defaults. |
 | 2026-06-20 | 33 | Added Java request metrics, slow-request logging, protected observability endpoint, and repeatable stability probe; real UI soak remains part of cutover rehearsal. |
 | 2026-06-20 | 34 | Added Spring Boot jar packaging path, packaged startup script, deployment runbook, production env checklist, health/support checks, and rollback notes. |
+| 2026-06-20 | 35 | Added local cutover/rollback rehearsal script and runbook using frontend proxy switching; production cutover remains pending manual UAT and user approval. |
