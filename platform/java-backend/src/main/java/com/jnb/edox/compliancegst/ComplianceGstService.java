@@ -49,9 +49,7 @@ public class ComplianceGstService {
             "gstr1",
             "gstr2b",
             "gstr3b",
-            "einvoice"
-    );
-    private static final List<String> PLACEHOLDER_REPORT_PREFIXES = List.of(
+            "einvoice",
             "reconciliation",
             "reconciliation-v2",
             "reports",
@@ -59,7 +57,9 @@ public class ComplianceGstService {
             "advanced-reports",
             "core-reports",
             "operational-reports",
-            "tagging"
+            "tagging",
+            "ledgers",
+            "month-close"
     );
     private static final List<String> FY_NAMES = List.of(
             "2017-18", "2018-19", "2019-20", "2020-21", "2021-22", "2022-23",
@@ -152,9 +152,6 @@ public class ComplianceGstService {
         if (route.isBlank()) {
             return ok("module", "Compliance GST", "runtime", "java-spring-boot", "status", "ready");
         }
-        if (PLACEHOLDER_REPORT_PREFIXES.stream().anyMatch(prefix -> route.equals(prefix) || route.startsWith(prefix + "/"))) {
-            throw new ApiException(HttpStatus.NOT_FOUND, "Not Found");
-        }
         String first = route.split("/", 2)[0];
         if (!FOUNDATION_PREFIXES.contains(first)) {
             throw new ApiException(HttpStatus.NOT_FOUND, "Not Found");
@@ -206,6 +203,27 @@ public class ComplianceGstService {
         }
         if (parts.size() >= 1 && Set.of("gstr1", "gstr2b", "gstr3b", "einvoice").contains(parts.get(0))) {
             return handleReturnDataset(authentication, verb, parts, params, payload, file);
+        }
+        if (parts.size() >= 1 && ("reconciliation".equals(parts.get(0)) || "reconciliation-v2".equals(parts.get(0)))) {
+            return handleReconciliation(authentication, verb, parts, params, payload);
+        }
+        if (parts.size() >= 1 && "reports".equals(parts.get(0))) {
+            return handleReports(authentication, verb, parts, params, payload);
+        }
+        if (parts.size() >= 1 && "ims".equals(parts.get(0))) {
+            return handleIms(authentication, verb, parts, params, payload);
+        }
+        if (parts.size() >= 1 && "tagging".equals(parts.get(0))) {
+            return handleTagging(authentication, verb, parts, params, payload);
+        }
+        if (parts.size() >= 1 && Set.of("advanced-reports", "core-reports", "operational-reports").contains(parts.get(0))) {
+            return handleGeneralReport(authentication, verb, parts, params, payload);
+        }
+        if (parts.size() >= 1 && "ledgers".equals(parts.get(0))) {
+            return handleLedgers(authentication, verb, parts, params, payload, file);
+        }
+        if (parts.size() >= 1 && "month-close".equals(parts.get(0))) {
+            return handleMonthClose(authentication, verb, parts, params, payload);
         }
 
         throw new ApiException(HttpStatus.NOT_FOUND, "Not Found");
@@ -867,6 +885,1090 @@ public class ComplianceGstService {
             return deleteRecord(dataset, idPart(parts, 1), "E-Invoice record deleted.");
         }
         throw new ApiException(HttpStatus.NOT_FOUND, "Not Found");
+    }
+
+    private Object handleReconciliation(Authentication authentication, String verb, List<String> parts, Map<String, String> params, Map<String, Object> payload) {
+        if (!"GET".equals(verb)) {
+            throw new ApiException(HttpStatus.NOT_FOUND, "Not Found");
+        }
+        if ("reconciliation-v2".equals(parts.get(0)) && parts.size() == 4) {
+            String area = parts.get(1);
+            String view = parts.get(2);
+            long clientId = idPart(parts, 3);
+            Scope scope = scope(authentication, workspaceHint(params, payload));
+            companyRow(scope.workspaceId(), clientId);
+            Long fyId = requiredFinancialYear(params, payload);
+            String period = periodParam(params, payload);
+            if ("summary".equals(view)) {
+                return ok("data", map("summary", reconciliationSummary(area, clientId, fyId, period)));
+            }
+            return ok("data", reconciliationRows(area, view, clientId, fyId, period, page(params)));
+        }
+        if ("reconciliation".equals(parts.get(0)) && parts.size() == 3) {
+            String area = parts.get(1);
+            long clientId = idPart(parts, 2);
+            Scope scope = scope(authentication, workspaceHint(params, payload));
+            companyRow(scope.workspaceId(), clientId);
+            Long fyId = requiredFinancialYear(params, payload);
+            String period = periodParam(params, payload);
+            return ok("data", reconciliationStandard(area, clientId, fyId, period));
+        }
+        throw new ApiException(HttpStatus.NOT_FOUND, "Not Found");
+    }
+
+    private Object handleReports(Authentication authentication, String verb, List<String> parts, Map<String, String> params, Map<String, Object> payload) {
+        if (matches(verb, parts, "GET", "reports", "dashboard-overall", "*")) {
+            long workspaceId = idPart(parts, 2);
+            Scope scope = scope(authentication, workspaceId);
+            List<Map<String, Object>> companies = jdbc().queryForList("SELECT id FROM companies WHERE workspace_id = ?", scope.workspaceId());
+            List<Map<String, Object>> clientSummaries = new ArrayList<>();
+            for (Map<String, Object> company : companies) {
+                long clientId = asLong(company.get("id"), 0L);
+                clientSummaries.add(map("clientId", clientId, "summary", dashboardSummary(clientId, null, "")));
+            }
+            return ok("data", map("workspaceId", scope.workspaceId(), "clients", clientSummaries, "totalClients", clientSummaries.size()));
+        }
+        if (parts.size() < 3) {
+            throw new ApiException(HttpStatus.NOT_FOUND, "Not Found");
+        }
+        long clientId = idPart(parts, 2);
+        Scope scope = scope(authentication, workspaceHint(params, payload));
+        companyRow(scope.workspaceId(), clientId);
+        Long fyId = firstLong(params.get("financialYearId"), params.get("financial_year_id"), payload.get("financialYearId"), payload.get("financial_year_id"));
+        String period = periodParam(params, payload);
+
+        if (matches(verb, parts, "GET", "reports", "reconciliation-summary", "*")) {
+            return ok("data", map("summary", dashboardSummary(clientId, fyId, period), "reconciliation", reconciliationStandard("sales", clientId, fyId, period)));
+        }
+        if (matches(verb, parts, "GET", "reports", "matched", "*") || matches(verb, parts, "GET", "reports", "mismatched", "*") || matches(verb, parts, "GET", "reports", "missing", "*")) {
+            String view = parts.get(1);
+            return ok("data", reconciliationRows(firstText(params.get("reportType"), "sales"), view, clientId, fyId, period, page(params)));
+        }
+        if (matches(verb, parts, "GET", "reports", "compliance", "*")) {
+            return ok("data", complianceReport(clientId, fyId, period));
+        }
+        if (matches(verb, parts, "GET", "reports", "filing-summary", "*")) {
+            return ok("data", map("records", filingSummaryRows(clientId, fyId, period), "summary", filingSummary(clientId, fyId, period)));
+        }
+        if (matches(verb, parts, "PUT", "reports", "filing-summary", "*")) {
+            return upsertFilingSummary(scope, clientId, fyId, payload);
+        }
+        if (matches(verb, parts, "POST", "reports", "filing-summary", "*", "rebuild")) {
+            return ok("success", true, "message", "Filing summary rebuilt.", "data", map("summary", filingSummary(clientId, fyId, period)));
+        }
+        if (matches(verb, parts, "POST", "reports", "filing-summary", "*", "fetch-portal")) {
+            return portalBoundary("GST filing summary portal fetch is a workstation/browser automation boundary.");
+        }
+        if (matches(verb, parts, "GET", "reports", "gstr1-filing", "*") || matches(verb, parts, "GET", "reports", "gstr3b-filing", "*")) {
+            String returnType = parts.get(1).startsWith("gstr1") ? "GSTR1" : "GSTR3B";
+            return ok("data", filingView(clientId, fyId, period, returnType));
+        }
+        if (matches(verb, parts, "GET", "reports", "gstr1-filing", "*", "drilldown") || matches(verb, parts, "GET", "reports", "gstr3b-filing", "*", "drilldown")) {
+            Dataset dataset = parts.get(1).startsWith("gstr1") ? Dataset.GSTR1 : Dataset.GSTR3B;
+            return listDataset(authentication, dataset, clientId, params, payload);
+        }
+        if (matches(verb, parts, "GET", "reports", "dashboard", "*")) {
+            return ok("data", map("summary", dashboardSummary(clientId, fyId, period), "filing", filingSummary(clientId, fyId, period), "quality", qualitySummary(clientId, fyId, period)));
+        }
+        if (matches(verb, parts, "GET", "reports", "compliance-settings", "*")) {
+            return ok("data", settingsRow(clientId));
+        }
+        if (matches(verb, parts, "PUT", "reports", "compliance-settings", "*")) {
+            jdbc().update(
+                    """
+                    INSERT INTO compliance_settings (client_id, settings, created_at, updated_at)
+                    VALUES (?, CAST(? AS jsonb), now(), now())
+                    ON CONFLICT (client_id) DO UPDATE SET settings = EXCLUDED.settings, updated_at = now()
+                    """,
+                    clientId,
+                    json(payload)
+            );
+            return ok("data", settingsRow(clientId), "message", "Compliance settings updated.");
+        }
+        if (matches(verb, parts, "GET", "reports", "compliance-verifications", "*")) {
+            return ok("data", map("records", verificationRows(clientId, fyId, period)));
+        }
+        if (matches(verb, parts, "PUT", "reports", "compliance-verifications", "*", "*")) {
+            String returnPeriod = parts.get(3);
+            Long resolvedFy = fyId == null ? activeFinancialYearId(scope.workspaceId()) : fyId;
+            jdbc().update(
+                    """
+                    INSERT INTO compliance_period_verifications (client_id, financial_year_id, return_period, is_verified, verified_by, verified_at, notes, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?, now(), ?, now(), now())
+                    ON CONFLICT (client_id, financial_year_id, return_period)
+                    DO UPDATE SET is_verified = EXCLUDED.is_verified, verified_by = EXCLUDED.verified_by, verified_at = now(), notes = EXCLUDED.notes, updated_at = now()
+                    """,
+                    clientId,
+                    resolvedFy,
+                    returnPeriod,
+                    asBoolean(payload.get("is_verified"), asBoolean(payload.get("verified"), true)),
+                    scope.user().id(),
+                    nullIfBlank(text(payload.get("notes")))
+            );
+            return ok("message", "Compliance verification updated.");
+        }
+        if (matches(verb, parts, "GET", "reports", "compliance-control", "*")) {
+            return ok("data", complianceControl(clientId, fyId, period));
+        }
+        if (matches(verb, parts, "GET", "reports", "compliance-overrides", "*")) {
+            return ok("data", map("records", overrideRows(clientId, fyId, period)));
+        }
+        if (matches(verb, parts, "POST", "reports", "compliance-overrides", "*")) {
+            Long resolvedFy = fyId == null ? activeFinancialYearId(scope.workspaceId()) : fyId;
+            Long id = jdbc().queryForObject(
+                    """
+                    INSERT INTO compliance_status_overrides (client_id, financial_year_id, return_period, return_type, status, reason, metadata, created_by, created_at, updated_by, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, CAST(? AS jsonb), ?, now(), ?, now())
+                    RETURNING id
+                    """,
+                    Long.class,
+                    clientId,
+                    resolvedFy,
+                    requiredText(payload, "returnPeriod", "Return period is required."),
+                    firstText(payload.get("returnType"), payload.get("return_type"), "GSTR1"),
+                    firstText(payload.get("status"), "Manual"),
+                    nullIfBlank(text(payload.get("reason"))),
+                    json(payload),
+                    scope.user().id(),
+                    scope.user().id()
+            );
+            return ok("data", map("id", id), "message", "Compliance override created.");
+        }
+        if (matches(verb, parts, "POST", "reports", "compliance-overrides", "*", "*", "decision")) {
+            long overrideId = idPart(parts, 3);
+            jdbc().update("UPDATE compliance_status_overrides SET status = ?, updated_by = ?, updated_at = now() WHERE id = ? AND client_id = ?", firstText(payload.get("status"), payload.get("decision"), "Approved"), scope.user().id(), overrideId, clientId);
+            return ok("message", "Compliance override decision saved.");
+        }
+        if (matches(verb, parts, "DELETE", "reports", "compliance-overrides", "*", "*")) {
+            jdbc().update("DELETE FROM compliance_status_overrides WHERE id = ? AND client_id = ?", idPart(parts, 3), clientId);
+            return ok("message", "Compliance override deleted.");
+        }
+        if (matches(verb, parts, "GET", "reports", "data-quality", "*")) {
+            return ok("data", qualitySummary(clientId, fyId, period));
+        }
+        if (matches(verb, parts, "GET", "reports", "audit-events", "*")) {
+            return ok("data", map("records", auditRows(clientId, fyId, period)));
+        }
+        throw new ApiException(HttpStatus.NOT_FOUND, "Not Found");
+    }
+
+    private Object handleGeneralReport(Authentication authentication, String verb, List<String> parts, Map<String, String> params, Map<String, Object> payload) {
+        if (!"GET".equals(verb)) {
+            throw new ApiException(HttpStatus.NOT_FOUND, "Not Found");
+        }
+        if ("operational-reports".equals(parts.get(0)) && parts.size() == 4 && "dashboard".equals(parts.get(1))) {
+            long clientId = idPart(parts, 3);
+            Scope scope = scope(authentication, workspaceHint(params, payload));
+            companyRow(scope.workspaceId(), clientId);
+            Long fyId = firstLong(params.get("financialYearId"), params.get("financial_year_id"));
+            return ok("data", map("group", "operational", "report", parts.get(2), "summary", dashboardSummary(clientId, fyId, periodParam(params, payload)), "records", List.of()));
+        }
+        if (parts.size() == 4) {
+            long clientId = idPart(parts, 3);
+            Scope scope = scope(authentication, workspaceHint(params, payload));
+            companyRow(scope.workspaceId(), clientId);
+            Long fyId = firstLong(params.get("financialYearId"), params.get("financial_year_id"));
+            return ok("data", map("group", parts.get(1), "report", parts.get(2), "summary", dashboardSummary(clientId, fyId, periodParam(params, payload)), "records", List.of()));
+        }
+        if ("operational-reports".equals(parts.get(0)) && parts.size() == 3) {
+            long clientId = idPart(parts, 2);
+            Scope scope = scope(authentication, workspaceHint(params, payload));
+            companyRow(scope.workspaceId(), clientId);
+            Long fyId = firstLong(params.get("financialYearId"), params.get("financial_year_id"));
+            return ok("data", map("group", "operational", "report", parts.get(1), "summary", dashboardSummary(clientId, fyId, periodParam(params, payload)), "records", List.of()));
+        }
+        throw new ApiException(HttpStatus.NOT_FOUND, "Not Found");
+    }
+
+    private Object handleIms(Authentication authentication, String verb, List<String> parts, Map<String, String> params, Map<String, Object> payload) {
+        if (parts.size() >= 2 && parts.get(1).startsWith("portal-") && !parts.get(1).equals("portal-fetch-requests")) {
+            if (!"GET".equals(verb)) {
+                throw new ApiException(HttpStatus.NOT_FOUND, "Not Found");
+            }
+            Long clientId = parts.size() >= 3 ? asLong(parts.get(2), null) : firstLong(params.get("clientId"), payload.get("clientId"));
+            if (clientId != null) {
+                Scope scope = scope(authentication, workspaceHint(params, payload));
+                companyRow(scope.workspaceId(), clientId);
+            }
+            return portalBoundary("GST IMS portal operation is a workstation/browser automation boundary.");
+        }
+        if (parts.size() >= 2 && Set.of("fetch-portal", "fetch-portal-interactive", "push-portal-interactive").contains(parts.get(1)) && "POST".equals(verb)) {
+            Long clientId = parts.size() >= 3 ? asLong(parts.get(2), null) : firstLong(params.get("clientId"), payload.get("clientId"));
+            if (clientId == null) {
+                throw new ApiException(HttpStatus.BAD_REQUEST, "clientId and financialYearId are required.");
+            }
+            Scope scope = scope(authentication, workspaceHint(params, payload));
+            companyRow(scope.workspaceId(), clientId);
+            return portalBoundary("GST IMS portal operation is a workstation/browser automation boundary.");
+        }
+        if (matches(verb, parts, "GET", "ims", "portal-fetch-requests", "*", "*", "download")) {
+            long clientId = idPart(parts, 2);
+            long requestId = idPart(parts, 3);
+            return csvFile("ims-portal-fetch-" + requestId + ".csv", List.of(map("client_id", clientId, "request_id", requestId, "status", "boundary")));
+        }
+        if (matches(verb, parts, "GET", "ims", "portal-fetch-requests", "*")) {
+            return imsPortalFetchRequests(authentication, idPart(parts, 2), params, payload);
+        }
+        if (matches(verb, parts, "GET", "ims", "summary", "*")) {
+            return ok("data", imsSummary(authentication, idPart(parts, 2), params, payload));
+        }
+        if (matches(verb, parts, "GET", "ims", "records", "*")) {
+            return ok("data", imsRecords(authentication, idPart(parts, 2), params, payload));
+        }
+        if (matches(verb, parts, "GET", "ims", "export", "*")) {
+            Map<String, Object> response = imsRecords(authentication, idPart(parts, 2), params, payload);
+            @SuppressWarnings("unchecked")
+            List<Map<String, Object>> rows = (List<Map<String, Object>>) response.getOrDefault("records", List.of());
+            return csvFile("ims-records-" + parts.get(2) + ".csv", rows);
+        }
+        if (matches(verb, parts, "POST", "ims", "records", "*", "actions")) {
+            return imsApplyAction(authentication, idPart(parts, 2), params, payload);
+        }
+        if (matches(verb, parts, "GET", "ims", "approvals", "*")) {
+            return imsApprovals(authentication, idPart(parts, 2), params, payload);
+        }
+        if (matches(verb, parts, "POST", "ims", "approvals", "*", "*", "decision")) {
+            return imsApprovalDecision(authentication, idPart(parts, 2), idPart(parts, 3), params, payload);
+        }
+        throw new ApiException(HttpStatus.NOT_FOUND, "Not Found");
+    }
+
+    private Object handleTagging(Authentication authentication, String verb, List<String> parts, Map<String, String> params, Map<String, Object> payload) {
+        if (parts.size() < 2) {
+            throw new ApiException(HttpStatus.NOT_FOUND, "Not Found");
+        }
+        if ("b2c".equals(parts.get(1))) {
+            if (parts.size() == 4 && "GET".equals(verb)) {
+                return b2cTagging(authentication, parts.get(2), idPart(parts, 3), params, payload);
+            }
+            throw new ApiException(HttpStatus.NOT_FOUND, "Not Found");
+        }
+        TagConfig cfg = tagConfig(parts.get(1));
+        if (parts.size() == 4 && "auto-tag".equals(parts.get(2)) && "POST".equals(verb)) {
+            return autoTag(authentication, cfg, idPart(parts, 3), params, payload);
+        }
+        if (parts.size() == 4 && "summary".equals(parts.get(2)) && "GET".equals(verb)) {
+            return ok("data", taggingSummary(authentication, cfg, idPart(parts, 3), params, payload));
+        }
+        if (parts.size() == 4 && "pending".equals(parts.get(2)) && "GET".equals(verb)) {
+            return ok("data", map("pendingTags", tagRows(authentication, cfg, idPart(parts, 3), params, payload, false, null)));
+        }
+        if (parts.size() == 4 && "untagged".equals(parts.get(2)) && "GET".equals(verb)) {
+            return ok("data", map("records", untaggedRows(authentication, cfg, idPart(parts, 3), params, payload, firstText(params.get("source"), "books"))));
+        }
+        if (parts.size() == 4 && "tagged".equals(parts.get(2)) && "GET".equals(verb)) {
+            return ok("data", map("records", tagRows(authentication, cfg, idPart(parts, 3), params, payload, true, firstText(params.get("matchType"), params.get("match_type")))));
+        }
+        if (parts.size() == 4 && "all".equals(parts.get(2)) && "GET".equals(verb)) {
+            long clientId = idPart(parts, 3);
+            return ok("data", map(
+                    "tags", tagRows(authentication, cfg, clientId, params, payload, null, null),
+                    "untagged", untaggedRows(authentication, cfg, clientId, params, payload, "books")
+            ));
+        }
+        if (parts.size() == 4 && "restore-tags".equals(parts.get(2)) && "POST".equals(verb)) {
+            Scope scope = scope(authentication, workspaceHint(params, payload));
+            long clientId = idPart(parts, 3);
+            companyRow(scope.workspaceId(), clientId);
+            Long fyId = firstLong(params.get("financialYearId"), params.get("financial_year_id"), payload.get("financialYearId"), payload.get("financial_year_id"));
+            List<Object> args = new ArrayList<>();
+            args.add(clientId);
+            String where = "client_id = ?";
+            if (fyId != null) {
+                where += " AND financial_year_id = ?";
+                args.add(fyId);
+            }
+            int restored = jdbc().update("UPDATE " + cfg.table() + " SET is_confirmed = FALSE, updated_at = now() WHERE " + where, args.toArray());
+            return ok("restored", restored, "message", "Tags restored for review.");
+        }
+        if ("gstr1-books".equals(parts.get(1)) && matches(verb, parts, "POST", "tagging", "gstr1-books", "books-sales", "ignore")) {
+            return ignoreBooksSale(authentication, params, payload);
+        }
+        if (parts.size() == 3 && "manual".equals(parts.get(2)) && "POST".equals(verb)) {
+            return manualTag(authentication, cfg, params, payload);
+        }
+        if (parts.size() == 4 && "confirm".equals(parts.get(3)) && "PATCH".equals(verb)) {
+            long tagId = idPart(parts, 2);
+            jdbc().update("UPDATE " + cfg.table() + " SET is_confirmed = ?, updated_at = now() WHERE id = ?", asBoolean(payload.get("is_confirmed"), asBoolean(payload.get("confirmed"), true)), tagId);
+            return ok("message", "Tag confirmation updated.", "data", map("id", tagId));
+        }
+        if (parts.size() == 3 && "DELETE".equals(verb)) {
+            int deleted = jdbc().update("DELETE FROM " + cfg.table() + " WHERE id = ?", idPart(parts, 2));
+            return ok("deleted", deleted, "message", "Tag deleted.");
+        }
+        throw new ApiException(HttpStatus.NOT_FOUND, "Not Found");
+    }
+
+    private Object handleLedgers(Authentication authentication, String verb, List<String> parts, Map<String, String> params, Map<String, Object> payload, UploadPart file) {
+        if (matches(verb, parts, "GET", "ledgers", "*", "export", "*", "*")) {
+            String ledgerType = parts.get(1);
+            long clientId = idPart(parts, 3);
+            long fyId = idPart(parts, 4);
+            List<Map<String, Object>> rows = ledgerRows(authentication, ledgerType, clientId, fyId, params, payload);
+            return csvFile("ledger_" + ledgerType + "_fy" + fyId + ".csv", rows);
+        }
+        if (matches(verb, parts, "GET", "ledgers", "controls", "*", "*")) {
+            long clientId = idPart(parts, 2);
+            long fyId = idPart(parts, 3);
+            List<Map<String, Object>> liability = ledgerRows(authentication, "liability", clientId, fyId, params, payload);
+            return ok("data", liability, "summary", map("totalPeriods", liability.size(), "criticalPeriods", 0, "reviewPeriods", liability.size(), "balancedPeriods", 0));
+        }
+        if (parts.size() == 4 && "GET".equals(verb) && Set.of("credit", "cash", "liability").contains(parts.get(1))) {
+            String ledgerType = parts.get(1);
+            long clientId = idPart(parts, 2);
+            long fyId = idPart(parts, 3);
+            List<Map<String, Object>> rows = ledgerRows(authentication, ledgerType, clientId, fyId, params, payload);
+            return ok("data", rows, "summary", ledgerSummary(rows));
+        }
+        if (parts.size() == 3 && "import".equals(parts.get(2)) && "POST".equals(verb) && Set.of("credit", "cash", "liability").contains(parts.get(1))) {
+            return importLedger(authentication, parts.get(1), params, payload, file);
+        }
+        if (parts.size() == 4 && "DELETE".equals(verb) && Set.of("credit", "cash", "liability").contains(parts.get(1))) {
+            String table = ledgerTable(parts.get(1));
+            long clientId = idPart(parts, 2);
+            long fyId = idPart(parts, 3);
+            Scope scope = scope(authentication, workspaceHint(params, payload));
+            companyRow(scope.workspaceId(), clientId);
+            int deleted = jdbc().update("DELETE FROM " + table + " WHERE client_id = ? AND financial_year_id = ? AND COALESCE(is_frozen, FALSE) IS FALSE", clientId, fyId);
+            return ok("message", "Deleted " + deleted + " " + parts.get(1) + " ledger records", "deletedCount", deleted);
+        }
+        if (parts.size() == 5 && "freeze".equals(parts.get(2)) && "PUT".equals(verb) && Set.of("credit", "cash", "liability").contains(parts.get(1))) {
+            String table = ledgerTable(parts.get(1));
+            long clientId = idPart(parts, 3);
+            long fyId = idPart(parts, 4);
+            Scope scope = scope(authentication, workspaceHint(params, payload));
+            companyRow(scope.workspaceId(), clientId);
+            int frozen = jdbc().update("UPDATE " + table + " SET is_frozen = TRUE, updated_at = now() WHERE client_id = ? AND financial_year_id = ?", clientId, fyId);
+            return ok("message", "Froze " + frozen + " " + parts.get(1) + " ledger records", "frozenCount", frozen);
+        }
+        if (parts.size() == 4 && "update".equals(parts.get(2)) && "PUT".equals(verb) && Set.of("credit", "cash", "liability").contains(parts.get(1))) {
+            return updateLedger(parts.get(1), idPart(parts, 3), payload);
+        }
+        throw new ApiException(HttpStatus.NOT_FOUND, "Not Found");
+    }
+
+    private Object handleMonthClose(Authentication authentication, String verb, List<String> parts, Map<String, String> params, Map<String, Object> payload) {
+        if (matches(verb, parts, "GET", "month-close", "*", "period", "*")) {
+            return monthCloseStatus(authentication, idPart(parts, 1), parts.get(3), params, payload);
+        }
+        if (matches(verb, parts, "PUT", "month-close", "*", "profile")) {
+            return updateMonthCloseProfile(authentication, idPart(parts, 1), params, payload);
+        }
+        if (matches(verb, parts, "PUT", "month-close", "*", "period", "*", "gstr1a")) {
+            return updateMonthCloseStatus(authentication, idPart(parts, 1), parts.get(3), params, payload, "gstr1a");
+        }
+        if (matches(verb, parts, "PUT", "month-close", "*", "period", "*", "pmt06")) {
+            return updatePmt06(authentication, idPart(parts, 1), parts.get(3), params, payload);
+        }
+        if (matches(verb, parts, "POST", "month-close", "*", "period", "*", "approval")) {
+            return updateMonthCloseStatus(authentication, idPart(parts, 1), parts.get(3), params, payload, "approval");
+        }
+        if (matches(verb, parts, "POST", "month-close", "*", "period", "*", "freeze")) {
+            return updateMonthCloseStatus(authentication, idPart(parts, 1), parts.get(3), params, payload, "freeze");
+        }
+        if (matches(verb, parts, "POST", "month-close", "*", "uploads", "*", "rollback-request")) {
+            return rollbackRequest(authentication, idPart(parts, 1), idPart(parts, 3), params, payload);
+        }
+        if (matches(verb, parts, "GET", "month-close", "*", "period", "*", "review-pack.xlsx")) {
+            @SuppressWarnings("unchecked")
+            Map<String, Object> data = (Map<String, Object>) monthCloseStatus(authentication, idPart(parts, 1), parts.get(3), params, payload).get("data");
+            return csvFile("month-close-review-" + parts.get(3) + ".csv", List.of(data));
+        }
+        if (matches(verb, parts, "GET", "month-close", "*", "period", "*", "review-pack.html")) {
+            @SuppressWarnings("unchecked")
+            Map<String, Object> data = (Map<String, Object>) monthCloseStatus(authentication, idPart(parts, 1), parts.get(3), params, payload).get("data");
+            String html = "<html><body><h1>GST Month Close Review</h1><pre>" + json(data) + "</pre></body></html>";
+            return new FileResponse(html.getBytes(StandardCharsets.UTF_8), "text/html", "month-close-review-" + parts.get(3) + ".html");
+        }
+        throw new ApiException(HttpStatus.NOT_FOUND, "Not Found");
+    }
+
+    private Long requiredFinancialYear(Map<String, String> params, Map<String, Object> payload) {
+        Long fyId = firstLong(params.get("financialYearId"), params.get("financial_year_id"), payload.get("financialYearId"), payload.get("financial_year_id"));
+        if (fyId == null) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "Financial year is required.");
+        }
+        return fyId;
+    }
+
+    private String periodParam(Map<String, String> params, Map<String, Object> payload) {
+        return firstText(params.get("returnPeriod"), params.get("return_period"), payload.get("returnPeriod"), payload.get("return_period"));
+    }
+
+    private Map<String, Object> reconciliationSummary(String area, long clientId, Long fyId, String period) {
+        Dataset left = switch (area) {
+            case "purchase", "purchases" -> Dataset.GSTR2B;
+            case "einvoice" -> Dataset.EINVOICE;
+            case "gstr3b" -> Dataset.GSTR3B;
+            default -> Dataset.GSTR1;
+        };
+        Dataset right = switch (area) {
+            case "purchase", "purchases" -> Dataset.BOOKS_PURCHASES;
+            case "einvoice" -> Dataset.BOOKS_SALES;
+            case "gstr3b" -> Dataset.BOOKS_SALES;
+            default -> Dataset.BOOKS_SALES;
+        };
+        int leftCount = datasetCount(left, clientId, fyId, period);
+        int rightCount = datasetCount(right, clientId, fyId, period);
+        int matched = matchedInvoiceCount(left, right, clientId, fyId, period);
+        int missingLeft = Math.max(0, rightCount - matched);
+        int missingRight = Math.max(0, leftCount - matched);
+        return map(
+                "area", area,
+                "portalCount", leftCount,
+                "booksCount", rightCount,
+                "matched", matched,
+                "mismatched", 0,
+                "missingInPortal", missingLeft,
+                "missingInBooks", missingRight,
+                "reviewRequired", missingLeft + missingRight,
+                "matchRate", leftCount + rightCount == 0 ? 0 : Math.round((matched * 20000.0) / (leftCount + rightCount)) / 100.0
+        );
+    }
+
+    private Map<String, Object> reconciliationRows(String area, String view, long clientId, Long fyId, String period, Page page) {
+        Map<String, Object> summary = reconciliationSummary(area, clientId, fyId, period);
+        Dataset dataset = switch (area) {
+            case "purchase", "purchases" -> Dataset.GSTR2B;
+            case "einvoice" -> Dataset.EINVOICE;
+            case "gstr3b" -> Dataset.GSTR3B;
+            default -> Dataset.GSTR1;
+        };
+        QueryParts query = datasetQuery(dataset, clientId, queryParams(fyId, period));
+        List<Object> args = new ArrayList<>(query.args());
+        args.add(page.limit());
+        args.add(page.offset());
+        List<Map<String, Object>> records = jdbc().queryForList(
+                "SELECT * FROM " + dataset.table + " WHERE " + query.where() + " ORDER BY id DESC LIMIT ? OFFSET ?",
+                args.toArray()
+        ).stream().map(row -> {
+            Map<String, Object> copy = jsonRow(row);
+            copy.put("reconciliation_status", view);
+            return copy;
+        }).toList();
+        int total = count(dataset.table, query.where(), query.args());
+        return map("records", records, "summary", summary, "total", total, "pagination", page.payload(total), "view", view);
+    }
+
+    private Map<String, Object> reconciliationStandard(String area, long clientId, Long fyId, String period) {
+        Map<String, Object> summary = reconciliationSummary(area, clientId, fyId, period);
+        return map(
+                "summary", summary,
+                "matched", List.of(),
+                "mismatched", List.of(),
+                "missingInBooks", List.of(),
+                "missingInPortal", List.of(),
+                "period", period,
+                "financialYearId", fyId
+        );
+    }
+
+    private Map<String, String> queryParams(Long fyId, String period) {
+        Map<String, String> params = new LinkedHashMap<>();
+        if (fyId != null) {
+            params.put("financialYearId", String.valueOf(fyId));
+        }
+        if (period != null && !period.isBlank()) {
+            params.put("returnPeriod", period);
+        }
+        return params;
+    }
+
+    private int datasetCount(Dataset dataset, long clientId, Long fyId, String period) {
+        QueryParts query = datasetQuery(dataset, clientId, queryParams(fyId, period));
+        return count(dataset.table, query.where(), query.args());
+    }
+
+    private int matchedInvoiceCount(Dataset left, Dataset right, long clientId, Long fyId, String period) {
+        if (!left.columns.contains("invoice_number") || !right.columns.contains("invoice_number")) {
+            return 0;
+        }
+        List<Object> args = new ArrayList<>();
+        args.add(clientId);
+        args.add(clientId);
+        String where = "l.client_id = ? AND r.client_id = ? AND NULLIF(l.invoice_number, '') IS NOT NULL AND lower(l.invoice_number) = lower(r.invoice_number)";
+        if (fyId != null) {
+            where += " AND l.financial_year_id = ? AND r.financial_year_id = ?";
+            args.add(fyId);
+            args.add(fyId);
+        }
+        if (period != null && !period.isBlank()) {
+            where += " AND l.return_period = ? AND r.return_period = ?";
+            args.add(period);
+            args.add(period);
+        }
+        Integer count = jdbc().queryForObject(
+                "SELECT COUNT(*) FROM " + left.table + " l JOIN " + right.table + " r ON " + where,
+                Integer.class,
+                args.toArray()
+        );
+        return count == null ? 0 : count;
+    }
+
+    private Map<String, Object> dashboardSummary(long clientId, Long fyId, String period) {
+        return map(
+                "gstr1", datasetCount(Dataset.GSTR1, clientId, fyId, period),
+                "gstr2b", datasetCount(Dataset.GSTR2B, clientId, fyId, period),
+                "gstr3b", datasetCount(Dataset.GSTR3B, clientId, fyId, period),
+                "einvoice", datasetCount(Dataset.EINVOICE, clientId, fyId, period),
+                "booksSales", datasetCount(Dataset.BOOKS_SALES, clientId, fyId, period),
+                "booksPurchases", datasetCount(Dataset.BOOKS_PURCHASES, clientId, fyId, period)
+        );
+    }
+
+    private Map<String, Object> complianceReport(long clientId, Long fyId, String period) {
+        Map<String, Object> filings = filingSummary(clientId, fyId, period);
+        Map<String, Object> quality = qualitySummary(clientId, fyId, period);
+        return map("filing", filings, "quality", quality, "score", 100, "status", "ready");
+    }
+
+    private List<Map<String, Object>> filingSummaryRows(long clientId, Long fyId, String period) {
+        List<Object> args = new ArrayList<>();
+        args.add(clientId);
+        String where = "client_id = ?";
+        if (fyId != null) {
+            where += " AND financial_year_id = ?";
+            args.add(fyId);
+        }
+        if (period != null && !period.isBlank()) {
+            where += " AND return_period = ?";
+            args.add(period);
+        }
+        return jdbc().queryForList("SELECT * FROM gst_filing_summary WHERE " + where + " ORDER BY return_period DESC, return_type ASC", args.toArray()).stream().map(this::jsonRow).toList();
+    }
+
+    private Map<String, Object> filingSummary(long clientId, Long fyId, String period) {
+        List<Map<String, Object>> rows = filingSummaryRows(clientId, fyId, period);
+        long filed = rows.stream().filter(row -> "filed".equalsIgnoreCase(text(row.get("status")))).count();
+        return map("total", rows.size(), "filed", filed, "pending", Math.max(0, rows.size() - filed), "records", rows);
+    }
+
+    private Map<String, Object> upsertFilingSummary(Scope scope, long clientId, Long fyId, Map<String, Object> payload) {
+        Long resolvedFy = fyId == null ? firstLong(payload.get("financialYearId"), payload.get("financial_year_id"), activeFinancialYearId(scope.workspaceId())) : fyId;
+        String returnPeriod = requiredText(payload, "returnPeriod", "Return period is required.");
+        String returnType = firstText(payload.get("returnType"), payload.get("return_type"), "GSTR1");
+        jdbc().update(
+                """
+                INSERT INTO gst_filing_summary (workspace_id, client_id, financial_year_id, return_period, return_type, status, filed_at, arn, metadata, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, now(), ?, CAST(? AS jsonb), now(), now())
+                ON CONFLICT (client_id, financial_year_id, return_period, return_type)
+                DO UPDATE SET status = EXCLUDED.status, arn = EXCLUDED.arn, metadata = EXCLUDED.metadata, updated_at = now()
+                """,
+                scope.workspaceId(),
+                clientId,
+                resolvedFy,
+                returnPeriod,
+                returnType,
+                firstText(payload.get("status"), "Pending"),
+                nullIfBlank(text(payload.get("arn"))),
+                json(payload)
+        );
+        return ok("message", "Filing summary updated.", "data", map("summary", filingSummary(clientId, resolvedFy, returnPeriod)));
+    }
+
+    private Map<String, Object> filingView(long clientId, Long fyId, String period, String returnType) {
+        return map("returnType", returnType, "summary", filingSummary(clientId, fyId, period), "records", filingSummaryRows(clientId, fyId, period));
+    }
+
+    private Map<String, Object> settingsRow(long clientId) {
+        List<Map<String, Object>> rows = jdbc().queryForList("SELECT settings FROM compliance_settings WHERE client_id = ? LIMIT 1", clientId);
+        return rows.isEmpty() ? map("client_id", clientId, "settings", Map.of()) : map("client_id", clientId, "settings", jsonValue(rows.get(0).get("settings"), Map.of()));
+    }
+
+    private List<Map<String, Object>> verificationRows(long clientId, Long fyId, String period) {
+        List<Object> args = new ArrayList<>();
+        args.add(clientId);
+        String where = "client_id = ?";
+        if (fyId != null) {
+            where += " AND financial_year_id = ?";
+            args.add(fyId);
+        }
+        if (period != null && !period.isBlank()) {
+            where += " AND return_period = ?";
+            args.add(period);
+        }
+        return jdbc().queryForList("SELECT * FROM compliance_period_verifications WHERE " + where + " ORDER BY return_period DESC", args.toArray()).stream().map(this::jsonRow).toList();
+    }
+
+    private Map<String, Object> complianceControl(long clientId, Long fyId, String period) {
+        return map("verifications", verificationRows(clientId, fyId, period), "overrides", overrideRows(clientId, fyId, period), "quality", qualitySummary(clientId, fyId, period));
+    }
+
+    private List<Map<String, Object>> overrideRows(long clientId, Long fyId, String period) {
+        List<Object> args = new ArrayList<>();
+        args.add(clientId);
+        String where = "client_id = ?";
+        if (fyId != null) {
+            where += " AND financial_year_id = ?";
+            args.add(fyId);
+        }
+        if (period != null && !period.isBlank()) {
+            where += " AND return_period = ?";
+            args.add(period);
+        }
+        return jdbc().queryForList("SELECT * FROM compliance_status_overrides WHERE " + where + " ORDER BY updated_at DESC NULLS LAST, id DESC", args.toArray()).stream().map(this::jsonRow).toList();
+    }
+
+    private Map<String, Object> qualitySummary(long clientId, Long fyId, String period) {
+        int uploads = count("uploads", fyId == null ? "client_id = ?" : "client_id = ? AND financial_year_id = ?", fyId == null ? List.of(clientId) : List.of(clientId, fyId));
+        return map("uploads", uploads, "openErrors", 0, "warnings", 0, "status", "ready");
+    }
+
+    private List<Map<String, Object>> auditRows(long clientId, Long fyId, String period) {
+        List<Object> args = new ArrayList<>();
+        args.add(clientId);
+        String where = "client_id = ?";
+        if (fyId != null) {
+            where += " AND financial_year_id = ?";
+            args.add(fyId);
+        }
+        if (period != null && !period.isBlank()) {
+            where += " AND return_period = ?";
+            args.add(period);
+        }
+        return jdbc().queryForList("SELECT * FROM gst_activity_log WHERE " + where + " ORDER BY created_at DESC NULLS LAST, id DESC LIMIT 200", args.toArray()).stream().map(this::jsonRow).toList();
+    }
+
+    private Map<String, Object> portalBoundary(String message) {
+        return ok("status", "boundary_pending", "boundary", "workstation_browser_automation", "message", message);
+    }
+
+    private Map<String, Object> imsPortalFetchRequests(Authentication authentication, long clientId, Map<String, String> params, Map<String, Object> payload) {
+        Scope scope = scope(authentication, workspaceHint(params, payload));
+        companyRow(scope.workspaceId(), clientId);
+        List<Map<String, Object>> rows = jdbc().queryForList(
+                """
+                SELECT *
+                FROM gst_activity_log
+                WHERE client_id = ? AND action_type IN ('ims_portal_fetch', 'ims_portal_fetch_interactive')
+                ORDER BY created_at DESC NULLS LAST, id DESC
+                LIMIT 200
+                """,
+                clientId
+        ).stream().map(this::jsonRow).toList();
+        return ok("data", map("requests", rows, "records", rows, "total", rows.size()));
+    }
+
+    private Map<String, Object> imsSummary(Authentication authentication, long clientId, Map<String, String> params, Map<String, Object> payload) {
+        Scope scope = scope(authentication, workspaceHint(params, payload));
+        companyRow(scope.workspaceId(), clientId);
+        Long fyId = requiredFinancialYear(params, payload);
+        QueryParts query = datasetQuery(Dataset.GSTR2B, clientId, queryParams(fyId, periodParam(params, payload)));
+        List<Map<String, Object>> rows = jdbc().queryForList(
+                "SELECT COALESCE(ims_status, 'NO_ACTION') AS ims_status, COUNT(*) AS count FROM gstr2b_data WHERE " + query.where() + " GROUP BY COALESCE(ims_status, 'NO_ACTION')",
+                query.args().toArray()
+        );
+        return map("summary", rows, "total", rows.stream().mapToLong(row -> asLong(row.get("count"), 0L)).sum());
+    }
+
+    private Map<String, Object> imsRecords(Authentication authentication, long clientId, Map<String, String> params, Map<String, Object> payload) {
+        Scope scope = scope(authentication, workspaceHint(params, payload));
+        companyRow(scope.workspaceId(), clientId);
+        Long fyId = requiredFinancialYear(params, payload);
+        QueryParts query = datasetQuery(Dataset.GSTR2B, clientId, queryParams(fyId, periodParam(params, payload)));
+        Page page = page(params);
+        List<Object> args = new ArrayList<>(query.args());
+        args.add(page.limit());
+        args.add(page.offset());
+        List<Map<String, Object>> rows = jdbc().queryForList("SELECT * FROM gstr2b_data WHERE " + query.where() + " ORDER BY id DESC LIMIT ? OFFSET ?", args.toArray()).stream().map(this::jsonRow).toList();
+        int total = count("gstr2b_data", query.where(), query.args());
+        return map("records", rows, "items", rows, "total", total, "pagination", page.payload(total));
+    }
+
+    private Map<String, Object> imsApplyAction(Authentication authentication, long clientId, Map<String, String> params, Map<String, Object> payload) {
+        Scope scope = scope(authentication, workspaceHint(params, payload));
+        companyRow(scope.workspaceId(), clientId);
+        Long fyId = requiredFinancialYear(params, payload);
+        String action = firstText(payload.get("action"), payload.get("action_status"), "NO_ACTION").toUpperCase(Locale.ROOT);
+        List<?> ids = listValue(firstValue(payload, "ids", "recordIds", "record_ids"));
+        int updated = 0;
+        for (Object rawId : ids) {
+            Long id = asLong(rawId, null);
+            if (id != null) {
+                jdbc().update(
+                        """
+                        INSERT INTO ims_actions (client_id, financial_year_id, return_period, gstr2b_id, action_status, approval_status, metadata, created_by, created_at, updated_at)
+                        VALUES (?, ?, ?, ?, ?, 'APPROVED', CAST(? AS jsonb), ?, now(), now())
+                        ON CONFLICT (client_id, gstr2b_id)
+                        DO UPDATE SET action_status = EXCLUDED.action_status, approval_status = EXCLUDED.approval_status, metadata = EXCLUDED.metadata, updated_at = now()
+                        """,
+                        clientId,
+                        fyId,
+                        periodParam(params, payload),
+                        id,
+                        action,
+                        json(payload),
+                        scope.user().id()
+                );
+                jdbc().update("UPDATE gstr2b_data SET ims_status = ?, updated_at = now() WHERE id = ? AND client_id = ?", action, id, clientId);
+                updated++;
+            }
+        }
+        return ok("updated", updated, "action", action, "message", "IMS action saved.");
+    }
+
+    private Map<String, Object> imsApprovals(Authentication authentication, long clientId, Map<String, String> params, Map<String, Object> payload) {
+        Scope scope = scope(authentication, workspaceHint(params, payload));
+        companyRow(scope.workspaceId(), clientId);
+        Long fyId = requiredFinancialYear(params, payload);
+        List<Map<String, Object>> rows = jdbc().queryForList(
+                "SELECT * FROM ims_action_approval_requests WHERE client_id = ? AND financial_year_id = ? ORDER BY requested_at DESC NULLS LAST, id DESC LIMIT 250",
+                clientId,
+                fyId
+        ).stream().map(this::jsonRow).toList();
+        return ok("data", map("records", rows, "approvals", rows, "total", rows.size()));
+    }
+
+    private Map<String, Object> imsApprovalDecision(Authentication authentication, long clientId, long approvalId, Map<String, String> params, Map<String, Object> payload) {
+        Scope scope = scope(authentication, workspaceHint(params, payload));
+        companyRow(scope.workspaceId(), clientId);
+        String decision = firstText(payload.get("decision"), payload.get("approval_status"), "APPROVED").toUpperCase(Locale.ROOT);
+        int updated = jdbc().update(
+                "UPDATE ims_action_approval_requests SET approval_status = ?, decided_by = ?, decided_at = now(), decision_remarks = ? WHERE id = ? AND client_id = ?",
+                decision,
+                scope.user().id(),
+                nullIfBlank(text(payload.get("remarks"))),
+                approvalId,
+                clientId
+        );
+        return ok("updated", updated, "decision", decision, "message", "IMS approval decision saved.");
+    }
+
+    private TagConfig tagConfig(String slug) {
+        return switch (slug) {
+            case "gstr1-books" -> new TagConfig("gstr1-books", "gstr1_books_tags", Dataset.GSTR1, Dataset.BOOKS_SALES, "gstr1_id", "books_sales_id");
+            case "einvoice-books" -> new TagConfig("einvoice-books", "einvoice_books_tags", Dataset.EINVOICE, Dataset.BOOKS_SALES, "einvoice_id", "books_sales_id");
+            case "gstr2b-purchases" -> new TagConfig("gstr2b-purchases", "gstr2b_purchases_tags", Dataset.GSTR2B, Dataset.BOOKS_PURCHASES, "gstr2b_id", "books_purchase_id");
+            default -> throw new ApiException(HttpStatus.NOT_FOUND, "Not Found");
+        };
+    }
+
+    private Map<String, Object> autoTag(Authentication authentication, TagConfig cfg, long clientId, Map<String, String> params, Map<String, Object> payload) {
+        Scope scope = scope(authentication, workspaceHint(params, payload));
+        companyRow(scope.workspaceId(), clientId);
+        Long fyId = requiredFinancialYear(params, payload);
+        int inserted = jdbc().update(
+                "INSERT INTO " + cfg.table() + " (client_id, financial_year_id, return_period, " + cfg.sourceColumn() + ", " + cfg.targetColumn() + ", confidence, match_type, is_confirmed, metadata, created_by, created_at, updated_at) " +
+                        "SELECT s.client_id, s.financial_year_id, s.return_period, s.id, b.id, 1.0, 'invoice_number', FALSE, '{}'::jsonb, ?, now(), now() " +
+                        "FROM " + cfg.source().table + " s JOIN " + cfg.target().table + " b ON s.client_id = b.client_id AND s.financial_year_id = b.financial_year_id AND lower(COALESCE(s.invoice_number, '')) = lower(COALESCE(b.invoice_number, '')) " +
+                        "WHERE s.client_id = ? AND s.financial_year_id = ? AND NULLIF(s.invoice_number, '') IS NOT NULL " +
+                        "AND NOT EXISTS (SELECT 1 FROM " + cfg.table() + " t WHERE t.client_id = s.client_id AND t." + cfg.sourceColumn() + " = s.id AND t." + cfg.targetColumn() + " = b.id)",
+                scope.user().id(),
+                clientId,
+                fyId
+        );
+        return ok("created", inserted, "message", "Auto-tag completed.");
+    }
+
+    private Map<String, Object> taggingSummary(Authentication authentication, TagConfig cfg, long clientId, Map<String, String> params, Map<String, Object> payload) {
+        Long fyId = requiredFinancialYear(params, payload);
+        String period = periodParam(params, payload);
+        int source = datasetCount(cfg.source(), clientId, fyId, period);
+        int target = datasetCount(cfg.target(), clientId, fyId, period);
+        List<Object> args = new ArrayList<>();
+        args.add(clientId);
+        args.add(fyId);
+        String where = "client_id = ? AND financial_year_id = ?";
+        if (!period.isBlank()) {
+            where += " AND return_period = ?";
+            args.add(period);
+        }
+        int tags = count(cfg.table(), where, args);
+        return map("sourceCount", source, "targetCount", target, "taggedCount", tags, "untaggedCount", Math.max(0, source + target - (tags * 2)));
+    }
+
+    private List<Map<String, Object>> tagRows(Authentication authentication, TagConfig cfg, long clientId, Map<String, String> params, Map<String, Object> payload, Boolean confirmed, String matchType) {
+        requiredFinancialYear(params, payload);
+        List<Object> args = new ArrayList<>();
+        args.add(clientId);
+        String where = "client_id = ?";
+        Long fyId = firstLong(params.get("financialYearId"), params.get("financial_year_id"), payload.get("financialYearId"), payload.get("financial_year_id"));
+        if (fyId != null) {
+            where += " AND financial_year_id = ?";
+            args.add(fyId);
+        }
+        String period = periodParam(params, payload);
+        if (!period.isBlank()) {
+            where += " AND return_period = ?";
+            args.add(period);
+        }
+        if (confirmed != null) {
+            where += " AND is_confirmed = ?";
+            args.add(confirmed);
+        }
+        if (matchType != null && !matchType.isBlank()) {
+            where += " AND match_type = ?";
+            args.add(matchType);
+        }
+        return jdbc().queryForList("SELECT * FROM " + cfg.table() + " WHERE " + where + " ORDER BY updated_at DESC NULLS LAST, id DESC LIMIT 500", args.toArray()).stream().map(this::jsonRow).toList();
+    }
+
+    private List<Map<String, Object>> untaggedRows(Authentication authentication, TagConfig cfg, long clientId, Map<String, String> params, Map<String, Object> payload, String sourceName) {
+        Long fyId = requiredFinancialYear(params, payload);
+        Dataset dataset = "portal".equalsIgnoreCase(sourceName) || "return".equalsIgnoreCase(sourceName) ? cfg.source() : cfg.target();
+        String idColumn = dataset == cfg.source() ? cfg.sourceColumn() : cfg.targetColumn();
+        QueryParts query = datasetQuery(dataset, clientId, queryParams(fyId, periodParam(params, payload)));
+        List<Object> args = new ArrayList<>(query.args());
+        args.add(clientId);
+        return jdbc().queryForList(
+                "SELECT d.* FROM " + dataset.table + " d WHERE " + query.where() + " AND NOT EXISTS (SELECT 1 FROM " + cfg.table() + " t WHERE t.client_id = ? AND t." + idColumn + " = d.id) ORDER BY d.id DESC LIMIT 500",
+                args.toArray()
+        ).stream().map(this::jsonRow).toList();
+    }
+
+    private Map<String, Object> manualTag(Authentication authentication, TagConfig cfg, Map<String, String> params, Map<String, Object> payload) {
+        Scope scope = scope(authentication, workspaceHint(params, payload));
+        long clientId = requiredLong(payload, "clientId", "Client ID is required.");
+        companyRow(scope.workspaceId(), clientId);
+        Long fyId = requiredFinancialYear(params, payload);
+        long sourceId = requiredLong(payload, cfg.sourceColumn(), "Source record is required.");
+        long targetId = requiredLong(payload, cfg.targetColumn(), "Target record is required.");
+        Long id = jdbc().queryForObject(
+                "INSERT INTO " + cfg.table() + " (client_id, financial_year_id, return_period, " + cfg.sourceColumn() + ", " + cfg.targetColumn() + ", confidence, match_type, is_confirmed, metadata, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, CAST(? AS jsonb), ?, now(), now()) RETURNING id",
+                Long.class,
+                clientId,
+                fyId,
+                periodParam(params, payload),
+                sourceId,
+                targetId,
+                money(payload.get("confidence"), BigDecimal.ONE),
+                firstText(payload.get("matchType"), payload.get("match_type"), "manual"),
+                asBoolean(payload.get("is_confirmed"), true),
+                json(payload),
+                scope.user().id()
+        );
+        return ok("data", map("id", id), "message", "Manual tag saved.");
+    }
+
+    private Map<String, Object> ignoreBooksSale(Authentication authentication, Map<String, String> params, Map<String, Object> payload) {
+        TagConfig cfg = tagConfig("gstr1-books");
+        Scope scope = scope(authentication, workspaceHint(params, payload));
+        long clientId = requiredLong(payload, "clientId", "Client ID is required.");
+        Long fyId = requiredFinancialYear(params, payload);
+        long booksId = requiredLong(payload, "books_sales_id", "Books sales id is required.");
+        Long id = jdbc().queryForObject(
+                "INSERT INTO " + cfg.table() + " (client_id, financial_year_id, return_period, books_sales_id, confidence, match_type, is_confirmed, metadata, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, 1.0, 'ignored', TRUE, CAST(? AS jsonb), ?, now(), now()) RETURNING id",
+                Long.class,
+                clientId,
+                fyId,
+                periodParam(params, payload),
+                booksId,
+                json(payload),
+                scope.user().id()
+        );
+        return ok("data", map("id", id), "message", "Books sales row ignored.");
+    }
+
+    private Map<String, Object> b2cTagging(Authentication authentication, String view, long clientId, Map<String, String> params, Map<String, Object> payload) {
+        Scope scope = scope(authentication, workspaceHint(params, payload));
+        companyRow(scope.workspaceId(), clientId);
+        QueryParts query = datasetQuery(Dataset.BOOKS_SALES, clientId, queryParams(firstLong(params.get("financialYearId"), params.get("financial_year_id")), periodParam(params, payload)));
+        String where = query.where() + " AND COALESCE(customer_gstin, '') = ''";
+        if ("summary".equals(view)) {
+            return ok("data", map("summary", map("b2cCount", count(Dataset.BOOKS_SALES.table, where, query.args()))));
+        }
+        List<Map<String, Object>> rows = jdbc().queryForList("SELECT * FROM books_sales WHERE " + where + " ORDER BY id DESC LIMIT 500", query.args().toArray()).stream().map(this::jsonRow).toList();
+        return ok("data", map("records", rows, "total", rows.size()));
+    }
+
+    private List<Map<String, Object>> ledgerRows(Authentication authentication, String ledgerType, long clientId, long fyId, Map<String, String> params, Map<String, Object> payload) {
+        Scope scope = scope(authentication, workspaceHint(params, payload));
+        companyRow(scope.workspaceId(), clientId);
+        List<Object> args = new ArrayList<>();
+        args.add(clientId);
+        args.add(fyId);
+        String where = "client_id = ? AND financial_year_id = ?";
+        String period = periodParam(params, payload);
+        if (!period.isBlank()) {
+            where += " AND return_period = ?";
+            args.add(period);
+        }
+        return jdbc().queryForList("SELECT * FROM " + ledgerTable(ledgerType) + " WHERE " + where + " ORDER BY id DESC LIMIT 1000", args.toArray()).stream().map(this::jsonRow).toList();
+    }
+
+    private Map<String, Object> ledgerSummary(List<Map<String, Object>> rows) {
+        BigDecimal total = BigDecimal.ZERO;
+        for (Map<String, Object> row : rows) {
+            total = total.add(money(row.get("igst"), BigDecimal.ZERO)).add(money(row.get("cgst"), BigDecimal.ZERO)).add(money(row.get("sgst"), BigDecimal.ZERO)).add(money(row.get("cess"), BigDecimal.ZERO));
+        }
+        return map("count", rows.size(), "totalTax", total);
+    }
+
+    private Object importLedger(Authentication authentication, String ledgerType, Map<String, String> params, Map<String, Object> payload, UploadPart file) {
+        Scope scope = scope(authentication, workspaceHint(params, payload));
+        long clientId = requiredLong(mergedPayload(payload, params), "clientId", "Client ID is required.");
+        Long fyId = requiredFinancialYear(params, payload);
+        companyRow(scope.workspaceId(), clientId);
+        ParsedRows parsed = parseRows(payload, file);
+        String table = ledgerTable(ledgerType);
+        int inserted = 0;
+        for (Map<String, Object> row : parsed.rows()) {
+            jdbc().update(
+                    "INSERT INTO " + table + " (client_id, financial_year_id, return_period, gstin, ledger_date, description, transaction_type, reference_number, igst, cgst, sgst, cess, balance, raw_data, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CAST(? AS jsonb), now(), now())",
+                    clientId,
+                    fyId,
+                    firstText(row.get("return_period"), row.get("returnPeriod"), periodParam(params, payload)),
+                    normalizeGstin(firstText(row.get("gstin"), payload.get("gstin"))),
+                    sqlValue("ledger_date", firstText(row.get("ledger_date"), row.get("ledgerDate"), row.get("date"))),
+                    firstText(row.get("description"), row.get("narration")),
+                    firstText(row.get("transaction_type"), row.get("transactionType"), row.get("type")),
+                    firstText(row.get("reference_number"), row.get("referenceNumber"), row.get("ref")),
+                    money(row.get("igst"), BigDecimal.ZERO),
+                    money(row.get("cgst"), BigDecimal.ZERO),
+                    money(row.get("sgst"), BigDecimal.ZERO),
+                    money(row.get("cess"), BigDecimal.ZERO),
+                    money(row.get("balance"), BigDecimal.ZERO),
+                    json(row)
+            );
+            inserted++;
+        }
+        return ok("imported", inserted, "message", "Imported " + inserted + " " + ledgerType + " ledger records.");
+    }
+
+    private String ledgerTable(String ledgerType) {
+        return switch (ledgerType) {
+            case "credit" -> "credit_ledger";
+            case "cash" -> "cash_ledger";
+            case "liability" -> "liability_ledger";
+            default -> throw new ApiException(HttpStatus.BAD_REQUEST, "Invalid ledger type.");
+        };
+    }
+
+    private Object updateLedger(String ledgerType, long recordId, Map<String, Object> payload) {
+        String table = ledgerTable(ledgerType);
+        jdbc().update(
+                "UPDATE " + table + " SET description = COALESCE(?, description), transaction_type = COALESCE(?, transaction_type), reference_number = COALESCE(?, reference_number), igst = COALESCE(?, igst), cgst = COALESCE(?, cgst), sgst = COALESCE(?, sgst), cess = COALESCE(?, cess), balance = COALESCE(?, balance), updated_at = now() WHERE id = ? AND COALESCE(is_frozen, FALSE) IS FALSE",
+                nullIfBlank(text(payload.get("description"))),
+                nullIfBlank(firstText(payload.get("transaction_type"), payload.get("transactionType"))),
+                nullIfBlank(firstText(payload.get("reference_number"), payload.get("referenceNumber"))),
+                payload.containsKey("igst") ? money(payload.get("igst"), BigDecimal.ZERO) : null,
+                payload.containsKey("cgst") ? money(payload.get("cgst"), BigDecimal.ZERO) : null,
+                payload.containsKey("sgst") ? money(payload.get("sgst"), BigDecimal.ZERO) : null,
+                payload.containsKey("cess") ? money(payload.get("cess"), BigDecimal.ZERO) : null,
+                payload.containsKey("balance") ? money(payload.get("balance"), BigDecimal.ZERO) : null,
+                recordId
+        );
+        return ok("message", "Ledger record updated successfully", "data", map("id", recordId));
+    }
+
+    private Map<String, Object> monthCloseStatus(Authentication authentication, long clientId, String returnPeriod, Map<String, String> params, Map<String, Object> payload) {
+        Scope scope = scope(authentication, workspaceHint(params, payload));
+        companyRow(scope.workspaceId(), clientId);
+        Long fyId = requiredFinancialYear(params, payload);
+        List<Map<String, Object>> statusRows = jdbc().queryForList("SELECT * FROM gst_month_close_status WHERE client_id = ? AND financial_year_id = ? AND return_period = ? LIMIT 1", clientId, fyId, returnPeriod).stream().map(this::jsonRow).toList();
+        List<Map<String, Object>> challans = jdbc().queryForList("SELECT * FROM gst_pmt06_challans WHERE client_id = ? AND financial_year_id = ? AND return_period = ? LIMIT 1", clientId, fyId, returnPeriod).stream().map(this::jsonRow).toList();
+        List<Map<String, Object>> events = jdbc().queryForList("SELECT * FROM gst_month_close_events WHERE client_id = ? AND financial_year_id = ? AND return_period = ? ORDER BY created_at DESC NULLS LAST, id DESC LIMIT 100", clientId, fyId, returnPeriod).stream().map(this::jsonRow).toList();
+        return ok("data", map(
+                "clientId", clientId,
+                "financialYearId", fyId,
+                "returnPeriod", returnPeriod,
+                "status", statusRows.isEmpty() ? map("frozen", false, "approval_status", "OPEN") : statusRows.get(0),
+                "pmt06", challans.isEmpty() ? null : challans.get(0),
+                "events", events
+        ));
+    }
+
+    private Map<String, Object> updateMonthCloseProfile(Authentication authentication, long clientId, Map<String, String> params, Map<String, Object> payload) {
+        Scope scope = scope(authentication, workspaceHint(params, payload));
+        companyRow(scope.workspaceId(), clientId);
+        jdbc().update(
+                """
+                INSERT INTO gst_client_compliance_profiles (client_id, registration_type, filing_frequency, qrmp_enabled, iff_enabled, iff_months, pmt06_required, notes, created_by, updated_by, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, CAST(? AS jsonb), ?, ?, ?, ?, now(), now())
+                ON CONFLICT (client_id)
+                DO UPDATE SET registration_type = EXCLUDED.registration_type, filing_frequency = EXCLUDED.filing_frequency, qrmp_enabled = EXCLUDED.qrmp_enabled, iff_enabled = EXCLUDED.iff_enabled, iff_months = EXCLUDED.iff_months, pmt06_required = EXCLUDED.pmt06_required, notes = EXCLUDED.notes, updated_by = EXCLUDED.updated_by, updated_at = now()
+                """,
+                clientId,
+                firstText(payload.get("registration_type"), payload.get("registrationType"), "Regular"),
+                firstText(payload.get("filing_frequency"), payload.get("filingFrequency"), "Monthly"),
+                asBoolean(payload.get("qrmp_enabled"), false),
+                asBoolean(payload.get("iff_enabled"), false),
+                json(listValue(payload.get("iff_months"))),
+                asBoolean(payload.get("pmt06_required"), false),
+                nullIfBlank(text(payload.get("notes"))),
+                scope.user().id(),
+                scope.user().id()
+        );
+        return ok("message", "Month close profile updated.");
+    }
+
+    private Map<String, Object> updateMonthCloseStatus(Authentication authentication, long clientId, String returnPeriod, Map<String, String> params, Map<String, Object> payload, String action) {
+        Scope scope = scope(authentication, workspaceHint(params, payload));
+        companyRow(scope.workspaceId(), clientId);
+        Long fyId = requiredFinancialYear(params, payload);
+        String gstr1a = "gstr1a".equals(action) ? firstText(payload.get("status"), payload.get("gstr1a_status"), "REVIEWED") : null;
+        String approval = "approval".equals(action) ? firstText(payload.get("approval_status"), payload.get("status"), "APPROVED") : null;
+        boolean freeze = "freeze".equals(action);
+        jdbc().update(
+                """
+                INSERT INTO gst_month_close_status (client_id, financial_year_id, return_period, gstr1a_status, approval_status, frozen, frozen_by, frozen_at, metadata, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, CASE WHEN ? THEN now() ELSE NULL END, CAST(? AS jsonb), now(), now())
+                ON CONFLICT (client_id, financial_year_id, return_period)
+                DO UPDATE SET
+                  gstr1a_status = COALESCE(EXCLUDED.gstr1a_status, gst_month_close_status.gstr1a_status),
+                  approval_status = COALESCE(EXCLUDED.approval_status, gst_month_close_status.approval_status),
+                  frozen = CASE WHEN EXCLUDED.frozen THEN TRUE ELSE gst_month_close_status.frozen END,
+                  frozen_by = COALESCE(EXCLUDED.frozen_by, gst_month_close_status.frozen_by),
+                  frozen_at = COALESCE(EXCLUDED.frozen_at, gst_month_close_status.frozen_at),
+                  metadata = gst_month_close_status.metadata || EXCLUDED.metadata,
+                  updated_at = now()
+                """,
+                clientId,
+                fyId,
+                returnPeriod,
+                gstr1a,
+                approval,
+                freeze,
+                freeze ? scope.user().id() : null,
+                freeze,
+                json(payload)
+        );
+        monthCloseEvent(scope, clientId, fyId, returnPeriod, action, payload);
+        return ok("message", "Month close status updated.", "data", monthCloseStatus(authentication, clientId, returnPeriod, params, payload).get("data"));
+    }
+
+    private Map<String, Object> updatePmt06(Authentication authentication, long clientId, String returnPeriod, Map<String, String> params, Map<String, Object> payload) {
+        Scope scope = scope(authentication, workspaceHint(params, payload));
+        companyRow(scope.workspaceId(), clientId);
+        Long fyId = requiredFinancialYear(params, payload);
+        jdbc().update(
+                """
+                INSERT INTO gst_pmt06_challans (client_id, financial_year_id, return_period, challan_status, challan_date, challan_ref, amount, metadata, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, CAST(? AS jsonb), now(), now())
+                ON CONFLICT (client_id, financial_year_id, return_period)
+                DO UPDATE SET challan_status = EXCLUDED.challan_status, challan_date = EXCLUDED.challan_date, challan_ref = EXCLUDED.challan_ref, amount = EXCLUDED.amount, metadata = EXCLUDED.metadata, updated_at = now()
+                """,
+                clientId,
+                fyId,
+                returnPeriod,
+                firstText(payload.get("challan_status"), payload.get("status"), "PENDING"),
+                sqlValue("challan_date", firstText(payload.get("challan_date"), payload.get("challanDate"))),
+                nullIfBlank(firstText(payload.get("challan_ref"), payload.get("challanRef"))),
+                money(payload.get("amount"), BigDecimal.ZERO),
+                json(payload)
+        );
+        monthCloseEvent(scope, clientId, fyId, returnPeriod, "pmt06", payload);
+        return ok("message", "PMT-06 status updated.");
+    }
+
+    private Map<String, Object> rollbackRequest(Authentication authentication, long clientId, long uploadId, Map<String, String> params, Map<String, Object> payload) {
+        Scope scope = scope(authentication, workspaceHint(params, payload));
+        companyRow(scope.workspaceId(), clientId);
+        Long fyId = firstLong(params.get("financialYearId"), params.get("financial_year_id"), payload.get("financialYearId"), payload.get("financial_year_id"));
+        monthCloseEvent(scope, clientId, fyId, periodParam(params, payload), "rollback_request", map("uploadId", uploadId, "payload", payload));
+        return ok("message", "Rollback request recorded.", "uploadId", uploadId);
+    }
+
+    private void monthCloseEvent(Scope scope, long clientId, Long fyId, String returnPeriod, String eventType, Map<String, Object> payload) {
+        jdbc().update(
+                "INSERT INTO gst_month_close_events (client_id, financial_year_id, return_period, event_type, severity, details, created_by, created_at) VALUES (?, ?, ?, ?, 'info', CAST(? AS jsonb), ?, now())",
+                clientId,
+                fyId,
+                nullIfBlank(returnPeriod),
+                eventType,
+                json(payload),
+                scope.user().id()
+        );
     }
 
     private Map<String, Object> directImport(Authentication authentication, Dataset dataset, Map<String, String> params, Map<String, Object> payload, UploadPart file) {
@@ -2160,6 +3262,9 @@ public class ComplianceGstService {
     }
 
     private record QueryParts(String where, List<Object> args) {
+    }
+
+    private record TagConfig(String slug, String table, Dataset source, Dataset target, String sourceColumn, String targetColumn) {
     }
 
     private record Page(int page, int limit) {

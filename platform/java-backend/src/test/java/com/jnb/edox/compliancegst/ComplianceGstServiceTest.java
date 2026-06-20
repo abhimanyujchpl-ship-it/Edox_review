@@ -1,11 +1,9 @@
 package com.jnb.edox.compliancegst;
 
-import com.jnb.edox.api.ApiException;
 import com.jnb.edox.auth.AuthenticatedUser;
 import com.jnb.edox.platform.CorePlatformService;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.ObjectProvider;
-import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 
@@ -15,7 +13,6 @@ import java.util.List;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
@@ -80,13 +77,40 @@ class ComplianceGstServiceTest {
     }
 
     @Test
-    void go18ComplianceGstRoutesRemainPlatformNotFoundDuringGo17() {
+    void go18ComplianceGstRoutesAreHandledByJava() {
         ComplianceGstService service = service(new FakeJdbcTemplate());
+        Map<String, String> fyParams = Map.of("financialYearId", "100", "returnPeriod", "042026");
 
-        assertThatThrownBy(() -> service.handle(authentication(), "GET", "/reports/dashboard/20", Map.of(), Map.of(), null))
-                .isInstanceOf(ApiException.class)
-                .extracting("status")
-                .isEqualTo(HttpStatus.NOT_FOUND);
+        Map<String, Object> dashboard = cast(service.handle(authentication(), "GET", "/reports/dashboard/20", fyParams, Map.of(), null));
+        Map<String, Object> dashboardData = cast(dashboard.get("data"));
+        assertThat(cast(dashboardData.get("summary"))).containsKeys("gstr1", "gstr2b", "booksSales", "booksPurchases");
+        assertThat(cast(dashboardData.get("quality"))).containsEntry("status", "ready");
+
+        Map<String, Object> reconciliation = cast(service.handle(authentication(), "GET", "/reconciliation-v2/sales/summary/20", fyParams, Map.of(), null));
+        Map<String, Object> reconciliationData = cast(reconciliation.get("data"));
+        assertThat(cast(reconciliationData.get("summary"))).containsEntry("area", "sales");
+
+        Map<String, Object> tagging = cast(service.handle(authentication(), "GET", "/tagging/gstr1-books/summary/20", fyParams, Map.of(), null));
+        assertThat(cast(tagging.get("data"))).containsKeys("sourceCount", "targetCount", "taggedCount", "untaggedCount");
+
+        Map<String, Object> imsBoundary = cast(service.handle(authentication(), "POST", "/ims/fetch-portal/20", fyParams, Map.of(), null));
+        assertThat(imsBoundary)
+                .containsEntry("status", "boundary_pending")
+                .containsEntry("boundary", "workstation_browser_automation");
+
+        Map<String, Object> ledger = cast(service.handle(authentication(), "GET", "/ledgers/credit/20/100", Map.of(), Map.of(), null));
+        assertThat(cast(ledger.get("summary"))).containsEntry("count", 0);
+        assertThat((List<?>) ledger.get("data")).isEmpty();
+
+        Map<String, Object> monthClose = cast(service.handle(authentication(), "GET", "/month-close/20/period/042026", fyParams, Map.of(), null));
+        Map<String, Object> monthCloseData = cast(monthClose.get("data"));
+        assertThat(monthCloseData)
+                .containsEntry("clientId", 20L)
+                .containsEntry("financialYearId", 100L)
+                .containsEntry("returnPeriod", "042026");
+        assertThat(cast(monthCloseData.get("status")))
+                .containsEntry("frozen", false)
+                .containsEntry("approval_status", "OPEN");
     }
 
     @SuppressWarnings("unchecked")

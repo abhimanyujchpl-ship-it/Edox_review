@@ -36,4 +36,20 @@ class ComplianceGstRouteOwnershipTest {
                 .doesNotContain("http://127.0.0.1")
                 .doesNotContain("localhost:");
     }
+
+    @Test
+    void go18ComplianceGstRouteGroupsAreOwnedByJavaService() throws Exception {
+        String service = Files.readString(Path.of("src/main/java/com/jnb/edox/compliancegst/ComplianceGstService.java"));
+
+        assertThat(service)
+                .contains("reconciliation-v2")
+                .contains("reports")
+                .contains("ims")
+                .contains("tagging")
+                .contains("ledgers")
+                .contains("month-close")
+                .contains("workstation_browser_automation")
+                .doesNotContain("http://127.0.0.1")
+                .doesNotContain("localhost:");
+    }
 }
