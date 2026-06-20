@@ -20,3 +20,9 @@ Current baseline decision:
 Expected later Java migrations:
 
 - Domain-specific additive migrations after `V10` should use the next free Flyway version and avoid renumbering existing Java migrations.
+
+Runtime DDL policy:
+
+- Java production source under `src/main/java` must not create or alter schema at runtime.
+- Java-owned schema changes belong in this Flyway folder.
+- `JavaFrontendParityReadinessTest.java` includes a source guard that fails if production Java source reintroduces `CREATE TABLE`, `ALTER TABLE`, `CREATE INDEX`, or similar runtime DDL.

@@ -6,6 +6,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.stream.Stream;
 
@@ -63,6 +64,30 @@ class JavaFrontendParityReadinessTest {
                     .as("legacy sidecar port " + port)
                     .doesNotContain("localhost:" + port)
                     .doesNotContain("127.0.0.1:" + port);
+        }
+    }
+
+    @Test
+    void javaProductionSourceDoesNotCreateSchemaAtRuntime() throws Exception {
+        List<String> forbiddenRuntimeDdl = List.of(
+                "create table",
+                "alter table",
+                "create index",
+                "create unique index",
+                "drop table",
+                "metadata.create_all",
+                "create_all("
+        );
+
+        try (Stream<Path> files = Files.walk(SOURCE_ROOT)) {
+            for (Path file : files.filter(path -> path.toString().endsWith(".java")).toList()) {
+                String source = Files.readString(file).toLowerCase(Locale.ROOT);
+                for (String forbidden : forbiddenRuntimeDdl) {
+                    assertThat(source)
+                            .as("runtime DDL guard for " + file)
+                            .doesNotContain(forbidden);
+                }
+            }
         }
     }
 

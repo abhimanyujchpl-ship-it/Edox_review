@@ -9,20 +9,20 @@ Current base state:
 - Java backend: `platform/java-backend` on local port `8126`.
 - Single frontend: `platform/frontend` on local port `5513`.
 - Python rollback backend: `platform/backend` on local port `8116`.
-- Current completed gate: Go26 auth, role, license, and permission parity.
+- Current completed gate: Go27 runtime DDL and schema ownership cleanup.
 - Flyway: configured but disabled by default against the shared/current database.
 - Production cutover: not yet approved.
 
 ## Required Goes Summary
 
-Estimated remaining work: `9` core goes plus `1` post-cutover cleanup go.
+Estimated remaining work: `8` core goes plus `1` post-cutover cleanup go.
 
 | Go | Area | Status | Production Gate |
 | --- | --- | --- | --- |
 | 24 | Flyway cloned-DB rehearsal | Completed - schema-only local clone | Java migrations apply cleanly on an approved cloned DB. |
 | 25 | State-backed write acceptance | Completed - local clone API write/readback | Java writes persist correctly after Flyway creates state tables. |
 | 26 | Auth, role, license, and permission parity | Completed - live Java/Python parity rehearsal | Java matches Python for user/session/access behavior. |
-| 27 | Runtime DDL and schema ownership cleanup | Pending | No production Java path depends on runtime table creation. |
+| 27 | Runtime DDL and schema ownership cleanup | Completed - Java runtime DDL guard added | No production Java path depends on runtime table creation. |
 | 28 | File upload/download ownership | Pending | Java can serve and persist required module files. |
 | 29 | Payroll data cleanup and constraint readiness | Pending | Payroll orphan/entity audit exits cleanly or has approved exceptions. |
 | 30 | Collector and external automation boundary | Pending | Java owns backend APIs while local exe/browser automation remains external. |
@@ -142,23 +142,31 @@ Current verification:
 
 ## Go 27 - Runtime DDL And Schema Ownership Cleanup
 
-Status: `Pending`
+Status: `Completed - Java runtime DDL guard added`
 
 Goal: remove production dependency on runtime schema creation and move required Java-owned schema to Flyway.
 
 Tasks:
 
-- [ ] Re-audit Python runtime DDL and `metadata.create_all` sources.
-- [ ] Classify remaining runtime DDL as migrated, obsolete, or still required.
-- [ ] Add missing Flyway migrations for Java-owned tables.
-- [ ] Keep risky constraints deferred until data cleanup is complete.
-- [ ] Document any schema still owned by Python rollback.
+- [x] Re-audit Python runtime DDL and `metadata.create_all` sources.
+- [x] Classify remaining runtime DDL as migrated, obsolete, or still required.
+- [x] Confirm no missing Java-owned runtime DDL remains to move in this go.
+- [x] Keep risky constraints deferred until data cleanup is complete.
+- [x] Document any schema still owned by Python rollback.
 
 Acceptance:
 
-- [ ] Production Java startup does not need runtime DDL.
-- [ ] Flyway inventory matches Java route ownership.
-- [ ] Shared/current DB migration plan is explicit and reversible through backup/restore.
+- [x] Production Java startup does not need runtime DDL.
+- [x] Flyway inventory matches current Java route ownership through baseline plus Java migrations `V2`, `V3`, `V6`, `V7`, `V8`, `V9`, and `V10`.
+- [x] Shared/current DB migration plan is explicit and reversible through backup/restore.
+
+Current verification:
+
+- [x] Runtime DDL scan over `platform/java-backend/src/main/java` returned no production Java matches.
+- [x] Added Java regression guard `javaProductionSourceDoesNotCreateSchemaAtRuntime`.
+- [x] Java Maven test suite passed with `77` tests.
+- [x] Python rollback runtime DDL inventory documented in `docs/java-go27-runtime-ddl-schema-ownership.md`.
+- [x] No shared/current DB Flyway migration was run in this go.
 
 ## Go 28 - File Upload/Download Ownership
 
@@ -365,3 +373,4 @@ After every future Java production-readiness update:
 | 2026-06-20 | 24 | Completed guarded Flyway rehearsal against local public schema-only clone; baseline plus migrations through version `10` succeeded, Java started on clone port `8127`, and DB readiness reported Flyway `SUCCESS`. |
 | 2026-06-20 | 25 | Completed clone-backed state-write acceptance with API readbacks for 26AS, GST Portal, Compliance GST, Compliance TDS, External Connectors, and Workstation Agent; added reusable rehearsal script and narrowed missing-state-table write behavior. |
 | 2026-06-20 | 26 | Completed live auth/license/Master Admin parity rehearsal between Java `8126` and Python `8116`; added reusable parity script and documented `sai` full-access result. |
+| 2026-06-20 | 27 | Completed runtime DDL cleanup gate: Java production source has no schema-changing runtime DDL, a Java regression guard now enforces that, and remaining Python rollback DDL sources are documented. |
