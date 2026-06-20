@@ -759,6 +759,208 @@ class Form26asServiceDataDockTest {
                 .isEqualTo(HttpStatus.BAD_REQUEST);
     }
 
+    @Test
+    void portalForm26asSyncRoutesMatchPythonContract() {
+        AtomicReference<Map<String, Object>> state = stateReference(stateMap(
+                "clientYears", List.of(stateMap("id", "Y1", "clientId", "C1", "financialYear", "2025-26"))
+        ));
+        Form26asService service = service(state);
+
+        assertThat(String.valueOf(service.portalForm26asStatuses().get("statuses"))).contains("CAPTCHA Required", "Manual Upload Required", "Saved");
+
+        Map<String, Object> session = service.startPortalForm26asSync(null, stateMap(
+                "entity_id", "E1",
+                "entity_name", "Acme Ltd",
+                "client_id", "C1",
+                "financial_year", "2025-26",
+                "pan", "ABCDE1234F",
+                "portal_type", "TRACES",
+                "password", "secret",
+                "save_credentials", true
+        ));
+        String sessionId = String.valueOf(session.get("id"));
+        String syncBatchId = String.valueOf(session.get("sync_batch_id"));
+        assertThat(session)
+                .containsEntry("status", "Login Required")
+                .containsEntry("client_year_id", "Y1")
+                .containsEntry("source_type", "TRACES Portal");
+        assertThat(syncBatchId).startsWith("SYNC-");
+        assertThat(list(state.get(), "portalConsents")).hasSize(1);
+        assertThat(row(state.get(), "portalCredentialVault", 0)).containsEntry("session_id", sessionId);
+        assertThat(lastAuditAction(state.get())).isEqualTo("PORTAL_SYNC_TRIGGER");
+
+        Map<String, Object> loginStep = service.progressPortalForm26asSync(null, sessionId, stateMap("step", "login"));
+        assertThat(loginStep).containsEntry("status", "CAPTCHA Required");
+        assertThat(lastAuditAction(state.get())).isEqualTo("PORTAL_SYNC_STEP");
+
+        Map<String, Object> retryStep = service.progressPortalForm26asSync(null, sessionId, stateMap("step", "otp", "otp", "12"));
+        assertThat(retryStep)
+                .containsEntry("status", "Retry Required")
+                .containsEntry("error_message", "OTP failure");
+
+        Map<String, Object> captchaStep = service.progressPortalForm26asSync(null, sessionId, stateMap("step", "captcha", "captcha", "ABCD"));
+        assertThat(captchaStep).containsEntry("status", "Downloading");
+
+        MockMultipartFile file = new MockMultipartFile(
+                "file",
+                "portal26as.txt",
+                "text/plain",
+                """
+                        TAN|DEDUCTOR|SECTION|TRANSACTION_DATE|BOOKING_DATE|AMOUNT|TDS|DEPOSITED|QUARTER|REMARKS
+                        ABCD12345E|ABC Deductor|194J|2025-04-10|2025-04-11|1000|100|100|Q1|Booked
+                        """.getBytes(StandardCharsets.UTF_8)
+        );
+        Map<String, Object> upload = service.uploadPortalForm26asFallback(null, sessionId, file, "Manual Upload");
+        assertThat(map(upload, "session"))
+                .containsEntry("status", "Preview Ready")
+                .containsEntry("record_count", 1);
+        assertThat(row(upload, "parsedRows", 0))
+                .containsEntry("tan", "ABCD12345E")
+                .containsEntry("save_state", "Preview");
+        assertThat(row(state.get(), "form26ASSourceFiles", 0)).containsEntry("sync_batch_id", syncBatchId);
+        assertThat(row(state.get(), "uploadedDocuments", 0)).containsEntry("sourceTag", "Manual Upload");
+        assertThat(lastAuditAction(state.get())).isEqualTo("PORTAL_SYNC_PARSED");
+
+        Map<String, Object> preview = service.portalForm26asPreview(Map.of(
+                "entity_id", "E1",
+                "financial_year", "2025-26",
+                "search", "deductor",
+                "pageSize", "10"
+        ));
+        assertThat(preview)
+                .containsEntry("total", 1)
+                .containsEntry("page", 1)
+                .containsEntry("pageSize", 10);
+        assertThat(row(preview, "rows", 0)).containsEntry("deductor_name", "ABC Deductor");
+
+        Map<String, Object> sourceFile = service.portalForm26asSourceFile(syncBatchId);
+        assertThat(sourceFile)
+                .containsEntry("source_file_name", "portal26as.txt")
+                .containsEntry("source_type", "Manual Upload");
+
+        Map<String, Object> saved = service.savePortalForm26asBatch(null, stateMap("syncBatchId", syncBatchId));
+        assertThat(saved)
+                .containsEntry("status", "Saved")
+                .containsEntry("recordsSaved", 1);
+        assertThat(row(state.get(), "form26ASData", 0)).containsEntry("save_state", "Saved");
+        assertThat(lastAuditAction(state.get())).isEqualTo("FORM26AS_SAVE");
+
+        Form26asService.FileResponse download = service.downloadPortalForm26asBatch(syncBatchId, "xlsx");
+        String body = new String(download.content(), StandardCharsets.UTF_8);
+        assertThat(download.contentType()).isEqualTo("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+        assertThat(download.filename()).contains("26AS_2025-26_Acme_Ltd.xlsx");
+        assertThat(body)
+                .contains("TAN,Deductor Name,Section")
+                .contains("\"ABC Deductor\"");
+
+        Form26asService.FileResponse pdf = service.downloadPortalForm26asBatch(syncBatchId, "pdf");
+        assertThat(pdf.contentType()).isEqualTo("application/pdf");
+        assertThat(new String(pdf.content(), StandardCharsets.UTF_8)).contains("Form 26AS Export", "ABC Deductor");
+
+        Map<String, Object> retry = service.retryPortalForm26asSync(null, sessionId, stateMap("errorMessage", "Retry from user"));
+        assertThat(retry)
+                .containsEntry("status", "Retry Required")
+                .containsEntry("error_message", "Retry from user");
+        assertThat(lastAuditAction(state.get())).isEqualTo("PORTAL_SYNC_RETRY");
+
+        Map<String, Object> automation = service.startPortalForm26asAutomation(null, stateMap("sessionId", sessionId));
+        String runId = String.valueOf(automation.get("id"));
+        assertThat(automation)
+                .containsEntry("session_id", sessionId)
+                .containsEntry("status", "Manual Upload Required");
+        assertThat(String.valueOf(automation.get("message"))).contains("workstation agent");
+        assertThat(service.portalForm26asAutomationStatus(runId)).containsEntry("id", runId);
+
+        Map<String, Object> failedOtp = service.submitPortalForm26asAutomationOtp(null, runId, stateMap("otp", "1"));
+        assertThat(failedOtp)
+                .containsEntry("status", "Failed")
+                .containsEntry("error", "OTP failure");
+        Map<String, Object> acceptedOtp = service.submitPortalForm26asAutomationOtp(null, runId, stateMap("otp", "1234"));
+        assertThat(acceptedOtp).containsEntry("status", "CAPTCHA Required");
+        Map<String, Object> acceptedCaptcha = service.submitPortalForm26asAutomationCaptcha(null, runId, stateMap("captcha", "ABCD"));
+        assertThat(acceptedCaptcha).containsEntry("status", "Manual Upload Required");
+        assertThat(lastAuditAction(state.get())).isEqualTo("PORTAL_AUTOMATION_UPDATED");
+
+        Map<String, Object> history = service.portalForm26asHistory();
+        assertThat(list(history, "sessions")).hasSize(1);
+        assertThat(list(history, "history")).isNotEmpty();
+        assertThat(list(history, "audit")).isNotEmpty();
+
+        Map<String, Object> deleted = service.deletePortalForm26asCredentials(null, sessionId);
+        assertThat(deleted)
+                .containsEntry("deleted", 1)
+                .containsEntry("session_id", sessionId);
+        assertThat(list(state.get(), "portalCredentialVault")).isEmpty();
+        assertThat(lastAuditAction(state.get())).isEqualTo("PORTAL_CREDENTIAL_DELETED");
+    }
+
+    @Test
+    void portalForm26asValidationMatchesPythonContract() {
+        AtomicReference<Map<String, Object>> state = stateReference(stateMap());
+        Form26asService service = service(state);
+        MockMultipartFile file = new MockMultipartFile("file", "portal.txt", "text/plain", "row".getBytes(StandardCharsets.UTF_8));
+
+        assertThatThrownBy(() -> service.startPortalForm26asSync(null, stateMap("pan", "ABCDE1234F")))
+                .isInstanceOf(ApiException.class)
+                .extracting("status")
+                .isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThatThrownBy(() -> service.startPortalForm26asSync(null, stateMap("financial_year", "2025-26")))
+                .isInstanceOf(ApiException.class)
+                .extracting("status")
+                .isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThatThrownBy(() -> service.progressPortalForm26asSync(null, "MISSING", stateMap("step", "login")))
+                .isInstanceOf(ApiException.class)
+                .extracting("status")
+                .isEqualTo(HttpStatus.NOT_FOUND);
+
+        Map<String, Object> session = service.startPortalForm26asSync(null, stateMap("financial_year", "2025-26", "pan", "ABCDE1234F"));
+        String sessionId = String.valueOf(session.get("id"));
+        assertThatThrownBy(() -> service.progressPortalForm26asSync(null, sessionId, stateMap("step", "bad")))
+                .isInstanceOf(ApiException.class)
+                .extracting("status")
+                .isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThatThrownBy(() -> service.uploadPortalForm26asFallback(null, sessionId, null, "Manual Upload"))
+                .isInstanceOf(ApiException.class)
+                .extracting("status")
+                .isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThatThrownBy(() -> service.uploadPortalForm26asFallback(null, "MISSING", file, "Manual Upload"))
+                .isInstanceOf(ApiException.class)
+                .extracting("status")
+                .isEqualTo(HttpStatus.NOT_FOUND);
+        assertThatThrownBy(() -> service.savePortalForm26asBatch(null, stateMap()))
+                .isInstanceOf(ApiException.class)
+                .extracting("status")
+                .isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThatThrownBy(() -> service.savePortalForm26asBatch(null, stateMap("sync_batch_id", "MISSING")))
+                .isInstanceOf(ApiException.class)
+                .extracting("status")
+                .isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThatThrownBy(() -> service.downloadPortalForm26asBatch("MISSING", "xlsx"))
+                .isInstanceOf(ApiException.class)
+                .extracting("status")
+                .isEqualTo(HttpStatus.NOT_FOUND);
+        assertThatThrownBy(() -> service.portalForm26asSourceFile("MISSING"))
+                .isInstanceOf(ApiException.class)
+                .extracting("status")
+                .isEqualTo(HttpStatus.NOT_FOUND);
+        assertThatThrownBy(() -> service.retryPortalForm26asSync(null, "MISSING", stateMap()))
+                .isInstanceOf(ApiException.class)
+                .extracting("status")
+                .isEqualTo(HttpStatus.NOT_FOUND);
+        assertThatThrownBy(() -> service.portalForm26asAutomationStatus("MISSING"))
+                .isInstanceOf(ApiException.class)
+                .extracting("status")
+                .isEqualTo(HttpStatus.NOT_FOUND);
+        assertThatThrownBy(() -> service.submitPortalForm26asAutomationOtp(null, "MISSING", stateMap("otp", "1234")))
+                .isInstanceOf(ApiException.class)
+                .extracting("status")
+                .isEqualTo(HttpStatus.NOT_FOUND);
+        assertThatThrownBy(() -> service.submitPortalForm26asAutomationCaptcha(null, "MISSING", stateMap("captcha", "ABCD")))
+                .isInstanceOf(ApiException.class)
+                .extracting("status")
+                .isEqualTo(HttpStatus.NOT_FOUND);
+    }
+
     @SuppressWarnings("unchecked")
     private Form26asService service(AtomicReference<Map<String, Object>> state) {
         JdbcTemplate jdbcTemplate = new JdbcTemplate() {

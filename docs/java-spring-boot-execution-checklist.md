@@ -795,7 +795,7 @@ Checklist:
 - [x] Implement Books Data Dock routes.
 - [x] Implement 26AS Data Dock routes.
 - [x] Implement Recon Hub, Credit Link, reconciliation, gaps, and TDS Receivables routes.
-- [ ] Implement Form 26AS portal sync state routes.
+- [x] Implement Form 26AS portal sync state routes.
 - [~] Implement multipart parser routes for Books/26AS/TRACES uploads.
 - [x] Draft or move Flyway ownership for 26AS state tables before Java owns writes.
 
@@ -917,6 +917,22 @@ Go 13 findings:
   - `POST /api/compliance_26as/tds-receivables/accounted/section-maps/save`
   - `POST /api/compliance_26as/tds-receivables/accounted/final-rows/save`
   - `GET /api/compliance_26as/tds-receivables/accounted/export`
+- Added Java portal Form 26AS sync state route ownership:
+  - `GET /api/compliance_26as/portal/form26as/statuses`
+  - `GET /api/compliance_26as/portal/form26as/history`
+  - `GET /api/compliance_26as/portal/form26as/preview`
+  - `POST /api/compliance_26as/portal/form26as/sync/start`
+  - `POST /api/compliance_26as/portal/form26as/sync/{sessionId}/step`
+  - `POST /api/compliance_26as/portal/form26as/upload/{sessionId}`
+  - `POST /api/compliance_26as/portal/form26as/save`
+  - `GET /api/compliance_26as/portal/form26as/download/{syncBatchId}/{formatValue}`
+  - `GET /api/compliance_26as/portal/form26as/source-file/{syncBatchId}`
+  - `POST /api/compliance_26as/portal/form26as/retry/{sessionId}`
+  - `DELETE /api/compliance_26as/portal/form26as/credentials/{sessionId}`
+  - `POST /api/compliance_26as/portal/form26as/automation/start`
+  - `GET /api/compliance_26as/portal/form26as/automation/{runId}/status`
+  - `POST /api/compliance_26as/portal/form26as/automation/{runId}/otp`
+  - `POST /api/compliance_26as/portal/form26as/automation/{runId}/captcha`
 - Recon Hub and Credilink Java parity tests now cover saved-table save/read, TaxBridge workspace shaping, mapped report summary, audit filtering, CSV export, route ownership, and Java-side state/audit writes.
 - Live Java-vs-Python Recon Hub and Credilink read smoke for user `sai` matched with Java on `8126`, Python on `8116`, DB profile enabled, Flyway disabled, and Java Hikari pool set to five for verification:
   - `/api/compliance_26as/recon-hub/saved-table?...`: `200` / `200`, both `found=false`.
@@ -945,9 +961,13 @@ Go 13 findings:
   - Transactions with `company_id=20`: `200` / `200`; Java includes the repository `count` key, while the currently running Python process does not expose it on this view.
   - Deducted final, paid, reconciliation, and section-map saved views with `company_id=20`: all `200` / `200`, empty safe rows.
   - Export with `company_id=20&format=csv`: `200` / `200`; Java follows the repository Python `Date,Branch,Voucher Type,...` CSV header, while the currently running Python process still serves an older `Branch,EDOX ID,Accounting Date,...` header.
-- Remaining Go 13 work is now the portal Form 26AS sync state route surface.
+- Portal Form 26AS Java parity tests now cover statuses, sync start, client-year resolution, consent and credential vault writes, sync step progression, manual upload parsing, preview filtering, source-file lookup, save, xlsx/pdf downloads, retry, automation boundary start/status/OTP/CAPTCHA updates, credential deletion, validation failures, route ownership, and `PORTAL_*` / `FORM26AS_SAVE` audit ownership.
+- Live safe smoke for portal Form 26AS was run with Java on `8126`, Python on `8116`, DB profile enabled, Flyway disabled, and Java Hikari pool set to five:
+  - Java returned repo-contract responses for statuses, history, preview, missing source-file, missing download, missing automation status, and invalid start/save validation.
+  - The currently running Python process returned Express-style `404` for these portal Form 26AS routes, so this live check verifies Java route availability against the repository contract rather than runtime Python parity.
+- Go 13 Java route ownership is complete. Remaining 26AS work before cutover is embedded frontend smoke through Java and any high-fidelity parser checks beyond the current tested ZIP/text/CSV/TRACES paths.
 - Verification command: `..\..\.tmp\apache-maven-3.9.9\bin\mvn.cmd test`
-- Result after TDS Receivables slice: `Tests run: 51, Failures: 0, Errors: 0, Skipped: 0`.
+- Result after portal Form 26AS sync slice: `Tests run: 53, Failures: 0, Errors: 0, Skipped: 0`.
 
 ### Go 14 - GST Portal Module
 
@@ -1215,3 +1235,4 @@ Each domain go should satisfy this before being marked complete:
 | 2026-06-20 | Go 13 reconciliation routes added for run/list/metrics/dashboard/results/detail/confirm/reject/manual match/unmatch with 47 passing Java tests and safe live read/404 parity smoke. |
 | 2026-06-20 | Go 13 gaps review/export routes added for list/review/ignore/resolve/assign/comment/bulk/export with 49 passing Java tests and safe live status parity smoke. |
 | 2026-06-20 | Go 13 TDS Receivables routes added for chart/accounted reads, section maps, final rows, without-expense tags, and export with 51 passing Java tests and safe live `200` read/export smoke. |
+| 2026-06-20 | Go 13 portal Form 26AS sync state routes added for status/history/preview, sync lifecycle, manual upload, save/download/source-file, credential deletion, and automation boundary state with 53 passing Java tests. |

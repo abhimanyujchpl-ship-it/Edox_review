@@ -25,6 +25,7 @@ import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
@@ -100,6 +101,19 @@ public class Form26asService {
     private static final Pattern TAN_RE = Pattern.compile("^[A-Z]{4}[0-9]{5}[A-Z]$");
     private static final Set<String> TAXBRIDGE_CONNECT_ACTIONS = Set.of("connect", "auto_connect", "split_connect", "bulk_connect");
     private static final Set<String> TAXBRIDGE_ACTIONS = Set.of("connect", "auto_connect", "split_connect", "review", "ignore", "bulk_connect");
+    private static final Set<String> FORM26AS_PORTAL_STATUSES = Set.of(
+            "Not Started",
+            "Login Required",
+            "OTP Required",
+            "CAPTCHA Required",
+            "Downloading",
+            "Parsing",
+            "Preview Ready",
+            "Saved",
+            "Failed",
+            "Retry Required",
+            "Manual Upload Required"
+    );
     private static final List<String> BOOKS_COLUMNS = List.of(
             "Accounting date",
             "Vch type",
@@ -1923,6 +1937,724 @@ public class Form26asService {
             }
         }
         return gapsCsvResponse(rows);
+    }
+
+    public Map<String, Object> portalForm26asStatuses() {
+        List<String> statuses = new ArrayList<>(FORM26AS_PORTAL_STATUSES);
+        Collections.sort(statuses);
+        return map("statuses", statuses);
+    }
+
+    public Map<String, Object> portalForm26asHistory() {
+        Map<String, List<Map<String, Object>>> state = loadState();
+        List<Map<String, Object>> sessions = copyRows(state.get("form26ASSyncSessions"));
+        sessions.sort(Comparator.comparing(this::portalTimelineSortKey).reversed());
+        List<Map<String, Object>> history = copyRows(state.get("form26ASSyncHistory"));
+        history.sort(Comparator.comparing(this::portalTimelineSortKey).reversed());
+        List<Map<String, Object>> audit = new ArrayList<>();
+        for (Map<String, Object> row : state.get("auditLogs")) {
+            String action = clean(row.get("action"));
+            if (action.startsWith("PORTAL_") || "FORM26AS_SAVE".equals(action)) {
+                audit.add(new LinkedHashMap<>(row));
+            }
+        }
+        audit.sort(Comparator.comparing(this::portalAuditSortKey).reversed());
+        return map("sessions", sessions, "history", history, "audit", audit);
+    }
+
+    public Map<String, Object> portalForm26asPreview(Map<String, String> params) {
+        return portalPreviewResponse(loadState(), params == null ? Map.of() : params);
+    }
+
+    public Map<String, Object> startPortalForm26asSync(Authentication authentication, Map<String, Object> payload) {
+        Map<String, Object> input = payloadOrEmpty(payload);
+        Map<String, List<Map<String, Object>>> state = loadState();
+        String actorId = actorId(authentication);
+        Map<String, Object> session = portalSessionFromPayload(state, input);
+        state.get("form26ASSyncSessions").add(session);
+        portalAppendHistory(state, session, actorId);
+        portalStoreConsentAndCredential(state, session, input, actorId);
+        pushAudit(state, actorId, "PORTAL_SYNC_TRIGGER", "Form26ASSyncSession", clean(session.get("id")), null, session, map("clientId", session.get("client_id")));
+        saveState(state);
+        return session;
+    }
+
+    public Map<String, Object> progressPortalForm26asSync(Authentication authentication, String sessionId, Map<String, Object> payload) {
+        Map<String, List<Map<String, Object>>> state = loadState();
+        Map<String, Object> session = findById(state.get("form26ASSyncSessions"), sessionId);
+        if (session == null) {
+            throw new ApiException(HttpStatus.NOT_FOUND, "Sync session not found");
+        }
+        Map<String, Object> result = portalProgressSession(state, session, payloadOrEmpty(payload), actorId(authentication));
+        saveState(state);
+        return result;
+    }
+
+    public Map<String, Object> uploadPortalForm26asFallback(Authentication authentication, String sessionId, MultipartFile file, String sourceType) {
+        if (file == null || file.isEmpty()) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "Upload file is required");
+        }
+        Map<String, List<Map<String, Object>>> state = loadState();
+        Map<String, Object> session = findById(state.get("form26ASSyncSessions"), sessionId);
+        if (session == null) {
+            throw new ApiException(HttpStatus.NOT_FOUND, "Sync session not found");
+        }
+        String rawText;
+        try {
+            rawText = decodeBytes(file.getBytes());
+        } catch (IOException exc) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "Upload file could not be read");
+        }
+        if (rawText.startsWith("\uFEFF")) {
+            rawText = rawText.substring(1);
+        }
+        Map<String, Object> result = portalAttachAndParseFile(
+                state,
+                session,
+                defaultText(file.getOriginalFilename(), "form26as_upload.txt"),
+                rawText,
+                defaultText(sourceType, "Manual Upload"),
+                actorId(authentication)
+        );
+        saveState(state);
+        return result;
+    }
+
+    public Map<String, Object> savePortalForm26asBatch(Authentication authentication, Map<String, Object> payload) {
+        Map<String, Object> input = payloadOrEmpty(payload);
+        String syncBatchId = clean(first(input, "sync_batch_id", "syncBatchId"));
+        if (syncBatchId.isBlank()) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "sync_batch_id is required");
+        }
+        Map<String, List<Map<String, Object>>> state = loadState();
+        Map<String, Object> result = portalSaveBatch(state, syncBatchId, actorId(authentication));
+        saveState(state);
+        return result;
+    }
+
+    public FileResponse downloadPortalForm26asBatch(String syncBatchId, String formatValue) {
+        return portalDownloadResponse(loadState(), syncBatchId, formatValue);
+    }
+
+    public Map<String, Object> portalForm26asSourceFile(String syncBatchId) {
+        Map<String, Object> sourceFile = portalSourceFile(loadState(), syncBatchId);
+        if (sourceFile == null) {
+            throw new ApiException(HttpStatus.NOT_FOUND, "Source file not found");
+        }
+        return sourceFile;
+    }
+
+    public Map<String, Object> retryPortalForm26asSync(Authentication authentication, String sessionId, Map<String, Object> payload) {
+        Map<String, Object> input = payloadOrEmpty(payload);
+        Map<String, List<Map<String, Object>>> state = loadState();
+        Map<String, Object> session = findById(state.get("form26ASSyncSessions"), sessionId);
+        if (session == null) {
+            throw new ApiException(HttpStatus.NOT_FOUND, "Sync session not found");
+        }
+        Map<String, Object> before = new LinkedHashMap<>(session);
+        portalSetSessionStatus(session, "Retry Required", defaultText(first(input, "error_message", "errorMessage"), "Retry requested"));
+        String actorId = actorId(authentication);
+        portalAppendHistory(state, session, actorId);
+        pushAudit(state, actorId, "PORTAL_SYNC_RETRY", "Form26ASSyncSession", clean(session.get("id")), before, session, map("clientId", session.get("client_id")));
+        saveState(state);
+        return session;
+    }
+
+    public Map<String, Object> deletePortalForm26asCredentials(Authentication authentication, String sessionId) {
+        Map<String, List<Map<String, Object>>> state = loadState();
+        List<Map<String, Object>> before = copyRows(state.get("portalCredentialVault"));
+        List<Map<String, Object>> remaining = new ArrayList<>();
+        for (Map<String, Object> row : state.get("portalCredentialVault")) {
+            String rowSession = firstNonBlank(
+                    clean(row.get("connectionId")),
+                    clean(row.get("connection_id")),
+                    clean(row.get("session_id")),
+                    clean(row.get("id"))
+            );
+            if (!rowSession.equals(clean(sessionId))) {
+                remaining.add(row);
+            }
+        }
+        state.put("portalCredentialVault", remaining);
+        int deleted = before.size() - remaining.size();
+        pushAudit(
+                state,
+                actorId(authentication),
+                "PORTAL_CREDENTIAL_DELETED",
+                "PortalCredential",
+                sessionId,
+                map("count", before.size()),
+                map("deleted", deleted),
+                Map.of()
+        );
+        saveState(state);
+        return map("deleted", deleted, "session_id", sessionId);
+    }
+
+    public Map<String, Object> startPortalForm26asAutomation(Authentication authentication, Map<String, Object> payload) {
+        Map<String, List<Map<String, Object>>> state = loadState();
+        Map<String, Object> run = portalCreateAutomationRun(state, payloadOrEmpty(payload), actorId(authentication));
+        saveState(state);
+        return run;
+    }
+
+    public Map<String, Object> portalForm26asAutomationStatus(String runId) {
+        Map<String, Object> run = findById(loadState().get("portalAutomationRuns"), runId);
+        if (run == null) {
+            throw new ApiException(HttpStatus.NOT_FOUND, "Automation run not found");
+        }
+        return run;
+    }
+
+    public Map<String, Object> submitPortalForm26asAutomationOtp(Authentication authentication, String runId, Map<String, Object> payload) {
+        return updatePortalForm26asAutomation(authentication, runId, payload, "otp");
+    }
+
+    public Map<String, Object> submitPortalForm26asAutomationCaptcha(Authentication authentication, String runId, Map<String, Object> payload) {
+        return updatePortalForm26asAutomation(authentication, runId, payload, "captcha");
+    }
+
+    private Map<String, Object> updatePortalForm26asAutomation(Authentication authentication, String runId, Map<String, Object> payload, String action) {
+        Map<String, List<Map<String, Object>>> state = loadState();
+        Map<String, Object> run = findById(state.get("portalAutomationRuns"), runId);
+        if (run == null) {
+            throw new ApiException(HttpStatus.NOT_FOUND, "Automation run not found");
+        }
+        Map<String, Object> result = portalUpdateAutomationRun(state, run, payloadOrEmpty(payload), action, actorId(authentication));
+        saveState(state);
+        return result;
+    }
+
+    private Map<String, Object> portalPreviewResponse(Map<String, List<Map<String, Object>>> state, Map<String, String> query) {
+        List<Map<String, Object>> rows = copyRows(state.get("form26ASData"));
+        String financialYear = normalizeFinancialYear(firstParam(query, "financial_year", "financialYear"));
+        String entityId = firstParam(query, "entity_id", "entityId");
+        String tan = clean(query.get("tan")).toUpperCase(Locale.ROOT);
+        String sectionCode = clean(firstParam(query, "section_code", "sectionCode")).toUpperCase(Locale.ROOT);
+        String search = clean(query.get("search")).toLowerCase(Locale.ROOT);
+        if (!financialYear.isBlank()) {
+            rows.removeIf(row -> !normalizeFinancialYear(first(row, "financial_year", "financialYear")).equals(financialYear));
+        }
+        if (!entityId.isBlank()) {
+            rows.removeIf(row -> !Set.of(clean(first(row, "entity_id", "entityId")), clean(first(row, "client_id", "clientId"))).contains(entityId));
+        }
+        if (!tan.isBlank()) {
+            rows.removeIf(row -> !clean(row.get("tan")).toUpperCase(Locale.ROOT).equals(tan));
+        }
+        if (!sectionCode.isBlank()) {
+            rows.removeIf(row -> !clean(first(row, "section_code", "section")).toUpperCase(Locale.ROOT).equals(sectionCode));
+        }
+        if (!search.isBlank()) {
+            rows.removeIf(row -> !portalPreviewSearchText(row).contains(search));
+        }
+        String sortBy = defaultText(firstParam(query, "sortBy", "sort_by"), "transaction_date");
+        String sortOrder = defaultText(firstParam(query, "sortOrder", "sort_order"), "desc").toLowerCase(Locale.ROOT);
+        Set<String> numericFields = Set.of("amount_paid_or_credited", "tds_deducted", "tds_deposited");
+        Comparator<Map<String, Object>> comparator = numericFields.contains(sortBy)
+                ? Comparator.comparingDouble(row -> number(row.get(sortBy)))
+                : Comparator.comparing(row -> clean(row.get(sortBy)));
+        rows.sort("desc".equals(sortOrder) ? comparator.reversed() : comparator);
+        int page = Math.max(1, intValue(firstParam(query, "page"), 1));
+        int pageSize = Math.min(500, Math.max(1, intValue(firstParam(query, "pageSize", "page_size"), 50)));
+        int total = rows.size();
+        int offset = (page - 1) * pageSize;
+        int end = Math.min(offset + pageSize, rows.size());
+        List<Map<String, Object>> pageRows = offset >= rows.size() ? List.of() : rows.subList(offset, end);
+        return map("rows", pageRows, "total", total, "page", page, "pageSize", pageSize);
+    }
+
+    private Map<String, Object> portalSessionFromPayload(Map<String, List<Map<String, Object>>> state, Map<String, Object> payload) {
+        String financialYear = normalizeFinancialYear(portalPayloadValue(payload, "financial_year", "financialYear"));
+        String pan = clean(portalPayloadValue(payload, "pan", "panOrLoginId", "login_id", "loginId")).toUpperCase(Locale.ROOT);
+        if (financialYear.isBlank()) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "Financial year is required");
+        }
+        if (pan.isBlank()) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "PAN / User ID is required");
+        }
+        String portalType = defaultText(portalPayloadValue(payload, "portal_type", "portalType"), "TRACES").toUpperCase(Locale.ROOT);
+        String clientId = clean(portalPayloadValue(payload, "client_id", "clientId"));
+        String clientYearId = defaultText(portalPayloadValue(payload, "client_year_id", "clientYearId"), portalResolveClientYearId(state, clientId, financialYear));
+        String entityId = defaultText(portalPayloadValue(payload, "entity_id", "entityId"), clientId);
+        Map<String, Object> session = createEntity(map(
+                "entity_id", entityId,
+                "entity_name", clean(portalPayloadValue(payload, "entity_name", "entityName")),
+                "client_id", clientId,
+                "client_year_id", clientYearId,
+                "pan", pan,
+                "financial_year", financialYear,
+                "assessment_year", defaultText(portalPayloadValue(payload, "assessment_year", "assessmentYear"), assessmentYearFromFy(financialYear)),
+                "portal_type", portalType,
+                "source_type", portalSourceType(portalType),
+                "status", "Login Required",
+                "sync_date_time", nowIso(),
+                "error_message", "",
+                "source_file_name", "",
+                "record_count", 0
+        ));
+        session.put("sync_batch_id", portalSyncBatchId(clean(session.get("id"))));
+        return session;
+    }
+
+    private void portalStoreConsentAndCredential(Map<String, List<Map<String, Object>>> state, Map<String, Object> session, Map<String, Object> payload, String actorId) {
+        state.get("portalConsents").add(createEntity(map(
+                "session_id", session.get("id"),
+                "sync_batch_id", session.get("sync_batch_id"),
+                "client_id", session.get("client_id"),
+                "entity_id", session.get("entity_id"),
+                "pan", session.get("pan"),
+                "portal_type", session.get("portal_type"),
+                "consent", true,
+                "consented_at", nowIso(),
+                "actor_id", actorId
+        )));
+        String password = clean(payload.get("password"));
+        boolean saveCredentials = asBoolean(payload.get("save_credentials")) || asBoolean(payload.get("saveCredentials"));
+        if (!saveCredentials || password.isBlank()) {
+            return;
+        }
+        Map<String, Object> credential = createEntity(map(
+                "connectionId", session.get("id"),
+                "connection_id", session.get("id"),
+                "session_id", session.get("id"),
+                "client_id", session.get("client_id"),
+                "entity_id", session.get("entity_id"),
+                "panOrLoginId", session.get("pan"),
+                "pan_or_login_id", session.get("pan"),
+                "portal_type", session.get("portal_type"),
+                "encrypted_password", Base64.getEncoder().encodeToString(password.getBytes(StandardCharsets.UTF_8)),
+                "consent", true,
+                "saved_at", nowIso()
+        ));
+        state.get("portalCredentialVault").add(credential);
+        pushAudit(state, actorId, "PORTAL_CREDENTIAL_SAVED", "PortalCredential", clean(credential.get("id")), null, credential, map("clientId", session.get("client_id")));
+    }
+
+    private Map<String, Object> portalProgressSession(Map<String, List<Map<String, Object>>> state, Map<String, Object> session, Map<String, Object> payload, String actorId) {
+        String step = clean(payload.get("step")).toLowerCase(Locale.ROOT);
+        if (!Set.of("login", "otp", "captcha", "download").contains(step)) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "Unsupported sync step");
+        }
+        Map<String, Object> before = new LinkedHashMap<>(session);
+        if ("login".equals(step)) {
+            String nextStatus = "TRACES".equals(clean(session.get("portal_type")).toUpperCase(Locale.ROOT)) ? "CAPTCHA Required" : "OTP Required";
+            portalSetSessionStatus(session, nextStatus, "");
+        } else if ("otp".equals(step)) {
+            String otp = clean(payload.get("otp"));
+            portalSetSessionStatus(session, otp.length() < 4 ? "Retry Required" : "CAPTCHA Required", otp.length() < 4 ? "OTP failure" : "");
+        } else if ("captcha".equals(step)) {
+            String captcha = clean(payload.get("captcha"));
+            portalSetSessionStatus(session, captcha.length() < 4 ? "Retry Required" : "Downloading", captcha.length() < 4 ? "CAPTCHA failure" : "");
+        } else if ("download".equals(step)) {
+            portalSetSessionStatus(session, "Parsing", "");
+        }
+        portalAppendHistory(state, session, actorId);
+        pushAudit(state, actorId, "PORTAL_SYNC_STEP", "Form26ASSyncSession", clean(session.get("id")), before, session, map("clientId", session.get("client_id")));
+        return session;
+    }
+
+    private Map<String, Object> portalAttachAndParseFile(
+            Map<String, List<Map<String, Object>>> state,
+            Map<String, Object> session,
+            String fileName,
+            String rawText,
+            String sourceType,
+            String actorId
+    ) {
+        List<Map<String, Object>> parsedRows = portalParseRawText(rawText);
+        String timestamp = nowIso();
+        Map<String, Object> sourceFile = createEntity(map(
+                "session_id", session.get("id"),
+                "sync_batch_id", session.get("sync_batch_id"),
+                "entity_id", session.get("entity_id"),
+                "client_id", session.get("client_id"),
+                "pan", session.get("pan"),
+                "financial_year", session.get("financial_year"),
+                "source_file_name", fileName,
+                "source_type", sourceType,
+                "raw_text", rawText,
+                "content_type", fileName.toLowerCase(Locale.ROOT).endsWith(".pdf") ? "application/pdf" : "text/plain"
+        ));
+        state.get("form26ASSourceFiles").add(sourceFile);
+        Map<String, Object> before = new LinkedHashMap<>(session);
+        session.put("source_file_name", fileName);
+        session.put("record_count", parsedRows.size());
+        portalSetSessionStatus(session, parsedRows.isEmpty() ? "Failed" : "Preview Ready", parsedRows.isEmpty() ? "No 26AS rows parsed" : "");
+        String syncBatchId = clean(session.get("sync_batch_id"));
+        state.get("form26ASData").removeIf(row -> clean(row.get("sync_batch_id")).equals(syncBatchId) && "Preview".equals(defaultText(row.get("save_state"), "Saved")));
+        List<Map<String, Object>> savedRows = new ArrayList<>();
+        for (Map<String, Object> row : parsedRows) {
+            Map<String, Object> savedRow = createEntity(map(
+                    "entity_id", session.get("entity_id"),
+                    "entity_name", session.get("entity_name"),
+                    "client_id", session.get("client_id"),
+                    "client_year_id", session.get("client_year_id"),
+                    "pan", session.get("pan"),
+                    "financial_year", session.get("financial_year"),
+                    "assessment_year", session.get("assessment_year"),
+                    "source_type", sourceType,
+                    "source_file_name", fileName,
+                    "sync_batch_id", session.get("sync_batch_id"),
+                    "tan", row.get("tan"),
+                    "deductor_name", row.get("deductor_name"),
+                    "section_code", row.get("section_code"),
+                    "transaction_date", row.get("transaction_date"),
+                    "booking_date", row.get("booking_date"),
+                    "amount_paid_or_credited", row.get("amount_paid_or_credited"),
+                    "tds_deducted", row.get("tds_deducted"),
+                    "tds_deposited", row.get("tds_deposited"),
+                    "quarter", row.get("quarter"),
+                    "status", row.get("status"),
+                    "remarks", row.get("remarks"),
+                    "raw_row", row.get("raw_row"),
+                    "save_state", "Preview",
+                    "created_at", timestamp,
+                    "updated_at", timestamp
+            ));
+            savedRows.add(savedRow);
+            state.get("form26ASData").add(savedRow);
+        }
+        state.get("uploadedDocuments").add(createEntity(map(
+                "clientId", session.get("client_id"),
+                "clientYearId", session.get("client_year_id"),
+                "name", fileName,
+                "type", "26AS",
+                "sourceTag", "Manual Upload".equals(sourceType) ? "Manual Upload" : "Portal Download",
+                "version", 1,
+                "archived", false,
+                "fileSize", rawText.getBytes(StandardCharsets.UTF_8).length,
+                "sync_batch_id", session.get("sync_batch_id")
+        )));
+        portalAppendHistory(state, session, actorId);
+        pushAudit(state, actorId, "PORTAL_SYNC_PARSED", "Form26ASSyncSession", clean(session.get("id")), before, session, map("clientId", session.get("client_id")));
+        return map("session", session, "parsedRows", savedRows, "sourceFile", sourceFile);
+    }
+
+    private Map<String, Object> portalSaveBatch(Map<String, List<Map<String, Object>>> state, String syncBatchId, String actorId) {
+        List<Map<String, Object>> rows = portalRowsForBatch(state, syncBatchId);
+        if (rows.isEmpty()) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "No 26AS rows found for sync batch");
+        }
+        List<String> missingRequired = new ArrayList<>();
+        for (String key : List.of("entity_id", "client_id", "pan", "financial_year", "assessment_year")) {
+            if (clean(rows.getFirst().get(key)).isBlank()) {
+                missingRequired.add(key);
+            }
+        }
+        if (!missingRequired.isEmpty()) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "Missing required fields before save: " + String.join(", ", missingRequired));
+        }
+        String timestamp = nowIso();
+        for (Map<String, Object> row : rows) {
+            row.put("status", "Saved");
+            row.put("save_state", "Saved");
+            row.put("updated_at", timestamp);
+            row.put("updatedAt", timestamp);
+        }
+        Map<String, Object> session = null;
+        for (Map<String, Object> item : state.get("form26ASSyncSessions")) {
+            if (clean(item.get("sync_batch_id")).equals(clean(syncBatchId))) {
+                session = item;
+                break;
+            }
+        }
+        Map<String, Object> before = session == null ? null : new LinkedHashMap<>(session);
+        if (session != null) {
+            session.put("record_count", rows.size());
+            portalSetSessionStatus(session, "Saved", "");
+            portalAppendHistory(state, session, actorId);
+        }
+        Map<String, Object> result = map("syncBatchId", syncBatchId, "sync_batch_id", syncBatchId, "status", "Saved", "recordsSaved", rows.size());
+        pushAudit(
+                state,
+                actorId,
+                "FORM26AS_SAVE",
+                "Form26ASData",
+                syncBatchId,
+                before,
+                map("session", session, "rows", rows.size()),
+                map("clientId", rows.getFirst().get("client_id"))
+        );
+        return result;
+    }
+
+    private FileResponse portalDownloadResponse(Map<String, List<Map<String, Object>>> state, String syncBatchId, String formatValue) {
+        List<Map<String, Object>> rows = portalRowsForBatch(state, syncBatchId);
+        if (rows.isEmpty()) {
+            throw new ApiException(HttpStatus.NOT_FOUND, "No 26AS rows found for sync batch");
+        }
+        Map<String, Object> first = rows.getFirst();
+        String normalizedFormat = defaultText(formatValue, "xlsx").toLowerCase(Locale.ROOT);
+        String safeEntity = defaultText(first.get("entity_name"), defaultText(first.get("pan"), "ENTITY")).replaceAll("[^A-Za-z0-9]+", "_").replaceAll("^_+|_+$", "");
+        if (safeEntity.isBlank()) {
+            safeEntity = "ENTITY";
+        }
+        if ("pdf".equals(normalizedFormat)) {
+            List<String> lines = new ArrayList<>(List.of(
+                    "Form 26AS Export",
+                    "Entity: " + defaultText(first.get("entity_name"), ""),
+                    "PAN: " + defaultText(first.get("pan"), ""),
+                    "Financial Year: " + defaultText(first.get("financial_year"), ""),
+                    ""
+            ));
+            for (Map<String, Object> row : rows) {
+                lines.add(String.join(" | ", List.of(
+                        clean(row.get("tan")),
+                        clean(row.get("deductor_name")),
+                        clean(row.get("section_code")),
+                        clean(row.get("transaction_date")),
+                        clean(row.get("amount_paid_or_credited")),
+                        clean(row.get("tds_deducted")),
+                        clean(row.get("tds_deposited")),
+                        clean(row.get("status"))
+                )));
+            }
+            return new FileResponse(
+                    String.join("\n", lines).getBytes(StandardCharsets.UTF_8),
+                    "application/pdf",
+                    "26AS_" + first.get("financial_year") + "_" + safeEntity + ".pdf"
+            );
+        }
+        List<String> headers = List.of(
+                "TAN",
+                "Deductor Name",
+                "Section",
+                "Transaction Date",
+                "Booking Date",
+                "Amount Paid/Credited",
+                "TDS Deducted",
+                "TDS Deposited",
+                "Quarter",
+                "Status",
+                "Remarks",
+                "Source File"
+        );
+        List<String> csvRows = new ArrayList<>();
+        csvRows.add(String.join(",", headers));
+        for (Map<String, Object> row : rows) {
+            csvRows.add(csvLine(List.of(
+                    row.get("tan"),
+                    row.get("deductor_name"),
+                    row.get("section_code"),
+                    row.get("transaction_date"),
+                    row.get("booking_date"),
+                    row.get("amount_paid_or_credited"),
+                    row.get("tds_deducted"),
+                    row.get("tds_deposited"),
+                    row.get("quarter"),
+                    row.get("status"),
+                    row.get("remarks"),
+                    row.get("source_file_name")
+            )));
+        }
+        return new FileResponse(
+                String.join("\n", csvRows).getBytes(StandardCharsets.UTF_8),
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                "26AS_" + first.get("financial_year") + "_" + safeEntity + ".xlsx"
+        );
+    }
+
+    private Map<String, Object> portalCreateAutomationRun(Map<String, List<Map<String, Object>>> state, Map<String, Object> payload, String actorId) {
+        String sessionId = clean(first(payload, "session_id", "sessionId"));
+        Map<String, Object> session = sessionId.isBlank() ? Map.of() : findById(state.get("form26ASSyncSessions"), sessionId);
+        if (session == null) {
+            session = Map.of();
+        }
+        Map<String, Object> run = createEntity(map(
+                "session_id", sessionId,
+                "sync_batch_id", session.get("sync_batch_id"),
+                "portal_type", defaultText(first(payload, "portal_type", "portalType"), defaultText(session.get("portal_type"), "TRACES")).toUpperCase(Locale.ROOT),
+                "pan", defaultText(payload.get("pan"), session.get("pan")).toUpperCase(Locale.ROOT),
+                "financial_year", normalizeFinancialYear(defaultText(first(payload, "financial_year", "financialYear"), session.get("financial_year"))),
+                "assessment_year", defaultText(first(payload, "assessment_year", "assessmentYear"), session.get("assessment_year")),
+                "status", "Manual Upload Required",
+                "message", "Portal browser automation must run through the workstation agent. Continue with manual upload fallback from this screen.",
+                "error", "",
+                "debugPath", "",
+                "actor_id", actorId
+        ));
+        state.get("portalAutomationRuns").add(run);
+        pushAudit(state, actorId, "PORTAL_AUTOMATION_STARTED", "PortalAutomationRun", clean(run.get("id")), null, run, map("clientId", session.get("client_id")));
+        return run;
+    }
+
+    private Map<String, Object> portalUpdateAutomationRun(Map<String, List<Map<String, Object>>> state, Map<String, Object> run, Map<String, Object> payload, String action, String actorId) {
+        Map<String, Object> before = new LinkedHashMap<>(run);
+        Map<String, Object> session = findById(state.get("form26ASSyncSessions"), clean(run.get("session_id")));
+        if ("otp".equals(action)) {
+            if (clean(payload.get("otp")).length() < 4) {
+                run.put("status", "Failed");
+                run.put("error", "OTP failure");
+                if (session != null) {
+                    portalSetSessionStatus(session, "Retry Required", "OTP failure");
+                }
+            } else {
+                run.put("status", "CAPTCHA Required");
+                run.put("error", "");
+                if (session != null) {
+                    portalSetSessionStatus(session, "CAPTCHA Required", "");
+                }
+            }
+        } else if ("captcha".equals(action)) {
+            if (clean(payload.get("captcha")).length() < 4) {
+                run.put("status", "Failed");
+                run.put("error", "CAPTCHA failure");
+                if (session != null) {
+                    portalSetSessionStatus(session, "Retry Required", "CAPTCHA failure");
+                }
+            } else {
+                run.put("status", "Manual Upload Required");
+                run.put("error", "");
+                run.put("message", "CAPTCHA accepted in workflow state. Use manual upload fallback unless the workstation agent downloads the file.");
+                if (session != null) {
+                    portalSetSessionStatus(session, "Manual Upload Required", "");
+                }
+            }
+        }
+        run.put("updatedAt", nowIso());
+        if (session != null) {
+            portalAppendHistory(state, session, actorId);
+        }
+        pushAudit(state, actorId, "PORTAL_AUTOMATION_UPDATED", "PortalAutomationRun", clean(run.get("id")), before, run, map("clientId", session == null ? "" : session.get("client_id")));
+        return run;
+    }
+
+    private List<Map<String, Object>> portalParseRawText(String rawText) {
+        List<Map<String, Object>> rows = new ArrayList<>();
+        List<String> lines = new ArrayList<>();
+        for (String line : defaultText(rawText, "").split("\\R")) {
+            String trimmed = line.trim();
+            if (!trimmed.isBlank()) {
+                lines.add(trimmed);
+            }
+        }
+        if (!lines.isEmpty() && lines.getFirst().toUpperCase(Locale.ROOT).contains("TAN") && lines.getFirst().toUpperCase(Locale.ROOT).contains("DEDUCTOR")) {
+            lines = new ArrayList<>(lines.subList(1, lines.size()));
+        }
+        String today = LocalDate.now(ZoneOffset.UTC).toString();
+        for (int index = 0; index < lines.size(); index++) {
+            String line = lines.get(index);
+            String[] parts = line.split("\\|", -1);
+            rows.add(map(
+                    "tan", portalPart(parts, 0, "TAN00000" + index).toUpperCase(Locale.ROOT),
+                    "deductor_name", portalPart(parts, 1, "Deductor " + (index + 1)),
+                    "section_code", portalPart(parts, 2, "194C").toUpperCase(Locale.ROOT),
+                    "transaction_date", portalPart(parts, 3, today),
+                    "booking_date", portalPart(parts, 4, today),
+                    "amount_paid_or_credited", number(portalPart(parts, 5, "0")),
+                    "tds_deducted", number(portalPart(parts, 6, "0")),
+                    "tds_deposited", number(portalPart(parts, 7, "0")),
+                    "quarter", portalPart(parts, 8, "Q1"),
+                    "status", "Preview Ready",
+                    "remarks", portalPart(parts, 9, ""),
+                    "raw_row", line
+            ));
+        }
+        return rows;
+    }
+
+    private List<Map<String, Object>> portalRowsForBatch(Map<String, List<Map<String, Object>>> state, String syncBatchId) {
+        List<Map<String, Object>> rows = new ArrayList<>();
+        for (Map<String, Object> row : state.get("form26ASData")) {
+            if (clean(row.get("sync_batch_id")).equals(clean(syncBatchId))) {
+                rows.add(row);
+            }
+        }
+        return rows;
+    }
+
+    private Map<String, Object> portalSourceFile(Map<String, List<Map<String, Object>>> state, String syncBatchId) {
+        List<Map<String, Object>> matches = new ArrayList<>();
+        for (Map<String, Object> row : state.get("form26ASSourceFiles")) {
+            if (clean(row.get("sync_batch_id")).equals(clean(syncBatchId))) {
+                matches.add(row);
+            }
+        }
+        matches.sort(Comparator.comparing(this::updatedSortKey).reversed());
+        return matches.isEmpty() ? null : new LinkedHashMap<>(matches.getFirst());
+    }
+
+    private void portalAppendHistory(Map<String, List<Map<String, Object>>> state, Map<String, Object> session, String actorId) {
+        state.get("form26ASSyncHistory").add(createEntity(map(
+                "session_id", session.get("id"),
+                "sync_session_id", session.get("id"),
+                "sync_batch_id", session.get("sync_batch_id"),
+                "entity_id", session.get("entity_id"),
+                "entity_name", session.get("entity_name"),
+                "client_id", session.get("client_id"),
+                "client_year_id", session.get("client_year_id"),
+                "pan", session.get("pan"),
+                "financial_year", session.get("financial_year"),
+                "assessment_year", session.get("assessment_year"),
+                "portal_type", session.get("portal_type"),
+                "source_type", session.get("source_type"),
+                "sync_date_time", nowIso(),
+                "status", session.get("status"),
+                "error_message", defaultText(session.get("error_message"), ""),
+                "source_file_name", defaultText(session.get("source_file_name"), ""),
+                "record_count", session.getOrDefault("record_count", 0),
+                "actor_id", actorId
+        )));
+    }
+
+    private void portalSetSessionStatus(Map<String, Object> session, String statusValue, String errorMessage) {
+        session.put("status", statusValue);
+        session.put("error_message", defaultText(errorMessage, ""));
+        session.put("updatedAt", nowIso());
+    }
+
+    private String portalResolveClientYearId(Map<String, List<Map<String, Object>>> state, String clientId, String financialYear) {
+        String normalizedFy = normalizeFinancialYear(financialYear);
+        for (Map<String, Object> row : state.get("clientYears")) {
+            if (clean(first(row, "clientId", "client_id")).equals(clientId)
+                    && normalizeFinancialYear(first(row, "financialYear", "financial_year")).equals(normalizedFy)) {
+                return clean(row.get("id"));
+            }
+        }
+        return "";
+    }
+
+    private String portalPayloadValue(Map<String, Object> payload, String... keys) {
+        for (String key : keys) {
+            Object value = payload.get(key);
+            if (value != null && !clean(value).isBlank()) {
+                return clean(value);
+            }
+        }
+        return "";
+    }
+
+    private String portalSourceType(Object portalType) {
+        return "TRACES".equals(clean(portalType).toUpperCase(Locale.ROOT)) ? "TRACES Portal" : "Income Tax Portal";
+    }
+
+    private String portalSyncBatchId(String sessionId) {
+        String digits = nowIso().replaceAll("[^0-9]", "");
+        String compactTime = digits.substring(0, Math.min(17, digits.length()));
+        return "SYNC-" + compactTime + "-" + clean(sessionId).substring(0, Math.min(8, clean(sessionId).length()));
+    }
+
+    private String portalPart(String[] parts, int index, String fallback) {
+        if (index >= parts.length || parts[index].trim().isBlank()) {
+            return fallback;
+        }
+        return parts[index].trim();
+    }
+
+    private String portalPreviewSearchText(Map<String, Object> row) {
+        StringBuilder builder = new StringBuilder();
+        for (String key : List.of("deductor_name", "tan", "section_code", "transaction_date", "booking_date", "remarks", "source_file_name")) {
+            builder.append(clean(row.get(key)).toLowerCase(Locale.ROOT)).append(" ");
+        }
+        return builder.toString();
+    }
+
+    private String portalTimelineSortKey(Map<String, Object> row) {
+        return firstNonBlank(clean(row.get("sync_date_time")), clean(row.get("updatedAt")), clean(row.get("createdAt")));
+    }
+
+    private String portalAuditSortKey(Map<String, Object> row) {
+        return firstNonBlank(clean(row.get("timestamp")), clean(row.get("updatedAt")), clean(row.get("createdAt")));
     }
 
     public Map<String, Object> tdsReceivablesChartOfAccounts(Map<String, String> params) {

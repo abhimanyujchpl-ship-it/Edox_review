@@ -309,6 +309,87 @@ public class Form26asController {
         return fileResponse(response);
     }
 
+    @GetMapping("/portal/form26as/statuses")
+    public Map<String, Object> portalForm26asStatuses() {
+        return service.portalForm26asStatuses();
+    }
+
+    @GetMapping("/portal/form26as/history")
+    public Map<String, Object> portalForm26asHistory() {
+        return service.portalForm26asHistory();
+    }
+
+    @GetMapping("/portal/form26as/preview")
+    public Map<String, Object> portalForm26asPreview(@RequestParam Map<String, String> params) {
+        return service.portalForm26asPreview(params);
+    }
+
+    @PostMapping("/portal/form26as/sync/start")
+    public ResponseEntity<Map<String, Object>> startPortalForm26asSync(Authentication authentication, @RequestBody(required = false) Map<String, Object> payload) {
+        return ResponseEntity.status(HttpStatus.CREATED).body(service.startPortalForm26asSync(authentication, payload));
+    }
+
+    @PostMapping("/portal/form26as/sync/{sessionId}/step")
+    public Map<String, Object> progressPortalForm26asSync(Authentication authentication, @PathVariable String sessionId, @RequestBody(required = false) Map<String, Object> payload) {
+        return service.progressPortalForm26asSync(authentication, sessionId, payload);
+    }
+
+    @PostMapping(value = "/portal/form26as/upload/{sessionId}", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public Map<String, Object> uploadPortalForm26asFallback(
+            Authentication authentication,
+            @PathVariable String sessionId,
+            @RequestPart(value = "file", required = false) MultipartFile file,
+            @RequestParam(value = "source_type", defaultValue = "Manual Upload") String sourceType
+    ) {
+        return service.uploadPortalForm26asFallback(authentication, sessionId, file, sourceType);
+    }
+
+    @PostMapping("/portal/form26as/save")
+    public Map<String, Object> savePortalForm26asBatch(Authentication authentication, @RequestBody(required = false) Map<String, Object> payload) {
+        return service.savePortalForm26asBatch(authentication, payload);
+    }
+
+    @GetMapping("/portal/form26as/download/{syncBatchId}/{formatValue}")
+    public ResponseEntity<byte[]> downloadPortalForm26asBatch(@PathVariable String syncBatchId, @PathVariable String formatValue) {
+        Form26asService.FileResponse response = service.downloadPortalForm26asBatch(syncBatchId, formatValue);
+        return fileResponse(response);
+    }
+
+    @GetMapping("/portal/form26as/source-file/{syncBatchId}")
+    public Map<String, Object> portalForm26asSourceFile(@PathVariable String syncBatchId) {
+        return service.portalForm26asSourceFile(syncBatchId);
+    }
+
+    @PostMapping("/portal/form26as/retry/{sessionId}")
+    public Map<String, Object> retryPortalForm26asSync(Authentication authentication, @PathVariable String sessionId, @RequestBody(required = false) Map<String, Object> payload) {
+        return service.retryPortalForm26asSync(authentication, sessionId, payload);
+    }
+
+    @DeleteMapping("/portal/form26as/credentials/{sessionId}")
+    public Map<String, Object> deletePortalForm26asCredentials(Authentication authentication, @PathVariable String sessionId) {
+        return service.deletePortalForm26asCredentials(authentication, sessionId);
+    }
+
+    @PostMapping("/portal/form26as/automation/start")
+    public ResponseEntity<Map<String, Object>> startPortalForm26asAutomation(Authentication authentication, @RequestBody(required = false) Map<String, Object> payload) {
+        return ResponseEntity.status(HttpStatus.CREATED).body(service.startPortalForm26asAutomation(authentication, payload));
+    }
+
+    @GetMapping("/portal/form26as/automation/{runId}/status")
+    public Map<String, Object> portalForm26asAutomationStatus(@PathVariable String runId) {
+        return service.portalForm26asAutomationStatus(runId);
+    }
+
+    @PostMapping("/portal/form26as/automation/{runId}/otp")
+    public Map<String, Object> submitPortalForm26asAutomationOtp(Authentication authentication, @PathVariable String runId, @RequestBody(required = false) Map<String, Object> payload) {
+        return service.submitPortalForm26asAutomationOtp(authentication, runId, payload);
+    }
+
+    @PostMapping("/portal/form26as/automation/{runId}/captcha")
+    public Map<String, Object> submitPortalForm26asAutomationCaptcha(Authentication authentication, @PathVariable String runId, @RequestBody(required = false) Map<String, Object> payload) {
+        return service.submitPortalForm26asAutomationCaptcha(authentication, runId, payload);
+    }
+
     @GetMapping("/tds-receivables/chart-of-accounts/saved")
     public Map<String, Object> tdsReceivablesChartOfAccounts(@RequestParam Map<String, String> params) {
         return service.tdsReceivablesChartOfAccounts(params);
