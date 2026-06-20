@@ -167,8 +167,43 @@ class WorkstationAgentServiceTest {
         assertThat(browserDownload).isInstanceOf(WorkstationAgentService.FileResponse.class);
     }
 
+    @Test
+    void collectorPairCompleteAllowsMasterAdminWithoutWorkspaceContext() {
+        Store store = new Store();
+        WorkstationAgentService service = service(store, new AuthenticatedUser(
+                1L,
+                "sai",
+                "sai@example.test",
+                "Sai",
+                "MASTER_ADMIN",
+                true,
+                null,
+                null,
+                List.of(),
+                List.of(),
+                Map.of()
+        ));
+
+        Map<String, Object> started = map(service.handleSync(authentication(), "POST", "/collector/pair/start", Map.of(), Map.of(
+                "agent_id", "collector-global-admin"
+        ), null, "http://127.0.0.1:8126/api"));
+        Map<String, Object> completed = map(service.handleSync(authentication(), "POST", "/collector/pair/complete", Map.of(), Map.of(
+                "pair_code", started.get("pair_code"),
+                "company_id", 20
+        ), null, "http://127.0.0.1:8126/api"));
+
+        assertThat(completed)
+                .containsEntry("status", "completed")
+                .containsEntry("workspace_id", null);
+    }
+
     @SuppressWarnings("unchecked")
     private WorkstationAgentService service(Store store) {
+        return service(store, user());
+    }
+
+    @SuppressWarnings("unchecked")
+    private WorkstationAgentService service(Store store, AuthenticatedUser authenticatedUser) {
         JdbcTemplate jdbcTemplate = new JdbcTemplate() {
             @Override
             public List<Map<String, Object>> queryForList(String sql, Object... args) {
@@ -192,7 +227,7 @@ class WorkstationAgentServiceTest {
         ObjectProvider<JdbcTemplate> provider = mock(ObjectProvider.class);
         when(provider.getIfAvailable()).thenReturn(jdbcTemplate);
         AuthService authService = mock(AuthService.class);
-        when(authService.requireAuthenticated(any())).thenReturn(user());
+        when(authService.requireAuthenticated(any())).thenReturn(authenticatedUser);
         return new WorkstationAgentService(provider, authService, "change-me-agent-token", "", "");
     }
 

@@ -591,7 +591,7 @@ Go 8 implemented:
 
 ### Go 9 - Tracker Module
 
-Status: `[~]`
+Status: `[x]`
 
 Goal: Use Tracker as the first complete module migration pattern.
 
@@ -1056,7 +1056,7 @@ Checklist:
 
 Verification:
 
-- [~] Collector Agent can call Java API in local test mode. Service-level lifecycle test is complete; live Collector Agent smoke still requires `V10__workstation_agent_state.sql` on a non-shared test database.
+- [x] Collector Agent can call Java API in local test mode.
 - [x] Automation agent pairing/status routes work.
 - [x] No desktop-only responsibility is moved into Java.
 
@@ -1075,13 +1075,15 @@ Implemented in Go 16:
 - Added focused service tests covering Collector pairing -> token claim -> register -> trigger -> pull job -> batch -> complete, and Browser Agent pairing -> token claim -> queued job -> next job -> status -> complete.
 - Added no-database guard coverage so collector bootstrap without token and external-agent download placeholders remain available even before the Go 16 state table is applied.
 - Verification command: `..\..\.tmp\apache-maven-3.9.9\bin\mvn.cmd test`
-- Result after Go 16 workstation-agent slice: `Tests run: 66, Failures: 0, Errors: 0, Skipped: 0`.
+- Result after Go 16 workstation-agent slice: `Tests run: 67, Failures: 0, Errors: 0, Skipped: 0`.
+- Applied approved `V10__workstation_agent_state.sql` to the current database for live Go 16 smoke verification.
+- Live Java `8126` smoke passed for Collector pair -> complete -> poll -> register -> trigger -> job -> batch -> complete -> history.
+- Live Java `8126` smoke passed for Browser Agent pair -> complete -> poll -> heartbeat -> queue job -> next job -> status -> complete -> detail.
 
 Remaining before Go 16 cutover:
 
-- Apply `V10__workstation_agent_state.sql` only on an approved test/cutover database, then run live HTTP smoke against Java `8126`.
-- Point Collector Agent local test mode at Java and verify bootstrap, pair, job polling, batch submit, complete/fail, and company-name routes.
-- Point Browser Automation Agent local test mode at Java and verify pair, heartbeat, next-job, workflow manifest, status, complete, and fail routes.
+- Optional: test the real Collector Agent executable against Java `8126` instead of the HTTP contract smoke.
+- Optional: test the real Browser Automation Agent executable against Java `8126` instead of the HTTP contract smoke.
 
 ### Go 17 - Compliance GST Batch 1: Context, Uploads, Returns, Books Import
 

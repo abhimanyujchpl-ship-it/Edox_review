@@ -382,7 +382,12 @@ public class WorkstationAgentService {
             throw new ApiException(HttpStatus.BAD_REQUEST, "Pairing code expired");
         }
         long companyId = firstPositiveLong(value(payload, "company_id"), value(payload, "companyId"));
-        Long workspaceId = user.workspaceId() == null ? (user.licenseId() == null ? null : user.licenseId().longValue()) : user.workspaceId().longValue();
+        Long workspaceId = null;
+        if (user.workspaceId() != null) {
+            workspaceId = user.workspaceId().longValue();
+        } else if (user.licenseId() != null) {
+            workspaceId = user.licenseId().longValue();
+        }
         String token = generateToken();
         Map<String, Object> registration = state.get("syncRegistrations").stream()
                 .filter(row -> Objects.equals(firstText(row.get("agent_id")), firstText(pairing.get("agent_id"))))
