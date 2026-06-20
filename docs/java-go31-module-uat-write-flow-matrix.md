@@ -47,6 +47,7 @@ Java can be treated as production-ready only after:
 | 2026-06-20 | Codex automated UAT | `3a5b5f1` app under test; UAT spec/docs committed in `d31af7b` | Java proxy on `5513` | Java `8126` | Current local configured DB | `PARTIAL_AUTOMATED_PASS` | Manual sign-off still pending |
 | 2026-06-20 | Codex automated UAT | Boundary/state UAT spec committed in `11c1dff` | Java proxy on `5513` | Java `8126` | Current configured DB, Flyway disabled | `BLOCKED` | Missing current-DB Java state tables |
 | 2026-06-20 | Codex automated UAT | Full-data clone rehearsal update | Java proxy on `5513` | Java `8126` | Local full-data clone `edox_full_data_clone_20260620_uat_v2`, Flyway enabled | `PARTIAL_AUTOMATED_PASS` | Boundary/state automated slice passed; manual sign-off still pending |
+| 2026-06-20 | Codex automated UAT | Full-data clone UAT refresh | Java proxy on `5513` | Java `8126` | Local full-data clone `edox_full_data_clone_20260620_uat_v2`, Flyway enabled | `PARTIAL_AUTOMATED_PASS` | Data-entry and boundary/state automated slices passed; manual sign-off still pending |
 
 ## Automated Data-Entry UAT Slice - 2026-06-20
 
@@ -57,6 +58,17 @@ $env:PLAYWRIGHT_USERNAME='sai'; $env:PLAYWRIGHT_PASSWORD='<password>'; npx.cmd p
 ```
 
 Result: `1 passed`.
+
+Full-data clone rerun result: `1 passed`.
+
+Clone rerun command:
+
+```powershell
+$env:PLAYWRIGHT_BASE_URL='http://127.0.0.1:5513'
+$env:PLAYWRIGHT_USERNAME='sai'
+$env:PLAYWRIGHT_PASSWORD='<password>'
+npx.cmd playwright test tests/edox-jw-java-uat-data-entry.smoke.spec.ts --project=chromium
+```
 
 Coverage completed by `platform/frontend/tests/edox-jw-java-uat-data-entry.smoke.spec.ts`:
 

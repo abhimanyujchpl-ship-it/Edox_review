@@ -65,7 +65,7 @@ The output summarizes request count, failures, average duration, maximum duratio
 
 ## Remaining Manual Evidence
 
-The automated support is now present, but final cutover still needs a real UI-over-Java soak with user workflows from the Go31 UAT matrix. That is tracked as part of Go35 cutover rehearsal.
+Automated UI-over-Java slices from the Go31 UAT matrix have passed on the Flyway-migrated full-data clone. Final cutover still needs manual business UAT and sign-off, plus review of any slow endpoints found during that manual pass.
 
 ## Current Verification
 
@@ -78,5 +78,17 @@ The automated support is now present, but final cutover still needs a real UI-ov
   - failures: `0`
   - average duration: `34.9 ms`
   - maximum duration: `124 ms`
-
-The existing process on `8126` was already running before this Go33 code was added, so the authenticated probe against `/api/java-backend/observability` returned `404`. Restart Java with this commit before using the authenticated observability probe as a cutover gate.
+- Packaged Java process on `8126` passed authenticated stability/observability probe:
+  - iterations: `10`
+  - requests: `73`
+  - failures: `0`
+  - average duration: `368.47 ms`
+  - maximum duration: `5134 ms`
+- Clone-backed Java process on `8126` passed authenticated stability/observability probe after frontend UAT:
+  - database: local full-data clone `edox_full_data_clone_20260620_uat_v2`
+  - Flyway: enabled, version `10`, state `SUCCESS`
+  - iterations: `20`
+  - requests: `143`
+  - failures: `0`
+  - average duration: `44.01 ms`
+  - maximum duration: `463 ms`

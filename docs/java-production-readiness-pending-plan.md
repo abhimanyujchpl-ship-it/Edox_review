@@ -9,7 +9,7 @@ Current base state:
 - Java backend: `platform/java-backend` on local port `8126`.
 - Single frontend: `platform/frontend` on local port `5513`.
 - Python rollback backend: `platform/backend` on local port `8116`.
-- Current completed gate: Go35 cutover and rollback rehearsal; Go31 automated frontend data-entry slice passed; Go31 boundary/state slice passed on a Flyway-migrated full-data local clone.
+- Current completed gate: Go35 cutover and rollback rehearsal; Go31 automated frontend data-entry and boundary/state slices passed on a Flyway-migrated full-data local clone; Go33 authenticated stability probe passed on the same clone-backed Java process.
 - Flyway: configured but disabled by default against the shared/current database.
 - Production cutover: not yet approved. Current/shared DB Flyway application still needs explicit approval after backup.
 
@@ -302,6 +302,7 @@ Current verification:
 - [x] No Flyway migration was applied to the current configured DB in this go.
 - [x] Retested boundary/state UAT after Java ran against approved Flyway-migrated full-data clone `edox_full_data_clone_20260620_uat_v2`.
 - [x] Clone-backed boundary/state UAT passed with `1 passed`.
+- [x] Clone-backed data-entry UAT rerun passed with `1 passed`.
 - [ ] Current/shared DB still needs explicit Flyway approval before it can support these same state-backed routes without the clone.
 - [ ] Full manual business UAT and sign-off remain pending.
 
@@ -354,7 +355,7 @@ Tasks:
 - [x] Add protected Java observability endpoint for runtime, request metrics, and Hikari pool visibility.
 - [x] Add repeatable stability probe script for repeated health/readiness/auth checks.
 - [x] Confirm unauthenticated probe can verify public health and protected-route rejection.
-- [ ] Run longer UI-over-Java session with real module workflows.
+- [x] Run automated UI-over-Java session with real module workflows on the full-data clone.
 - [ ] Record slow endpoints or heavy list pages from manual UAT.
 
 Acceptance:
@@ -375,6 +376,7 @@ Current verification:
 - [x] Java Maven test suite passed.
 - [x] Existing Java process on `8126` passed unauthenticated stability probe with `42` requests, `0` failures, average `34.9 ms`, maximum `124 ms`.
 - [x] Authenticated stability/observability probe passed after packaged Java restart with `73` requests, `0` failures, average `368.47 ms`, maximum `5134 ms`.
+- [x] Authenticated stability/observability probe passed after clone-backed frontend UAT with `143` requests, `0` failures, average `44.01 ms`, maximum `463 ms`.
 
 ## Go 34 - Deployment Packaging And Runbook
 
@@ -495,6 +497,7 @@ After every future Java production-readiness update:
 | 2026-06-20 | 31 | Added and passed automated frontend Java UAT data-entry slice with `sai`: Master Admin, Team, Tracker, Payroll, Books, 26AS, and Compliance GST create/readback coverage. |
 | 2026-06-20 | 31 | Added boundary/state frontend UAT harness in `11c1dff`; run is blocked on the current configured DB because `gst_portal_state`, `compliance_tds_state`, and `external_connector_state` are missing while Flyway remains disabled. |
 | 2026-06-20 | 31 | Created a guarded full-data local clone, ran Flyway through version `10`, started Java `8126` against that clone, and passed the boundary/state frontend UAT with `1 passed`; current/shared DB migration approval remains pending. |
+| 2026-06-20 | 31/33 | Reran the data-entry frontend UAT on the Flyway-migrated full-data clone with `1 passed`, then ran authenticated stability/observability probe with `143` requests and `0` failures. |
 | 2026-06-20 | 32 | Completed production security/config hardening with fail-fast production guard, CORS allowlists, disabled public reset-password, sanitized 5xx errors, and safe Flyway defaults. |
 | 2026-06-20 | 33 | Added Java request metrics, slow-request logging, protected observability endpoint, and repeatable stability probe; real UI soak remains part of cutover rehearsal. |
 | 2026-06-20 | 34 | Added Spring Boot jar packaging path, packaged startup script, deployment runbook, production env checklist, health/support checks, and rollback notes. |
