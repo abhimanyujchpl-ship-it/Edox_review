@@ -71,21 +71,36 @@ async function waitForApiRequest(
 }
 
 async function loginIfNeeded(page: Page) {
+  const loginResponse = await page.request.post("/api/auth/login", {
+    data: {
+      username: LOGIN_USERNAME,
+      password: LOGIN_PASSWORD,
+    },
+  });
+  expect(loginResponse.ok()).toBeTruthy();
+
+  const loginPayload = await loginResponse.json() as {
+    access_token?: string;
+    token?: string;
+    user?: { active_license_id?: number | null; accessible_licenses?: Array<{ id: number }> };
+  };
+  const token = loginPayload.access_token || loginPayload.token;
+  expect(token).toBeTruthy();
+  expect(loginPayload.user).toBeTruthy();
+
+  const selectedLicenseId = loginPayload.user?.active_license_id || loginPayload.user?.accessible_licenses?.[0]?.id || null;
+  await page.addInitScript(
+    ({ tokenValue, user, licenseId }) => {
+      localStorage.setItem("platform_auth_token", tokenValue);
+      localStorage.setItem("platform_auth_user", JSON.stringify(user));
+      if (licenseId) {
+        localStorage.setItem("selected_license_id", String(licenseId));
+      }
+    },
+    { tokenValue: token, user: loginPayload.user, licenseId: selectedLicenseId }
+  );
+
   await page.goto("/module/finance-reporting/general-mis-fin/balance-sheet");
-
-  const usernameInput = page.getByPlaceholder("Enter Username");
-  const loginVisible = await usernameInput.isVisible({ timeout: 5000 }).catch(() => false);
-  if (new URL(page.url()).pathname === "/login" || loginVisible) {
-    await usernameInput.fill(LOGIN_USERNAME);
-    await page.getByPlaceholder("Enter Password").fill(LOGIN_PASSWORD);
-
-    await Promise.all([
-      page.waitForURL((url) => url.pathname !== "/login"),
-      page.getByRole("button", { name: "Login" }).click(),
-    ]);
-
-    await page.goto("/module/finance-reporting/general-mis-fin/balance-sheet");
-  }
 
   await expect(page.getByRole("button", { name: "General MIS Fin", exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "AS Fin", exact: true })).toBeVisible();

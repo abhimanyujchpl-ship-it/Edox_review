@@ -1291,6 +1291,44 @@ Completion notes:
 - Flyway remains disabled by default against the shared/current database and must only run against an approved cloned database with `-EnableFlyway`.
 - No legacy folders or Python rollback code were removed in Go21.
 
+### Go 22 - Java Mode Acceptance Stabilization
+
+Status: `[x]`
+
+Goal: Stabilize the current frontend-over-Java acceptance path before user workflow testing.
+
+Checklist:
+
+- [x] Keep frontend on the single canonical surface at `5513`.
+- [x] Keep Java backend on `8126` and Python rollback on `8116`.
+- [x] Fix Java SQL composition issues found during UI-over-Java smoke.
+- [x] Stabilize repeated auth/current-user reads through the current PostgreSQL proxy/pooled path.
+- [x] Preserve Finance Reporting frontend response shapes for Java shell endpoints.
+- [x] Harden focused frontend smoke specs for Java proxy mode.
+- [x] Keep Flyway disabled by default on the shared/current database.
+- [x] Record acceptance results and runtime state.
+
+Verification:
+
+- [x] Java Maven tests passed with `76` tests.
+- [x] Finance Reporting basis smoke passed with `2` tests.
+- [x] Books module navigation smoke passed with `1` test.
+- [x] Full Java-mode Playwright acceptance slice passed with `13` tests.
+- [x] Frontend single-surface static guard passed with `3` tests.
+
+Deliverable:
+
+- Java-mode acceptance path stabilized for user workflow testing.
+
+Completion notes:
+
+- Added `docs/java-go22-acceptance-stabilization.md`.
+- Added PostgreSQL driver `prepareThreshold` default of `0` for the Java DB profile to avoid proxy-side prepared statement bind-format failures.
+- Batched company delete-readiness metadata in Java and added safe fallback metadata when optional dependency checks are unavailable.
+- Fixed dynamic SQL spacing in Auth, Master Admin, Core Platform, and Accounting route groups.
+- Preserved Finance Reporting shell response shapes expected by the existing frontend.
+- Fixed the frontend launcher working directory before Vite startup.
+
 ## Module Migration Acceptance Checklist
 
 Each domain go should satisfy this before being marked complete:
@@ -1348,3 +1386,4 @@ Each domain go should satisfy this before being marked complete:
 | 2026-06-20 | Go 13 TDS Receivables routes added for chart/accounted reads, section maps, final rows, without-expense tags, and export with 51 passing Java tests and safe live `200` read/export smoke. |
 | 2026-06-20 | Go 13 portal Form 26AS sync state routes added for status/history/preview, sync lifecycle, manual upload, save/download/source-file, credential deletion, and automation boundary state with 53 passing Java tests. |
 | 2026-06-20 | Go 21 final local handoff documented: Java `8126` is the cutover candidate, frontend `5513` can proxy to Java or roll back to Python `8116`, Flyway remains disabled by default on shared/current DB, and Python rollback is retained until acceptance. |
+| 2026-06-20 | Go 22 Java-mode acceptance stabilization completed: SQL spacing, PostgreSQL prepared-statement behavior, Finance response shapes, frontend launcher working directory, Java tests, Playwright acceptance, and static single-surface guard are green. |

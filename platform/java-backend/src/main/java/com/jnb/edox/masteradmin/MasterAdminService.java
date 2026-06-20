@@ -183,16 +183,11 @@ public class MasterAdminService {
             List<Object> params = new ArrayList<>(countParams);
             params.add(paging.pageSize());
             params.add(paging.offset());
-            List<Map<String, Object>> rows = jdbc().queryForList(
-                    """
+            String sql = """
                     SELECT id, username, email, phone, full_name, role, is_active, created_at, updated_at
                     FROM global_users
-                    """ + where + """
-                    ORDER BY created_at DESC NULLS LAST, id DESC
-                    LIMIT ? OFFSET ?
-                    """,
-                    params.toArray()
-            );
+                    """ + where + " ORDER BY created_at DESC NULLS LAST, id DESC LIMIT ? OFFSET ?";
+            List<Map<String, Object>> rows = jdbc().queryForList(sql, params.toArray());
             List<Map<String, Object>> items = new ArrayList<>();
             for (Map<String, Object> row : rows) {
                 long userId = Objects.requireNonNull(asLong(row.get("id")));

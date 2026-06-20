@@ -249,18 +249,20 @@ public class CorePlatformService {
                 where += " AND c.group_id = ?";
                 params.add(groupId);
             }
-            List<Map<String, Object>> rows = jdbc().queryForList(
-                    """
+            String sql = """
                     SELECT c.*, wl.license_name AS workspace_name, tg.name AS group_name, tg.series_code AS group_series_code
                     FROM companies c
                     LEFT JOIN workspace_licenses wl ON wl.id = c.workspace_id
                     LEFT JOIN tenant_groups tg ON tg.id = c.group_id
-                    """ + where + """
-                    ORDER BY c.id ASC
-                    """,
-                    params.toArray()
-            );
-            return rows.stream().map(row -> companyPayload(row, companyDeleteMetadata(asLong(row.get("id"))))).toList();
+                    """ + where + " ORDER BY c.id ASC";
+            List<Map<String, Object>> rows = jdbc().queryForList(sql, params.toArray());
+            Map<Long, Map<String, Object>> deleteMetadataByCompany = companyDeleteMetadataByCompany(rows.stream()
+                    .map(row -> asLong(row.get("id")))
+                    .filter(Objects::nonNull)
+                    .toList());
+            return rows.stream()
+                    .map(row -> companyPayload(row, deleteMetadataByCompany.getOrDefault(asLong(row.get("id")), unavailableDeleteMetadata())))
+                    .toList();
         } catch (DataAccessException exc) {
             throw databaseUnavailable(exc);
         }
@@ -1072,18 +1074,13 @@ public class CorePlatformService {
             params.add(like);
             params.add(like);
         }
-        List<Map<String, Object>> rows = jdbc().queryForList(
-                """
+        String sql = """
                 SELECT tc.*, c.display_name AS company_name, gu.full_name AS owner_name
                 FROM team_clients tc
                 LEFT JOIN companies c ON c.id = tc.company_id
                 LEFT JOIN global_users gu ON gu.id = tc.owner_user_id
-                """ + where + """
-                ORDER BY tc.client_name ASC, tc.id ASC
-                LIMIT 500
-                """,
-                params.toArray()
-        );
+                """ + where + " ORDER BY tc.client_name ASC, tc.id ASC LIMIT 500";
+        List<Map<String, Object>> rows = jdbc().queryForList(sql, params.toArray());
         return rows.stream().map(this::teamClientPayload).toList();
     }
 
@@ -2130,6 +2127,74 @@ public class CorePlatformService {
         counts.put("books", count("entity_books", "entity_id = ?", List.of(companyId)));
         counts.put("vouchers", tableExists("vouchers") ? count("vouchers", "company_id = ?", List.of(companyId)) : 0L);
         return deleteMetadata(counts);
+    }
+
+    private Map<Long, Map<String, Object>> companyDeleteMetadataByCompany(List<Long> companyIds) {
+        Map<Long, Map<String, Long>> countsByCompany = new LinkedHashMap<>();
+        for (Long companyId : companyIds) {
+            if (companyId == null || countsByCompany.containsKey(companyId)) {
+                continue;
+            }
+            Map<String, Long> counts = new LinkedHashMap<>();
+            counts.put("branches", 0L);
+            counts.put("gstins", 0L);
+            counts.put("books", 0L);
+            counts.put("vouchers", 0L);
+            countsByCompany.put(companyId, counts);
+        }
+        if (countsByCompany.isEmpty()) {
+            return Map.of();
+        }
+
+        try {
+            addCompanyDependentCounts(countsByCompany, "entity_branches", "entity_id", "branches");
+            addCompanyDependentCounts(countsByCompany, "entity_gstins", "entity_id", "gstins");
+            addCompanyDependentCounts(countsByCompany, "entity_books", "entity_id", "books");
+            addCompanyDependentCounts(countsByCompany, "vouchers", "company_id", "vouchers");
+        } catch (DataAccessException exc) {
+            Map<Long, Map<String, Object>> fallback = new LinkedHashMap<>();
+            for (Long companyId : countsByCompany.keySet()) {
+                fallback.put(companyId, unavailableDeleteMetadata());
+            }
+            return fallback;
+        }
+
+        Map<Long, Map<String, Object>> result = new LinkedHashMap<>();
+        for (Map.Entry<Long, Map<String, Long>> entry : countsByCompany.entrySet()) {
+            result.put(entry.getKey(), deleteMetadata(entry.getValue()));
+        }
+        return result;
+    }
+
+    private void addCompanyDependentCounts(Map<Long, Map<String, Long>> countsByCompany, String table, String companyColumn, String key) {
+        if (countsByCompany.isEmpty() || !tableExists(table)) {
+            return;
+        }
+        StringBuilder placeholders = new StringBuilder();
+        List<Object> params = new ArrayList<>();
+        for (Long companyId : countsByCompany.keySet()) {
+            if (!placeholders.isEmpty()) {
+                placeholders.append(", ");
+            }
+            placeholders.append("?");
+            params.add(companyId);
+        }
+        List<Map<String, Object>> rows = jdbc().queryForList(
+                "SELECT " + companyColumn + " AS company_id, COUNT(*) AS count FROM " + table
+                        + " WHERE " + companyColumn + " IN (" + placeholders + ") GROUP BY " + companyColumn,
+                params.toArray()
+        );
+        for (Map<String, Object> row : rows) {
+            Long companyId = asLong(row.get("company_id"));
+            Map<String, Long> counts = countsByCompany.get(companyId);
+            if (counts != null) {
+                counts.put(key, asLong(row.get("count")));
+            }
+        }
+    }
+
+    private Map<String, Object> unavailableDeleteMetadata() {
+        return map("can_delete", false, "delete_blocked_reason", "Delete readiness is unavailable.", "dependent_counts", Map.of());
     }
 
     private Map<String, Object> deleteMetadata(Map<String, ? extends Number> counts) {

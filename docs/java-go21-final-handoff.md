@@ -115,6 +115,16 @@ Go21 final verification should keep these checks green:
 - Frontend single-surface static guard.
 - Repository status should only contain expected generated test artifacts.
 
+## Post-Handoff Acceptance Stabilization
+
+Go22 added a Java-mode acceptance stabilization pass after this handoff.
+
+- Details: `docs/java-go22-acceptance-stabilization.md`.
+- Java Maven tests passed with `76` tests.
+- Full Java-mode frontend acceptance slice passed with `13` Playwright tests.
+- Frontend single-surface static guard passed with `3` tests.
+- The current Java DB profile defaults PostgreSQL `prepareThreshold` to `0` to avoid prepared-statement bind-format failures through the current proxy/pooled connection path.
+
 ## Acceptance Gates Before Final Port Cutover
 
 1. Run real user workflows through `5513` while proxied to Java `8126`.

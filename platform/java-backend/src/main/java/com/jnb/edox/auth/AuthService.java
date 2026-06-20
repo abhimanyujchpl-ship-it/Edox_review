@@ -607,7 +607,7 @@ public class AuthService {
     }
 
     private Optional<Map<String, Object>> loadLicenseRow(long userId, Integer workspaceHint) {
-        String workspaceFilter = workspaceHint != null && workspaceHint > 0 ? "AND wua.workspace_id = ?" : "";
+        String workspaceFilter = workspaceHint != null && workspaceHint > 0 ? " AND wua.workspace_id = ?" : "";
         List<Object> params = new ArrayList<>();
         params.add(userId);
         if (workspaceHint != null && workspaceHint > 0) {
@@ -624,10 +624,7 @@ public class AuthService {
                 LEFT JOIN workspace_user_links wul ON wul.workspace_id = wua.workspace_id AND wul.user_id = wua.user_id
                 WHERE wua.user_id = ?
                   AND wua.is_active = TRUE
-                """ + workspaceFilter + """
-                ORDER BY CASE WHEN l.is_active THEN 1 ELSE 0 END DESC, l.id DESC
-                LIMIT 1
-                """,
+                """ + workspaceFilter + " ORDER BY CASE WHEN l.is_active THEN 1 ELSE 0 END DESC, l.id DESC LIMIT 1",
                 params.toArray()
         ), List.of());
         return rows.stream().findFirst();

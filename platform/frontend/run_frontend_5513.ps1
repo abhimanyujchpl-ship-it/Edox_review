@@ -59,6 +59,7 @@ if (-not (Test-Path $vite)) {
   throw "Vite executable not found at $vite after dependency install."
 }
 
+Set-Location -LiteralPath $PSScriptRoot
 Write-Host "Starting frontend on http://127.0.0.1:$port ..."
 Write-Host "Proxying /api to $ApiTarget"
 & $vite --host 127.0.0.1 --port $port --strictPort

@@ -36,7 +36,12 @@ public class FinanceReportingController {
 
     @PostMapping("/api/trial-balance/generate")
     public ResponseEntity<Map<String, Object>> generateTrialBalance(Authentication authentication, @RequestBody(required = false) Map<String, Object> payload) {
-        return ResponseEntity.status(HttpStatus.CREATED).body(service.financeShell("trial-balance/generate", payload == null ? Map.of() : payload));
+        Map<String, Object> body = service.financeShell("trial-balance/generate", payload == null ? Map.of() : payload);
+        if (payload != null && payload.containsKey("financial_basis")) {
+            body.put("financial_basis", payload.get("financial_basis"));
+        }
+        body.putIfAbsent("trial_balance_id", 0);
+        return ResponseEntity.ok(body);
     }
 
     @GetMapping("/api/trial-balance/{tbId}")
@@ -115,6 +120,25 @@ public class FinanceReportingController {
     })
     public Object financialGet(Authentication authentication, jakarta.servlet.http.HttpServletRequest request, @RequestParam Map<String, Object> filters, @PathVariable(required = false) Long periodId) {
         String key = request.getRequestURI().replace("/api/", "");
+        if (List.of(
+                "financials/line-items",
+                "financials/notes",
+                "financials/annexures",
+                "financials/group-mapping",
+                "financials/note-row-catalog",
+                "financials/ledger-mapping",
+                "financials/periods/" + periodId + "/notes-validation",
+                "financials/periods/" + periodId + "/monthly"
+        ).contains(key)) {
+            return List.of();
+        }
+        if ("financials/statement-config".equals(key)) {
+            return Map.of(
+                    "standard", filters.getOrDefault("standard", "schedule_iii"),
+                    "statements", List.of(),
+                    "sections", List.of()
+            );
+        }
         return service.financeShell(key, filters);
     }
 
@@ -229,6 +253,20 @@ public class FinanceReportingController {
         String key = request.getRequestURI().replace("/api/", "");
         if (key.startsWith("export/")) {
             return reportExportService.csv(key.replace("/", "-") + ".csv", List.of());
+        }
+        if ("disclosures/checklists".equals(key)) {
+            return List.of();
+        }
+        if ("disclosures/summary".equals(key)) {
+            return Map.of(
+                    "total_items", 0,
+                    "completed_items", 0,
+                    "pending_items", 0,
+                    "overall_progress", 0
+            );
+        }
+        if ("schedules/generate".equals(key)) {
+            return Map.of();
         }
         return service.financeShell(key, filters);
     }

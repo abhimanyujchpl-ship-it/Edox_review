@@ -62,9 +62,7 @@ public class AccountingService {
             return payloadRows(jdbc().queryForList("""
                     SELECT *
                     FROM books_sales_invoices
-                    """ + where + """
-                    ORDER BY invoice_date DESC, id DESC
-                    """, params.toArray()));
+                    """ + where + " ORDER BY invoice_date DESC, id DESC", params.toArray()));
         } catch (DataAccessException exc) {
             throw databaseUnavailable(exc);
         }
@@ -182,9 +180,7 @@ public class AccountingService {
             return payloadRows(jdbc().queryForList("""
                     SELECT *
                     FROM books_credit_notes
-                    """ + where + """
-                    ORDER BY credit_note_date DESC, id DESC
-                    """, params.toArray()));
+                    """ + where + " ORDER BY credit_note_date DESC, id DESC", params.toArray()));
         } catch (DataAccessException exc) {
             throw databaseUnavailable(exc);
         }
@@ -291,9 +287,7 @@ public class AccountingService {
             return payloadRows(jdbc().queryForList("""
                     SELECT *
                     FROM kyc_registrations
-                    """ + where + """
-                    ORDER BY registration_type ASC, id ASC
-                    """, params.toArray())).stream().map(row -> withKycRegistrationStatus(row)).toList();
+                    """ + where + " ORDER BY registration_type ASC, id ASC", params.toArray())).stream().map(row -> withKycRegistrationStatus(row)).toList();
         } catch (DataAccessException exc) {
             throw databaseUnavailable(exc);
         }
@@ -397,9 +391,7 @@ public class AccountingService {
             List<Map<String, Object>> rows = payloadRows(jdbc().queryForList("""
                     SELECT *
                     FROM kyc_parties
-                    """ + where + """
-                    ORDER BY is_active DESC, lower(legal_name), id
-                    """, params.toArray())).stream().map(row -> withKycPartyStatus(row)).toList();
+                    """ + where + " ORDER BY is_active DESC, lower(legal_name), id", params.toArray())).stream().map(row -> withKycPartyStatus(row)).toList();
             if (!clean(status).isBlank()) {
                 String wanted = clean(status).toLowerCase(Locale.ROOT).replace("-", "_");
                 rows = rows.stream().filter(row -> wanted.equals(row.get("kyc_status")) || ("blocked".equals(wanted) && asBoolean(row.get("is_blocked"), false))).toList();
@@ -573,9 +565,7 @@ public class AccountingService {
                     SELECT kc.*, kp.legal_name AS linked_party_name
                     FROM kyc_contacts kc
                     LEFT JOIN kyc_parties kp ON kp.id = kc.linked_party_id
-                    """ + where + """
-                    ORDER BY kc.is_active DESC, lower(kc.name), kc.id
-                    """, params.toArray()));
+                    """ + where + " ORDER BY kc.is_active DESC, lower(kc.name), kc.id", params.toArray()));
         } catch (DataAccessException exc) {
             throw databaseUnavailable(exc);
         }
@@ -701,10 +691,7 @@ public class AccountingService {
             List<Map<String, Object>> rows = jdbc().queryForList("""
                     SELECT *
                     FROM voucher_header
-                    """ + where + """
-                    ORDER BY voucher_date DESC, id DESC
-                    LIMIT ? OFFSET ?
-                    """, params.toArray());
+                    """ + where + " ORDER BY voucher_date DESC, id DESC LIMIT ? OFFSET ?", params.toArray());
             return paged(payloadRows(rows), total == null ? 0 : total, page, pageSize);
         } catch (DataAccessException exc) {
             throw databaseUnavailable(exc);
@@ -755,10 +742,7 @@ public class AccountingService {
             List<Map<String, Object>> rows = jdbc().queryForList("""
                     SELECT *
                     FROM ledger_master
-                    """ + where + """
-                    ORDER BY lower(name), id
-                    LIMIT ? OFFSET ?
-                    """, params.toArray());
+                    """ + where + " ORDER BY lower(name), id LIMIT ? OFFSET ?", params.toArray());
             return paged(payloadRows(rows), total == null ? 0 : total, page, pageSize);
         } catch (DataAccessException exc) {
             throw databaseUnavailable(exc);
@@ -783,10 +767,7 @@ public class AccountingService {
                 SELECT vll.*, vh.voucher_number, vh.voucher_date, vh.voucher_type, vh.party_name
                 FROM voucher_ledger_lines vll
                 JOIN voucher_header vh ON vh.id = vll.voucher_id
-                """ + where + """
-                ORDER BY vh.voucher_date DESC, vh.id DESC
-                LIMIT 500
-                """, params.toArray());
+                """ + where + " ORDER BY vh.voucher_date DESC, vh.id DESC LIMIT 500", params.toArray());
         return map("ledger_name", clean(ledgerName), "items", payloadRows(rows), "total", rows.size());
     }
 

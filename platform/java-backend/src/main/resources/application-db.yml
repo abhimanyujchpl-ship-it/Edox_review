@@ -11,6 +11,8 @@ spring:
       connection-timeout: ${EDOX_DB_CONNECTION_TIMEOUT_MS:20000}
       idle-timeout: ${EDOX_DB_IDLE_TIMEOUT_MS:300000}
       max-lifetime: ${EDOX_DB_MAX_LIFETIME_MS:1800000}
+      data-source-properties:
+        prepareThreshold: ${EDOX_DB_PREPARE_THRESHOLD:0}
 
   flyway:
     enabled: ${EDOX_FLYWAY_ENABLED:true}
