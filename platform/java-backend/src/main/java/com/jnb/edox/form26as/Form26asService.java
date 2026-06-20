@@ -1820,6 +1820,111 @@ public class Form26asService {
         return match;
     }
 
+    public List<Map<String, Object>> listGaps(Map<String, String> params) {
+        return gapResponseRows(loadState(), params == null ? Map.of() : params);
+    }
+
+    public Map<String, Object> reviewGap(Authentication authentication, String gapId, Map<String, Object> payload) {
+        return updateGap(authentication, gapId, payload, "review", "GAP_STATUS_CHANGED");
+    }
+
+    public Map<String, Object> ignoreGap(Authentication authentication, String gapId, Map<String, Object> payload) {
+        Map<String, Object> input = payloadOrEmpty(payload);
+        if (clean(input.get("reason")).isBlank()) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "Ignore reason required");
+        }
+        return updateGap(authentication, gapId, input, "ignore", "GAP_STATUS_CHANGED");
+    }
+
+    public Map<String, Object> resolveGap(Authentication authentication, String gapId, Map<String, Object> payload) {
+        Map<String, Object> input = payloadOrEmpty(payload);
+        if (clean(input.get("reason")).isBlank()) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "Resolution reason required");
+        }
+        return updateGap(authentication, gapId, input, "resolve", "GAP_STATUS_CHANGED");
+    }
+
+    public Map<String, Object> assignGap(Authentication authentication, String gapId, Map<String, Object> payload) {
+        return updateGap(authentication, gapId, payload, "assign", "GAP_ASSIGNED");
+    }
+
+    public Map<String, Object> commentGap(Authentication authentication, String gapId, Map<String, Object> payload) {
+        Map<String, Object> input = payloadOrEmpty(payload);
+        String comment = clean(input.get("comment"));
+        if (comment.isBlank()) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "Comment is required");
+        }
+        Map<String, List<Map<String, Object>>> state = loadState();
+        Map<String, Object> gap = findById(state.get("mismatches"), gapId);
+        if (gap == null) {
+            throw new ApiException(HttpStatus.NOT_FOUND, "Mismatch not found");
+        }
+        Map<String, Object> before = new LinkedHashMap<>(gap);
+        List<Object> comments = new ArrayList<>(objectList(gap.get("reviewerComments")));
+        comments.add(comment);
+        gap.put("reviewerComments", comments);
+        gap.put("updatedAt", nowIso());
+        pushAudit(
+                state,
+                actorId(authentication),
+                "REVIEWER_COMMENT_ADDED",
+                "Mismatch",
+                clean(gap.get("id")),
+                before,
+                gap,
+                map("reconciliationRunId", gap.get("runId"))
+        );
+        saveState(state);
+        return gap;
+    }
+
+    public Map<String, Object> bulkUpdateGaps(Authentication authentication, Map<String, Object> payload) {
+        Map<String, Object> input = payloadOrEmpty(payload);
+        List<String> ids = taxbridgeIdList(input.get("ids"));
+        if (ids.isEmpty()) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "ids are required");
+        }
+        String action = clean(input.get("action")).toLowerCase(Locale.ROOT);
+        if (!Set.of("assign", "resolve", "ignore", "review").contains(action)) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "Unsupported bulk action");
+        }
+        Map<String, List<Map<String, Object>>> state = loadState();
+        Set<String> idSet = new LinkedHashSet<>(ids);
+        List<Map<String, Object>> updated = new ArrayList<>();
+        for (Map<String, Object> gap : state.get("mismatches")) {
+            if (!idSet.contains(clean(gap.get("id")))) {
+                continue;
+            }
+            Map<String, Object> before = new LinkedHashMap<>(gap);
+            applyGapAction(gap, action, input, actorId(authentication));
+            pushAudit(
+                    state,
+                    actorId(authentication),
+                    "GAP_BULK_UPDATED",
+                    "Mismatch",
+                    clean(gap.get("id")),
+                    before,
+                    gap,
+                    map("reconciliationRunId", gap.get("runId"))
+            );
+            updated.add(new LinkedHashMap<>(gap));
+        }
+        saveState(state);
+        return map("updatedCount", updated.size(), "rows", updated);
+    }
+
+    public FileResponse exportGaps(Map<String, Object> payload) {
+        Map<String, Object> input = payloadOrEmpty(payload);
+        Set<String> ids = new LinkedHashSet<>(taxbridgeIdList(input.get("ids")));
+        List<Map<String, Object>> rows = new ArrayList<>();
+        for (Map<String, Object> row : loadState().get("mismatches")) {
+            if (ids.isEmpty() || ids.contains(clean(row.get("id")))) {
+                rows.add(new LinkedHashMap<>(row));
+            }
+        }
+        return gapsCsvResponse(rows);
+    }
+
     private record ClientYearScope(String clientId, String financialYear, Set<String> clientYearIds, boolean hasYearFilter) {
     }
 
@@ -2586,6 +2691,125 @@ public class Form26asService {
 
     private double gapFinancialImpact(Map<String, Object> row) {
         return firstAmount(row, "financialImpact", "tdsImpact", "tdsDelta", "row26Tds", "amount");
+    }
+
+    private List<Map<String, Object>> gapResponseRows(Map<String, List<Map<String, Object>>> state, Map<?, ?> query) {
+        List<Map<String, Object>> rows = new ArrayList<>();
+        for (Map<String, Object> row : state.get("mismatches")) {
+            rows.add(new LinkedHashMap<>(row));
+        }
+        String runId = firstInput(query, "runId");
+        if (!runId.isBlank()) {
+            rows.removeIf(row -> !clean(row.get("runId")).equals(runId));
+        }
+        String risk = firstInput(query, "risk");
+        if (!risk.isBlank()) {
+            rows.removeIf(row -> !clean(row.get("riskLevel")).equals(risk));
+        }
+        String gapType = firstInput(query, "type", "gapType");
+        if (!gapType.isBlank()) {
+            rows.removeIf(row -> !gapType(row).equals(gapType));
+        }
+        String status = firstInput(query, "status");
+        if (!status.isBlank()) {
+            rows.removeIf(row -> !defaultText(row.get("workflowStatus"), row.get("status")).equals(status));
+        }
+        String owner = firstInput(query, "owner");
+        if (!owner.isBlank()) {
+            rows.removeIf(row -> !contains(row.get("assignedTo"), owner));
+        }
+        String priority = firstInput(query, "priority");
+        if (!priority.isBlank()) {
+            rows.removeIf(row -> !clean(row.get("priority")).equals(priority));
+        }
+        String section = firstInput(query, "section");
+        if (!section.isBlank()) {
+            rows.removeIf(row -> !contains(row.get("sectionGroup"), section));
+        }
+        String deductor = firstInput(query, "deductor");
+        if (!deductor.isBlank()) {
+            rows.removeIf(row -> !contains(row.get("deductorGroup"), deductor));
+        }
+        if (!firstInput(query, "minImpact").isBlank()) {
+            rows.removeIf(row -> gapFinancialImpact(row) < number(firstInput(query, "minImpact")));
+        }
+        if (!firstInput(query, "maxImpact").isBlank()) {
+            rows.removeIf(row -> gapFinancialImpact(row) > number(firstInput(query, "maxImpact")));
+        }
+        return rows;
+    }
+
+    private Map<String, Object> updateGap(Authentication authentication, String gapId, Map<String, Object> payload, String action, String auditAction) {
+        Map<String, Object> input = payloadOrEmpty(payload);
+        Map<String, List<Map<String, Object>>> state = loadState();
+        Map<String, Object> gap = findById(state.get("mismatches"), gapId);
+        if (gap == null) {
+            throw new ApiException(HttpStatus.NOT_FOUND, "Mismatch not found");
+        }
+        Map<String, Object> before = new LinkedHashMap<>(gap);
+        applyGapAction(gap, action, input, actorId(authentication));
+        pushAudit(
+                state,
+                actorId(authentication),
+                auditAction,
+                "Mismatch",
+                clean(gap.get("id")),
+                before,
+                gap,
+                map("reconciliationRunId", gap.get("runId"))
+        );
+        saveState(state);
+        return gap;
+    }
+
+    private void applyGapAction(Map<String, Object> gap, String action, Map<String, Object> payload, String actor) {
+        String timestamp = nowIso();
+        if ("review".equals(action)) {
+            gap.put("workflowStatus", "In Review");
+            gap.put("status", "In Review");
+            gap.put("reviewed", true);
+            List<Object> comments = new ArrayList<>(objectList(gap.get("reviewerComments")));
+            comments.add(defaultText(payload.get("comment"), "Marked as In Review"));
+            gap.put("reviewerComments", comments);
+        } else if ("ignore".equals(action)) {
+            gap.put("ignored", true);
+            gap.put("ignoreReason", defaultText(payload.get("reason"), gap.get("ignoreReason")));
+            gap.put("workflowStatus", "Ignored");
+            gap.put("status", "Ignored");
+        } else if ("resolve".equals(action)) {
+            gap.put("workflowStatus", "Resolved");
+            gap.put("status", "Resolved");
+            gap.put("resolutionReason", defaultText(payload.get("reason"), gap.get("resolutionReason")));
+            gap.put("reviewed", true);
+        } else if ("assign".equals(action)) {
+            gap.put("assignedTo", payload.get("assignedTo"));
+        }
+        gap.put("reviewedBy", actor);
+        gap.put("reviewedAt", timestamp);
+        gap.put("updatedAt", timestamp);
+    }
+
+    private FileResponse gapsCsvResponse(List<Map<String, Object>> rows) {
+        List<String> csvRows = new ArrayList<>();
+        csvRows.add("Gap ID,Type,Risk,Status,Owner,Financial Impact,TDS Impact,Description,Suggested Action");
+        for (Map<String, Object> row : rows) {
+            csvRows.add(csvLine(List.of(
+                    row.get("id"),
+                    first(row, "type", "gapType"),
+                    row.get("riskLevel"),
+                    defaultText(row.get("workflowStatus"), row.get("status")),
+                    row.get("assignedTo"),
+                    row.get("financialImpact"),
+                    first(row, "tdsImpact", "tdsDelta"),
+                    row.get("description"),
+                    row.get("suggestedAction")
+            )));
+        }
+        return new FileResponse(
+                String.join("\n", csvRows).getBytes(StandardCharsets.UTF_8),
+                "text/csv; charset=utf-8",
+                "gaps_export.csv"
+        );
     }
 
     private String riskLevelFromScore(double score) {

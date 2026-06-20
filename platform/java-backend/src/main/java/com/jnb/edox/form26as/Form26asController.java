@@ -268,6 +268,47 @@ public class Form26asController {
         return service.manualUnmatch(authentication, payload);
     }
 
+    @GetMapping("/gaps")
+    public List<Map<String, Object>> listGaps(@RequestParam Map<String, String> params) {
+        return service.listGaps(params);
+    }
+
+    @PatchMapping("/gaps/{gapId}/review")
+    public Map<String, Object> reviewGap(Authentication authentication, @PathVariable String gapId, @RequestBody(required = false) Map<String, Object> payload) {
+        return service.reviewGap(authentication, gapId, payload);
+    }
+
+    @PatchMapping("/gaps/{gapId}/ignore")
+    public Map<String, Object> ignoreGap(Authentication authentication, @PathVariable String gapId, @RequestBody(required = false) Map<String, Object> payload) {
+        return service.ignoreGap(authentication, gapId, payload);
+    }
+
+    @PatchMapping("/gaps/{gapId}/resolve")
+    public Map<String, Object> resolveGap(Authentication authentication, @PathVariable String gapId, @RequestBody(required = false) Map<String, Object> payload) {
+        return service.resolveGap(authentication, gapId, payload);
+    }
+
+    @PatchMapping("/gaps/{gapId}/assign")
+    public Map<String, Object> assignGap(Authentication authentication, @PathVariable String gapId, @RequestBody(required = false) Map<String, Object> payload) {
+        return service.assignGap(authentication, gapId, payload);
+    }
+
+    @PostMapping("/gaps/{gapId}/comment")
+    public Map<String, Object> commentGap(Authentication authentication, @PathVariable String gapId, @RequestBody(required = false) Map<String, Object> payload) {
+        return service.commentGap(authentication, gapId, payload);
+    }
+
+    @PatchMapping("/gaps/bulk")
+    public Map<String, Object> bulkUpdateGaps(Authentication authentication, @RequestBody(required = false) Map<String, Object> payload) {
+        return service.bulkUpdateGaps(authentication, payload);
+    }
+
+    @PostMapping("/gaps/export")
+    public ResponseEntity<byte[]> exportGaps(@RequestBody(required = false) Map<String, Object> payload) {
+        Form26asService.FileResponse response = service.exportGaps(payload);
+        return fileResponse(response);
+    }
+
     private ResponseEntity<byte[]> fileResponse(Form26asService.FileResponse file) {
         return ResponseEntity.ok()
                 .contentType(MediaType.parseMediaType(file.contentType()))

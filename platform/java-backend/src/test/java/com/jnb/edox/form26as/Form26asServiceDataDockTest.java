@@ -487,6 +487,104 @@ class Form26asServiceDataDockTest {
                 .isEqualTo(HttpStatus.NOT_FOUND);
     }
 
+    @Test
+    void gapRoutesMatchPythonContract() {
+        AtomicReference<Map<String, Object>> state = stateReference(stateMap(
+                "mismatches", List.of(gapRow("GAP1"), gapRow("GAP2", "Low", "Duplicate", 25))
+        ));
+        Form26asService service = service(state);
+
+        List<Map<String, Object>> filtered = service.listGaps(Map.of(
+                "runId", "RUN1",
+                "risk", "High",
+                "type", "Missing Books",
+                "status", "Needs Review",
+                "owner", "owner1",
+                "priority", "P1",
+                "section", "194J",
+                "deductor", "Customer",
+                "minImpact", "50",
+                "maxImpact", "150"
+        ));
+        assertThat(filtered).hasSize(1);
+        assertThat(filtered.getFirst()).containsEntry("id", "GAP1");
+
+        Map<String, Object> reviewed = service.reviewGap(null, "GAP1", stateMap("comment", "Start review"));
+        assertThat(reviewed)
+                .containsEntry("workflowStatus", "In Review")
+                .containsEntry("status", "In Review")
+                .containsEntry("reviewed", true);
+        assertThat(reviewed.get("reviewerComments")).isEqualTo(List.of("Start review"));
+        assertThat(lastAuditAction(state.get())).isEqualTo("GAP_STATUS_CHANGED");
+
+        Map<String, Object> assigned = service.assignGap(null, "GAP1", stateMap("assignedTo", "owner2"));
+        assertThat(assigned).containsEntry("assignedTo", "owner2");
+        assertThat(lastAuditAction(state.get())).isEqualTo("GAP_ASSIGNED");
+
+        Map<String, Object> commented = service.commentGap(null, "GAP1", stateMap("comment", "Need Form 26AS"));
+        assertThat(commented.get("reviewerComments")).isEqualTo(List.of("Start review", "Need Form 26AS"));
+        assertThat(lastAuditAction(state.get())).isEqualTo("REVIEWER_COMMENT_ADDED");
+
+        Map<String, Object> ignored = service.ignoreGap(null, "GAP1", stateMap("reason", "Timing difference"));
+        assertThat(ignored)
+                .containsEntry("ignored", true)
+                .containsEntry("ignoreReason", "Timing difference")
+                .containsEntry("workflowStatus", "Ignored")
+                .containsEntry("status", "Ignored");
+        assertThat(lastAuditAction(state.get())).isEqualTo("GAP_STATUS_CHANGED");
+
+        Map<String, Object> resolved = service.resolveGap(null, "GAP2", stateMap("reason", "Matched externally"));
+        assertThat(resolved)
+                .containsEntry("workflowStatus", "Resolved")
+                .containsEntry("status", "Resolved")
+                .containsEntry("resolutionReason", "Matched externally")
+                .containsEntry("reviewed", true);
+
+        Map<String, Object> bulk = service.bulkUpdateGaps(null, stateMap("ids", List.of("GAP1", "GAP2"), "action", "review", "comment", "Bulk review"));
+        assertThat(bulk).containsEntry("updatedCount", 2);
+        assertThat(row(bulk, "rows", 0)).containsEntry("workflowStatus", "In Review");
+        assertThat(lastAuditAction(state.get())).isEqualTo("GAP_BULK_UPDATED");
+
+        Form26asService.FileResponse exported = service.exportGaps(stateMap("ids", List.of("GAP1")));
+        String body = new String(exported.content(), StandardCharsets.UTF_8);
+        assertThat(exported.contentType()).isEqualTo("text/csv; charset=utf-8");
+        assertThat(exported.filename()).isEqualTo("gaps_export.csv");
+        assertThat(body)
+                .contains("Gap ID,Type,Risk,Status")
+                .contains("\"GAP1\"")
+                .doesNotContain("\"GAP2\"");
+    }
+
+    @Test
+    void gapValidationMatchesPythonContract() {
+        Form26asService service = service(stateReference(stateMap()));
+
+        assertThatThrownBy(() -> service.reviewGap(null, "MISSING", stateMap()))
+                .isInstanceOf(ApiException.class)
+                .extracting("status")
+                .isEqualTo(HttpStatus.NOT_FOUND);
+        assertThatThrownBy(() -> service.ignoreGap(null, "MISSING", stateMap()))
+                .isInstanceOf(ApiException.class)
+                .extracting("status")
+                .isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThatThrownBy(() -> service.resolveGap(null, "MISSING", stateMap()))
+                .isInstanceOf(ApiException.class)
+                .extracting("status")
+                .isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThatThrownBy(() -> service.commentGap(null, "MISSING", stateMap()))
+                .isInstanceOf(ApiException.class)
+                .extracting("status")
+                .isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThatThrownBy(() -> service.bulkUpdateGaps(null, stateMap()))
+                .isInstanceOf(ApiException.class)
+                .extracting("status")
+                .isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThatThrownBy(() -> service.bulkUpdateGaps(null, stateMap("ids", List.of("GAP1"), "action", "bad")))
+                .isInstanceOf(ApiException.class)
+                .extracting("status")
+                .isEqualTo(HttpStatus.BAD_REQUEST);
+    }
+
     @SuppressWarnings("unchecked")
     private Form26asService service(AtomicReference<Map<String, Object>> state) {
         JdbcTemplate jdbcTemplate = new JdbcTemplate() {
@@ -618,6 +716,30 @@ class Form26asServiceDataDockTest {
                 "variance", 0,
                 "createdAt", "2026-01-01T00:00:00Z",
                 "updatedAt", "2026-01-01T00:00:00Z"
+        );
+    }
+
+    private Map<String, Object> gapRow(String id) {
+        return gapRow(id, "High", "Missing Books", 100);
+    }
+
+    private Map<String, Object> gapRow(String id, String risk, String type, int impact) {
+        return stateMap(
+                "id", id,
+                "runId", "RUN1",
+                "type", type,
+                "gapType", type,
+                "riskLevel", risk,
+                "workflowStatus", "Needs Review",
+                "status", "Needs Review",
+                "assignedTo", "owner1",
+                "priority", "P1",
+                "sectionGroup", "194J",
+                "deductorGroup", "Customer One",
+                "financialImpact", impact,
+                "tdsImpact", impact,
+                "description", "Gap needs review",
+                "suggestedAction", "Review evidence"
         );
     }
 
