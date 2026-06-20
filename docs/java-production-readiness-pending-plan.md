@@ -27,7 +27,7 @@ Estimated remaining work: target DB migration approval, manual UAT, plus `1` opt
 | 29 | Payroll data cleanup and constraint readiness | Completed - constraints deferred pending business cleanup | Payroll orphan/entity audit exits cleanly or has approved exceptions. |
 | 30 | Collector and external automation boundary | Completed | Java owns backend APIs while local exe/browser automation remains external. |
 | 31 | Module UAT write-flow matrix | In progress - automated data-entry and boundary/state clone slices passed; manual execution pending | Business workflows pass module by module through the Java backend. |
-| 32 | Production security and config hardening | Completed - deployment secrets still required | Secrets, CORS, JWT, Actuator, request limits, and env handling are production-safe. |
+| 32 | Production security and config hardening | Completed - deployment secrets still required; preflight added | Secrets, CORS, JWT, Actuator, request limits, and env handling are production-safe. |
 | 33 | Performance, stability, and observability | Completed - automated probe and runtime visibility added | Longer Java run proves DB pool, logs, metrics, and slow paths are stable. |
 | 34 | Deployment packaging and runbook | Completed - jar packaging path documented | Java has a repeatable production start/deploy/health process. |
 | 35 | Cutover and rollback rehearsal | Completed - local rehearsal passed; production approval pending | Switch to Java and rollback to Python are both proven. |
@@ -326,7 +326,7 @@ Current verification:
 
 ## Go 32 - Production Security And Config Hardening
 
-Status: `Completed - deployment secrets still required`
+Status: `Completed - deployment secrets still required; production preflight added`
 
 Goal: remove local-only defaults and lock down production behavior.
 
@@ -340,6 +340,7 @@ Tasks:
 - [x] Set request body/file size limits as explicit env-driven config.
 - [x] Confirm `.env` and secrets are not committed.
 - [x] Review and harden error responses for sensitive data leakage.
+- [x] Add non-destructive production env preflight before startup/cutover.
 
 Acceptance:
 
@@ -359,6 +360,11 @@ Current verification:
 - [x] Java Maven test suite passed with `88` tests.
 - [x] Tracked-file `.env` scan found only `.env.example` files.
 - [x] Java config scan found no unsafe production exposure patterns.
+- [x] Added `platform/java-backend/scripts/check_production_env_preflight.ps1`.
+- [x] Added `docs/java-production-env-preflight.md`.
+- [x] Preflight script parser check passed.
+- [x] Local developer preflight fails as expected until production profiles, HTTPS origins, secrets, DB pool settings, and storage roots are supplied.
+- [x] Synthetic production-shaped preflight passed with Flyway disabled and writable temporary storage roots; no database connection or migration was attempted.
 
 ## Go 33 - Performance, Stability, And Observability
 
@@ -525,3 +531,4 @@ After every future Java production-readiness update:
 | 2026-06-20 | 33 | Added Java request metrics, slow-request logging, protected observability endpoint, and repeatable stability probe; real UI soak remains part of cutover rehearsal. |
 | 2026-06-20 | 34 | Added Spring Boot jar packaging path, packaged startup script, deployment runbook, production env checklist, health/support checks, and rollback notes. |
 | 2026-06-20 | 35 | Added local cutover/rollback rehearsal script and runbook using frontend proxy switching; production cutover remains pending manual UAT and user approval. |
+| 2026-06-20 | 32 | Added non-destructive production env preflight script and documentation; local developer preflight fails as expected, and synthetic production-shaped preflight passed with writable temporary storage roots. |

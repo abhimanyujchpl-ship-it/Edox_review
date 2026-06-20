@@ -46,6 +46,22 @@ In production mode it fails startup if:
 - `server.error.include-message` or `server.error.include-stacktrace` is not `never`.
 - public reset-password is enabled.
 
+## Environment Preflight
+
+Production env can now be checked before Java startup with:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File "platform/java-backend/scripts/check_production_env_preflight.ps1" -RequireWritableStorage
+```
+
+The preflight is non-destructive: it does not connect to the database, run Flyway, or start Java. It validates production profiles, DB env variables, HTTPS CORS origins, agent token strength, token lifetime, server error exposure, request sizes, storage roots, and normal startup Flyway state.
+
+Details:
+
+```text
+docs/java-production-env-preflight.md
+```
+
 ## CORS
 
 Java now supports a comma-separated production frontend allowlist:
@@ -135,3 +151,6 @@ This prevents JDBC URLs, database hostnames, passwords, or low-level exception t
 - Server-side `5xx` API error detail sanitization is covered.
 - Tracked-file `.env` scan found only `.env.example` files, not real `.env` secret files.
 - Java config scan found no unsafe `spring.security.user.password`, wildcard CORS, always-on stack traces/messages, or default-on Flyway setting.
+- Production preflight script parser check passed.
+- Local developer preflight fails as expected until production-only env/secrets are supplied.
+- Synthetic production-shaped preflight passed with HTTPS CORS origins, Flyway disabled, and writable temporary storage roots.
