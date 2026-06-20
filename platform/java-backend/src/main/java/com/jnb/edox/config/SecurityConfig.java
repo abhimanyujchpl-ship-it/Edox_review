@@ -116,7 +116,7 @@ public class SecurityConfig {
         configuration.setAllowedOrigins(corsAllowedOrigins());
         configuration.setAllowedMethods(List.of("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"));
         configuration.setAllowedHeaders(List.of("Authorization", "Content-Type", "X-License-Id", "X-Workspace-Id", "X-Request-Id", "X-Agent-Id", "X-Agent-Token"));
-        configuration.setExposedHeaders(List.of("Authorization", "X-Request-Id", "x-entity-can-manage"));
+        configuration.setExposedHeaders(List.of("Authorization", "X-Request-Id", "X-Response-Time-Ms", "x-entity-can-manage"));
         configuration.setAllowCredentials(true);
         configuration.setMaxAge(3600L);
 

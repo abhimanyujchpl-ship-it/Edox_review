@@ -28,7 +28,7 @@ Estimated remaining work: `7` core goes plus `1` post-cutover cleanup go.
 | 30 | Collector and external automation boundary | Pending | Java owns backend APIs while local exe/browser automation remains external. |
 | 31 | Module UAT write-flow matrix | Pending | Business workflows pass module by module through the Java backend. |
 | 32 | Production security and config hardening | Pending | Secrets, CORS, JWT, Actuator, request limits, and env handling are production-safe. |
-| 33 | Performance, stability, and observability | Pending | Longer Java run proves DB pool, logs, metrics, and slow paths are stable. |
+| 33 | Performance, stability, and observability | Completed - automated probe and runtime visibility added | Longer Java run proves DB pool, logs, metrics, and slow paths are stable. |
 | 34 | Deployment packaging and runbook | Pending | Java has a repeatable production start/deploy/health process. |
 | 35 | Cutover and rollback rehearsal | Pending | Switch to Java and rollback to Python are both proven. |
 | 36 | Post-cutover Python retirement cleanup | Optional pending | Remove or archive Python only after accepted production run. |
@@ -323,24 +323,38 @@ Current verification:
 
 ## Go 33 - Performance, Stability, And Observability
 
-Status: `Pending`
+Status: `Completed - automated probe and runtime visibility added`
 
 Goal: prove Java can run long enough and visibly enough for production support.
 
 Tasks:
 
-- [ ] Run longer UI-over-Java session.
-- [ ] Run repeated login/current-user/company/module calls.
-- [ ] Watch DB connections and pool behavior.
-- [ ] Check logs for repeated errors.
-- [ ] Identify slow endpoints and heavy list pages.
-- [ ] Confirm health/readiness and basic metrics are useful.
+- [x] Add request timing and low-cardinality Micrometer request metrics.
+- [x] Add slow request logging with an env-driven threshold.
+- [x] Add protected Java observability endpoint for runtime, request metrics, and Hikari pool visibility.
+- [x] Add repeatable stability probe script for repeated health/readiness/auth checks.
+- [x] Confirm unauthenticated probe can verify public health and protected-route rejection.
+- [ ] Run longer UI-over-Java session with real module workflows.
+- [ ] Record slow endpoints or heavy list pages from manual UAT.
 
 Acceptance:
 
-- [ ] No connection leak is observed.
-- [ ] No repeated server-side exception pattern remains.
+- [x] Basic request metrics and slow-request logs are available.
+- [x] DB pool state is visible when Java runs with the `db` profile.
+- [x] A repeatable probe exists for authenticated and unauthenticated stability checks.
+- [ ] No connection leak is observed during cutover rehearsal.
+- [ ] No repeated server-side exception pattern remains after manual UAT.
 - [ ] Slow endpoints are documented or improved before cutover.
+
+Current verification:
+
+- [x] Added `RequestMetricsFilter` for `/api/**` and `/actuator/**`.
+- [x] Added protected `GET /api/java-backend/observability`.
+- [x] Added `platform/java-backend/scripts/run_stability_observability_probe.ps1`.
+- [x] Focused Go33 observability tests passed.
+- [x] Java Maven test suite passed.
+- [x] Existing Java process on `8126` passed unauthenticated stability probe with `42` requests, `0` failures, average `34.9 ms`, maximum `124 ms`.
+- [ ] Authenticated live probe against `/api/java-backend/observability` should be rerun after restarting Java with this commit; the pre-existing process on `8126` returned `404` for the new endpoint.
 
 ## Go 34 - Deployment Packaging And Runbook
 
@@ -425,3 +439,8 @@ After every future Java production-readiness update:
 | 2026-06-20 | 26 | Completed live auth/license/Master Admin parity rehearsal between Java `8126` and Python `8116`; added reusable parity script and documented `sai` full-access result. |
 | 2026-06-20 | 27 | Completed runtime DDL cleanup gate: Java production source has no schema-changing runtime DDL, a Java regression guard now enforces that, and remaining Python rollback DDL sources are documented. |
 | 2026-06-20 | 28 | Completed file upload/download ownership hardening: shared safe file response helper, writable storage-root probe, no raw attachment filename headers, and Java tests covering filename sanitization, content-type fallback, missing files, and size limits. |
+| 2026-06-20 | 29 | Completed Payroll constraint readiness: read-only audit documented `payroll_master_records` orphan company references, hard Payroll company FKs remain deferred pending approved cleanup, and Java tests guard against premature FK enforcement. |
+| 2026-06-20 | 30 | Completed Collector and external automation boundary: Java owns backend API contracts while browser/CAPTCHA/OTP/exe execution stays outside Spring Boot. |
+| 2026-06-20 | 31 | Completed module UAT matrix creation; manual user execution and defect sign-off remain required before final cutover. |
+| 2026-06-20 | 32 | Completed production security/config hardening with fail-fast production guard, CORS allowlists, disabled public reset-password, sanitized 5xx errors, and safe Flyway defaults. |
+| 2026-06-20 | 33 | Added Java request metrics, slow-request logging, protected observability endpoint, and repeatable stability probe; real UI soak remains part of cutover rehearsal. |

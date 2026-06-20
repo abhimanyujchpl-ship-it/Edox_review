@@ -35,6 +35,8 @@ edox:
     public-api-base-url: ${COLLECTOR_PUBLIC_API_BASE_URL:}
   browser-agent:
     public-api-base-url: ${BROWSER_AGENT_PUBLIC_API_BASE_URL:}
+  observability:
+    slow-request-threshold-ms: ${EDOX_SLOW_REQUEST_THRESHOLD_MS:2000}
   cors:
     allowed-origin: ${EDOX_FRONTEND_ORIGIN:http://127.0.0.1:5513}
     allowed-origins: ${EDOX_CORS_ALLOWED_ORIGINS:${EDOX_FRONTEND_ORIGIN:http://127.0.0.1:5513}}
