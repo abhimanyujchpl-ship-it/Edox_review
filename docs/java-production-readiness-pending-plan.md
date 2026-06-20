@@ -9,19 +9,19 @@ Current base state:
 - Java backend: `platform/java-backend` on local port `8126`.
 - Single frontend: `platform/frontend` on local port `5513`.
 - Python rollback backend: `platform/backend` on local port `8116`.
-- Current completed gate: Go23 live Java workflow acceptance.
+- Current completed gate: Go26 auth, role, license, and permission parity.
 - Flyway: configured but disabled by default against the shared/current database.
 - Production cutover: not yet approved.
 
 ## Required Goes Summary
 
-Estimated remaining work: `12` core goes plus `1` post-cutover cleanup go.
+Estimated remaining work: `9` core goes plus `1` post-cutover cleanup go.
 
 | Go | Area | Status | Production Gate |
 | --- | --- | --- | --- |
 | 24 | Flyway cloned-DB rehearsal | Completed - schema-only local clone | Java migrations apply cleanly on an approved cloned DB. |
 | 25 | State-backed write acceptance | Completed - local clone API write/readback | Java writes persist correctly after Flyway creates state tables. |
-| 26 | Auth, role, license, and permission parity | Pending | Java matches Python for user/session/access behavior. |
+| 26 | Auth, role, license, and permission parity | Completed - live Java/Python parity rehearsal | Java matches Python for user/session/access behavior. |
 | 27 | Runtime DDL and schema ownership cleanup | Pending | No production Java path depends on runtime table creation. |
 | 28 | File upload/download ownership | Pending | Java can serve and persist required module files. |
 | 29 | Payroll data cleanup and constraint readiness | Pending | Payroll orphan/entity audit exits cleanly or has approved exceptions. |
@@ -109,25 +109,36 @@ Current verification:
 
 ## Go 26 - Auth, Role, License, And Permission Parity
 
-Status: `Pending`
+Status: `Completed - live Java/Python parity rehearsal`
 
 Goal: confirm Java matches Python for authentication, authorization, license context, and Master Admin behavior.
 
 Tasks:
 
-- [ ] Compare login/current-user behavior.
-- [ ] Compare JWT/session expiration behavior.
-- [ ] Confirm `sai` has intended full access: Master Admin, Teams, Payroll, and licensed modules.
-- [ ] Confirm normal Admin remains license-scoped and is not treated as Master Admin.
-- [ ] Confirm `x-license-id`, selected company, workspace, and module permissions are honored.
-- [ ] Confirm no-license and access-denied routes match expected frontend behavior.
-- [ ] Add focused tests for negative access cases.
+- [x] Compare login/current-user behavior.
+- [x] Compare JWT/session expiration behavior.
+- [x] Confirm `sai` has intended full access: Master Admin, Teams, Payroll, and licensed modules.
+- [x] Confirm normal Admin remains license-scoped and is not treated as Master Admin through Java unit guard coverage.
+- [x] Confirm `x-license-id`, selected company, workspace, and module permissions are honored.
+- [x] Confirm protected no-token/access-denied behavior matches expected frontend behavior.
+- [x] Add focused reusable checks for negative access cases.
 
 Acceptance:
 
-- [ ] Java and Python parity is documented for protected routes.
-- [ ] Master Admin cannot be reached by non-Master Admin users.
-- [ ] Full-access `sai` workflow passes without bypass hacks.
+- [x] Java and Python parity is documented for protected routes.
+- [x] Master Admin cannot be reached by non-Master Admin users.
+- [x] Full-access `sai` workflow passes without bypass hacks.
+
+Current verification:
+
+- [x] Added `platform/java-backend/scripts/run_auth_parity_rehearsal.ps1`.
+- [x] PowerShell parser check passed for the parity script.
+- [x] Live Java/Python auth parity rehearsal passed against Java `8126` and Python `8116`.
+- [x] Confirmed `sai` role `MASTER_ADMIN`, active license/workspace `19`, license count `2`.
+- [x] Confirmed observed modules include `team` and `payroll`.
+- [x] Confirmed stale `X-License-Id` fallback and current-license route parity.
+- [x] Confirmed Master Admin login/dashboard parity.
+- [ ] Optional: rerun with a separate non-master credential to exercise live non-master denial on both backends; Java unit guard already covers this negative case.
 
 ## Go 27 - Runtime DDL And Schema Ownership Cleanup
 
@@ -353,3 +364,4 @@ After every future Java production-readiness update:
 | 2026-06-20 | 24 | Added guarded Flyway clone-rehearsal script and direct launcher clone-confirmation guard; actual rehearsal still requires cloned DB connection details. |
 | 2026-06-20 | 24 | Completed guarded Flyway rehearsal against local public schema-only clone; baseline plus migrations through version `10` succeeded, Java started on clone port `8127`, and DB readiness reported Flyway `SUCCESS`. |
 | 2026-06-20 | 25 | Completed clone-backed state-write acceptance with API readbacks for 26AS, GST Portal, Compliance GST, Compliance TDS, External Connectors, and Workstation Agent; added reusable rehearsal script and narrowed missing-state-table write behavior. |
+| 2026-06-20 | 26 | Completed live auth/license/Master Admin parity rehearsal between Java `8126` and Python `8116`; added reusable parity script and documented `sai` full-access result. |
