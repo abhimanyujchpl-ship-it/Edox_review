@@ -74,6 +74,7 @@ public final class LocalAgentStore {
             defaults.setProperty("request_timeout_ms", Long.toString(config.requestTimeout().toMillis()));
             defaults.setProperty("visible_concurrency", Integer.toString(config.visibleConcurrency()));
             defaults.setProperty("headless_concurrency", Integer.toString(config.headlessConcurrency()));
+            defaults.setProperty("modules", String.join(",", config.moduleKeys()));
             defaults.setProperty("download_dir", config.downloadDir().toString());
             storeProperties(AgentPaths.configPath(), defaults, "Edox Java Browser Automation Agent config");
         }

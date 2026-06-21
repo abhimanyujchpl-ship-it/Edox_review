@@ -25,7 +25,7 @@ Reason: GST, TRACES, Income Tax, and similar portals need user-machine browser a
 - Current Windows launcher is C#.
 - Browser agent default local API URL has been moved to Java backend port `8126`.
 - Legacy Tally Collector has been retired; only Tally Collector V2 remains active.
-- Go 1, Go 2, and Go 3 are complete. Go 4 is next.
+- Go 1 through Go 4 are complete. Go 5 is next.
 
 ## Estimated Goes
 
@@ -119,6 +119,37 @@ Result:
 Next:
 - Go 4: heartbeat loop, job polling loop, job status update, complete, and fail calls.
 
+### 2026-06-21 - Go 4 Completed
+
+Completed:
+- Added heartbeat call after successful register.
+- Added job polling through `/api/automation-agent/jobs/next`.
+- Added job status update call.
+- Added job complete API method for future browser runtime.
+- Added job fail API method.
+- Added explicit `--once` and `--loop` polling modes.
+- Kept job polling opt-in while browser runtime is not ready.
+- Added `EDOX_AGENT_MODULES` module filter to avoid claiming unrelated queued jobs.
+- Added temporary `BROWSER_RUNTIME_PENDING` failure path for claimed jobs until Go 5 adds browser execution.
+
+Verification:
+- `..\..\.tmp\apache-maven-3.9.9\bin\mvn.cmd -q compile`
+- Inspected current live automation queue and confirmed an existing GST job was queued.
+- Created a new TRACES smoke job through Spring Boot.
+- Ran Java agent with `EDOX_AGENT_MODULES=traces --once`.
+- Confirmed Java agent registered, heartbeated, claimed the TRACES job, sent a `starting` status event, and failed it with `BROWSER_RUNTIME_PENDING`.
+- Queried backend job detail and verified events: `queued`, `assigned`, `starting`, `failed`.
+- Confirmed the pre-existing GST job remained queued and untouched.
+
+Result:
+- Backend shows Java agent heartbeat/last-seen path working.
+- Java local agent can safely poll selected module queues.
+- Job queue/status/fail plumbing works end to end.
+- Completion API client support is implemented and ready for Go 5 runtime result handling.
+
+Next:
+- Go 5: visible browser runtime with Playwright Java or Selenium proof of concept.
+
 ## Go 1 - Cleanup Commit And Skeleton
 
 Status: Completed on 2026-06-21
@@ -167,7 +198,7 @@ Acceptance:
 
 ## Go 4 - Heartbeat And Job Polling
 
-Status: Next
+Status: Completed on 2026-06-21
 
 Scope:
 - Implement heartbeat loop.
@@ -183,7 +214,7 @@ Acceptance:
 
 ## Go 5 - Visible Browser Runtime
 
-Status: Pending
+Status: Next
 
 Scope:
 - Add Playwright Java or Selenium proof of concept.

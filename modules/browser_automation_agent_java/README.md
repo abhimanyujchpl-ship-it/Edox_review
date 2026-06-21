@@ -6,7 +6,7 @@ This module is intentionally separate from `platform/java-backend`. The Spring B
 
 ## Current Status
 
-Go 3 baseline is in place:
+Go 4 baseline is in place:
 
 - Maven Java project.
 - Java entry point.
@@ -21,8 +21,12 @@ Go 3 baseline is in place:
 - Pair-code start and poll flow.
 - Token persistence after frontend pair completion.
 - Register call when a token exists.
+- Heartbeat call after registration.
+- Explicit job polling with `--once` or `--loop`.
+- Job status update, complete API support, and fail API support.
+- Temporary `BROWSER_RUNTIME_PENDING` job failure until Go 5 adds visible browser execution.
 
-Browser execution, heartbeat, job polling, and packaging come in later goes.
+Browser execution and packaging come in later goes.
 
 ## Run
 
@@ -63,6 +67,20 @@ Wait in the terminal until the frontend completes pairing:
 powershell -ExecutionPolicy Bypass -File .\run_agent_java.ps1 --pair-wait
 ```
 
+Poll one backend job:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\run_agent_java.ps1 --once
+```
+
+Run the polling loop:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\run_agent_java.ps1 --loop
+```
+
+Until Go 5 adds the visible browser runtime, claimed jobs are reported as failed with code `BROWSER_RUNTIME_PENDING`. This is intentional so the agent does not report portal work as completed before browser execution exists.
+
 ## Planned Runtime Boundary
 
 Keep this agent local to the user's workstation. Do not move visible portal browser execution into the central Spring Boot backend process.
@@ -95,5 +113,6 @@ Supported environment overrides:
 - `EDOX_AGENT_REQUEST_TIMEOUT_MS`
 - `EDOX_AGENT_VISIBLE_CONCURRENCY`
 - `EDOX_AGENT_HEADLESS_CONCURRENCY`
+- `EDOX_AGENT_MODULES`
 - `EDOX_AGENT_WORK_DIR`
 - `EDOX_AGENT_DOWNLOAD_DIR`

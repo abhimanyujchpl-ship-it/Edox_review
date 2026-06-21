@@ -21,6 +21,7 @@ public record AgentConfig(
         Duration requestTimeout,
         int visibleConcurrency,
         int headlessConcurrency,
+        List<String> moduleKeys,
         Path downloadDir
 ) {
     private static final String DEFAULT_VERSION = "0.1.0-java";
@@ -41,10 +42,11 @@ public record AgentConfig(
         Duration requestTimeout = durationMillis(store.configValue("EDOX_AGENT_REQUEST_TIMEOUT_MS", "request_timeout_ms", Long.toString(DEFAULT_REQUEST_TIMEOUT.toMillis())));
         int visibleConcurrency = positiveInt(store.configValue("EDOX_AGENT_VISIBLE_CONCURRENCY", "visible_concurrency", "1"), 1);
         int headlessConcurrency = positiveInt(store.configValue("EDOX_AGENT_HEADLESS_CONCURRENCY", "headless_concurrency", "2"), 2);
+        List<String> moduleKeys = moduleKeys(store.configValue("EDOX_AGENT_MODULES", "modules", "gst,traces,income_tax"));
         Path downloadDir = Path.of(store.configValue("EDOX_AGENT_DOWNLOAD_DIR", "download_dir", AgentPaths.downloadsDir().toString()))
                 .toAbsolutePath()
                 .normalize();
-        return new AgentConfig(version, apiBaseUrl, agentId, agentToken, browserChannel, visibleBrowser, defaultHeadless, pollInterval, requestTimeout, visibleConcurrency, headlessConcurrency, downloadDir);
+        return new AgentConfig(version, apiBaseUrl, agentId, agentToken, browserChannel, visibleBrowser, defaultHeadless, pollInterval, requestTimeout, visibleConcurrency, headlessConcurrency, moduleKeys, downloadDir);
     }
 
     public void validate() {
@@ -71,6 +73,9 @@ public record AgentConfig(
         }
         if (visibleConcurrency < 1 || headlessConcurrency < 1) {
             throw new IllegalArgumentException("Browser concurrency values must be at least 1.");
+        }
+        if (moduleKeys == null || moduleKeys.isEmpty()) {
+            throw new IllegalArgumentException("EDOX_AGENT_MODULES must include at least one module.");
         }
         if (downloadDir == null) {
             throw new IllegalArgumentException("EDOX_AGENT_DOWNLOAD_DIR is required.");
@@ -102,11 +107,16 @@ public record AgentConfig(
                 "headless_concurrency", headlessConcurrency,
                 "browser_channel", browserChannel,
                 "default_headless", defaultHeadless,
-                "modules", List.of(
-                        Map.of("key", "gst", "actions", List.of("smoke_open_portal", "open_login")),
-                        Map.of("key", "traces", "actions", List.of("smoke_open_portal", "open_login")),
-                        Map.of("key", "income_tax", "actions", List.of("smoke_open_portal", "open_login"))
-                )
+                "modules", moduleKeys.stream()
+                        .map(module -> Map.of("key", module, "actions", List.of("smoke_open_portal", "open_login")))
+                        .toList()
+        );
+    }
+
+    public Map<String, Object> fullCapacity() {
+        return Map.of(
+                "visible", visibleConcurrency,
+                "headless", headlessConcurrency
         );
     }
 
@@ -160,6 +170,17 @@ public record AgentConfig(
         } catch (NumberFormatException ex) {
             return fallback;
         }
+    }
+
+    private static List<String> moduleKeys(String value) {
+        List<String> keys = new java.util.ArrayList<>();
+        for (String item : clean(value).split(",")) {
+            String key = clean(item).toLowerCase(Locale.ROOT).replace("-", "_");
+            if (!key.isBlank() && !keys.contains(key)) {
+                keys.add(key);
+            }
+        }
+        return keys;
     }
 
     static String machineName() {

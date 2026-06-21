@@ -56,6 +56,33 @@ public final class AutomationAgentClient {
         return post("/automation-agent/register", config.agentPayload());
     }
 
+    public Map<String, Object> heartbeat(AgentConfig config, Iterable<String> runningJobIds, Map<String, Object> capacity) throws IOException, InterruptedException {
+        Map<String, Object> payload = new LinkedHashMap<>(config.agentPayload());
+        payload.put("running_jobs", runningJobIds);
+        payload.put("capacity", capacity);
+        return post("/automation-agent/heartbeat", payload);
+    }
+
+    public Map<String, Object> nextJob(AgentConfig config, Map<String, Object> capacity) throws IOException, InterruptedException {
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("agent_id", config.agentId());
+        payload.put("capacity", capacity);
+        payload.put("modules", config.moduleKeys());
+        return post("/automation-agent/jobs/next", payload);
+    }
+
+    public Map<String, Object> updateJob(String jobId, Map<String, Object> payload) throws IOException, InterruptedException {
+        return post("/automation-agent/jobs/" + encodePath(jobId) + "/status", payload);
+    }
+
+    public Map<String, Object> completeJob(String jobId, Map<String, Object> payload) throws IOException, InterruptedException {
+        return post("/automation-agent/jobs/" + encodePath(jobId) + "/complete", payload);
+    }
+
+    public Map<String, Object> failJob(String jobId, Map<String, Object> payload) throws IOException, InterruptedException {
+        return post("/automation-agent/jobs/" + encodePath(jobId) + "/fail", payload);
+    }
+
     private Map<String, Object> post(String path, Map<String, Object> payload) throws IOException, InterruptedException {
         String body = JsonSupport.toJson(payload);
         HttpRequest.Builder builder = HttpRequest.newBuilder()
@@ -87,5 +114,10 @@ public final class AutomationAgentClient {
             }
         }
         return "";
+    }
+
+    private static String encodePath(String value) {
+        return java.net.URLEncoder.encode(value == null ? "" : value, java.nio.charset.StandardCharsets.UTF_8)
+                .replace("+", "%20");
     }
 }
