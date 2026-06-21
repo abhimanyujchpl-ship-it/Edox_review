@@ -26,6 +26,7 @@ Reason: GST, TRACES, Income Tax, and similar portals need user-machine browser a
 - Browser agent default local API URL has been moved to Java backend port `8126`.
 - Legacy Tally Collector has been retired; only Tally Collector V2 remains active.
 - Go 1 through Go 15 are complete.
+- Live portal UAT runbook is available at `dump/docs/03-java-history/java-browser-agent-live-portal-uat.md`.
 
 ## Estimated Goes
 
@@ -507,6 +508,22 @@ Remaining Goes:
 
 Next:
 - Run live portal UAT from the frontend/agent with real authenticated sessions, then tune selectors only if a live portal page differs from the local fixture assumptions.
+
+### 2026-06-22 - External Live UAT Prep Completed
+
+Completed:
+- Added `dump/docs/03-java-history/java-browser-agent-live-portal-uat.md`.
+- Documented live GST IMS, TRACES requested-download, and Income Tax Form 26AS UAT order.
+- Documented packaged-agent startup, normal pairing, local fallback token mode, payload examples, pass criteria, stop conditions, and evidence table.
+- Kept portal credentials and client files out of git by design.
+
+Verification:
+- Confirmed Java backend port `8126` is listening.
+- Confirmed frontend port `5513` is listening.
+
+Result:
+- External live UAT is ready to execute when the user is present to complete GST/TRACES/Income Tax CAPTCHA, OTP, and login prompts in the visible browser.
+- No additional normal implementation go is required before live UAT.
 
 ## Go 1 - Cleanup Commit And Skeleton
 

@@ -291,6 +291,7 @@ Current verification:
 - [x] Rebuilt the Java Browser Automation Agent package after GST/TRACES/Income Tax workflow additions and smoke-tested the packaged executable with bootstrap plus local GST IMS, TRACES requested-download, and Income Tax 26AS fixture workflows.
 - [x] Hardened browser-agent package download handoff with `HEAD /api/automation-agent/download` support for lightweight readiness/proxy checks.
 - [x] Full Java backend test suite passed after browser-agent package handoff hardening.
+- [x] Added live portal UAT runbook for GST IMS, TRACES requested downloads, and Income Tax Form 26AS at `dump/docs/03-java-history/java-browser-agent-live-portal-uat.md`.
 - [x] Added Java source guard blocking process/browser launch APIs from production Java source.
 - [x] Confirmed TRACES, Income Tax, TDS, GST Portal, and 26AS tests already cover boundary/manual-fallback behavior.
 - [x] Focused Go30 tests passed with `10` tests.
@@ -585,5 +586,6 @@ After every future Java production-readiness update:
 | 2026-06-20 | Go 1 | Added commit-safe blank production env template and reran production preflight; current shell/template fail as expected until real production values are supplied. |
 | 2026-06-20 | Go 2 | Added and ran read-only current/target DB Flyway readiness check; backup and target identity checks passed, and migration was blocked until exact approval text was later provided. |
 | 2026-06-22 | Browser Agent Go 15 | Rebuilt the Java Browser Automation Agent package, verified the packaged executable with bootstrap and GST/TRACES/Income Tax local selector/download self-tests, verified Java backend health, added `HEAD` support for the package download handoff, and passed the full Java backend test suite. |
+| 2026-06-22 | Browser Agent Live UAT Prep | Added live portal UAT runbook for GST IMS, TRACES requested-download, and Income Tax Form 26AS with action sequence, payload examples, pass criteria, stop conditions, and evidence table. |
 | 2026-06-20 | Pending | Added production approval/input pack listing exact env, Flyway approval, manual UAT sign-off, cutover approval, and stabilization-window inputs needed from the user. |
 | 2026-06-20 | Go 2/3 | Received exact Flyway approval, manual UAT approval, cutover approval, and 7-day rollback-window approval; ran guarded current/target DB Flyway migration successfully, reran Java UAT with `2 passed`, and passed stability probe with `73` requests and `0` failures. |
