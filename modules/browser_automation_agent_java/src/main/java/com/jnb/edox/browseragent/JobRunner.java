@@ -8,10 +8,12 @@ import java.util.Map;
 public final class JobRunner {
     private final AgentConfig config;
     private final AutomationAgentClient client;
+    private final BrowserRuntime browserRuntime;
 
     public JobRunner(AgentConfig config, AutomationAgentClient client) {
         this.config = config;
         this.client = client;
+        this.browserRuntime = new BrowserRuntime(config);
     }
 
     public boolean pollAndRunOnce() throws IOException, InterruptedException {
@@ -34,27 +36,34 @@ public final class JobRunner {
         client.updateJob(jobId, Map.of(
                 "agent_id", config.agentId(),
                 "state", "starting",
-                "message", "Java browser agent accepted the job; browser runtime will be enabled in Go 5.",
+                "message", "Starting " + module + ":" + action + " on Java browser agent.",
                 "details", Map.of(
-                        "runtime", "java",
-                        "go", "4",
+                        "runtime", "java-playwright",
+                        "go", "5",
                         "timestamp", OffsetDateTime.now().toString()
                 )
         ));
 
-        client.failJob(jobId, Map.of(
-                "agent_id", config.agentId(),
-                "code", "BROWSER_RUNTIME_PENDING",
-                "message", "Java browser runtime is not enabled yet. Go 4 verifies queue/status plumbing; Go 5 adds visible browser execution.",
-                "details", Map.of(
-                        "module", module,
-                        "action", action,
-                        "runtime", "java-browser-agent",
-                        "next_go", "Go 5 visible browser runtime"
-                )
-        ));
-
-        System.out.println("status=job_failed_runtime_pending");
+        try {
+            Map<String, Object> result = browserRuntime.runPortalSmoke(job);
+            client.completeJob(jobId, Map.of(
+                    "agent_id", config.agentId(),
+                    "state", "completed",
+                    "result", result
+            ));
+            System.out.println("status=job_completed");
+            System.out.println("screenshot_path=" + firstText(result.get("screenshot_path")));
+        } catch (BrowserRuntimeException ex) {
+            client.failJob(jobId, Map.of(
+                    "agent_id", config.agentId(),
+                    "code", ex.code(),
+                    "message", ex.getMessage(),
+                    "details", ex.details()
+            ));
+            System.out.println("status=job_failed");
+            System.out.println("error_code=" + ex.code());
+            System.out.println("error=" + ex.getMessage());
+        }
         return true;
     }
 

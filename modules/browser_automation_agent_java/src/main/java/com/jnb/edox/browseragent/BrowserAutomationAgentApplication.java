@@ -21,6 +21,14 @@ public final class BrowserAutomationAgentApplication {
                 System.out.println("status=bootstrap_only");
                 return;
             }
+            if (hasArg(args, "--browser-self-test")) {
+                Map<String, Object> result = new BrowserRuntime(config).selfTest();
+                System.out.println("status=browser_self_test_ok");
+                System.out.println("title=" + firstText(result.get("title")));
+                System.out.println("final_url=" + firstText(result.get("final_url")));
+                System.out.println("screenshot_path=" + firstText(result.get("screenshot_path")));
+                return;
+            }
 
             AutomationAgentClient client = new AutomationAgentClient(config);
             if (!config.agentToken().isBlank()) {
@@ -142,7 +150,7 @@ public final class BrowserAutomationAgentApplication {
         boolean once = hasArg(args, "--once");
         boolean loop = hasArg(args, "--loop");
         if (!once && !loop) {
-            System.out.println("next=Run with --once to poll one job, or --loop after Go 5 browser runtime is enabled.");
+            System.out.println("next=Run with --once to poll one job, --loop to keep polling, or --browser-self-test to validate the local browser runtime.");
             return;
         }
 

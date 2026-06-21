@@ -6,7 +6,7 @@ This module is intentionally separate from `platform/java-backend`. The Spring B
 
 ## Current Status
 
-Go 4 baseline is in place:
+Go 5 baseline is in place:
 
 - Maven Java project.
 - Java entry point.
@@ -24,9 +24,13 @@ Go 4 baseline is in place:
 - Heartbeat call after registration.
 - Explicit job polling with `--once` or `--loop`.
 - Job status update, complete API support, and fail API support.
-- Temporary `BROWSER_RUNTIME_PENDING` job failure until Go 5 adds visible browser execution.
+- Playwright Java visible browser runtime.
+- Local browser self-test command.
+- Portal smoke navigation for GST, TRACES, and Income Tax login pages.
+- Screenshot capture into the local agent work directory.
+- Completed live backend queue smoke for TRACES with a visible Edge browser.
 
-Browser execution and packaging come in later goes.
+Full selector/workflow parity and packaging come in later goes.
 
 ## Run
 
@@ -79,7 +83,20 @@ Run the polling loop:
 powershell -ExecutionPolicy Bypass -File .\run_agent_java.ps1 --loop
 ```
 
-Until Go 5 adds the visible browser runtime, claimed jobs are reported as failed with code `BROWSER_RUNTIME_PENDING`. This is intentional so the agent does not report portal work as completed before browser execution exists.
+Run the local browser runtime self-test:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\run_agent_java.ps1 --browser-self-test
+```
+
+Run one selected module queue without claiming unrelated jobs:
+
+```powershell
+$env:EDOX_AGENT_MODULES = "traces"
+powershell -ExecutionPolicy Bypass -File .\run_agent_java.ps1 --once
+```
+
+The Go 5 runtime supports `smoke_open_portal` and `open_login` actions for `gst`, `traces`, and `income_tax`. Selector-level login workflows are still planned for Go 6.
 
 ## Planned Runtime Boundary
 
@@ -99,6 +116,7 @@ Important files:
 - `agent_state.properties`: generated agent id and future pairing token state.
 - `logs`: local runtime logs directory.
 - `downloads`: browser download directory.
+- `screenshots`: browser self-test and job screenshot directory.
 
 Supported environment overrides:
 

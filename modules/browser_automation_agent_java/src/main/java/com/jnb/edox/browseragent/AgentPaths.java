@@ -35,6 +35,10 @@ public final class AgentPaths {
         return rootDir().resolve("downloads");
     }
 
+    public static Path screenshotsDir() {
+        return rootDir().resolve("screenshots");
+    }
+
     public static Path configPath() {
         return rootDir().resolve("agent_config.properties");
     }
@@ -47,6 +51,7 @@ public final class AgentPaths {
         Files.createDirectories(rootDir());
         Files.createDirectories(logsDir());
         Files.createDirectories(downloadsDir());
+        Files.createDirectories(screenshotsDir());
     }
 
     private static String clean(String value) {

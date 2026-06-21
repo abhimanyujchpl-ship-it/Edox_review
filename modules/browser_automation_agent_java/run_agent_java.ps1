@@ -6,15 +6,15 @@ $mavenPath = Join-Path $repoRoot ".tmp\apache-maven-3.9.9\bin\mvn.cmd"
 
 Push-Location $agentRoot
 try {
+    $mavenArgs = @("-q", "compile", "exec:java")
+    if ($args.Count -gt 0) {
+        $mavenArgs += "-Dexec.args=$($args -join ' ')"
+    }
     if (Test-Path $mavenPath) {
-        & $mavenPath -q compile
+        & $mavenPath @mavenArgs
     } else {
-        mvn -q compile
+        mvn @mavenArgs
     }
-    if ($LASTEXITCODE -ne 0) {
-        exit $LASTEXITCODE
-    }
-    & java -cp "target\classes" com.jnb.edox.browseragent.BrowserAutomationAgentApplication @args
     if ($LASTEXITCODE -ne 0) {
         exit $LASTEXITCODE
     }

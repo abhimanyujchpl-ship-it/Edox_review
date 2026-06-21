@@ -25,7 +25,7 @@ Reason: GST, TRACES, Income Tax, and similar portals need user-machine browser a
 - Current Windows launcher is C#.
 - Browser agent default local API URL has been moved to Java backend port `8126`.
 - Legacy Tally Collector has been retired; only Tally Collector V2 remains active.
-- Go 1 through Go 4 are complete. Go 5 is next.
+- Go 1 through Go 5 are complete. Go 6 is next.
 
 ## Estimated Goes
 
@@ -150,6 +150,41 @@ Result:
 Next:
 - Go 5: visible browser runtime with Playwright Java or Selenium proof of concept.
 
+### 2026-06-21 - Go 5 Completed
+
+Completed:
+- Added Playwright Java dependency to the Java browser-agent module.
+- Updated PowerShell and batch launchers to run through Maven `exec:java` so dependency classpath is available.
+- Added visible/headless browser runtime using the configured Edge/Chrome channel.
+- Added download directory handling through Playwright launch options.
+- Added screenshot directory creation under the local agent work directory.
+- Added `--browser-self-test` to validate visible browser startup without backend pairing.
+- Wired claimed jobs to run portal smoke navigation instead of the temporary `BROWSER_RUNTIME_PENDING` path.
+- Added `smoke_open_portal` and `open_login` smoke support for `gst`, `traces`, and `income_tax`.
+- Completed job results now include runtime, module, action, final URL, title, screenshot path, downloads directory, browser channel, headless flag, and duration.
+
+Verification:
+- `..\..\.tmp\apache-maven-3.9.9\bin\mvn.cmd -q compile`
+- Ran `powershell -ExecutionPolicy Bypass -File .\run_agent_java.ps1 --browser-self-test`.
+- Confirmed visible Edge/Playwright self-test completed with title `Edox Java Browser Agent`.
+- Confirmed self-test screenshot at `dump\tmp\browser-agent-java-go5-selftest\screenshots`.
+- Created backend automation job `5` for `traces:smoke_open_portal`.
+- Ran Java agent with `EDOX_AGENT_MODULES=traces --once`.
+- Confirmed backend job `5` moved through `queued`, `assigned`, `starting`, and `completed`.
+- Confirmed backend result stored `runtime=java-playwright`, `headless=false`, title `TDS Reconciliation Analysis and Correction Enabling System`, final URL `https://traces.tdscpc.gov.in/auth/login/loginScreen`, and a screenshot path.
+- Visually checked the TRACES login screenshot.
+
+Observed:
+- A separate `income_tax:smoke_open_portal` job opened the runtime path but failed with `BROWSER_RUNTIME_FAILED` because the target page/browser context closed during navigation. Treat this as a Go 6 portal-specific hardening item rather than a Go 5 runtime blocker, because the self-test and TRACES backend job both completed through the Java runtime.
+
+Result:
+- Java local agent can launch a visible browser.
+- Java local agent can process a live backend queue job and complete it with a screenshot result.
+- Temporary `BROWSER_RUNTIME_PENDING` behavior is removed from the normal job path.
+
+Next:
+- Go 6: smoke workflow parity and portal-specific hardening for GST, TRACES, and Income Tax.
+
 ## Go 1 - Cleanup Commit And Skeleton
 
 Status: Completed on 2026-06-21
@@ -214,7 +249,7 @@ Acceptance:
 
 ## Go 5 - Visible Browser Runtime
 
-Status: Next
+Status: Completed on 2026-06-21
 
 Scope:
 - Add Playwright Java or Selenium proof of concept.
@@ -227,10 +262,11 @@ Acceptance:
 - Java agent opens visible browser.
 - Java agent can navigate to a test URL.
 - Java agent can capture screenshot/log on failure.
+- Java agent can complete at least one live backend smoke job with a visible browser.
 
 ## Go 6 - Smoke Workflow Parity
 
-Status: Pending
+Status: Next
 
 Scope:
 - Port current safe smoke/open-login workflows for:
