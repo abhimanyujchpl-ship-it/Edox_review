@@ -25,7 +25,7 @@ Reason: GST, TRACES, Income Tax, and similar portals need user-machine browser a
 - Current Windows launcher is C#.
 - Browser agent default local API URL has been moved to Java backend port `8126`.
 - Legacy Tally Collector has been retired; only Tally Collector V2 remains active.
-- Go 1 through Go 5 are complete. Go 6 is next.
+- Go 1 through Go 6 are complete. Go 7 is next.
 
 ## Estimated Goes
 
@@ -185,6 +185,40 @@ Result:
 Next:
 - Go 6: smoke workflow parity and portal-specific hardening for GST, TRACES, and Income Tax.
 
+### 2026-06-21 - Go 6 Completed
+
+Completed:
+- Mirrored the legacy Node open-login workflow contract in Java for `gst`, `traces`, and `income_tax`.
+- Added per-job run folders under `runs/<jobId>`.
+- Added per-job persistent browser profiles for future session and credential workflows.
+- Added per-job download and screenshot folders.
+- Added `browser_opened` backend status event before portal navigation.
+- Added workflow version metadata compatible with the old workflow versions:
+  - `gst-open-login-2026-05-26`
+  - `traces-open-login-2026-05-26`
+  - `income-tax-open-login-2026-05-26`
+- Added Income Tax portal hardening with `COMMIT` navigation wait and public portal fallback URL.
+- Added portal network error classification for `chrome-error://` and related browser network failures.
+- Added failure diagnostics with attempted URLs, run/profile paths, final URL, error class, and failure screenshot path when available.
+
+Verification:
+- `..\..\.tmp\apache-maven-3.9.9\bin\mvn.cmd -q compile`
+- Ran `powershell -ExecutionPolicy Bypass -File .\run_agent_java.ps1 --browser-self-test`.
+- Processed backend GST job `2` with Java agent and confirmed status `completed`.
+- Created and processed backend TRACES job `6` with Java agent and confirmed status `completed`.
+- Created and processed backend Income Tax job `8` with Java agent and confirmed status `completed`.
+- Confirmed all three jobs recorded event sequence `queued`, `assigned`, `starting`, `browser_opened`, `completed`.
+- Confirmed all three result payloads include `runtime=java-playwright`, `workflow_version`, `final_url`, title, screenshot path, run directory, profile directory, and per-job downloads directory.
+- Visually checked screenshots for GST, TRACES, and Income Tax login pages.
+
+Result:
+- Java local browser agent now has smoke/open-login parity with the legacy Node workflow contract for GST, TRACES, and Income Tax.
+- The previous Income Tax close-on-navigation issue is resolved by the Go 6 navigation hardening.
+- The backend queue/status/result contract is stable for frontend-triggered smoke jobs.
+
+Next:
+- Go 7: package the Java local browser agent as a Windows app/installer.
+
 ## Go 1 - Cleanup Commit And Skeleton
 
 Status: Completed on 2026-06-21
@@ -266,7 +300,7 @@ Acceptance:
 
 ## Go 6 - Smoke Workflow Parity
 
-Status: Next
+Status: Completed on 2026-06-21
 
 Scope:
 - Port current safe smoke/open-login workflows for:
@@ -279,10 +313,11 @@ Acceptance:
 - Java agent runs smoke jobs from the frontend.
 - Result payload is accepted by Spring Boot backend.
 - Existing Node browser agent can still run in parallel during transition.
+- GST, TRACES, and Income Tax open-login smoke jobs complete through Java with screenshots.
 
 ## Go 7 - Packaging As Windows App
 
-Status: Pending
+Status: Next
 
 Scope:
 - Package Java agent with `jpackage`.

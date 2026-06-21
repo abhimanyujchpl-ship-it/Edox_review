@@ -39,6 +39,14 @@ public final class AgentPaths {
         return rootDir().resolve("screenshots");
     }
 
+    public static Path runsDir() {
+        return rootDir().resolve("runs");
+    }
+
+    public static Path runDir(String jobId) {
+        return runsDir().resolve(safePart(jobId));
+    }
+
     public static Path configPath() {
         return rootDir().resolve("agent_config.properties");
     }
@@ -52,9 +60,15 @@ public final class AgentPaths {
         Files.createDirectories(logsDir());
         Files.createDirectories(downloadsDir());
         Files.createDirectories(screenshotsDir());
+        Files.createDirectories(runsDir());
     }
 
     private static String clean(String value) {
         return value == null ? "" : value.trim();
+    }
+
+    private static String safePart(String value) {
+        String cleaned = clean(value).replaceAll("[^a-zA-Z0-9_.-]+", "_");
+        return cleaned.isBlank() ? "job" : cleaned;
     }
 }

@@ -6,7 +6,7 @@ This module is intentionally separate from `platform/java-backend`. The Spring B
 
 ## Current Status
 
-Go 5 baseline is in place:
+Go 6 baseline is in place:
 
 - Maven Java project.
 - Java entry point.
@@ -28,9 +28,11 @@ Go 5 baseline is in place:
 - Local browser self-test command.
 - Portal smoke navigation for GST, TRACES, and Income Tax login pages.
 - Screenshot capture into the local agent work directory.
-- Completed live backend queue smoke for TRACES with a visible Edge browser.
+- Per-job persistent browser profile, downloads, and screenshot folders.
+- `browser_opened` backend status event before portal navigation.
+- Completed live backend queue smokes for GST, TRACES, and Income Tax with a visible Edge browser.
 
-Full selector/workflow parity and packaging come in later goes.
+Credential login/download workflow parity and packaging come in later goes.
 
 ## Run
 
@@ -96,7 +98,7 @@ $env:EDOX_AGENT_MODULES = "traces"
 powershell -ExecutionPolicy Bypass -File .\run_agent_java.ps1 --once
 ```
 
-The Go 5 runtime supports `smoke_open_portal` and `open_login` actions for `gst`, `traces`, and `income_tax`. Selector-level login workflows are still planned for Go 6.
+The Go 6 runtime supports `smoke_open_portal` and `open_login` actions for `gst`, `traces`, and `income_tax`. Selector-level credential login and download workflows are still planned for later goes.
 
 ## Planned Runtime Boundary
 
@@ -117,6 +119,7 @@ Important files:
 - `logs`: local runtime logs directory.
 - `downloads`: browser download directory.
 - `screenshots`: browser self-test and job screenshot directory.
+- `runs/<jobId>`: per-job persistent profile, downloads, and screenshots.
 
 Supported environment overrides:
 

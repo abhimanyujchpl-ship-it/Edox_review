@@ -39,12 +39,24 @@ public final class JobRunner {
                 "message", "Starting " + module + ":" + action + " on Java browser agent.",
                 "details", Map.of(
                         "runtime", "java-playwright",
-                        "go", "5",
+                        "go", "6",
                         "timestamp", OffsetDateTime.now().toString()
                 )
         ));
 
         try {
+            client.updateJob(jobId, Map.of(
+                    "agent_id", config.agentId(),
+                    "state", "browser_opened",
+                    "message", "Opening " + module + " portal.",
+                    "details", Map.of(
+                            "module", module,
+                            "action", action,
+                            "runtime", "java-playwright",
+                            "go", "6",
+                            "timestamp", OffsetDateTime.now().toString()
+                    )
+            ));
             Map<String, Object> result = browserRuntime.runPortalSmoke(job);
             client.completeJob(jobId, Map.of(
                     "agent_id", config.agentId(),
