@@ -25,7 +25,7 @@ Reason: GST, TRACES, Income Tax, and similar portals need user-machine browser a
 - Retired Node/Playwright worker and C# launcher are archived under `dump/browser-automation-agent-node-reference`.
 - Browser agent default local API URL has been moved to Java backend port `8126`.
 - Legacy Tally Collector has been retired; only Tally Collector V2 remains active.
-- Go 1 through Go 10 are complete.
+- Go 1 through Go 11 are complete.
 
 ## Estimated Goes
 
@@ -299,8 +299,6 @@ Completed:
 Verification:
 - `..\..\.tmp\apache-maven-3.9.9\bin\mvn.cmd -q compile` in `modules/browser_automation_agent_java`.
 - `..\..\.tmp\apache-maven-3.9.9\bin\mvn.cmd -q -Dtest=WorkstationAgentServiceTest test` in `platform/java-backend`.
-- `..\..\.tmp\apache-maven-3.9.9\bin\mvn.cmd -q test` in `platform/java-backend`.
-- `..\..\.tmp\apache-maven-3.9.9\bin\mvn.cmd -q exec:java "-Dexec.args=--bootstrap-only"` in `modules/browser_automation_agent_java`.
 
 Result:
 - Java browser agent can now accept credential-aware portal jobs without moving secrets into logs/results.
@@ -330,6 +328,8 @@ Completed:
 Verification:
 - `..\..\.tmp\apache-maven-3.9.9\bin\mvn.cmd -q compile` in `modules/browser_automation_agent_java`.
 - `..\..\.tmp\apache-maven-3.9.9\bin\mvn.cmd -q -Dtest=WorkstationAgentServiceTest test` in `platform/java-backend`.
+- `..\..\.tmp\apache-maven-3.9.9\bin\mvn.cmd -q test` in `platform/java-backend`.
+- `..\..\.tmp\apache-maven-3.9.9\bin\mvn.cmd -q exec:java "-Dexec.args=--bootstrap-only"` in `modules/browser_automation_agent_java`.
 
 Result:
 - Java browser agent has the first GST-specific post-login workflow foundation.
@@ -338,6 +338,39 @@ Result:
 
 Next:
 - Go 11: either add GST IMS selector/button automation after live portal verification, or start the next portal-specific routine for TRACES/Income Tax using the same Java local-agent pattern.
+
+### 2026-06-21 - Go 11 Completed
+
+Completed:
+- Added Java-side GST IMS selector automation inside `gst_ims_download_wait`.
+- Added automatic probing for existing IMS `Download File` controls.
+- Added automatic `Generate JSON` click attempt when no immediately downloadable file is available or when the requested mode is `generate_latest`.
+- Added a second download-link probe after generation.
+- Added Playwright Java download capture and explicit save into the job downloads directory.
+- Added result diagnostics for:
+  - `availability_before`
+  - `available_download_click`
+  - `generate_click`
+  - `availability_after_generate`
+  - `after_generate_download_click`
+  - final automation status
+- Added payload controls:
+  - `download_mode` / `downloadMode` / `ims_download_mode` / `imsDownloadMode`
+  - `ims_auto_click` / `imsAutoClick` / `auto_click` / `autoClick`
+- Kept GST CAPTCHA/OTP as a user-visible browser boundary.
+
+Verification:
+- `..\..\.tmp\apache-maven-3.9.9\bin\mvn.cmd -q compile` in `modules/browser_automation_agent_java`.
+- `..\..\.tmp\apache-maven-3.9.9\bin\mvn.cmd -q exec:java "-Dexec.args=--bootstrap-only"` in `modules/browser_automation_agent_java`.
+- `..\..\.tmp\apache-maven-3.9.9\bin\mvn.cmd -q -Dtest=WorkstationAgentServiceTest test` in `platform/java-backend`.
+
+Result:
+- GST IMS now has a Java local-agent download click foundation instead of only manual wait.
+- The agent can save browser-captured IMS downloads into the run downloads directory when the portal emits a normal download event.
+- If the portal accepts generation but the file is not ready, the result reports `generate_clicked_download_not_ready` so the user can retry later.
+
+Next:
+- Go 12: live GST IMS verification with an authenticated GST session, then add direct download response fallback or move to TRACES/Income Tax portal-specific routines.
 
 ## Go 1 - Cleanup Commit And Skeleton
 
@@ -498,6 +531,23 @@ Acceptance:
 - Java agent advertises and compiles with the new GST actions.
 - Java runtime keeps CAPTCHA/OTP and portal generate/download clicks as visible user actions.
 - Results include GST navigation attempts, auth status, screenshot, and downloaded-file inventory.
+
+## Go 11 - GST IMS Selector Download Automation
+
+Status: Completed on 2026-06-21
+
+Scope:
+- Add visible-browser selector automation for GST IMS offline JSON download.
+- Detect existing `Download File` controls on the IMS offline page.
+- Click `Generate JSON` when a file is not immediately available or the requested mode is `generate_latest`.
+- Probe again after generation and capture any browser download event.
+- Save captured downloads into the per-job downloads directory.
+
+Acceptance:
+- Java agent compiles with IMS click/download helpers.
+- `gst_ims_download_wait` result includes selector probe and click diagnostics.
+- Portal CAPTCHA/OTP remains manual.
+- No direct cookie/API fallback is used until live verification confirms the safe path.
 
 ## Risks And Controls
 

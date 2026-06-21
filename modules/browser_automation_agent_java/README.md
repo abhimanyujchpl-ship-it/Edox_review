@@ -47,8 +47,9 @@ Go 10 baseline is in place:
 - Login prefill supports GST, TRACES, and Income Tax selectors.
 - Results include redacted prefill metadata, portal state, screenshot path, profile path, and downloaded-file inventory.
 - GST post-login results include returns/IMS navigation attempts and GST auth status.
+- GST IMS download automation can now detect existing `Download File` controls, click `Generate JSON`, and save captured browser downloads into the job download folder.
 
-Fully scripted portal download clicks and parsing come in later goes.
+Full IMS parser-level parity and direct portal API/download fallback come in later goes.
 
 ## Run
 
@@ -129,7 +130,17 @@ GST additionally supports:
 
 `prepare_login` and `login_wait` open the visible portal, optionally prefill username/password from the job payload, wait for the user to complete CAPTCHA/OTP/manual submit, then persist the browser profile. `download_wait` opens the same visible portal profile and records files created in the job download directory while the user performs the portal download.
 
-`gst_returns_dashboard` and `gst_ims_download_wait` reuse the same persistent GST browser profile. They can prefill GST credentials, wait for manual CAPTCHA/OTP when the login page is visible, navigate through GST services/returns/IMS URLs, and record files created during the wait window. The user still handles portal CAPTCHA/OTP and any portal-side generate/download click in the visible browser.
+`gst_returns_dashboard` and `gst_ims_download_wait` reuse the same persistent GST browser profile. They can prefill GST credentials, wait for manual CAPTCHA/OTP when the login page is visible, navigate through GST services/returns/IMS URLs, and record files created during the wait window.
+
+`gst_ims_download_wait` also performs a cautious visible-browser IMS download attempt:
+
+- probe for an existing `Download File` control,
+- click it when `download_mode` is `download_available`,
+- otherwise click `Generate JSON`,
+- probe again for the generated `Download File` control,
+- save any Playwright-captured download into the job downloads directory.
+
+CAPTCHA/OTP remains a user action. If the GST portal accepts generation but does not immediately provide a file, the result status will show that the generate click happened and the user can retry after the portal prepares the file.
 
 Useful job payload keys:
 
@@ -152,7 +163,9 @@ GST IMS payload example:
   "gst_password": "gst portal password",
   "manual_login_wait_ms": 45000,
   "manual_download_wait_ms": 60000,
-  "gst_target": "ims_offline_download"
+  "gst_target": "ims_offline_download",
+  "download_mode": "download_available",
+  "ims_auto_click": true
 }
 ```
 

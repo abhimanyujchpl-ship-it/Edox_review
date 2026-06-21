@@ -2,6 +2,7 @@ package com.jnb.edox.browseragent;
 
 import com.microsoft.playwright.BrowserContext;
 import com.microsoft.playwright.BrowserType;
+import com.microsoft.playwright.Download;
 import com.microsoft.playwright.Locator;
 import com.microsoft.playwright.Page;
 import com.microsoft.playwright.Playwright;
@@ -31,6 +32,22 @@ public final class BrowserRuntime {
     private static final String GST_RETURNS_MANAGER_URL = "https://return.gst.gov.in/returns/auth/managertnprofile";
     private static final String GST_IMS_DASHBOARD_URL = "https://return.gst.gov.in/imsweb/auth/imsDashboard";
     private static final String GST_IMS_OFFLINE_DOWNLOAD_URL = "https://return.gst.gov.in/imsweb/auth/imsoffline/download";
+    private static final List<String> GST_IMS_AVAILABLE_DOWNLOAD_SELECTORS = List.of(
+            "a:has-text(\"Click here to download file\")",
+            "a:has-text(\"Download File\")",
+            "a[href*=\"download\" i]",
+            "button:has-text(\"Download File\")",
+            "input[type=\"button\"][value*=\"Download\" i]",
+            "input[type=\"submit\"][value*=\"Download\" i]"
+    );
+    private static final List<String> GST_IMS_GENERATE_JSON_SELECTORS = List.of(
+            "button:has-text(\"Generate JSON\")",
+            "a:has-text(\"Generate JSON\")",
+            "button:has-text(\"Generate\")",
+            "a:has-text(\"Generate\")",
+            "input[type=\"button\"][value*=\"Generate\" i]",
+            "input[type=\"submit\"][value*=\"Generate\" i]"
+    );
     private static final Map<String, PortalDefinition> PORTALS = Map.of(
             "gst", new PortalDefinition("gst", "gst-open-login-2026-05-26", WaitUntilState.DOMCONTENTLOADED, List.of(
                     "https://services.gst.gov.in/services/login"
@@ -138,7 +155,7 @@ public final class BrowserRuntime {
                     }
                 }
                 if (GST_POST_LOGIN_ACTIONS.contains(action)) {
-                    gstNavigation = navigateGstPostLogin(page, action, job, attemptedUrls, timeout);
+                    gstNavigation = navigateGstPostLogin(page, action, job, attemptedUrls, timeout, downloadsDir);
                     long downloadWaitMs = "gst_ims_download_wait".equals(action) ? downloadWaitMillis(job, 60000L) : downloadWaitMillis(job, 15000L);
                     if (downloadWaitMs > 0) {
                         page.waitForTimeout(downloadWaitMs);
@@ -444,7 +461,7 @@ public final class BrowserRuntime {
         return "Use the visible " + module + " browser window to complete CAPTCHA/OTP and submit login before the wait window ends.";
     }
 
-    private static Map<String, Object> navigateGstPostLogin(Page page, String action, Map<String, Object> job, List<String> attemptedUrls, double timeout) {
+    private static Map<String, Object> navigateGstPostLogin(Page page, String action, Map<String, Object> job, List<String> attemptedUrls, double timeout, Path downloadsDir) {
         String requestedTarget = firstText(jobValue(job, "gst_target"), jobValue(job, "gstTarget"), jobValue(job, "target"));
         List<String> targets = gstTargetUrls(action, requestedTarget);
         List<Map<String, Object>> attempts = new ArrayList<>();
@@ -482,10 +499,255 @@ public final class BrowserRuntime {
         result.put("attempts", attempts);
         result.put("final_url", firstText(reachedUrl, safeUrl(page)));
         result.put("auth_status", gstAuthStatus(page));
+        if ("gst_ims_download_wait".equals(action)) {
+            result.put("ims_download_automation", triggerGstImsOfflineDownload(page, job, downloadsDir, timeout));
+        }
         if (lastFailure != null && reachedUrl.isBlank()) {
             result.put("last_error", firstText(lastFailure.getMessage(), lastFailure.toString()));
         }
         return result;
+    }
+
+    private static Map<String, Object> triggerGstImsOfflineDownload(Page page, Map<String, Object> job, Path downloadsDir, double timeout) {
+        Map<String, Object> result = new LinkedHashMap<>();
+        String mode = normalizeGstImsDownloadMode(firstText(
+                jobValue(job, "download_mode"),
+                jobValue(job, "downloadMode"),
+                jobValue(job, "ims_download_mode"),
+                jobValue(job, "imsDownloadMode")
+        ));
+        result.put("enabled", gstImsAutoClickEnabled(job));
+        result.put("mode", mode);
+        result.put("started_url", safeUrl(page));
+        if (!gstImsAutoClickEnabled(job)) {
+            result.put("status", "skipped_disabled");
+            return result;
+        }
+        if (gstLoginPageLikely(page)) {
+            result.put("status", "skipped_login_required");
+            return result;
+        }
+
+        double waitMs = Math.min(timeout, downloadWaitMillis(job, 30000L));
+        Map<String, Object> availability = probeFirstVisible(page, GST_IMS_AVAILABLE_DOWNLOAD_SELECTORS, "available_download");
+        result.put("availability_before", availability);
+
+        Map<String, Object> availableClick = Map.of("clicked", false);
+        if (asBoolean(availability.get("available"), false) && "download_available".equals(mode)) {
+            availableClick = clickFirstVisibleAndCaptureDownload(page, GST_IMS_AVAILABLE_DOWNLOAD_SELECTORS, downloadsDir, waitMs, "available_file");
+            result.put("available_download_click", availableClick);
+            if (asBoolean(availableClick.get("downloaded"), false)) {
+                result.put("status", "downloaded_available_file");
+                return result;
+            }
+            if (asBoolean(availableClick.get("clicked"), false)) {
+                result.put("status", "available_file_clicked_without_download_event");
+                return result;
+            }
+        }
+
+        Map<String, Object> generateClick = clickFirstVisibleAndCaptureDownload(page, GST_IMS_GENERATE_JSON_SELECTORS, downloadsDir, Math.min(waitMs, 10000), "generate_json");
+        result.put("generate_click", generateClick);
+        if (asBoolean(generateClick.get("downloaded"), false)) {
+            result.put("status", "downloaded_generated_file");
+            return result;
+        }
+
+        page.waitForTimeout(1500);
+        Map<String, Object> availabilityAfterGenerate = probeFirstVisible(page, GST_IMS_AVAILABLE_DOWNLOAD_SELECTORS, "available_after_generate");
+        result.put("availability_after_generate", availabilityAfterGenerate);
+        if (asBoolean(availabilityAfterGenerate.get("available"), false)) {
+            Map<String, Object> afterGenerateClick = clickFirstVisibleAndCaptureDownload(page, GST_IMS_AVAILABLE_DOWNLOAD_SELECTORS, downloadsDir, waitMs, "available_after_generate");
+            result.put("after_generate_download_click", afterGenerateClick);
+            if (asBoolean(afterGenerateClick.get("downloaded"), false)) {
+                result.put("status", "downloaded_after_generate");
+                return result;
+            }
+            if (asBoolean(afterGenerateClick.get("clicked"), false)) {
+                result.put("status", "after_generate_clicked_without_download_event");
+                return result;
+            }
+        }
+
+        if (asBoolean(generateClick.get("clicked"), false)) {
+            result.put("status", "generate_clicked_download_not_ready");
+        } else {
+            result.put("status", "no_download_or_generate_control_found");
+        }
+        return result;
+    }
+
+    private static Map<String, Object> probeFirstVisible(Page page, List<String> selectors, String source) {
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("source", source);
+        result.put("available", false);
+        result.put("attempted_selectors", selectors);
+        for (String selector : selectors) {
+            try {
+                Locator locator = page.locator(selector);
+                int count = Math.min(locator.count(), 10);
+                for (int index = 0; index < count; index++) {
+                    Locator candidate = locator.nth(index);
+                    if (!candidate.isVisible()) {
+                        continue;
+                    }
+                    result.put("available", true);
+                    result.put("selector", selector);
+                    result.put("index", index);
+                    result.put("text", locatorText(candidate));
+                    result.put("href", firstText(candidate.getAttribute("href")));
+                    return result;
+                }
+            } catch (RuntimeException ignored) {
+                // Selector probes are diagnostics only; portal DOM variation should not fail the workflow.
+            }
+        }
+        return result;
+    }
+
+    private static Map<String, Object> clickFirstVisibleAndCaptureDownload(Page page, List<String> selectors, Path downloadsDir, double waitMs, String source) {
+        Map<String, Object> result = new LinkedHashMap<>();
+        List<Map<String, Object>> attempts = new ArrayList<>();
+        result.put("source", source);
+        result.put("clicked", false);
+        result.put("downloaded", false);
+        result.put("attempts", attempts);
+        for (String selector : selectors) {
+            try {
+                Locator locator = page.locator(selector);
+                int count = Math.min(locator.count(), 10);
+                for (int index = 0; index < count; index++) {
+                    Locator candidate = locator.nth(index);
+                    if (!candidate.isVisible()) {
+                        continue;
+                    }
+                    candidate.scrollIntoViewIfNeeded(new Locator.ScrollIntoViewIfNeededOptions().setTimeout(1000));
+                    Map<String, Object> attempt = new LinkedHashMap<>();
+                    attempt.put("selector", selector);
+                    attempt.put("index", index);
+                    attempt.put("text", locatorText(candidate));
+                    attempt.put("href", firstText(candidate.getAttribute("href")));
+                    attempts.add(attempt);
+                    try {
+                        Download download = page.waitForDownload(new Page.WaitForDownloadOptions().setTimeout(waitMs), () ->
+                                candidate.click(new Locator.ClickOptions().setTimeout(Math.min(waitMs, 10000)))
+                        );
+                        Map<String, Object> savedDownload = saveDownload(download, downloadsDir, source);
+                        attempt.put("clicked", true);
+                        attempt.put("downloaded", true);
+                        attempt.put("saved_download", savedDownload);
+                        result.put("clicked", true);
+                        result.put("downloaded", true);
+                        result.put("selector", selector);
+                        result.put("index", index);
+                        result.put("saved_download", savedDownload);
+                        return result;
+                    } catch (RuntimeException | IOException ex) {
+                        attempt.put("clicked", true);
+                        attempt.put("downloaded", false);
+                        attempt.put("error", firstText(ex.getMessage(), ex.toString()));
+                        result.put("clicked", true);
+                        result.put("selector", selector);
+                        result.put("index", index);
+                        result.put("last_error", firstText(ex.getMessage(), ex.toString()));
+                        if (downloadWaitTimedOut(ex)) {
+                            return result;
+                        }
+                    }
+                }
+            } catch (RuntimeException ex) {
+                Map<String, Object> attempt = new LinkedHashMap<>();
+                attempt.put("selector", selector);
+                attempt.put("error", firstText(ex.getMessage(), ex.toString()));
+                attempts.add(attempt);
+            }
+        }
+        return result;
+    }
+
+    private static Map<String, Object> saveDownload(Download download, Path downloadsDir, String source) throws IOException {
+        Files.createDirectories(downloadsDir);
+        String fileName = safeDownloadFileName(firstText(download.suggestedFilename(), source + ".bin"));
+        Path target = uniqueDownloadPath(downloadsDir, fileName);
+        download.saveAs(target);
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("file_name", target.getFileName().toString());
+        result.put("path", target.toString());
+        result.put("suggested_file_name", firstText(download.suggestedFilename()));
+        result.put("source", source);
+        result.put("size_bytes", Files.isRegularFile(target) ? Files.size(target) : 0L);
+        return result;
+    }
+
+    private static Path uniqueDownloadPath(Path downloadsDir, String fileName) {
+        Path target = downloadsDir.resolve(fileName);
+        if (!Files.exists(target)) {
+            return target;
+        }
+        String base = fileName;
+        String extension = "";
+        int dot = fileName.lastIndexOf('.');
+        if (dot > 0) {
+            base = fileName.substring(0, dot);
+            extension = fileName.substring(dot);
+        }
+        for (int counter = 2; counter < 1000; counter++) {
+            Path candidate = downloadsDir.resolve(base + "-" + counter + extension);
+            if (!Files.exists(candidate)) {
+                return candidate;
+            }
+        }
+        return downloadsDir.resolve(base + "-" + System.currentTimeMillis() + extension);
+    }
+
+    private static String safeDownloadFileName(String value) {
+        String cleaned = firstText(value).replaceAll("[\\\\/:*?\"<>|]+", "-").replaceAll("\\s+", " ").trim();
+        return cleaned.isBlank() ? "download.bin" : cleaned;
+    }
+
+    private static String locatorText(Locator locator) {
+        return firstText(
+                safeLocatorText(locator),
+                safeLocatorAttribute(locator, "value"),
+                safeLocatorAttribute(locator, "aria-label"),
+                safeLocatorAttribute(locator, "title")
+        );
+    }
+
+    private static String safeLocatorText(Locator locator) {
+        try {
+            return firstText(locator.textContent()).replaceAll("\\s+", " ").trim();
+        } catch (RuntimeException ex) {
+            return "";
+        }
+    }
+
+    private static String safeLocatorAttribute(Locator locator, String attribute) {
+        try {
+            return firstText(locator.getAttribute(attribute)).replaceAll("\\s+", " ").trim();
+        } catch (RuntimeException ex) {
+            return "";
+        }
+    }
+
+    private static boolean downloadWaitTimedOut(Exception ex) {
+        return firstText(ex.getMessage(), ex.toString()).toLowerCase(Locale.ROOT).contains("timeout");
+    }
+
+    private static String normalizeGstImsDownloadMode(String value) {
+        String raw = firstText(value).toLowerCase(Locale.ROOT).replace("-", "_");
+        if (Set.of("generate", "generate_latest", "latest", "new").contains(raw)) {
+            return "generate_latest";
+        }
+        return "download_available";
+    }
+
+    private static boolean gstImsAutoClickEnabled(Map<String, Object> job) {
+        String value = firstText(jobValue(job, "ims_auto_click"), jobValue(job, "imsAutoClick"), jobValue(job, "auto_click"), jobValue(job, "autoClick"));
+        if (value.isBlank()) {
+            return true;
+        }
+        return Set.of("1", "true", "yes", "y", "on").contains(value.toLowerCase(Locale.ROOT));
     }
 
     private static List<String> gstTargetUrls(String action, String requestedTarget) {
@@ -678,6 +940,23 @@ public final class BrowserRuntime {
             return fallback;
         }
         return text.equals("1") || text.equals("true") || text.equals("yes") || text.equals("y");
+    }
+
+    private static boolean asBoolean(Object value, boolean fallback) {
+        if (value instanceof Boolean bool) {
+            return bool;
+        }
+        String text = firstText(value).toLowerCase(Locale.ROOT);
+        if (text.isBlank()) {
+            return fallback;
+        }
+        if (Set.of("1", "true", "yes", "y", "on").contains(text)) {
+            return true;
+        }
+        if (Set.of("0", "false", "no", "n", "off").contains(text)) {
+            return false;
+        }
+        return fallback;
     }
 
     private static Object jobValue(Map<String, Object> job, String key) {
