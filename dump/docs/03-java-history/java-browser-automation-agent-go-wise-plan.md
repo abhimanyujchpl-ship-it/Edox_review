@@ -25,7 +25,7 @@ Reason: GST, TRACES, Income Tax, and similar portals need user-machine browser a
 - Retired Node/Playwright worker and C# launcher are archived under `dump/browser-automation-agent-node-reference`.
 - Browser agent default local API URL has been moved to Java backend port `8126`.
 - Legacy Tally Collector has been retired; only Tally Collector V2 remains active.
-- Go 1 through Go 11 are complete.
+- Go 1 through Go 12 are complete.
 
 ## Estimated Goes
 
@@ -372,6 +372,30 @@ Result:
 Next:
 - Go 12: live GST IMS verification with an authenticated GST session, then add direct download response fallback or move to TRACES/Income Tax portal-specific routines.
 
+### 2026-06-21 - Go 12 Completed
+
+Completed:
+- Added `--gst-ims-self-test` CLI command for the Java local browser agent.
+- Added a controlled GST IMS available-download fixture page.
+- Added a controlled GST IMS generate-then-download fixture page.
+- Wired both fixtures through the same `triggerGstImsOfflineDownload` helper used by real `gst_ims_download_wait`.
+- Added explicit download temp-file cleanup after `Download.saveAs(...)` so result inventory reports the saved file names instead of Playwright UUID temp files.
+- Updated Java browser-agent README with the new self-test command and live-portal limitation.
+
+Verification:
+- `..\..\.tmp\apache-maven-3.9.9\bin\mvn.cmd -q compile` in `modules/browser_automation_agent_java`.
+- `..\..\.tmp\apache-maven-3.9.9\bin\mvn.cmd -q exec:java "-Dexec.args=--gst-ims-self-test"` in `modules/browser_automation_agent_java` with `EDOX_AGENT_DEFAULT_HEADLESS=true`.
+
+Result:
+- Local fixture self-test completed successfully.
+- Available download path saved `ims-available.json`.
+- Generate flow clicked `Generate JSON`, detected the generated `Download File` link, and saved `ims-generated.json`.
+- Final `download_file_count` was `2` after temp-file cleanup.
+- This proves Java selector/download plumbing, not live GST portal selector parity.
+
+Next:
+- Go 13: run live GST IMS UAT with a user-completed GST login/CAPTCHA, or add TRACES/Income Tax post-login routines if live GST credentials are not available.
+
 ## Go 1 - Cleanup Commit And Skeleton
 
 Status: Completed on 2026-06-21
@@ -548,6 +572,21 @@ Acceptance:
 - `gst_ims_download_wait` result includes selector probe and click diagnostics.
 - Portal CAPTCHA/OTP remains manual.
 - No direct cookie/API fallback is used until live verification confirms the safe path.
+
+## Go 12 - GST IMS Local Selector Self-Test
+
+Status: Completed on 2026-06-21
+
+Scope:
+- Add a local fixture-based self-test for GST IMS selector automation.
+- Exercise both available-download and generate-then-download paths without portal credentials.
+- Verify Playwright Java download capture and final saved-file inventory.
+- Clean up Playwright temporary download files after saving named files.
+
+Acceptance:
+- `--gst-ims-self-test` runs without backend pairing.
+- Self-test saves exactly the expected named JSON files.
+- Go-wise plan and README describe that this is not a replacement for live GST portal UAT.
 
 ## Risks And Controls
 

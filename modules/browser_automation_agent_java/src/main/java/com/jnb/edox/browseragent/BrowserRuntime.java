@@ -101,6 +101,78 @@ public final class BrowserRuntime {
         ), new LoginSelectors(List.of(), List.of(), List.of(), List.of())), "open_local_page", Map.of("id", "self-test-" + System.currentTimeMillis()));
     }
 
+    public Map<String, Object> gstImsSelfTest() throws IOException {
+        long started = System.currentTimeMillis();
+        String jobId = "gst-ims-self-test-" + System.currentTimeMillis();
+        Path runDir = AgentPaths.runDir(jobId);
+        Path profileDir = runDir.resolve("profile");
+        Path downloadsDir = runDir.resolve("downloads");
+        Path screenshotsDir = runDir.resolve("screenshots");
+        Files.createDirectories(profileDir);
+        Files.createDirectories(downloadsDir);
+        Files.createDirectories(screenshotsDir);
+
+        List<Map<String, Object>> downloadsBefore = listDownloadFiles(downloadsDir);
+        try (Playwright playwright = Playwright.create()) {
+            BrowserType.LaunchPersistentContextOptions launch = new BrowserType.LaunchPersistentContextOptions()
+                    .setHeadless(config.defaultHeadless())
+                    .setAcceptDownloads(true)
+                    .setDownloadsPath(downloadsDir)
+                    .setIgnoreHTTPSErrors(true)
+                    .setViewportSize(1200, 800)
+                    .setArgs(List.of("--disable-dev-shm-usage"));
+            String channel = AgentConfig.clean(config.browserChannel());
+            if (!channel.isBlank() && !"chromium".equalsIgnoreCase(channel)) {
+                launch.setChannel(channel);
+            }
+            try (BrowserContext context = playwright.chromium().launchPersistentContext(profileDir, launch)) {
+                context.setDefaultTimeout(5000);
+                context.setDefaultNavigationTimeout(5000);
+                Page page = activePage(context, null);
+
+                page.setContent(gstImsAvailableDownloadFixtureHtml());
+                Map<String, Object> availableResult = triggerGstImsOfflineDownload(page, Map.of(
+                        "download_mode", "download_available",
+                        "manual_download_wait_ms", 3000,
+                        "ims_auto_click", true
+                ), downloadsDir, 5000);
+                Path availableScreenshot = screenshotPath(screenshotsDir, "gst-ims-self-test", "available-download");
+                page.screenshot(new Page.ScreenshotOptions().setPath(availableScreenshot).setFullPage(true));
+
+                page.setContent(gstImsGenerateDownloadFixtureHtml());
+                Map<String, Object> generateResult = triggerGstImsOfflineDownload(page, Map.of(
+                        "download_mode", "generate_latest",
+                        "manual_download_wait_ms", 3000,
+                        "ims_auto_click", true
+                ), downloadsDir, 5000);
+                Path generateScreenshot = screenshotPath(screenshotsDir, "gst-ims-self-test", "generate-download");
+                page.screenshot(new Page.ScreenshotOptions().setPath(generateScreenshot).setFullPage(true));
+
+                List<Map<String, Object>> downloadsAfter = listDownloadFiles(downloadsDir);
+                List<Map<String, Object>> newDownloads = newDownloadFiles(downloadsBefore, downloadsAfter);
+                Map<String, Object> result = new LinkedHashMap<>();
+                result.put("success", true);
+                result.put("module", "gst");
+                result.put("action", "gst_ims_self_test");
+                result.put("runtime", "java-playwright");
+                result.put("browser_channel", channel.isBlank() ? "chromium" : channel);
+                result.put("headless", config.defaultHeadless());
+                result.put("duration_ms", System.currentTimeMillis() - started);
+                result.put("run_dir", runDir.toString());
+                result.put("profile_dir", profileDir.toString());
+                result.put("downloads_dir", downloadsDir.toString());
+                result.put("available_screenshot_path", availableScreenshot.toString());
+                result.put("generate_screenshot_path", generateScreenshot.toString());
+                result.put("available_download_result", availableResult);
+                result.put("generate_download_result", generateResult);
+                result.put("downloaded_files", newDownloads);
+                result.put("download_file_count", newDownloads.size());
+                result.put("self_test_scope", "local_fixture_no_portal_credentials");
+                return result;
+            }
+        }
+    }
+
     private Map<String, Object> openPortal(PortalDefinition portal, String action, Map<String, Object> job) throws IOException {
         Files.createDirectories(AgentPaths.screenshotsDir());
         long started = System.currentTimeMillis();
@@ -670,13 +742,26 @@ public final class BrowserRuntime {
         String fileName = safeDownloadFileName(firstText(download.suggestedFilename(), source + ".bin"));
         Path target = uniqueDownloadPath(downloadsDir, fileName);
         download.saveAs(target);
+        long sizeBytes = Files.isRegularFile(target) ? Files.size(target) : 0L;
+        deleteDownloadTempFile(download, target);
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("file_name", target.getFileName().toString());
         result.put("path", target.toString());
         result.put("suggested_file_name", firstText(download.suggestedFilename()));
         result.put("source", source);
-        result.put("size_bytes", Files.isRegularFile(target) ? Files.size(target) : 0L);
+        result.put("size_bytes", sizeBytes);
         return result;
+    }
+
+    private static void deleteDownloadTempFile(Download download, Path savedTarget) {
+        try {
+            Path tempPath = download.path();
+            if (tempPath != null && !tempPath.toAbsolutePath().normalize().equals(savedTarget.toAbsolutePath().normalize())) {
+                download.delete();
+            }
+        } catch (RuntimeException ignored) {
+            // Best-effort cleanup only. The saved target is the source of truth for result payloads.
+        }
     }
 
     private static Path uniqueDownloadPath(Path downloadsDir, String fileName) {
@@ -748,6 +833,53 @@ public final class BrowserRuntime {
             return true;
         }
         return Set.of("1", "true", "yes", "y", "on").contains(value.toLowerCase(Locale.ROOT));
+    }
+
+    private static String gstImsAvailableDownloadFixtureHtml() {
+        return """
+                <!doctype html>
+                <html>
+                <head>
+                  <title>GST IMS Available Download Fixture</title>
+                </head>
+                <body>
+                  <h1>GST IMS Offline Download</h1>
+                  <p>Generated JSON file is ready.</p>
+                  <a id="available-download"
+                     href="data:application/json,%7B%22source%22%3A%22available%22%2C%22module%22%3A%22gst%22%7D"
+                     download="ims-available.json">Click here to download file</a>
+                </body>
+                </html>
+                """;
+    }
+
+    private static String gstImsGenerateDownloadFixtureHtml() {
+        return """
+                <!doctype html>
+                <html>
+                <head>
+                  <title>GST IMS Generate Download Fixture</title>
+                </head>
+                <body>
+                  <h1>GST IMS Offline Download</h1>
+                  <p>No generated file is available yet.</p>
+                  <button id="generate-json" type="button">Generate JSON</button>
+                  <div id="download-area"></div>
+                  <script>
+                    document.getElementById('generate-json').addEventListener('click', function () {
+                      var existing = document.getElementById('generated-download');
+                      if (existing) return;
+                      var anchor = document.createElement('a');
+                      anchor.id = 'generated-download';
+                      anchor.textContent = 'Click here to download file';
+                      anchor.download = 'ims-generated.json';
+                      anchor.href = 'data:application/json,' + encodeURIComponent(JSON.stringify({ source: 'generated', module: 'gst' }));
+                      document.getElementById('download-area').appendChild(anchor);
+                    });
+                  </script>
+                </body>
+                </html>
+                """;
     }
 
     private static List<String> gstTargetUrls(String action, String requestedTarget) {

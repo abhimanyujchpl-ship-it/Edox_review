@@ -108,6 +108,13 @@ Run the local browser runtime self-test:
 powershell -ExecutionPolicy Bypass -File .\run_agent_java.ps1 --browser-self-test
 ```
 
+Run the local GST IMS selector/download self-test without portal credentials:
+
+```powershell
+$env:EDOX_AGENT_DEFAULT_HEADLESS = "true"
+powershell -ExecutionPolicy Bypass -File .\run_agent_java.ps1 --gst-ims-self-test
+```
+
 Run one selected module queue without claiming unrelated jobs:
 
 ```powershell
@@ -141,6 +148,8 @@ GST additionally supports:
 - save any Playwright-captured download into the job downloads directory.
 
 CAPTCHA/OTP remains a user action. If the GST portal accepts generation but does not immediately provide a file, the result status will show that the generate click happened and the user can retry after the portal prepares the file.
+
+Use `--gst-ims-self-test` to verify this selector/download path locally. It uses fixture HTML, clicks an existing IMS-style download link, clicks a `Generate JSON` button, captures the generated download link, and confirms the two saved JSON files. It does not prove live GST portal selector parity; that still requires an authenticated GST browser session.
 
 Useful job payload keys:
 
