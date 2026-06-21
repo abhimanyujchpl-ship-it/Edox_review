@@ -25,7 +25,7 @@ Reason: GST, TRACES, Income Tax, and similar portals need user-machine browser a
 - Current Windows launcher is C#.
 - Browser agent default local API URL has been moved to Java backend port `8126`.
 - Legacy Tally Collector has been retired; only Tally Collector V2 remains active.
-- Go 1 through Go 6 are complete. Go 7 is next.
+- Go 1 through Go 7 are complete. Go 8 is next.
 
 ## Estimated Goes
 
@@ -219,6 +219,43 @@ Result:
 Next:
 - Go 7: package the Java local browser agent as a Windows app/installer.
 
+### 2026-06-21 - Go 7 Completed
+
+Completed:
+- Added Windows packaging script `modules/browser_automation_agent_java/build_package.ps1`.
+- Added `cmd.exe` wrapper `modules/browser_automation_agent_java/build_package.bat`.
+- Package build now:
+  - runs Maven package,
+  - copies runtime dependencies,
+  - runs `jpackage --type app-image`,
+  - creates `target\jpackage\EdoxBrowserAgent\EdoxBrowserAgent.exe`,
+  - creates `target\dist\EdoxBrowserAgent-0.1.0-win-x64.zip`.
+- Added retry handling around zip creation for transient Windows file locks.
+- Added package usage and artifact paths to the Java browser-agent README.
+- Kept generated binaries under ignored `target` output.
+
+Verification:
+- Ran `powershell -ExecutionPolicy Bypass -File .\build_package.ps1`.
+- Confirmed packaged executable at `modules\browser_automation_agent_java\target\jpackage\EdoxBrowserAgent\EdoxBrowserAgent.exe`.
+- Confirmed zip artifact at `modules\browser_automation_agent_java\target\dist\EdoxBrowserAgent-0.1.0-win-x64.zip`.
+- Ran packaged executable with `--bootstrap-only`; it started and wrote local state under `dump\tmp\browser-agent-java-go7-packaged-bootstrap`.
+- Ran packaged executable without a token; it emitted pair code `648N2G29`.
+- Completed the pair code through Spring Boot.
+- Re-ran the packaged executable from the same work directory; it claimed the token, registered, and sent heartbeat successfully.
+- Ran packaged executable with `--browser-self-test`; visible Edge launched and produced a screenshot under `dump\tmp\browser-agent-java-go7-packaged-selftest`.
+- Created backend TRACES smoke job `9`.
+- Ran packaged executable with `EDOX_AGENT_MODULES=traces --once`.
+- Confirmed backend job `9` moved through `queued`, `assigned`, `starting`, `browser_opened`, and `completed`.
+- Confirmed job `9` result stored title `TDS Reconciliation Analysis and Correction Enabling System`, final URL `https://traces.tdscpc.gov.in/auth/login/loginScreen`, workflow version `traces-open-login-2026-05-26`, and screenshot path.
+
+Result:
+- Java local browser agent can now be built as a Windows app image and zip without requiring Node on the user machine.
+- The packaged app starts, opens visible browser runtime, and completes a live backend smoke job.
+- Production download handoff remains in Go 8 so the backend/frontend can serve the generated package intentionally.
+
+Next:
+- Go 8: point frontend/backend Browser Agent download handoff to the Java package and retire the old Node/C# normal-use path after final confirmation.
+
 ## Go 1 - Cleanup Commit And Skeleton
 
 Status: Completed on 2026-06-21
@@ -317,7 +354,7 @@ Acceptance:
 
 ## Go 7 - Packaging As Windows App
 
-Status: Next
+Status: Completed on 2026-06-21
 
 Scope:
 - Package Java agent with `jpackage`.
@@ -332,7 +369,7 @@ Acceptance:
 
 ## Go 8 - Cutover And Retirement Plan
 
-Status: Pending
+Status: Next
 
 Scope:
 - Point frontend Browser Agent download to Java package.

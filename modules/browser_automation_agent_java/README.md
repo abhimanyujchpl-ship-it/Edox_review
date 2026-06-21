@@ -6,7 +6,7 @@ This module is intentionally separate from `platform/java-backend`. The Spring B
 
 ## Current Status
 
-Go 6 baseline is in place:
+Go 7 baseline is in place:
 
 - Maven Java project.
 - Java entry point.
@@ -31,8 +31,11 @@ Go 6 baseline is in place:
 - Per-job persistent browser profile, downloads, and screenshot folders.
 - `browser_opened` backend status event before portal navigation.
 - Completed live backend queue smokes for GST, TRACES, and Income Tax with a visible Edge browser.
+- Windows `jpackage` app-image build script.
+- Packaged executable verification with visible browser runtime.
+- Packaged executable queue smoke verification against Spring Boot.
 
-Credential login/download workflow parity and packaging come in later goes.
+Credential login/download workflow parity and production download handoff come in later goes.
 
 ## Run
 
@@ -98,7 +101,38 @@ $env:EDOX_AGENT_MODULES = "traces"
 powershell -ExecutionPolicy Bypass -File .\run_agent_java.ps1 --once
 ```
 
-The Go 6 runtime supports `smoke_open_portal` and `open_login` actions for `gst`, `traces`, and `income_tax`. Selector-level credential login and download workflows are still planned for later goes.
+The Go 7 runtime supports `smoke_open_portal` and `open_login` actions for `gst`, `traces`, and `income_tax`. Selector-level credential login and download workflows are still planned for later goes.
+
+## Package
+
+Build a Windows app image and zip:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\build_package.ps1
+```
+
+Or from `cmd.exe`:
+
+```bat
+build_package.bat
+```
+
+Generated local artifacts:
+
+```text
+target\jpackage\EdoxBrowserAgent\EdoxBrowserAgent.exe
+target\dist\EdoxBrowserAgent-0.1.0-win-x64.zip
+```
+
+The packaged app uses its own Java runtime, so Node and a system Java install are not required to run it. Microsoft Edge is still expected because the default browser channel is `msedge`.
+
+Run the packaged app:
+
+```powershell
+.\target\jpackage\EdoxBrowserAgent\EdoxBrowserAgent.exe --bootstrap-only
+.\target\jpackage\EdoxBrowserAgent\EdoxBrowserAgent.exe --browser-self-test
+.\target\jpackage\EdoxBrowserAgent\EdoxBrowserAgent.exe --once
+```
 
 ## Planned Runtime Boundary
 
