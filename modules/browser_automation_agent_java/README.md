@@ -6,7 +6,7 @@ This module is intentionally separate from `platform/java-backend`. The Spring B
 
 ## Current Status
 
-Go 8 baseline is in place:
+Go 9 baseline is in place:
 
 - Maven Java project.
 - Java entry point.
@@ -36,8 +36,15 @@ Go 8 baseline is in place:
 - Packaged executable queue smoke verification against Spring Boot.
 - Spring Boot `/api/automation-agent/download` can serve the generated Java package.
 - Retired Node/C# browser agent source is archived under `dump/browser-automation-agent-node-reference` for reference only.
+- Credential-aware actions are wired:
+  - `prepare_login`
+  - `login_wait`
+  - `download_wait`
+- Persistent portal profiles are stored by `session_key`.
+- Login prefill supports GST, TRACES, and Income Tax selectors.
+- Results include redacted prefill metadata, portal state, screenshot path, profile path, and downloaded-file inventory.
 
-Credential login/download workflow parity comes in later goes.
+Portal-specific post-login navigation and fully scripted downloads come in later goes.
 
 ## Run
 
@@ -103,7 +110,36 @@ $env:EDOX_AGENT_MODULES = "traces"
 powershell -ExecutionPolicy Bypass -File .\run_agent_java.ps1 --once
 ```
 
-The Go 7 runtime supports `smoke_open_portal` and `open_login` actions for `gst`, `traces`, and `income_tax`. Selector-level credential login and download workflows are still planned for later goes.
+The Go 9 runtime supports these actions for `gst`, `traces`, and `income_tax`:
+
+- `smoke_open_portal`
+- `open_login`
+- `prepare_login`
+- `login_wait`
+- `download_wait`
+
+`prepare_login` and `login_wait` open the visible portal, optionally prefill username/password from the job payload, wait for the user to complete CAPTCHA/OTP/manual submit, then persist the browser profile. `download_wait` opens the same visible portal profile and records files created in the job download directory while the user performs the portal download.
+
+Useful job payload keys:
+
+```json
+{
+  "session_key": "client-or-gstin-or-pan-key",
+  "username": "portal user id",
+  "password": "portal password",
+  "manual_wait_ms": 60000
+}
+```
+
+Module-specific username aliases are also accepted:
+
+- GST: `gst_username`, `gstUserName`, `portal_user_id`, `portalUserId`.
+- TRACES: `traces_user_id`, `tracesUserId`, `tan`, `portal_user_id`, `portalUserId`.
+- Income Tax: `pan`, `income_tax_user_id`, `incomeTaxUserId`, `portal_user_id`, `portalUserId`.
+
+Password aliases include `portal_password`, `portalPassword`, `gst_password`, `gstPassword`, `traces_password`, `tracesPassword`, `income_tax_password`, and `incomeTaxPassword`.
+
+Sensitive values are used only inside the local visible browser action and are redacted from result payloads.
 
 ## Package
 
@@ -178,6 +214,7 @@ Important files:
 - `downloads`: browser download directory.
 - `screenshots`: browser self-test and job screenshot directory.
 - `runs/<jobId>`: per-job persistent profile, downloads, and screenshots.
+- `portal-profiles/<module-session>`: reusable portal browser profiles for credential-aware jobs.
 
 Supported environment overrides:
 

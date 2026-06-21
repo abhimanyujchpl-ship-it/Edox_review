@@ -25,7 +25,7 @@ Reason: GST, TRACES, Income Tax, and similar portals need user-machine browser a
 - Retired Node/Playwright worker and C# launcher are archived under `dump/browser-automation-agent-node-reference`.
 - Browser agent default local API URL has been moved to Java backend port `8126`.
 - Legacy Tally Collector has been retired; only Tally Collector V2 remains active.
-- Go 1 through Go 8 are complete.
+- Go 1 through Go 9 are complete.
 
 ## Estimated Goes
 
@@ -279,6 +279,35 @@ Result:
 Next:
 - Future browser-agent work should start from credential/login/download workflow parity for GST, TRACES, and Income Tax, not from another agent foundation rewrite.
 
+### 2026-06-21 - Go 9 Completed
+
+Completed:
+- Added Java backend action support for:
+  - `prepare_login`
+  - `login_wait`
+  - `download_wait`
+- Updated the Java local agent capabilities so it advertises those actions for GST, TRACES, and Income Tax.
+- Added persistent portal profiles under `portal-profiles/<module-session>` for credential-aware jobs.
+- Added `session_key` support so a manual login completed in one visible-browser job can be reused by the next job.
+- Added module-specific login field selectors for GST, TRACES, and Income Tax.
+- Added payload-driven username/password prefill without exposing secret values in result payloads.
+- Added `manual_step_required`, `manual_step`, `manual_wait_ms`, and redacted prefill metadata to job results.
+- Added portal-state diagnostics for visible username/password/challenge/submit controls.
+- Added per-job downloaded-file inventory for `download_wait`.
+- Kept CAPTCHA/OTP/manual submit as a visible user action boundary.
+
+Verification:
+- `..\..\.tmp\apache-maven-3.9.9\bin\mvn.cmd -q compile` in `modules/browser_automation_agent_java`.
+- `..\..\.tmp\apache-maven-3.9.9\bin\mvn.cmd -q -Dtest=WorkstationAgentServiceTest test` in `platform/java-backend`.
+
+Result:
+- Java browser agent can now accept credential-aware portal jobs without moving secrets into logs/results.
+- Java browser agent has the base contract needed for real GST/TRACES/Income Tax login and download workflows.
+- Actual portal-specific download navigation remains future work; Go 9 gives the safe manual bridge and session profile foundation.
+
+Next:
+- Go 10: add portal-specific post-login navigation/download routines one portal at a time, starting with the highest-priority portal flow.
+
 ## Go 1 - Cleanup Commit And Skeleton
 
 Status: Completed on 2026-06-21
@@ -404,6 +433,23 @@ Acceptance:
 - Java local browser agent is the default.
 - Node/C# browser agent is no longer required for normal use.
 - Old implementation is moved to `dump` only after successful Java parity.
+
+## Go 9 - Credential-Aware Manual Login Foundation
+
+Status: Completed on 2026-06-21
+
+Scope:
+- Add safe credential-aware action names to the Java backend and Java local agent.
+- Add visible-browser login prefill for GST, TRACES, and Income Tax.
+- Add persistent browser profiles keyed by `session_key`.
+- Add redacted result metadata and manual CAPTCHA/OTP boundary.
+- Add downloaded-file inventory for manual download wait jobs.
+
+Acceptance:
+- Backend can queue `prepare_login`, `login_wait`, and `download_wait`.
+- Java agent advertises and compiles with the new actions.
+- Java runtime does not leak password values in result payloads.
+- Manual CAPTCHA/OTP remains a user action in the visible browser.
 
 ## Risks And Controls
 

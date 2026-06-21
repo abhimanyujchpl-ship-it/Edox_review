@@ -238,6 +238,18 @@ class WorkstationAgentServiceTest {
         assertThat(map(browserJobDetail.get("job")))
                 .containsEntry("status", "queued")
                 .containsEntry("status_message", "Queued for local browser automation agent.");
+
+        Map<String, Object> credentialQueued = map(service.handleAutomation(authentication, "POST", "/jobs", Map.of(), Map.of(
+                "module", "income_tax",
+                "action", "prepare_login",
+                "requires_user", true,
+                "headless", false,
+                "payload", Map.of("session_key", "uat-pan", "username", "ABCDE1234F")
+        ), null, null, "http://127.0.0.1:8126/api"));
+        assertThat(map(credentialQueued.get("job")))
+                .containsEntry("status", "queued")
+                .containsEntry("module", "income_tax")
+                .containsEntry("action", "prepare_login");
     }
 
     @Test

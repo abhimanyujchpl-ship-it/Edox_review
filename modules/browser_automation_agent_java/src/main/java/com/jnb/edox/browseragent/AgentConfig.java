@@ -102,13 +102,14 @@ public record AgentConfig(
     }
 
     public Map<String, Object> capabilitiesPayload() {
+        List<String> actions = List.of("smoke_open_portal", "open_login", "prepare_login", "login_wait", "download_wait");
         return Map.of(
                 "visible_concurrency", visibleConcurrency,
                 "headless_concurrency", headlessConcurrency,
                 "browser_channel", browserChannel,
                 "default_headless", defaultHeadless,
                 "modules", moduleKeys.stream()
-                        .map(module -> Map.of("key", module, "actions", List.of("smoke_open_portal", "open_login")))
+                        .map(module -> Map.of("key", module, "actions", actions))
                         .toList()
         );
     }

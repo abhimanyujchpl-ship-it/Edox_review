@@ -39,7 +39,7 @@ public final class JobRunner {
                 "message", "Starting " + module + ":" + action + " on Java browser agent.",
                 "details", Map.of(
                         "runtime", "java-playwright",
-                        "go", "6",
+                        "go", "9",
                         "timestamp", OffsetDateTime.now().toString()
                 )
         ));
@@ -48,12 +48,12 @@ public final class JobRunner {
             client.updateJob(jobId, Map.of(
                     "agent_id", config.agentId(),
                     "state", "browser_opened",
-                    "message", "Opening " + module + " portal.",
+                    "message", "Opening " + module + " portal for " + action + ".",
                     "details", Map.of(
                             "module", module,
                             "action", action,
                             "runtime", "java-playwright",
-                            "go", "6",
+                            "go", "9",
                             "timestamp", OffsetDateTime.now().toString()
                     )
             ));

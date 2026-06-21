@@ -44,7 +44,7 @@ public class WorkstationAgentService {
     private static final int DEFAULT_SYNC_POLL_INTERVAL_SECONDS = 5;
     private static final String BROWSER_AGENT_PACKAGE_NAME = "EdoxBrowserAgent-0.1.0-win-x64.zip";
     private static final Set<String> BROWSER_MODULES = Set.of("gst", "traces", "income_tax");
-    private static final Set<String> BROWSER_ACTIONS = Set.of("smoke_open_portal", "open_login");
+    private static final Set<String> BROWSER_ACTIONS = Set.of("smoke_open_portal", "open_login", "prepare_login", "login_wait", "download_wait");
     private static final List<String> STATE_KEYS = List.of(
             "syncRuns",
             "syncAgentJobs",

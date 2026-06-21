@@ -2,6 +2,7 @@ package com.jnb.edox.browseragent;
 
 import com.microsoft.playwright.BrowserContext;
 import com.microsoft.playwright.BrowserType;
+import com.microsoft.playwright.Locator;
 import com.microsoft.playwright.Page;
 import com.microsoft.playwright.Playwright;
 import com.microsoft.playwright.options.WaitUntilState;
@@ -12,22 +13,42 @@ import java.nio.file.Path;
 import java.time.OffsetDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
+import java.util.stream.Stream;
 
 public final class BrowserRuntime {
+    private static final Set<String> SUPPORTED_ACTIONS = Set.of("smoke_open_portal", "open_login", "prepare_login", "login_wait", "download_wait");
+    private static final Set<String> CREDENTIAL_AWARE_ACTIONS = Set.of("prepare_login", "login_wait", "download_wait");
     private static final Map<String, PortalDefinition> PORTALS = Map.of(
             "gst", new PortalDefinition("gst", "gst-open-login-2026-05-26", WaitUntilState.DOMCONTENTLOADED, List.of(
                     "https://services.gst.gov.in/services/login"
+            ), new LoginSelectors(
+                    List.of("#username", "input[name='username']", "input[id*='user' i]", "input[placeholder*='user' i]"),
+                    List.of("#user_pass", "input[name='user_pass']", "input[type='password']", "input[id*='pass' i]"),
+                    List.of("input[name*='captcha' i]", "input[id*='captcha' i]", "img[src*='captcha' i]", "[class*='captcha' i]"),
+                    List.of("button[type='submit']", "input[type='submit']", "button:has-text('Login')", "input[value*='Login' i]")
             )),
             "traces", new PortalDefinition("traces", "traces-open-login-2026-05-26", WaitUntilState.DOMCONTENTLOADED, List.of(
                     "https://traces.tdscpc.gov.in/auth/login/loginScreen"
+            ), new LoginSelectors(
+                    List.of("#userId", "#username", "#j_username", "input[name*='user' i]", "input[id*='user' i]", "input[placeholder*='User' i]", "input[placeholder*='TAN' i]"),
+                    List.of("#password", "#j_password", "input[type='password']", "input[name*='pass' i]", "input[id*='pass' i]"),
+                    List.of("input[name*='captcha' i]", "input[id*='captcha' i]", "img[src*='captcha' i]", "[class*='captcha' i]"),
+                    List.of("button[type='submit']", "input[type='submit']", "button:has-text('Login')", "input[value*='Login' i]")
             )),
             "income_tax", new PortalDefinition("income_tax", "income-tax-open-login-2026-05-26", WaitUntilState.COMMIT, List.of(
                     "https://eportal.incometax.gov.in/iec/foservices/#/login",
                     "https://www.incometax.gov.in/iec/foportal/"
+            ), new LoginSelectors(
+                    List.of("input[id*='panAdhaarUserId' i]", "input[name='panAdhaarUserId']", "input[name*='userId' i]", "input[formcontrolname*='user' i]", "input[placeholder='PAN/ Aadhaar/ Other User ID']", "input[placeholder*='Other User ID' i]", "input[placeholder*='User ID' i]", "input[placeholder*='PAN' i]", "input[aria-label*='User ID' i]", "input[aria-label*='PAN' i]"),
+                    List.of("input[name='loginPasswordField']", "input[name='password']", "input[type='password']", "input[placeholder*='Password' i]", "input[aria-label*='Password' i]"),
+                    List.of("input[name*='captcha' i]", "input[id*='captcha' i]", "img[src*='captcha' i]", "[aria-description*='captcha' i]", "[aria-label*='captcha' i]", "flt-semantics[aria-description*='captcha' i]"),
+                    List.of("button[type='submit']", "input[type='submit']", "button:has-text('Continue')", "button:has-text('Login')", "input[value*='Login' i]")
             ))
     );
 
@@ -44,7 +65,7 @@ public final class BrowserRuntime {
         if (portal == null) {
             throw new BrowserRuntimeException("UNKNOWN_MODULE", "No Java browser runtime module registered for '" + module + "'.", Map.of("module", module));
         }
-        if (!action.equals("smoke_open_portal") && !action.equals("open_login")) {
+        if (!SUPPORTED_ACTIONS.contains(action)) {
             throw new BrowserRuntimeException("ADAPTER_NOT_WIRED", module + " action '" + action + "' has not been migrated to the Java browser agent yet.", Map.of("module", module, "action", action));
         }
         return openPortal(portal, action, job);
@@ -53,7 +74,7 @@ public final class BrowserRuntime {
     public Map<String, Object> selfTest() throws IOException {
         return openPortal(new PortalDefinition("self_test", "self-test", WaitUntilState.DOMCONTENTLOADED, List.of(
                 "data:text/html,<title>Edox Java Browser Agent</title><h1>Edox Java Browser Agent</h1>"
-        )), "open_local_page", Map.of("id", "self-test-" + System.currentTimeMillis()));
+        ), new LoginSelectors(List.of(), List.of(), List.of(), List.of())), "open_local_page", Map.of("id", "self-test-" + System.currentTimeMillis()));
     }
 
     private Map<String, Object> openPortal(PortalDefinition portal, String action, Map<String, Object> job) throws IOException {
@@ -63,7 +84,11 @@ public final class BrowserRuntime {
         double timeout = timeoutMillis(job);
         String jobId = safePart(firstText(job.get("id"), portal.moduleKey() + "-" + System.currentTimeMillis()));
         Path runDir = AgentPaths.runDir(jobId);
-        Path profileDir = runDir.resolve("profile");
+        String profileKey = profileKey(portal, action, job);
+        boolean persistentProfile = CREDENTIAL_AWARE_ACTIONS.contains(action);
+        Path profileDir = persistentProfile
+                ? AgentPaths.rootDir().resolve("portal-profiles").resolve(profileKey)
+                : runDir.resolve("profile");
         Path downloadsDir = runDir.resolve("downloads");
         Path screenshotsDir = runDir.resolve("screenshots");
         Files.createDirectories(profileDir);
@@ -71,6 +96,7 @@ public final class BrowserRuntime {
         Files.createDirectories(screenshotsDir);
 
         List<String> attemptedUrls = new ArrayList<>();
+        List<Map<String, Object>> downloadsBefore = listDownloadFiles(downloadsDir);
         PageRef pageRef = new PageRef();
 
         try (Playwright playwright = Playwright.create()) {
@@ -93,8 +119,25 @@ public final class BrowserRuntime {
                 Page page = navigation.page();
                 page.waitForTimeout(settleMillis(job));
 
+                Map<String, Object> prefill = Map.of();
+                long manualWaitMs = 0L;
+                if ("prepare_login".equals(action) || "login_wait".equals(action)) {
+                    prefill = prefillCredentials(page, portal, job);
+                    manualWaitMs = manualWaitMillis(job, 45000L);
+                    if (manualWaitMs > 0) {
+                        page.waitForTimeout(manualWaitMs);
+                    }
+                } else if ("download_wait".equals(action)) {
+                    manualWaitMs = manualWaitMillis(job, 60000L);
+                    if (manualWaitMs > 0) {
+                        page.waitForTimeout(manualWaitMs);
+                    }
+                }
+
                 Path screenshot = screenshotPath(screenshotsDir, portal.moduleKey(), action);
                 page.screenshot(new Page.ScreenshotOptions().setPath(screenshot).setFullPage(true));
+                List<Map<String, Object>> downloadsAfter = listDownloadFiles(downloadsDir);
+                List<Map<String, Object>> newDownloads = newDownloadFiles(downloadsBefore, downloadsAfter);
 
                 Map<String, Object> result = new LinkedHashMap<>();
                 result.put("success", true);
@@ -113,6 +156,18 @@ public final class BrowserRuntime {
                 result.put("attempted_urls", attemptedUrls);
                 result.put("run_dir", runDir.toString());
                 result.put("profile_dir", profileDir.toString());
+                result.put("profile_key", profileKey);
+                result.put("profile_mode", persistentProfile ? "persistent_session" : "per_job");
+                result.put("portal_state", portalState(page, portal));
+                result.put("downloaded_files", newDownloads);
+                result.put("download_file_count", newDownloads.size());
+                if (CREDENTIAL_AWARE_ACTIONS.contains(action)) {
+                    result.put("manual_step_required", true);
+                    result.put("manual_step", manualStep(action, portal.moduleKey()));
+                    result.put("manual_wait_ms", manualWaitMs);
+                    result.put("prefill", prefill);
+                    result.put("sensitive_values_redacted", true);
+                }
                 return result;
             } catch (RuntimeException ex) {
                 String failureScreenshot = captureFailureScreenshot(pageRef.page, screenshotsDir, portal.moduleKey(), action);
@@ -141,6 +196,236 @@ public final class BrowserRuntime {
                     "final_url", safeUrl(pageRef.page),
                     "error_class", ex.getClass().getName()
             ), ex);
+        }
+    }
+
+    private static Map<String, Object> prefillCredentials(Page page, PortalDefinition portal, Map<String, Object> job) {
+        String username = usernameFor(portal.moduleKey(), job);
+        String password = passwordFor(job);
+        FillOutcome usernameOutcome = fillFirst(page, portal.loginSelectors().usernameSelectors(), username);
+        FillOutcome passwordOutcome = fillFirst(page, portal.loginSelectors().passwordSelectors(), password);
+
+        List<String> providedFields = new ArrayList<>();
+        List<String> filledFields = new ArrayList<>();
+        List<String> missingPayloadFields = new ArrayList<>();
+        List<String> missingSelectorFields = new ArrayList<>();
+
+        collectPrefillState("username", usernameOutcome, providedFields, filledFields, missingPayloadFields, missingSelectorFields);
+        collectPrefillState("password", passwordOutcome, providedFields, filledFields, missingPayloadFields, missingSelectorFields);
+
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("provided_fields", providedFields);
+        result.put("filled_fields", filledFields);
+        result.put("missing_payload_fields", missingPayloadFields);
+        result.put("missing_selector_fields", missingSelectorFields);
+        result.put("username_filled", usernameOutcome.filled());
+        result.put("password_filled", passwordOutcome.filled());
+        result.put("sensitive_values_redacted", true);
+        return result;
+    }
+
+    private static void collectPrefillState(
+            String field,
+            FillOutcome outcome,
+            List<String> providedFields,
+            List<String> filledFields,
+            List<String> missingPayloadFields,
+            List<String> missingSelectorFields
+    ) {
+        if (!outcome.provided()) {
+            missingPayloadFields.add(field);
+            return;
+        }
+        providedFields.add(field);
+        if (outcome.filled()) {
+            filledFields.add(field);
+        } else {
+            missingSelectorFields.add(field);
+        }
+    }
+
+    private static FillOutcome fillFirst(Page page, List<String> selectors, String value) {
+        if (firstText(value).isBlank()) {
+            return new FillOutcome(false, false, "", "missing_value");
+        }
+        RuntimeException lastFailure = null;
+        for (String selector : selectors) {
+            try {
+                Locator locator = page.locator(selector);
+                int count = Math.min(locator.count(), 8);
+                for (int index = 0; index < count; index++) {
+                    Locator candidate = locator.nth(index);
+                    if (!candidate.isVisible()) {
+                        continue;
+                    }
+                    candidate.scrollIntoViewIfNeeded(new Locator.ScrollIntoViewIfNeededOptions().setTimeout(1000));
+                    candidate.fill(value, new Locator.FillOptions().setTimeout(5000));
+                    return new FillOutcome(true, true, selector, "");
+                }
+            } catch (RuntimeException ex) {
+                lastFailure = ex;
+            }
+        }
+        return new FillOutcome(true, false, "", lastFailure == null ? "selector_not_found" : firstText(lastFailure.getMessage(), lastFailure.toString()));
+    }
+
+    private static Map<String, Object> portalState(Page page, PortalDefinition portal) {
+        Map<String, Object> state = new LinkedHashMap<>();
+        boolean usernameVisible = visibleAny(page, portal.loginSelectors().usernameSelectors());
+        boolean passwordVisible = visibleAny(page, portal.loginSelectors().passwordSelectors());
+        boolean challengeVisible = visibleAny(page, portal.loginSelectors().challengeSelectors());
+        boolean submitVisible = visibleAny(page, portal.loginSelectors().submitSelectors());
+        state.put("username_field_visible", usernameVisible);
+        state.put("password_field_visible", passwordVisible);
+        state.put("captcha_or_otp_visible", challengeVisible);
+        state.put("login_submit_visible", submitVisible);
+        state.put("login_page_likely", usernameVisible || passwordVisible || challengeVisible || submitVisible);
+        return state;
+    }
+
+    private static boolean visibleAny(Page page, List<String> selectors) {
+        for (String selector : selectors) {
+            try {
+                Locator locator = page.locator(selector);
+                int count = Math.min(locator.count(), 8);
+                for (int index = 0; index < count; index++) {
+                    if (locator.nth(index).isVisible()) {
+                        return true;
+                    }
+                }
+            } catch (RuntimeException ignored) {
+                // Selector support varies between portals and browser engines; absence should not fail diagnostics.
+            }
+        }
+        return false;
+    }
+
+    private static List<Map<String, Object>> listDownloadFiles(Path downloadsDir) throws IOException {
+        if (!Files.isDirectory(downloadsDir)) {
+            return List.of();
+        }
+        List<Map<String, Object>> files = new ArrayList<>();
+        try (Stream<Path> stream = Files.list(downloadsDir)) {
+            for (Path path : stream.filter(Files::isRegularFile).sorted().toList()) {
+                Map<String, Object> item = new LinkedHashMap<>();
+                item.put("file_name", path.getFileName().toString());
+                item.put("path", path.toString());
+                item.put("size_bytes", Files.size(path));
+                item.put("modified_at_epoch_ms", Files.getLastModifiedTime(path).toMillis());
+                files.add(item);
+            }
+        }
+        return files;
+    }
+
+    private static List<Map<String, Object>> newDownloadFiles(List<Map<String, Object>> before, List<Map<String, Object>> after) {
+        Set<String> previousNames = new HashSet<>();
+        for (Map<String, Object> item : before) {
+            previousNames.add(firstText(item.get("file_name")));
+        }
+        List<Map<String, Object>> created = new ArrayList<>();
+        for (Map<String, Object> item : after) {
+            if (!previousNames.contains(firstText(item.get("file_name")))) {
+                created.add(item);
+            }
+        }
+        return created;
+    }
+
+    private static String usernameFor(String module, Map<String, Object> job) {
+        return switch (module) {
+            case "gst" -> firstText(
+                    credentialValue(job, "gst_username"),
+                    credentialValue(job, "gstUserName"),
+                    credentialValue(job, "portal_user_id"),
+                    credentialValue(job, "portalUserId"),
+                    credentialValue(job, "username"),
+                    credentialValue(job, "user_id"),
+                    credentialValue(job, "userId")
+            );
+            case "traces" -> firstText(
+                    credentialValue(job, "traces_user_id"),
+                    credentialValue(job, "tracesUserId"),
+                    credentialValue(job, "tan"),
+                    credentialValue(job, "portal_user_id"),
+                    credentialValue(job, "portalUserId"),
+                    credentialValue(job, "username"),
+                    credentialValue(job, "user_id"),
+                    credentialValue(job, "userId")
+            );
+            case "income_tax" -> firstText(
+                    credentialValue(job, "pan"),
+                    credentialValue(job, "income_tax_user_id"),
+                    credentialValue(job, "incomeTaxUserId"),
+                    credentialValue(job, "portal_user_id"),
+                    credentialValue(job, "portalUserId"),
+                    credentialValue(job, "username"),
+                    credentialValue(job, "user_id"),
+                    credentialValue(job, "userId")
+            );
+            default -> firstText(credentialValue(job, "username"), credentialValue(job, "user_id"), credentialValue(job, "userId"));
+        };
+    }
+
+    private static String passwordFor(Map<String, Object> job) {
+        return firstText(
+                credentialValue(job, "portal_password"),
+                credentialValue(job, "portalPassword"),
+                credentialValue(job, "gst_password"),
+                credentialValue(job, "gstPassword"),
+                credentialValue(job, "traces_password"),
+                credentialValue(job, "tracesPassword"),
+                credentialValue(job, "income_tax_password"),
+                credentialValue(job, "incomeTaxPassword"),
+                credentialValue(job, "password")
+        );
+    }
+
+    private static Object credentialValue(Map<String, Object> job, String key) {
+        Object direct = jobValue(job, key);
+        if (direct != null) {
+            return direct;
+        }
+        Object payload = job.get("payload");
+        if (payload instanceof Map<?, ?> payloadMap) {
+            Object credentials = payloadMap.get("credentials");
+            if (credentials instanceof Map<?, ?> credentialMap) {
+                return credentialMap.get(key);
+            }
+        }
+        return null;
+    }
+
+    private static String profileKey(PortalDefinition portal, String action, Map<String, Object> job) {
+        if (!CREDENTIAL_AWARE_ACTIONS.contains(action)) {
+            return safePart(firstText(job.get("id"), portal.moduleKey() + "-" + System.currentTimeMillis()));
+        }
+        return safePart(portal.moduleKey() + "-" + firstText(
+                jobValue(job, "session_key"),
+                jobValue(job, "sessionKey"),
+                credentialValue(job, "gstin"),
+                credentialValue(job, "pan"),
+                credentialValue(job, "tan"),
+                "default"
+        ));
+    }
+
+    private static String manualStep(String action, String module) {
+        if ("download_wait".equals(action)) {
+            return "Use the visible " + module + " browser window to start the required portal download before the wait window ends.";
+        }
+        return "Use the visible " + module + " browser window to complete CAPTCHA/OTP and submit login before the wait window ends.";
+    }
+
+    private static long manualWaitMillis(Map<String, Object> job, long fallback) {
+        Object value = firstText(jobValue(job, "manual_wait_ms"), jobValue(job, "manualWaitMs"));
+        if (firstText(value).isBlank()) {
+            return fallback;
+        }
+        try {
+            return Math.max(0L, Long.parseLong(firstText(value)));
+        } catch (NumberFormatException ex) {
+            return fallback;
         }
     }
 
@@ -303,10 +588,16 @@ public final class BrowserRuntime {
         return "";
     }
 
-    private record PortalDefinition(String moduleKey, String workflowVersion, WaitUntilState waitUntil, List<String> urls) {
+    private record PortalDefinition(String moduleKey, String workflowVersion, WaitUntilState waitUntil, List<String> urls, LoginSelectors loginSelectors) {
+    }
+
+    private record LoginSelectors(List<String> usernameSelectors, List<String> passwordSelectors, List<String> challengeSelectors, List<String> submitSelectors) {
     }
 
     private record NavigationResult(Page page, String openedUrl) {
+    }
+
+    private record FillOutcome(boolean provided, boolean filled, String selector, String reason) {
     }
 
     private static final class PageRef {
