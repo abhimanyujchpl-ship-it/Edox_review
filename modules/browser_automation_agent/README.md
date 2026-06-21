@@ -2,7 +2,7 @@
 
 Local Playwright agent for GST, TRACES, Income Tax, and future portal automation.
 
-This project is intentionally separate from the current server-side Playwright workflows. It does not change existing GST/TRACES/Income Tax modules. Existing workflows can be moved behind agent adapters later, one module/action at a time.
+This project is intentionally separate from the Java Spring Boot backend runtime. It does not change existing GST/TRACES/Income Tax modules. Existing workflows can be moved behind agent adapters later, one module/action at a time.
 
 ## Why This Exists
 
@@ -27,7 +27,7 @@ On first launch, enter the API base URL, then click Save or Start. If no token i
 For your current LAN setup, enter the API base as:
 
 ```text
-http://192.168.10.85:8016/api
+http://192.168.10.85:8126/api
 ```
 
 The token field is for manual recovery only. Normal users should leave it blank and use the pair-code flow.
@@ -70,7 +70,7 @@ For a LAN deployment, embed the backend API URL in the EXE so old user-side
 startup:
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\build_exe.ps1 -DefaultApiBaseUrl http://192.168.10.85:8016/api
+powershell -NoProfile -ExecutionPolicy Bypass -File .\build_exe.ps1 -DefaultApiBaseUrl http://192.168.10.85:8126/api
 ```
 
 The EXE is a Windows GUI bootstrapper. It extracts the current agent runtime to `%LOCALAPPDATA%\Edox\BrowserAutomationAgent\runtime`, uses the bundled Node.js runtime and packaged Node dependencies, uses installed Microsoft Edge by default, and starts/stops the worker from the GUI. A separate Node.js installation is not required for normal user machines.
@@ -90,9 +90,9 @@ Copy `.env.example` to `.env` and set:
 - `EDOX_AGENT_BROWSER_CHANNEL`: optional `msedge` or `chrome`.
 - `EDOX_AGENT_WORKFLOW_SYNC_ENABLED`: defaults to `true`. When enabled, the agent checks the backend for newer workflow code before running each job.
 
-Do not configure `http://127.0.0.1:8016/api` on a normal user workstation.
+Do not configure `http://127.0.0.1:8126/api` on a normal user workstation.
 That address only works on the backend machine. Use the reachable backend API
-address, such as `http://192.168.10.85:8016/api`, then start the agent and pair
+address, such as `http://192.168.10.85:8126/api`, then start the agent and pair
 the code shown in the EXE from the Edox web app.
 
 ## Backend Contract Status

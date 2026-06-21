@@ -160,7 +160,7 @@ class WorkstationAgentServiceTest {
                 .containsEntry("pairing_required", true)
                 .containsEntry("has_agent_token", false);
 
-        Object collectorDownload = service.handleSync(null, "GET", "/collector/download", Map.of(), Map.of(), null, "http://127.0.0.1:8126/api");
+        Object collectorDownload = service.handleSync(null, "GET", "/collector/v2/download", Map.of(), Map.of(), null, "http://127.0.0.1:8126/api");
         assertThat(collectorDownload).isInstanceOf(WorkstationAgentService.FileResponse.class);
 
         Object browserDownload = service.handleAutomation(null, "GET", "/download", Map.of(), Map.of(), null, null, "http://127.0.0.1:8126/api");

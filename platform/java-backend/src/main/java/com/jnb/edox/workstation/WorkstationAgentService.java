@@ -93,12 +93,11 @@ public class WorkstationAgentService {
             return map("status", "ok", "service", "sync", "runtime", "java-spring-boot");
         }
         if (normalized.equals("collector/download") || normalized.equals("collector/v2/download")) {
-            String fileName = normalized.contains("v2") ? "collector-agent-v2-external.txt" : "collector-agent-external.txt";
             return new FileResponse(
-                    ("Collector Agent executable remains Python/.NET based. Java exposes only its backend API contract.\n")
+                    ("Tally Collector V2 executable remains a local Windows agent. Java exposes its backend API contract.\n")
                             .getBytes(StandardCharsets.UTF_8),
                     "text/plain",
-                    fileName
+                    "collector-agent-v2-external.txt"
             );
         }
         if (normalized.equals("collector/bootstrap") && firstText(xAgentToken).isBlank()) {

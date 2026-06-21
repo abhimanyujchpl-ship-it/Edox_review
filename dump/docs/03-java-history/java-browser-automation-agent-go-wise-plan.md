@@ -1,0 +1,173 @@
+# Java Browser Automation Agent Go-Wise Plan
+
+## Objective
+
+Move Browser Automation to the Java ecosystem without losing visible-browser support.
+
+The final target is:
+
+- Java Spring Boot backend owns `/api/automation-agent/*`.
+- A separate Java local desktop agent runs on the user machine.
+- The local agent uses a visible browser for CAPTCHA, OTP, downloads, and portal interaction.
+- The current Node/Playwright worker and C# launcher remain temporary until the Java local agent reaches parity.
+
+## Key Decision
+
+Do not run visible portal automation inside the central Spring Boot server process.
+
+Reason: GST, TRACES, Income Tax, and similar portals need user-machine browser access for OTP, CAPTCHA, downloads, sessions, and local interaction. The central backend should create jobs, store state, issue pair tokens, and receive results. The local Java agent should execute the browser work.
+
+## Current Status
+
+- Java Spring Boot backend already exposes the automation-agent API contract.
+- Current browser automation worker is Node/Playwright.
+- Current Windows launcher is C#.
+- Browser agent default local API URL has been moved to Java backend port `8126`.
+- Legacy Tally Collector has been retired; only Tally Collector V2 remains active.
+
+## Estimated Goes
+
+Estimated cautious path: 8 goes for a working Java local browser agent with smoke workflow parity.
+
+Full GST/TRACES/Income Tax production parity may need additional goes depending on selector complexity and portal behavior.
+
+## Go 1 - Cleanup Commit And Skeleton
+
+Status: Pending
+
+Scope:
+- Commit legacy Tally Collector retirement and browser-agent Java-backend default updates.
+- Create new module `modules/browser_automation_agent_java`.
+- Add Java project structure.
+- Decide build tool: Maven is preferred for consistency with `platform/java-backend`.
+- Add baseline README and local run script.
+
+Acceptance:
+- New Java agent module compiles.
+- No frontend link points to legacy Tally Collector.
+- Existing Java backend tests still pass.
+
+## Go 2 - Agent Configuration And Local State
+
+Status: Pending
+
+Scope:
+- Add local config storage under `%LOCALAPPDATA%\Edox\BrowserAutomationAgentJava`.
+- Add API base URL, agent id, token, browser channel, download directory, and headless/visible options.
+- Add config validation.
+- Add logs directory.
+
+Acceptance:
+- Agent can start with config from environment or saved state.
+- Agent can generate a stable local agent id.
+- Invalid API base URL is rejected clearly.
+
+## Go 3 - Backend Pairing Contract
+
+Status: Pending
+
+Scope:
+- Implement HTTP client for Java Spring Boot backend.
+- Implement pair start, pair poll, and token persistence.
+- Implement register endpoint call.
+- Keep request/response contract compatible with existing `/api/automation-agent/*`.
+
+Acceptance:
+- Java local agent can show pair code.
+- Pair code can be completed from frontend.
+- Issued token is stored locally.
+
+## Go 4 - Heartbeat And Job Polling
+
+Status: Pending
+
+Scope:
+- Implement heartbeat loop.
+- Implement job polling loop.
+- Implement job status update, complete, and fail calls.
+- Add graceful shutdown handling.
+- Add retry and timeout rules.
+
+Acceptance:
+- Backend shows Java agent as online.
+- Java agent can pick up a queued smoke job.
+- Job status moves through queued/running/completed/failed correctly.
+
+## Go 5 - Visible Browser Runtime
+
+Status: Pending
+
+Scope:
+- Add Playwright Java or Selenium proof of concept.
+- Prefer Playwright Java if it works cleanly on local Windows.
+- Launch Edge/Chrome visibly.
+- Add download directory handling.
+- Add screenshot and trace capture for failures.
+
+Acceptance:
+- Java agent opens visible browser.
+- Java agent can navigate to a test URL.
+- Java agent can capture screenshot/log on failure.
+
+## Go 6 - Smoke Workflow Parity
+
+Status: Pending
+
+Scope:
+- Port current safe smoke/open-login workflows for:
+  - GST
+  - TRACES
+  - Income Tax
+- Keep job payload and result shape compatible with current frontend/backend expectations.
+
+Acceptance:
+- Java agent runs smoke jobs from the frontend.
+- Result payload is accepted by Spring Boot backend.
+- Existing Node browser agent can still run in parallel during transition.
+
+## Go 7 - Packaging As Windows App
+
+Status: Pending
+
+Scope:
+- Package Java agent with `jpackage`.
+- Produce Windows executable or installer.
+- Include run script for development.
+- Add version metadata.
+- Add frontend download handoff plan.
+
+Acceptance:
+- User can run Java browser agent without installing Node.
+- Java agent can start, pair, and run smoke workflow from packaged build.
+
+## Go 8 - Cutover And Retirement Plan
+
+Status: Pending
+
+Scope:
+- Point frontend Browser Agent download to Java package.
+- Update Spring Boot placeholder/download logic if package artifact is available.
+- Archive old Node/C# browser agent after Java parity.
+- Update docs and language ownership notes.
+
+Acceptance:
+- Java local browser agent is the default.
+- Node/C# browser agent is no longer required for normal use.
+- Old implementation is moved to `dump` only after successful Java parity.
+
+## Risks And Controls
+
+- Portal selector behavior can change. Keep workflow code modular and test one portal at a time.
+- CAPTCHA/OTP cannot be automated reliably. Keep visible-browser/manual-user path.
+- Playwright Java browser installation and packaging must be tested on Windows.
+- Do not remove current Node/C# browser agent until Java agent passes smoke parity.
+- Keep backend API contract stable so frontend does not need major changes.
+
+## Update Rule
+
+After each go:
+
+- Update this file's status section.
+- Add completed work, tests run, and blockers.
+- Update remaining go estimate if scope changes.
+

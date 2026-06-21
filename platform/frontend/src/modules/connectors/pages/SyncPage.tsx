@@ -346,7 +346,7 @@ export default function SyncPage() {
   const [historyDateTo, setHistoryDateTo] = useState<string>("");
   const [historyPage, setHistoryPage] = useState(1);
   const [historyHasMore, setHistoryHasMore] = useState(false);
-  const [downloadingCollector, setDownloadingCollector] = useState<"legacy" | "v2" | null>(null);
+  const [downloadingCollector, setDownloadingCollector] = useState<"v2" | null>(null);
   const selectedCompany = useMemo(
     () => companies.find((company) => company.id === selectedCompanyId) || null,
     [companies, selectedCompanyId]
@@ -808,10 +808,10 @@ export default function SyncPage() {
     }
   }
 
-  async function downloadCollectorApp(version: "legacy" | "v2") {
-    const endpoint = version === "v2" ? "/sync/collector/v2/download" : "/sync/collector/download";
-    const fallbackFilename = version === "v2" ? "tally_collector_agent_v2.zip" : "tally_collector_agent.zip";
-    setDownloadingCollector(version);
+  async function downloadCollectorApp() {
+    const endpoint = "/sync/collector/v2/download";
+    const fallbackFilename = "tally_collector_agent_v2.zip";
+    setDownloadingCollector("v2");
     try {
       const response = await api.get<Blob>(endpoint, {
         responseType: "blob"
@@ -1069,15 +1069,7 @@ export default function SyncPage() {
                     <span>Use Collector app for local Tally extraction. Pairing applies to your user in this license.</span>
                     <button
                       type="button"
-                      onClick={() => downloadCollectorApp("legacy")}
-                      disabled={downloadingCollector !== null}
-                      className="underline font-medium disabled:opacity-50"
-                    >
-                      {downloadingCollector === "legacy" ? "Downloading..." : "Download Legacy Collector"}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => downloadCollectorApp("v2")}
+                      onClick={downloadCollectorApp}
                       disabled={downloadingCollector !== null}
                       className="underline font-medium disabled:opacity-50"
                     >
