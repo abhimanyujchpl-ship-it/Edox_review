@@ -15,6 +15,7 @@ venv/
 # Build outputs
 **/dist/
 **/build/
+**/target/
 **/bin/
 **/obj/
 **/.dotnet/

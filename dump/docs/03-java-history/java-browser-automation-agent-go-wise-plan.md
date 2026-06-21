@@ -20,10 +20,12 @@ Reason: GST, TRACES, Income Tax, and similar portals need user-machine browser a
 ## Current Status
 
 - Java Spring Boot backend already exposes the automation-agent API contract.
+- Java local browser-agent skeleton exists under `modules/browser_automation_agent_java`.
 - Current browser automation worker is Node/Playwright.
 - Current Windows launcher is C#.
 - Browser agent default local API URL has been moved to Java backend port `8126`.
 - Legacy Tally Collector has been retired; only Tally Collector V2 remains active.
+- Go 1 is complete. Go 2 is next.
 
 ## Estimated Goes
 
@@ -31,9 +33,36 @@ Estimated cautious path: 8 goes for a working Java local browser agent with smok
 
 Full GST/TRACES/Income Tax production parity may need additional goes depending on selector complexity and portal behavior.
 
+## Progress Log
+
+### 2026-06-21 - Go 1 Completed
+
+Completed:
+- Retired legacy Tally Collector in the previous cleanup checkpoint.
+- Created `modules/browser_automation_agent_java`.
+- Added Maven project structure.
+- Added Java entry point.
+- Added environment-based API base configuration.
+- Added local workstation path detection.
+- Added PowerShell and batch development launchers.
+
+Verification:
+- `..\..\.tmp\apache-maven-3.9.9\bin\mvn.cmd -q compile`
+- `java -cp target\classes com.jnb.edox.browseragent.BrowserAutomationAgentApplication`
+- `powershell -ExecutionPolicy Bypass -File .\run_agent_java.ps1`
+
+Result:
+- Java module compiles.
+- Agent skeleton boots with default API base `http://127.0.0.1:8126/api`.
+- Work directory resolves to `%LOCALAPPDATA%\Edox\BrowserAutomationAgentJava` on Windows.
+- PowerShell launcher works when run with execution-policy bypass.
+
+Next:
+- Go 2: persisted local config/state, validation, and logs directory creation.
+
 ## Go 1 - Cleanup Commit And Skeleton
 
-Status: Pending
+Status: Completed on 2026-06-21
 
 Scope:
 - Commit legacy Tally Collector retirement and browser-agent Java-backend default updates.
@@ -49,7 +78,7 @@ Acceptance:
 
 ## Go 2 - Agent Configuration And Local State
 
-Status: Pending
+Status: Next
 
 Scope:
 - Add local config storage under `%LOCALAPPDATA%\Edox\BrowserAutomationAgentJava`.
@@ -170,4 +199,3 @@ After each go:
 - Update this file's status section.
 - Add completed work, tests run, and blockers.
 - Update remaining go estimate if scope changes.
-
