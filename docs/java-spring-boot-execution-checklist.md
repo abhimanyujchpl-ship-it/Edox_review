@@ -1080,11 +1080,13 @@ Implemented in Go 16:
 - Applied approved `V10__workstation_agent_state.sql` to the current database for live Go 16 smoke verification.
 - Live Java `8126` smoke passed for Collector pair -> complete -> poll -> register -> trigger -> job -> batch -> complete -> history.
 - Live Java `8126` smoke passed for Browser Agent pair -> complete -> poll -> heartbeat -> queue job -> next job -> status -> complete -> detail.
+- Post-Go16 packaged Java Browser Agent verification passed after GST/TRACES/Income Tax workflow additions: package rebuilt, packaged bootstrap passed, and packaged GST IMS/TRACES requested-download/Income Tax 26AS local fixture self-tests passed.
+- Browser Agent package download handoff now supports `GET` for download and `HEAD` for readiness/proxy checks.
 
 Remaining before Go 16 cutover:
 
 - Optional: test the real Collector Agent executable against Java `8126` instead of the HTTP contract smoke.
-- Optional: test the real Browser Automation Agent executable against Java `8126` instead of the HTTP contract smoke.
+- Optional: test the real Browser Automation Agent executable against a live paired Java `8126` queue job. Packaged executable fixture smokes are complete.
 
 ### Go 17 - Compliance GST Batch 1: Context, Uploads, Returns, Books Import
 
@@ -1446,3 +1448,4 @@ Each domain go should satisfy this before being marked complete:
 | 2026-06-20 | Go 34 deployment packaging/runbook completed: Spring Boot executable jar is the first packaging target, package/start scripts were added, production env/log/health/rollback notes are documented, and Python rollback remains until Go35. |
 | 2026-06-20 | Go 35 cutover/rollback rehearsal completed: frontend proxy switching remains the local cutover method, a repeatable rehearsal script and runbook were added, Java mode and Python rollback smokes are captured, and production cutover still requires manual UAT/user approval. |
 | 2026-06-21 | Python backend runtime rollback retired by user decision: tracked Python backend sources, Python deployment files, and Python rollback launchers were moved to `dump/python-backend-reference/`; root launchers and frontend defaults now target Java `8126`. |
+| 2026-06-22 | Java Browser Agent Go 15 completed: rebuilt `EdoxBrowserAgent.exe` and `EdoxBrowserAgent-0.1.0-win-x64.zip`, packaged bootstrap plus GST/TRACES/Income Tax fixture smokes passed, Java backend health passed, and package download `HEAD` support was added. |

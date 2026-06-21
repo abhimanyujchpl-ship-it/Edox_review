@@ -6,7 +6,7 @@ This module is intentionally separate from `platform/java-backend`. The Spring B
 
 ## Current Status
 
-Go 14 baseline is in place:
+Go 15 baseline is in place:
 
 - Maven Java project.
 - Java entry point.
@@ -56,6 +56,7 @@ Go 14 baseline is in place:
 - GST IMS download automation can now detect existing `Download File` controls, click `Generate JSON`, and save captured browser downloads into the job download folder.
 - TRACES requested-download automation can fill request number, click search, select a matching row, and save the captured ZIP download.
 - Income Tax Form 26AS automation can open Form 26AS targets, select assessment year/view type, click view/download controls, and save captured PDF downloads.
+- Rebuilt packaged executable and zip have been smoke-tested with bootstrap plus GST, TRACES, and Income Tax local selector/download fixtures.
 
 Full GST/TRACES/Income Tax parser-level parity and direct portal API/download fallback come in later goes.
 
@@ -309,6 +310,8 @@ modules\browser_automation_agent_java\target\dist\EdoxBrowserAgent-0.1.0-win-x64
 ```
 
 If the package has not been built, the endpoint returns a small text file with the build command instead of failing silently.
+
+The Spring Boot route supports `GET` for the actual package download and `HEAD` for lightweight readiness/proxy checks.
 
 ## Planned Runtime Boundary
 

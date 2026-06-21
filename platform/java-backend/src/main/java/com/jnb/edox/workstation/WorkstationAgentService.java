@@ -226,7 +226,7 @@ public class WorkstationAgentService {
         if (normalized.isBlank() || "health".equals(normalized)) {
             return map("status", "ok", "service", "automation-agent", "runtime", "java-spring-boot");
         }
-        if ("GET".equalsIgnoreCase(method) && normalized.equals("download")) {
+        if (("GET".equalsIgnoreCase(method) || "HEAD".equalsIgnoreCase(method)) && normalized.equals("download")) {
             return browserAgentDownload();
         }
 

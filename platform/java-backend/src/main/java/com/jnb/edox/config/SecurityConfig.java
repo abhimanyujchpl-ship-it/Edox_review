@@ -98,6 +98,10 @@ public class SecurityConfig {
                                 "/api/automation-agent/download",
                                 "/api/automation-agent/workflows/**"
                         ).permitAll()
+                        .requestMatchers(HttpMethod.HEAD,
+                                "/api/automation-agent/download",
+                                "/api/automation-agent/workflows/**"
+                        ).permitAll()
                         .anyRequest().authenticated())
                 .exceptionHandling(exceptions -> exceptions
                         .authenticationEntryPoint((request, response, exc) ->
@@ -114,7 +118,7 @@ public class SecurityConfig {
     public CorsConfigurationSource corsConfigurationSource() {
         CorsConfiguration configuration = new CorsConfiguration();
         configuration.setAllowedOrigins(corsAllowedOrigins());
-        configuration.setAllowedMethods(List.of("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"));
+        configuration.setAllowedMethods(List.of("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"));
         configuration.setAllowedHeaders(List.of("Authorization", "Content-Type", "X-License-Id", "X-Workspace-Id", "X-Request-Id", "X-Agent-Id", "X-Agent-Token"));
         configuration.setExposedHeaders(List.of("Authorization", "X-Request-Id", "X-Response-Time-Ms", "x-entity-can-manage"));
         configuration.setAllowCredentials(true);

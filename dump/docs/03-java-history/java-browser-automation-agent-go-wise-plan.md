@@ -25,13 +25,13 @@ Reason: GST, TRACES, Income Tax, and similar portals need user-machine browser a
 - Retired Node/Playwright worker and C# launcher are archived under `dump/browser-automation-agent-node-reference`.
 - Browser agent default local API URL has been moved to Java backend port `8126`.
 - Legacy Tally Collector has been retired; only Tally Collector V2 remains active.
-- Go 1 through Go 14 are complete.
+- Go 1 through Go 15 are complete.
 
 ## Estimated Goes
 
 Estimated cautious path: 8 goes for a working Java local browser agent with smoke workflow parity. This foundation is complete.
 
-Full GST/TRACES/Income Tax production parity may need additional goes depending on selector complexity and portal behavior.
+Full GST/TRACES/Income Tax live portal parity still needs external UAT because CAPTCHA/OTP and portal selector changes can only be verified against authenticated sessions.
 
 ## Progress Log
 
@@ -461,12 +461,52 @@ Result:
 - Final `download_file_count` was `1`.
 - This proves Java Income Tax Form 26AS selector/download plumbing, not live portal selector parity.
 
+Next:
+- Go 15: rebuild the Java browser-agent package, run final smoke checks against the Java backend contract, and close readiness documentation.
+
+### 2026-06-22 - Go 15 Completed
+
+Completed:
+- Rebuilt the Java browser-agent jar, runtime dependencies, Windows app image, and zip package.
+- Confirmed package artifacts:
+  - `modules/browser_automation_agent_java/target/jpackage/EdoxBrowserAgent/EdoxBrowserAgent.exe`
+  - `modules/browser_automation_agent_java/target/dist/EdoxBrowserAgent-0.1.0-win-x64.zip`
+- Ran the packaged executable in bootstrap mode with its work directory under `dump/tmp`.
+- Ran the packaged executable against all local selector/download fixture workflows:
+  - GST IMS self-test,
+  - TRACES requested-download self-test,
+  - Income Tax Form 26AS self-test.
+- Verified the live Java backend health endpoint on port `8126`.
+- Re-ran the focused Java backend workstation-agent contract test.
+- Hardened Spring Boot browser-agent package download handoff by permitting `HEAD /api/automation-agent/download` and adding service coverage for it.
+- Updated Java browser-agent docs and this go-wise plan.
+
+Verification:
+- `powershell -ExecutionPolicy Bypass -File .\build_package.ps1` in `modules/browser_automation_agent_java`.
+- `.\target\jpackage\EdoxBrowserAgent\EdoxBrowserAgent.exe --bootstrap-only` with `EDOX_AGENT_DEFAULT_HEADLESS=true`.
+- `.\target\jpackage\EdoxBrowserAgent\EdoxBrowserAgent.exe --gst-ims-self-test` with `EDOX_AGENT_DEFAULT_HEADLESS=true`.
+- `.\target\jpackage\EdoxBrowserAgent\EdoxBrowserAgent.exe --traces-download-self-test` with `EDOX_AGENT_DEFAULT_HEADLESS=true`.
+- `.\target\jpackage\EdoxBrowserAgent\EdoxBrowserAgent.exe --income-tax-26as-self-test` with `EDOX_AGENT_DEFAULT_HEADLESS=true`.
+- `curl.exe -s http://127.0.0.1:8126/api/health`.
+- `..\..\.tmp\apache-maven-3.9.9\bin\mvn.cmd -q -Dtest=WorkstationAgentServiceTest test` in `platform/java-backend`.
+- `..\..\.tmp\apache-maven-3.9.9\bin\mvn.cmd -q test` in `platform/java-backend`.
+
+Result:
+- Package build completed successfully.
+- Packaged bootstrap returned `status=bootstrap_only`.
+- Packaged GST IMS fixture self-test saved two JSON files.
+- Packaged TRACES fixture self-test saved one ZIP file.
+- Packaged Income Tax 26AS fixture self-test saved one PDF file.
+- Java backend health returned `status=ok`.
+- Full Java backend test suite passed after the `HEAD` route hardening.
+- Backend package download handoff supports both normal browser `GET` downloads and `HEAD` probes.
+
 Remaining Goes:
-- Go 15: final package rebuild, Java browser-agent end-to-end smoke, docs/readiness cleanup.
+- Normal implementation goes: none for the Java browser-agent foundation.
 - External validation go: live GST/TRACES/Income Tax UAT with user-completed CAPTCHA/OTP when credentials are available.
 
 Next:
-- Go 15: rebuild the Java browser-agent package, run final smoke checks against the Java backend contract, and close readiness documentation.
+- Run live portal UAT from the frontend/agent with real authenticated sessions, then tune selectors only if a live portal page differs from the local fixture assumptions.
 
 ## Go 1 - Cleanup Commit And Skeleton
 
@@ -697,6 +737,25 @@ Acceptance:
 - `--income-tax-26as-self-test` runs without backend pairing.
 - Self-test saves exactly one expected PDF file.
 - Portal CAPTCHA/OTP remains manual.
+
+## Go 15 - Final Package Rebuild And Readiness Smoke
+
+Status: Completed on 2026-06-22
+
+Scope:
+- Rebuild the Java browser-agent Windows package after the GST, TRACES, and Income Tax workflow additions.
+- Smoke the packaged executable, not only the Maven development runner.
+- Confirm the Java backend workstation-agent contract remains green.
+- Close the go-wise readiness documentation.
+- Harden the package download handoff for `HEAD` readiness probes.
+
+Acceptance:
+- `EdoxBrowserAgent.exe` and `EdoxBrowserAgent-0.1.0-win-x64.zip` are regenerated.
+- Packaged executable bootstrap works.
+- Packaged executable local GST IMS, TRACES requested-download, and Income Tax 26AS self-tests pass.
+- Java backend workstation-agent contract test passes.
+- Java backend health endpoint is reachable on `8126`.
+- The browser-agent package download route supports `GET` and `HEAD`.
 
 ## Risks And Controls
 

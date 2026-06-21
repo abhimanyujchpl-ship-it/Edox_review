@@ -196,6 +196,12 @@ class WorkstationAgentServiceTest {
             assertThat(browserFile.filename()).isEqualTo(packagePath.getFileName().toString());
             assertThat(browserFile.contentType()).isEqualTo("application/zip");
             assertThat(browserFile.content()).isEqualTo(packageBytes);
+
+            Object browserHead = service.handleAutomation(null, "HEAD", "/download", Map.of(), Map.of(), null, null, "http://127.0.0.1:8126/api");
+            assertThat(browserHead).isInstanceOf(WorkstationAgentService.FileResponse.class);
+            WorkstationAgentService.FileResponse browserHeadFile = (WorkstationAgentService.FileResponse) browserHead;
+            assertThat(browserHeadFile.filename()).isEqualTo(packagePath.getFileName().toString());
+            assertThat(browserHeadFile.contentType()).isEqualTo("application/zip");
         } finally {
             Files.deleteIfExists(packagePath);
         }
