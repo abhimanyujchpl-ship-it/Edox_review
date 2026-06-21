@@ -23,15 +23,37 @@ import java.util.Set;
 import java.util.stream.Stream;
 
 public final class BrowserRuntime {
-    private static final Set<String> SUPPORTED_ACTIONS = Set.of("smoke_open_portal", "open_login", "prepare_login", "login_wait", "download_wait", "gst_returns_dashboard", "gst_ims_download_wait");
-    private static final Set<String> CREDENTIAL_AWARE_ACTIONS = Set.of("prepare_login", "login_wait", "download_wait", "gst_returns_dashboard", "gst_ims_download_wait");
+    private static final Set<String> SUPPORTED_ACTIONS = Set.of(
+            "smoke_open_portal",
+            "open_login",
+            "prepare_login",
+            "login_wait",
+            "download_wait",
+            "gst_returns_dashboard",
+            "gst_ims_download_wait",
+            "traces_requested_downloads",
+            "traces_download_wait"
+    );
+    private static final Set<String> CREDENTIAL_AWARE_ACTIONS = Set.of(
+            "prepare_login",
+            "login_wait",
+            "download_wait",
+            "gst_returns_dashboard",
+            "gst_ims_download_wait",
+            "traces_requested_downloads",
+            "traces_download_wait"
+    );
     private static final Set<String> GST_POST_LOGIN_ACTIONS = Set.of("gst_returns_dashboard", "gst_ims_download_wait");
+    private static final Set<String> TRACES_POST_LOGIN_ACTIONS = Set.of("traces_requested_downloads", "traces_download_wait");
     private static final String GST_SERVICES_DASHBOARD_URL = "https://services.gst.gov.in/services/auth/dashboard";
     private static final String GST_SERVICES_FOWELCOME_URL = "https://services.gst.gov.in/services/auth/fowelcome";
     private static final String GST_RETURNS_DASHBOARD_URL = "https://return.gst.gov.in/returns/auth/dashboard";
     private static final String GST_RETURNS_MANAGER_URL = "https://return.gst.gov.in/returns/auth/managertnprofile";
     private static final String GST_IMS_DASHBOARD_URL = "https://return.gst.gov.in/imsweb/auth/imsDashboard";
     private static final String GST_IMS_OFFLINE_DOWNLOAD_URL = "https://return.gst.gov.in/imsweb/auth/imsoffline/download";
+    private static final String TRACES_DEDUCTOR_DASHBOARD_URL = "https://traces.tdscpc.gov.in/app/ded/dashboard.xhtml";
+    private static final String TRACES_DEDUCTOR_REQUESTED_DOWNLOADS_URL = "https://traces.tdscpc.gov.in/app/ded/filedownload.xhtml";
+    private static final String TRACES_TAXPAYER_REQUESTED_DOWNLOADS_URL = "https://traces.tdscpc.gov.in/app/tap/tpfiledwnld.xhtml";
     private static final List<String> GST_IMS_AVAILABLE_DOWNLOAD_SELECTORS = List.of(
             "a:has-text(\"Click here to download file\")",
             "a:has-text(\"Download File\")",
@@ -48,6 +70,10 @@ public final class BrowserRuntime {
             "input[type=\"button\"][value*=\"Generate\" i]",
             "input[type=\"submit\"][value*=\"Generate\" i]"
     );
+    private static final List<String> TRACES_REQUEST_NUMBER_SELECTORS = List.of("#reqNo", "#requestno", "#requestNo", "input[name*=\"req\" i]");
+    private static final List<String> TRACES_REQUEST_SEARCH_SELECTORS = List.of("#getListByReqId", "#btnsearch", "input[type=\"button\"][value*=\"Go\" i]", "button:has-text(\"Go\")", "button:has-text(\"Search\")");
+    private static final List<String> TRACES_REQUEST_ROW_SELECTORS = List.of("tr.jqgrow", "#reqList tr", "#requestTable tr", "table tbody tr");
+    private static final List<String> TRACES_DOWNLOAD_BUTTON_SELECTORS = List.of("#downloadhttp", "input[type=\"button\"][value*=\"Download\" i]", "button:has-text(\"Download\")", "a:has-text(\"Download\")");
     private static final Map<String, PortalDefinition> PORTALS = Map.of(
             "gst", new PortalDefinition("gst", "gst-open-login-2026-05-26", WaitUntilState.DOMCONTENTLOADED, List.of(
                     "https://services.gst.gov.in/services/login"
@@ -173,6 +199,67 @@ public final class BrowserRuntime {
         }
     }
 
+    public Map<String, Object> tracesDownloadSelfTest() throws IOException {
+        long started = System.currentTimeMillis();
+        String jobId = "traces-download-self-test-" + System.currentTimeMillis();
+        Path runDir = AgentPaths.runDir(jobId);
+        Path profileDir = runDir.resolve("profile");
+        Path downloadsDir = runDir.resolve("downloads");
+        Path screenshotsDir = runDir.resolve("screenshots");
+        Files.createDirectories(profileDir);
+        Files.createDirectories(downloadsDir);
+        Files.createDirectories(screenshotsDir);
+
+        List<Map<String, Object>> downloadsBefore = listDownloadFiles(downloadsDir);
+        try (Playwright playwright = Playwright.create()) {
+            BrowserType.LaunchPersistentContextOptions launch = new BrowserType.LaunchPersistentContextOptions()
+                    .setHeadless(config.defaultHeadless())
+                    .setAcceptDownloads(true)
+                    .setDownloadsPath(downloadsDir)
+                    .setIgnoreHTTPSErrors(true)
+                    .setViewportSize(1200, 800)
+                    .setArgs(List.of("--disable-dev-shm-usage"));
+            String channel = AgentConfig.clean(config.browserChannel());
+            if (!channel.isBlank() && !"chromium".equalsIgnoreCase(channel)) {
+                launch.setChannel(channel);
+            }
+            try (BrowserContext context = playwright.chromium().launchPersistentContext(profileDir, launch)) {
+                context.setDefaultTimeout(5000);
+                context.setDefaultNavigationTimeout(5000);
+                Page page = activePage(context, null);
+
+                page.setContent(tracesRequestedDownloadFixtureHtml());
+                Map<String, Object> downloadResult = triggerTracesRequestedDownload(page, Map.of(
+                        "request_number", "REQ123456",
+                        "manual_download_wait_ms", 3000,
+                        "traces_auto_click", true
+                ), downloadsDir, 5000);
+                Path screenshot = screenshotPath(screenshotsDir, "traces-download-self-test", "requested-download");
+                page.screenshot(new Page.ScreenshotOptions().setPath(screenshot).setFullPage(true));
+
+                List<Map<String, Object>> downloadsAfter = listDownloadFiles(downloadsDir);
+                List<Map<String, Object>> newDownloads = newDownloadFiles(downloadsBefore, downloadsAfter);
+                Map<String, Object> result = new LinkedHashMap<>();
+                result.put("success", true);
+                result.put("module", "traces");
+                result.put("action", "traces_download_self_test");
+                result.put("runtime", "java-playwright");
+                result.put("browser_channel", channel.isBlank() ? "chromium" : channel);
+                result.put("headless", config.defaultHeadless());
+                result.put("duration_ms", System.currentTimeMillis() - started);
+                result.put("run_dir", runDir.toString());
+                result.put("profile_dir", profileDir.toString());
+                result.put("downloads_dir", downloadsDir.toString());
+                result.put("screenshot_path", screenshot.toString());
+                result.put("download_result", downloadResult);
+                result.put("downloaded_files", newDownloads);
+                result.put("download_file_count", newDownloads.size());
+                result.put("self_test_scope", "local_fixture_no_portal_credentials");
+                return result;
+            }
+        }
+    }
+
     private Map<String, Object> openPortal(PortalDefinition portal, String action, Map<String, Object> job) throws IOException {
         Files.createDirectories(AgentPaths.screenshotsDir());
         long started = System.currentTimeMillis();
@@ -218,7 +305,8 @@ public final class BrowserRuntime {
                 Map<String, Object> prefill = Map.of();
                 long manualWaitMs = 0L;
                 Map<String, Object> gstNavigation = Map.of();
-                if ("prepare_login".equals(action) || "login_wait".equals(action) || GST_POST_LOGIN_ACTIONS.contains(action)) {
+                Map<String, Object> tracesNavigation = Map.of();
+                if ("prepare_login".equals(action) || "login_wait".equals(action) || GST_POST_LOGIN_ACTIONS.contains(action) || TRACES_POST_LOGIN_ACTIONS.contains(action)) {
                     prefill = prefillCredentials(page, portal, job);
                     long loginWaitMs = loginWaitMillis(job, 45000L);
                     if (shouldWaitForManualLogin(page, portal) && loginWaitMs > 0) {
@@ -229,6 +317,13 @@ public final class BrowserRuntime {
                 if (GST_POST_LOGIN_ACTIONS.contains(action)) {
                     gstNavigation = navigateGstPostLogin(page, action, job, attemptedUrls, timeout, downloadsDir);
                     long downloadWaitMs = "gst_ims_download_wait".equals(action) ? downloadWaitMillis(job, 60000L) : downloadWaitMillis(job, 15000L);
+                    if (downloadWaitMs > 0) {
+                        page.waitForTimeout(downloadWaitMs);
+                        manualWaitMs += downloadWaitMs;
+                    }
+                } else if (TRACES_POST_LOGIN_ACTIONS.contains(action)) {
+                    tracesNavigation = navigateTracesPostLogin(page, action, job, attemptedUrls, timeout, downloadsDir);
+                    long downloadWaitMs = "traces_download_wait".equals(action) ? downloadWaitMillis(job, 60000L) : downloadWaitMillis(job, 15000L);
                     if (downloadWaitMs > 0) {
                         page.waitForTimeout(downloadWaitMs);
                         manualWaitMs += downloadWaitMs;
@@ -270,6 +365,9 @@ public final class BrowserRuntime {
                 result.put("download_file_count", newDownloads.size());
                 if (!gstNavigation.isEmpty()) {
                     result.put("gst_navigation", gstNavigation);
+                }
+                if (!tracesNavigation.isEmpty()) {
+                    result.put("traces_navigation", tracesNavigation);
                 }
                 if (CREDENTIAL_AWARE_ACTIONS.contains(action)) {
                     result.put("manual_step_required", true);
@@ -526,6 +624,12 @@ public final class BrowserRuntime {
         }
         if ("gst_returns_dashboard".equals(action)) {
             return "Complete GST login if required; the agent will open the GST returns dashboard using the same visible browser profile.";
+        }
+        if ("traces_download_wait".equals(action)) {
+            return "Complete TRACES login if required; the agent will open Requested Downloads, select the request when provided, and wait for the download.";
+        }
+        if ("traces_requested_downloads".equals(action)) {
+            return "Complete TRACES login if required; the agent will open the Requested Downloads page using the same visible browser profile.";
         }
         if ("download_wait".equals(action)) {
             return "Use the visible " + module + " browser window to start the required portal download before the wait window ends.";
@@ -835,6 +939,229 @@ public final class BrowserRuntime {
         return Set.of("1", "true", "yes", "y", "on").contains(value.toLowerCase(Locale.ROOT));
     }
 
+    private static Map<String, Object> navigateTracesPostLogin(Page page, String action, Map<String, Object> job, List<String> attemptedUrls, double timeout, Path downloadsDir) {
+        String requestedTarget = firstText(jobValue(job, "traces_target"), jobValue(job, "tracesTarget"), jobValue(job, "target"));
+        List<String> targets = tracesTargetUrls(job, requestedTarget);
+        List<Map<String, Object>> attempts = new ArrayList<>();
+        RuntimeException lastFailure = null;
+        String reachedUrl = "";
+
+        for (String url : targets) {
+            attemptedUrls.add(url);
+            Map<String, Object> attempt = new LinkedHashMap<>();
+            attempt.put("url", url);
+            try {
+                page.navigate(url, new Page.NavigateOptions()
+                        .setWaitUntil(WaitUntilState.DOMCONTENTLOADED)
+                        .setTimeout(timeout));
+                waitForBody(page);
+                page.waitForTimeout(1000);
+                reachedUrl = safeUrl(page);
+                attempt.put("success", true);
+                attempt.put("final_url", reachedUrl);
+                attempts.add(attempt);
+                if (!tracesLoginPageLikely(page)) {
+                    break;
+                }
+            } catch (RuntimeException ex) {
+                lastFailure = ex;
+                attempt.put("success", false);
+                attempt.put("error", firstText(ex.getMessage(), ex.toString()));
+                attempts.add(attempt);
+            }
+        }
+
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("action", action);
+        result.put("target", firstText(requestedTarget, "requested_downloads"));
+        result.put("session_type", tracesSessionType(job));
+        result.put("attempts", attempts);
+        result.put("final_url", firstText(reachedUrl, safeUrl(page)));
+        result.put("auth_status", tracesAuthStatus(page));
+        if ("traces_download_wait".equals(action)) {
+            result.put("requested_download_automation", triggerTracesRequestedDownload(page, job, downloadsDir, timeout));
+        }
+        if (lastFailure != null && reachedUrl.isBlank()) {
+            result.put("last_error", firstText(lastFailure.getMessage(), lastFailure.toString()));
+        }
+        return result;
+    }
+
+    private static Map<String, Object> triggerTracesRequestedDownload(Page page, Map<String, Object> job, Path downloadsDir, double timeout) {
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("enabled", tracesAutoClickEnabled(job));
+        result.put("started_url", safeUrl(page));
+        String requestNumber = tracesRequestNumber(job);
+        result.put("request_number", requestNumber);
+        if (!tracesAutoClickEnabled(job)) {
+            result.put("status", "skipped_disabled");
+            return result;
+        }
+        if (tracesLoginPageLikely(page)) {
+            result.put("status", "skipped_login_required");
+            return result;
+        }
+
+        if (!requestNumber.isBlank()) {
+            FillOutcome input = fillFirst(page, TRACES_REQUEST_NUMBER_SELECTORS, requestNumber);
+            result.put("request_number_input", Map.of(
+                    "provided", input.provided(),
+                    "filled", input.filled(),
+                    "selector", input.selector(),
+                    "reason", input.reason()
+            ));
+            Map<String, Object> searchClick = clickFirstVisibleNoDownload(page, TRACES_REQUEST_SEARCH_SELECTORS, "request_number_search");
+            result.put("request_number_search", searchClick);
+            page.waitForTimeout(800);
+        }
+
+        Map<String, Object> rowSelection = selectTracesRequestedDownloadRow(page, requestNumber);
+        result.put("row_selection", rowSelection);
+
+        double waitMs = Math.min(timeout, downloadWaitMillis(job, 60000L));
+        Map<String, Object> downloadClick = clickFirstVisibleAndCaptureDownload(page, TRACES_DOWNLOAD_BUTTON_SELECTORS, downloadsDir, waitMs, "traces_requested_download");
+        result.put("download_click", downloadClick);
+        if (asBoolean(downloadClick.get("downloaded"), false)) {
+            result.put("status", "downloaded_requested_file");
+        } else if (asBoolean(downloadClick.get("clicked"), false)) {
+            result.put("status", "download_clicked_without_download_event");
+        } else if (requestNumber.isBlank()) {
+            result.put("status", "request_number_missing_manual_download_required");
+        } else {
+            result.put("status", "download_control_not_found");
+        }
+        return result;
+    }
+
+    private static Map<String, Object> clickFirstVisibleNoDownload(Page page, List<String> selectors, String source) {
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("source", source);
+        result.put("clicked", false);
+        List<Map<String, Object>> attempts = new ArrayList<>();
+        result.put("attempts", attempts);
+        for (String selector : selectors) {
+            try {
+                Locator locator = page.locator(selector);
+                int count = Math.min(locator.count(), 10);
+                for (int index = 0; index < count; index++) {
+                    Locator candidate = locator.nth(index);
+                    if (!candidate.isVisible()) {
+                        continue;
+                    }
+                    candidate.scrollIntoViewIfNeeded(new Locator.ScrollIntoViewIfNeededOptions().setTimeout(1000));
+                    candidate.click(new Locator.ClickOptions().setTimeout(5000));
+                    Map<String, Object> attempt = new LinkedHashMap<>();
+                    attempt.put("selector", selector);
+                    attempt.put("index", index);
+                    attempt.put("text", locatorText(candidate));
+                    attempt.put("clicked", true);
+                    attempts.add(attempt);
+                    result.put("clicked", true);
+                    result.put("selector", selector);
+                    result.put("index", index);
+                    return result;
+                }
+            } catch (RuntimeException ex) {
+                Map<String, Object> attempt = new LinkedHashMap<>();
+                attempt.put("selector", selector);
+                attempt.put("error", firstText(ex.getMessage(), ex.toString()));
+                attempts.add(attempt);
+            }
+        }
+        return result;
+    }
+
+    private static Map<String, Object> selectTracesRequestedDownloadRow(Page page, String requestNumber) {
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("selected", false);
+        List<String> rowSelectors = new ArrayList<>();
+        if (!requestNumber.isBlank()) {
+            rowSelectors.add("tr:has-text(\"" + cssTextLiteral(requestNumber) + "\")");
+        }
+        rowSelectors.addAll(TRACES_REQUEST_ROW_SELECTORS);
+        for (String selector : rowSelectors) {
+            try {
+                Locator locator = page.locator(selector);
+                int count = Math.min(locator.count(), 10);
+                for (int index = 0; index < count; index++) {
+                    Locator row = locator.nth(index);
+                    if (!row.isVisible()) {
+                        continue;
+                    }
+                    if (!requestNumber.isBlank() && !locatorText(row).contains(requestNumber)) {
+                        continue;
+                    }
+                    row.scrollIntoViewIfNeeded(new Locator.ScrollIntoViewIfNeededOptions().setTimeout(1000));
+                    row.click(new Locator.ClickOptions().setTimeout(5000));
+                    result.put("selected", true);
+                    result.put("selector", selector);
+                    result.put("index", index);
+                    result.put("text", locatorText(row));
+                    return result;
+                }
+            } catch (RuntimeException ex) {
+                result.put("last_error", firstText(ex.getMessage(), ex.toString()));
+            }
+        }
+        return result;
+    }
+
+    private static List<String> tracesTargetUrls(Map<String, Object> job, String requestedTarget) {
+        String sessionType = tracesSessionType(job);
+        String target = firstText(requestedTarget).toLowerCase(Locale.ROOT).replace("-", "_");
+        if ("taxpayer".equals(sessionType)) {
+            return List.of(TRACES_TAXPAYER_REQUESTED_DOWNLOADS_URL);
+        }
+        if (Set.of("dashboard", "deductor_dashboard").contains(target)) {
+            return List.of(TRACES_DEDUCTOR_DASHBOARD_URL);
+        }
+        return List.of(TRACES_DEDUCTOR_REQUESTED_DOWNLOADS_URL, TRACES_DEDUCTOR_DASHBOARD_URL);
+    }
+
+    private static String tracesAuthStatus(Page page) {
+        if (tracesLoginPageLikely(page)) {
+            return "login_required";
+        }
+        String url = safeUrl(page).toLowerCase(Locale.ROOT);
+        if (url.contains("/app/ded/") || url.contains("/app/tap/") || url.contains("dashboard")) {
+            return "authenticated_or_portal_page";
+        }
+        return "unknown";
+    }
+
+    private static boolean tracesLoginPageLikely(Page page) {
+        String url = safeUrl(page).toLowerCase(Locale.ROOT);
+        if (url.contains("/auth/login") || url.contains("loginscreen") || url.contains("/login")) {
+            return true;
+        }
+        try {
+            return page.locator("#userId, #username, #j_username, input[name*='user' i], input[placeholder*='TAN' i]").count() > 0;
+        } catch (RuntimeException ignored) {
+            return false;
+        }
+    }
+
+    private static String tracesSessionType(Map<String, Object> job) {
+        String value = firstText(jobValue(job, "session_type"), jobValue(job, "sessionType")).toLowerCase(Locale.ROOT).replace("-", "_");
+        return Set.of("taxpayer", "tax_payer").contains(value) ? "taxpayer" : "deductor";
+    }
+
+    private static String tracesRequestNumber(Map<String, Object> job) {
+        return firstText(jobValue(job, "request_number"), jobValue(job, "requestNumber"), jobValue(job, "req_no"), jobValue(job, "reqNo"));
+    }
+
+    private static boolean tracesAutoClickEnabled(Map<String, Object> job) {
+        String value = firstText(jobValue(job, "traces_auto_click"), jobValue(job, "tracesAutoClick"), jobValue(job, "auto_click"), jobValue(job, "autoClick"));
+        if (value.isBlank()) {
+            return true;
+        }
+        return Set.of("1", "true", "yes", "y", "on").contains(value.toLowerCase(Locale.ROOT));
+    }
+
+    private static String cssTextLiteral(String value) {
+        return firstText(value).replace("\\", "\\\\").replace("\"", "\\\"");
+    }
+
     private static String gstImsAvailableDownloadFixtureHtml() {
         return """
                 <!doctype html>
@@ -875,6 +1202,55 @@ public final class BrowserRuntime {
                       anchor.download = 'ims-generated.json';
                       anchor.href = 'data:application/json,' + encodeURIComponent(JSON.stringify({ source: 'generated', module: 'gst' }));
                       document.getElementById('download-area').appendChild(anchor);
+                    });
+                  </script>
+                </body>
+                </html>
+                """;
+    }
+
+    private static String tracesRequestedDownloadFixtureHtml() {
+        return """
+                <!doctype html>
+                <html>
+                <head>
+                  <title>TRACES Requested Downloads Fixture</title>
+                  <style>
+                    tr.selected { outline: 2px solid #d33; background: #ffecec; }
+                  </style>
+                </head>
+                <body>
+                  <h1>Requested Downloads</h1>
+                  <label for="reqNo">Request Number</label>
+                  <input id="reqNo" value="" />
+                  <button id="getListByReqId" type="button">Go</button>
+                  <table id="reqList">
+                    <tbody>
+                      <tr class="jqgrow" data-request-number="REQ123456">
+                        <td>REQ123456</td>
+                        <td>Form 16A</td>
+                        <td>Available</td>
+                      </tr>
+                    </tbody>
+                  </table>
+                  <a id="downloadhttp"
+                     href="data:application/zip,%50%4B%05%06%00%00%00%00%00%00%00%00%00%00%00%00%00%00%00%00%00%00"
+                     download="traces-requested-download.zip">Download HTTP</a>
+                  <script>
+                    document.getElementById('getListByReqId').addEventListener('click', function () {
+                      var requested = document.getElementById('reqNo').value || '';
+                      Array.prototype.forEach.call(document.querySelectorAll('tr.jqgrow'), function (row) {
+                        row.style.display = row.textContent.indexOf(requested) >= 0 ? '' : 'none';
+                      });
+                    });
+                    Array.prototype.forEach.call(document.querySelectorAll('tr.jqgrow'), function (row) {
+                      row.addEventListener('click', function () {
+                        Array.prototype.forEach.call(document.querySelectorAll('tr.jqgrow'), function (other) {
+                          other.classList.remove('selected');
+                        });
+                        row.classList.add('selected');
+                        row.setAttribute('aria-selected', 'true');
+                      });
                     });
                   </script>
                 </body>

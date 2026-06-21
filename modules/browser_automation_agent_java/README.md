@@ -6,7 +6,7 @@ This module is intentionally separate from `platform/java-backend`. The Spring B
 
 ## Current Status
 
-Go 10 baseline is in place:
+Go 13 baseline is in place:
 
 - Maven Java project.
 - Java entry point.
@@ -48,8 +48,9 @@ Go 10 baseline is in place:
 - Results include redacted prefill metadata, portal state, screenshot path, profile path, and downloaded-file inventory.
 - GST post-login results include returns/IMS navigation attempts and GST auth status.
 - GST IMS download automation can now detect existing `Download File` controls, click `Generate JSON`, and save captured browser downloads into the job download folder.
+- TRACES requested-download automation can fill request number, click search, select a matching row, and save the captured ZIP download.
 
-Full IMS parser-level parity and direct portal API/download fallback come in later goes.
+Full GST/TRACES parser-level parity and direct portal API/download fallback come in later goes.
 
 ## Run
 
@@ -115,6 +116,13 @@ $env:EDOX_AGENT_DEFAULT_HEADLESS = "true"
 powershell -ExecutionPolicy Bypass -File .\run_agent_java.ps1 --gst-ims-self-test
 ```
 
+Run the local TRACES requested-download selector/download self-test without portal credentials:
+
+```powershell
+$env:EDOX_AGENT_DEFAULT_HEADLESS = "true"
+powershell -ExecutionPolicy Bypass -File .\run_agent_java.ps1 --traces-download-self-test
+```
+
 Run one selected module queue without claiming unrelated jobs:
 
 ```powershell
@@ -135,6 +143,11 @@ GST additionally supports:
 - `gst_returns_dashboard`
 - `gst_ims_download_wait`
 
+TRACES additionally supports:
+
+- `traces_requested_downloads`
+- `traces_download_wait`
+
 `prepare_login` and `login_wait` open the visible portal, optionally prefill username/password from the job payload, wait for the user to complete CAPTCHA/OTP/manual submit, then persist the browser profile. `download_wait` opens the same visible portal profile and records files created in the job download directory while the user performs the portal download.
 
 `gst_returns_dashboard` and `gst_ims_download_wait` reuse the same persistent GST browser profile. They can prefill GST credentials, wait for manual CAPTCHA/OTP when the login page is visible, navigate through GST services/returns/IMS URLs, and record files created during the wait window.
@@ -150,6 +163,10 @@ GST additionally supports:
 CAPTCHA/OTP remains a user action. If the GST portal accepts generation but does not immediately provide a file, the result status will show that the generate click happened and the user can retry after the portal prepares the file.
 
 Use `--gst-ims-self-test` to verify this selector/download path locally. It uses fixture HTML, clicks an existing IMS-style download link, clicks a `Generate JSON` button, captures the generated download link, and confirms the two saved JSON files. It does not prove live GST portal selector parity; that still requires an authenticated GST browser session.
+
+`traces_requested_downloads` and `traces_download_wait` reuse the same persistent TRACES browser profile. `traces_download_wait` can fill `request_number`, click the TRACES requested-download search control, select the matching row, click the download control, and save a captured ZIP file. CAPTCHA and login remain user actions.
+
+Use `--traces-download-self-test` to verify the TRACES selector/download path locally. It uses fixture HTML and confirms one saved ZIP file. It does not prove live TRACES portal selector parity; that still requires an authenticated TRACES browser session.
 
 Useful job payload keys:
 
@@ -175,6 +192,20 @@ GST IMS payload example:
   "gst_target": "ims_offline_download",
   "download_mode": "download_available",
   "ims_auto_click": true
+}
+```
+
+TRACES requested download payload example:
+
+```json
+{
+  "session_key": "traces-deductor-ABCDE1234F",
+  "tan": "ABCDE1234F",
+  "traces_password": "traces portal password",
+  "request_number": "REQ123456",
+  "manual_login_wait_ms": 45000,
+  "manual_download_wait_ms": 60000,
+  "traces_auto_click": true
 }
 ```
 

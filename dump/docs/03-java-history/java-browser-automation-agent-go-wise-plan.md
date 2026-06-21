@@ -25,7 +25,7 @@ Reason: GST, TRACES, Income Tax, and similar portals need user-machine browser a
 - Retired Node/Playwright worker and C# launcher are archived under `dump/browser-automation-agent-node-reference`.
 - Browser agent default local API URL has been moved to Java backend port `8126`.
 - Legacy Tally Collector has been retired; only Tally Collector V2 remains active.
-- Go 1 through Go 12 are complete.
+- Go 1 through Go 13 are complete.
 
 ## Estimated Goes
 
@@ -396,6 +396,45 @@ Result:
 Next:
 - Go 13: run live GST IMS UAT with a user-completed GST login/CAPTCHA, or add TRACES/Income Tax post-login routines if live GST credentials are not available.
 
+### 2026-06-22 - Go 13 Completed
+
+Completed:
+- Added Java backend action support for:
+  - `traces_requested_downloads`
+  - `traces_download_wait`
+- Updated Java local agent capabilities to advertise the new TRACES actions.
+- Added Java TRACES requested-download navigation for deductor and taxpayer URL shapes.
+- Added Java TRACES download automation that can:
+  - fill `request_number`,
+  - click the requested-download search control,
+  - select a matching requested-download row,
+  - click the download control,
+  - save the captured ZIP file into the job downloads directory.
+- Added `--traces-download-self-test` CLI command.
+- Added a local TRACES requested-download fixture page for selector/download validation.
+- Updated Java browser-agent README with TRACES action names, payload example, and self-test command.
+
+Verification:
+- `..\..\.tmp\apache-maven-3.9.9\bin\mvn.cmd -q compile` in `modules/browser_automation_agent_java`.
+- `..\..\.tmp\apache-maven-3.9.9\bin\mvn.cmd -q exec:java "-Dexec.args=--traces-download-self-test"` in `modules/browser_automation_agent_java` with `EDOX_AGENT_DEFAULT_HEADLESS=true`.
+- `..\..\.tmp\apache-maven-3.9.9\bin\mvn.cmd -q -Dtest=WorkstationAgentServiceTest test` in `platform/java-backend`.
+
+Result:
+- Local fixture self-test completed successfully.
+- Request number `REQ123456` was filled and searched.
+- Matching row was selected.
+- `traces-requested-download.zip` was captured and saved.
+- Final `download_file_count` was `1`.
+- This proves Java TRACES selector/download plumbing, not live TRACES portal selector parity.
+
+Remaining Goes:
+- Go 14: Income Tax post-login / Form 26AS download foundation and local selector self-test.
+- Go 15: final package rebuild, Java browser-agent end-to-end smoke, docs/readiness cleanup.
+- External validation go: live GST/TRACES/Income Tax UAT with user-completed CAPTCHA/OTP when credentials are available.
+
+Next:
+- Go 14: add Income Tax post-login/Form 26AS foundation unless the user is ready to run a live GST or TRACES browser UAT.
+
 ## Go 1 - Cleanup Commit And Skeleton
 
 Status: Completed on 2026-06-21
@@ -587,6 +626,25 @@ Acceptance:
 - `--gst-ims-self-test` runs without backend pairing.
 - Self-test saves exactly the expected named JSON files.
 - Go-wise plan and README describe that this is not a replacement for live GST portal UAT.
+
+## Go 13 - TRACES Requested Downloads Foundation
+
+Status: Completed on 2026-06-22
+
+Scope:
+- Add TRACES-specific browser-agent actions.
+- Open TRACES requested-download pages after manual login.
+- Fill request number and search.
+- Select matching requested-download row.
+- Capture ZIP download from the TRACES download control.
+- Add local fixture-based self-test.
+
+Acceptance:
+- Backend can queue `traces_requested_downloads` and `traces_download_wait`.
+- Java agent advertises and compiles with the new TRACES actions.
+- `--traces-download-self-test` runs without backend pairing.
+- Self-test saves exactly one expected ZIP file.
+- Portal CAPTCHA/OTP remains manual.
 
 ## Risks And Controls
 
