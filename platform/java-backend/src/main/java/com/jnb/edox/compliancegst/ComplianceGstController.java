@@ -37,7 +37,7 @@ public class ComplianceGstController {
         this.service = service;
     }
 
-    @RequestMapping(value = {"", "/", "/{*path}"})
+    @RequestMapping(value = {"", "/", "/{*path}", "/**"})
     public ResponseEntity<?> handle(
             Authentication authentication,
             HttpServletRequest request,

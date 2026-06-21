@@ -532,11 +532,13 @@ function AppRoutes() {
         <Route index element={<Navigate to="companies" replace />} />
         <Route path="companies" element={<CompaniesPage />} />
         <Route path="sync" element={<SyncPage />} />
+        <Route path="masters" element={<Navigate to="/module/connectors/masters/voucher-map" replace />} />
         <Route path="masters/voucher-map" element={<VoucherTypeMappingPage />} />
         <Route path="masters/ledger-tax-map" element={<LedgerTaxMappingPage />} />
         <Route path="masters/stock-items" element={<StockItemsPage />} />
         <Route path="masters/ledgers" element={<LedgersPage />} />
         <Route path="masters/cost-centres" element={<ConnectorsCostCentresPage />} />
+        <Route path="reports" element={<Navigate to="/module/connectors/reports/day-book" replace />} />
         <Route path="reports/day-book" element={<DayBookPage />} />
         <Route path="reports/registers" element={<RegistersPage />} />
         <Route path="reports/data" element={<DataBookPage />} />
@@ -570,6 +572,7 @@ function AppRoutes() {
         <Route path="master/vendor" element={<VendorMasterPage />} />
         <Route path="master/customer" element={<CustomerMasterPage />} />
         <Route path="master/*" element={<Navigate to="/module/compliance/master/vendor" replace />} />
+        <Route path="gst" element={<Navigate to="/module/compliance/gst/dashboard" replace />} />
         <Route path="gst/dashboard" element={<GstDashboardPage />} />
         <Route path="gst/clients" element={<GstClientsPage />} />
         <Route path="gst/api-setup" element={<GstApiSetupPage />} />
@@ -607,6 +610,7 @@ function AppRoutes() {
         }
       >
         <Route index element={<Navigate to="workspace/companies-branches" replace />} />
+        <Route path="workspace" element={<Navigate to="/module/gst-portal/workspace/companies-branches" replace />} />
         <Route path="workspace/companies-branches" element={<GstPortalCompaniesBranchesPage />} />
         <Route path="workspace/financial-years" element={<GstPortalFinancialYearsPage />} />
         <Route path="workspace/gst" element={<PortalGstDashboardPage />} />

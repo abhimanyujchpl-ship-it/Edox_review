@@ -1115,21 +1115,21 @@ export default function TdsAccountedPage() {
               icon={<CalendarDays className="h-4 w-4" />}
               value={month}
               onChange={setMonth}
-              options={(data?.options.months || [{ value: "all", label: "All Months" }]).map((item) => ({ value: item.value, label: item.label }))}
+              options={(data?.options?.months || [{ value: "all", label: "All Months" }]).map((item) => ({ value: item.value, label: item.label }))}
             />
             <FilterSelect
               label="Branch"
               icon={<Wallet className="h-4 w-4" />}
               value={branch}
               onChange={setBranch}
-              options={[{ value: "", label: "All Branch" }, ...((data?.options.branches || []).map((item) => ({ value: item, label: item })))]}
+              options={[{ value: "", label: "All Branch" }, ...((data?.options?.branches || []).map((item) => ({ value: item, label: item })))]}
             />
             <FilterSelect
               label="TDS Ledger"
               icon={<Database className="h-4 w-4" />}
               value={tdsLedgerName}
               onChange={setTdsLedgerName}
-              options={[{ value: "", label: "All TDS Ledger" }, ...((data?.options.tds_ledger_names || []).map((item) => ({ value: item, label: item })))]}
+              options={[{ value: "", label: "All TDS Ledger" }, ...((data?.options?.tds_ledger_names || []).map((item) => ({ value: item, label: item })))]}
             />
             <div className="grid gap-2 sm:col-span-2 sm:grid-cols-3 xl:col-span-4 2xl:col-span-2">
               <button

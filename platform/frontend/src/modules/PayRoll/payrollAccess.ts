@@ -35,8 +35,8 @@ export function isPayrollAdminAccess(access: PayrollAccessContextData | null): b
 export function canAccessPayrollPath(path: string, access: PayrollAccessContextData | null): boolean {
   const cleanPath = normalizePayrollPath(path);
   if (!access) return false;
-  if (USER_ONLY_PATHS.has(cleanPath)) return access.role_category === "user";
   if (isPayrollAdminAccess(access)) return true;
+  if (USER_ONLY_PATHS.has(cleanPath)) return access.role_category === "user";
   return SELF_SERVICE_PATHS.has(cleanPath);
 }
 

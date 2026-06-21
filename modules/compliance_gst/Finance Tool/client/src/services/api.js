@@ -3,12 +3,28 @@ import axios from 'axios';
 const getDefaultApiBase = () => {
   if (typeof window === 'undefined') return '/api';
   const pathname = window.location?.pathname || '';
-  const isPlatformEmbedded =
-    pathname.startsWith('/module/gst-portal') ||
-    pathname.startsWith('/module/compliance/gst');
+  const isPlatformEmbedded = isPlatformEmbeddedPath(pathname);
 
   return isPlatformEmbedded ? '/api/compliance/gst' : '/api';
 };
+
+const isPlatformEmbeddedPath = (pathname = '') =>
+  pathname.startsWith('/module/gst-portal') ||
+  pathname.startsWith('/module/compliance/gst');
+
+const getAuthToken = () =>
+  localStorage.getItem('platform_auth_token') ||
+  localStorage.getItem('token') ||
+  localStorage.getItem('auth_token') ||
+  localStorage.getItem('access_token') ||
+  sessionStorage.getItem('platform_auth_token') ||
+  sessionStorage.getItem('token') ||
+  sessionStorage.getItem('auth_token') ||
+  sessionStorage.getItem('access_token');
+
+const getSelectedLicenseId = () =>
+  localStorage.getItem('selected_license_id') ||
+  sessionStorage.getItem('selected_license_id');
 
 const normalizeApiBase = (value, fallback = '/api') => {
   if (!value) return fallback;
@@ -46,9 +62,13 @@ const api = axios.create({
 // Request interceptor to add auth token
 api.interceptors.request.use(
   (config) => {
-    const token = localStorage.getItem('token');
+    const token = getAuthToken();
     if (token) {
       config.headers.Authorization = `Bearer ${token}`;
+    }
+    const selectedLicenseId = getSelectedLicenseId();
+    if (selectedLicenseId) {
+      config.headers['x-license-id'] = selectedLicenseId;
     }
     const selectedGstinRaw = localStorage.getItem('selectedGstin');
     if (selectedGstinRaw) {
@@ -90,7 +110,7 @@ api.interceptors.response.use(
       const isAlreadyOnLogin = window.location?.pathname === '/login';
 
       // Only force logout/redirect for protected routes
-      if (!isAuthRequest && !isAlreadyOnLogin) {
+      if (!isAuthRequest && !isAlreadyOnLogin && !isPlatformEmbeddedPath(window.location?.pathname || '')) {
         localStorage.removeItem('token');
         localStorage.removeItem('user');
         window.location.href = '/login';

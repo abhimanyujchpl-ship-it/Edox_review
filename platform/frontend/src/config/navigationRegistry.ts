@@ -125,7 +125,7 @@ export const EDOX_NAVIGATION_MODULES: EdoxNavigationModule[] = [
     key: "books-closure",
     label: "Books Closure",
     entryPath: "/module/books-closure",
-    dashboardPath: "/module/books-closure",
+    dashboardPath: "/module/books-closure/dashboard",
     icon: FileCheck2,
     description: "Period close controls",
     permissionKey: "books-closure",

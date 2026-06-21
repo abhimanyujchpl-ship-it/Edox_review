@@ -122,6 +122,12 @@ type Summary = {
   };
 };
 
+type SummaryResponse = Partial<Omit<Summary, "metrics" | "area_counts">> & {
+  area_counts?: Summary["area_counts"];
+  metrics?: Partial<Summary["metrics"]>;
+  periods?: ClosurePeriod[];
+};
+
 type MasterType = {
   key: string;
   label: string;
@@ -289,6 +295,51 @@ function formatCurrency(value: number | null | undefined): string {
   return new Intl.NumberFormat("en-IN", { maximumFractionDigits: 2 }).format(Number(value));
 }
 
+function numberOrZero(value: unknown): number {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function buildAreaCounts(tasks: ClosureTask[], incoming?: Summary["area_counts"]): Summary["area_counts"] {
+  const counts: Summary["area_counts"] = { ...(incoming || {}) };
+  for (const areaKey of Object.keys(AREA_LABELS)) {
+    counts[areaKey] = counts[areaKey] || { total: 0, closed: 0, exceptions: 0 };
+  }
+
+  for (const task of tasks) {
+    const areaKey = task.area_key || "uncategorized";
+    const current = counts[areaKey] || { total: 0, closed: 0, exceptions: 0 };
+    counts[areaKey] = {
+      total: current.total + 1,
+      closed: current.closed + (["Closed", "Reviewed"].includes(task.status) ? 1 : 0),
+      exceptions: current.exceptions + (task.status === "Exception Found" ? 1 : 0),
+    };
+  }
+
+  return counts;
+}
+
+function normalizeSummary(payload: SummaryResponse | null | undefined): Summary {
+  const tasks = Array.isArray(payload?.tasks) ? payload.tasks : [];
+  const statusCounts = payload?.status_counts && typeof payload.status_counts === "object" ? payload.status_counts : {};
+  const period = payload?.period || (Array.isArray(payload?.periods) ? payload.periods[0] || null : null);
+  const metrics = payload?.metrics || {};
+
+  return {
+    period,
+    tasks,
+    status_counts: statusCounts,
+    area_counts: buildAreaCounts(tasks, payload?.area_counts),
+    metrics: {
+      bank_accounts: numberOrZero(metrics.bank_accounts),
+      bank_statements: numberOrZero(metrics.bank_statements),
+      unmatched_bank_lines: numberOrZero(metrics.unmatched_bank_lines),
+      total_tasks: numberOrZero(metrics.total_tasks) || tasks.length,
+      closed_tasks: numberOrZero(metrics.closed_tasks) || tasks.filter((task) => ["Closed", "Reviewed"].includes(task.status)).length,
+    },
+  };
+}
+
 function reportKeyForTask(task: ClosureTask): string | null {
   return REPORT_BY_ITEM_KEY[task.item_key] || null;
 }
@@ -364,7 +415,7 @@ export default function BooksClosurePage() {
   const period = summary?.period || null;
   const tasks = summary?.tasks || [];
   const visibleTasks = selectedArea ? tasks.filter((task) => task.area_key === selectedArea) : tasks;
-  const completion = summary?.metrics.total_tasks
+  const completion = summary?.metrics?.total_tasks
     ? Math.round((summary.metrics.closed_tasks / summary.metrics.total_tasks) * 100)
     : 0;
 
@@ -385,8 +436,8 @@ export default function BooksClosurePage() {
     }
     setLoading(true);
     try {
-      const response = await api.get<Summary>("/books-closure/summary", { params: apiParams });
-      setSummary(response.data);
+      const response = await api.get<SummaryResponse>("/books-closure/summary", { params: apiParams });
+      setSummary(normalizeSummary(response.data));
     } catch (error) {
       setMessage({ type: "error", text: getErrorMessage(error, "Failed to load Books Closure summary.") });
     } finally {
@@ -603,7 +654,7 @@ function DashboardPanel({
         </div>
         <div className="mt-4 grid gap-3 md:grid-cols-2 xl:grid-cols-3">
           {Object.entries(AREA_LABELS).map(([key, label]) => {
-            const counts = summary?.area_counts[key] || { total: 0, closed: 0, exceptions: 0 };
+            const counts = summary?.area_counts?.[key] || { total: 0, closed: 0, exceptions: 0 };
             const pct = counts.total ? Math.round((counts.closed / counts.total) * 100) : 0;
             return (
               <Link
@@ -1420,7 +1471,7 @@ function ClosurePanel({
         <div className="mt-4 grid gap-3 md:grid-cols-3">
           <MetricCard label="Completion" value={`${completion}%`} hint="Task closure progress" />
           <MetricCard label="Open Required" value={openRequired.length} hint="Must close or waive before month close" />
-          <MetricCard label="Unmatched Bank Lines" value={summary?.metrics.unmatched_bank_lines || 0} hint="From uploaded statements" />
+          <MetricCard label="Unmatched Bank Lines" value={summary?.metrics?.unmatched_bank_lines || 0} hint="From uploaded statements" />
         </div>
         <div className="mt-4 flex flex-wrap gap-2">
           {!period ? (
