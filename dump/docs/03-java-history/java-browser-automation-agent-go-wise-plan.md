@@ -25,7 +25,7 @@ Reason: GST, TRACES, Income Tax, and similar portals need user-machine browser a
 - Current Windows launcher is C#.
 - Browser agent default local API URL has been moved to Java backend port `8126`.
 - Legacy Tally Collector has been retired; only Tally Collector V2 remains active.
-- Go 1 and Go 2 are complete. Go 3 is next.
+- Go 1, Go 2, and Go 3 are complete. Go 4 is next.
 
 ## Estimated Goes
 
@@ -87,6 +87,38 @@ Result:
 Next:
 - Go 3: backend pairing/register HTTP client and token persistence.
 
+### 2026-06-21 - Go 3 Completed
+
+Completed:
+- Added dependency-free JSON request/response support for the Java agent.
+- Added Java `HttpClient` wrapper for `/api/automation-agent/*`.
+- Implemented pair start against Spring Boot.
+- Implemented pair poll against Spring Boot.
+- Implemented token persistence after pair completion.
+- Implemented register call when a token exists.
+- Added machine and capabilities payloads compatible with the existing browser-agent contract.
+- Added `--bootstrap-only` and `--pair-wait` launcher modes.
+- Fixed PowerShell and batch launchers to forward command-line arguments into the Java entry point.
+
+Verification:
+- `..\..\.tmp\apache-maven-3.9.9\bin\mvn.cmd -q compile`
+- Ran Java agent against live Java backend on `http://127.0.0.1:8126/api`.
+- Confirmed pair-code creation from `/api/automation-agent/pair/start`.
+- Confirmed saved pair-code poll returns pending from `/api/automation-agent/pair/poll`.
+- Completed the pair code through authenticated Spring Boot `/api/automation-agent/pair/complete`.
+- Re-ran Java agent to claim the issued token, persist it locally, clear pair-code state, and call `/api/automation-agent/register`.
+- Verified token-based register path with a configured development token.
+- Verified `--bootstrap-only` mode returns local bootstrap output without starting backend pairing.
+
+Result:
+- Java local agent can show a browser-agent pair code.
+- Frontend/backend pair completion path works with the Java local agent.
+- Issued token is stored in local agent state.
+- Agent can register with Spring Boot after pairing/token availability.
+
+Next:
+- Go 4: heartbeat loop, job polling loop, job status update, complete, and fail calls.
+
 ## Go 1 - Cleanup Commit And Skeleton
 
 Status: Completed on 2026-06-21
@@ -120,7 +152,7 @@ Acceptance:
 
 ## Go 3 - Backend Pairing Contract
 
-Status: Next
+Status: Completed on 2026-06-21
 
 Scope:
 - Implement HTTP client for Java Spring Boot backend.
@@ -135,7 +167,7 @@ Acceptance:
 
 ## Go 4 - Heartbeat And Job Polling
 
-Status: Pending
+Status: Next
 
 Scope:
 - Implement heartbeat loop.

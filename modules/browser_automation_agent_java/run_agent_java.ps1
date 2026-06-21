@@ -14,7 +14,7 @@ try {
     if ($LASTEXITCODE -ne 0) {
         exit $LASTEXITCODE
     }
-    java -cp "target\classes" com.jnb.edox.browseragent.BrowserAutomationAgentApplication
+    & java -cp "target\classes" com.jnb.edox.browseragent.BrowserAutomationAgentApplication @args
     if ($LASTEXITCODE -ne 0) {
         exit $LASTEXITCODE
     }

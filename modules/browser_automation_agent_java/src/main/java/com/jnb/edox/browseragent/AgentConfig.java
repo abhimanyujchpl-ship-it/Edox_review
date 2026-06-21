@@ -4,10 +4,13 @@ import java.net.URI;
 import java.net.URISyntaxException;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.UUID;
 
 public record AgentConfig(
+        String version,
         String apiBaseUrl,
         String agentId,
         String agentToken,
@@ -15,13 +18,19 @@ public record AgentConfig(
         boolean visibleBrowser,
         boolean defaultHeadless,
         Duration pollInterval,
+        Duration requestTimeout,
+        int visibleConcurrency,
+        int headlessConcurrency,
         Path downloadDir
 ) {
+    private static final String DEFAULT_VERSION = "0.1.0-java";
     private static final String DEFAULT_API_BASE_URL = "http://127.0.0.1:8126/api";
     private static final String DEFAULT_BROWSER_CHANNEL = "msedge";
     private static final Duration DEFAULT_POLL_INTERVAL = Duration.ofSeconds(5);
+    private static final Duration DEFAULT_REQUEST_TIMEOUT = Duration.ofSeconds(30);
 
     public static AgentConfig load(LocalAgentStore store) {
+        String version = clean(store.configValue("EDOX_AGENT_VERSION", "version", DEFAULT_VERSION));
         String apiBaseUrl = normalizeApiBase(store.configValue("EDOX_AGENT_API_BASE", "api_base_url", DEFAULT_API_BASE_URL));
         String agentId = clean(store.agentId().orElseGet(AgentConfig::newAgentId));
         String agentToken = clean(store.configValue("EDOX_AGENT_TOKEN", "agent_token", store.stateValue("agent_token").orElse("")));
@@ -29,13 +38,17 @@ public record AgentConfig(
         boolean visibleBrowser = bool(store.configValue("EDOX_AGENT_VISIBLE_BROWSER", "visible_browser", "true"));
         boolean defaultHeadless = bool(store.configValue("EDOX_AGENT_DEFAULT_HEADLESS", "default_headless", "false"));
         Duration pollInterval = durationMillis(store.configValue("EDOX_AGENT_POLL_INTERVAL_MS", "poll_interval_ms", ""));
+        Duration requestTimeout = durationMillis(store.configValue("EDOX_AGENT_REQUEST_TIMEOUT_MS", "request_timeout_ms", Long.toString(DEFAULT_REQUEST_TIMEOUT.toMillis())));
+        int visibleConcurrency = positiveInt(store.configValue("EDOX_AGENT_VISIBLE_CONCURRENCY", "visible_concurrency", "1"), 1);
+        int headlessConcurrency = positiveInt(store.configValue("EDOX_AGENT_HEADLESS_CONCURRENCY", "headless_concurrency", "2"), 2);
         Path downloadDir = Path.of(store.configValue("EDOX_AGENT_DOWNLOAD_DIR", "download_dir", AgentPaths.downloadsDir().toString()))
                 .toAbsolutePath()
                 .normalize();
-        return new AgentConfig(apiBaseUrl, agentId, agentToken, browserChannel, visibleBrowser, defaultHeadless, pollInterval, downloadDir);
+        return new AgentConfig(version, apiBaseUrl, agentId, agentToken, browserChannel, visibleBrowser, defaultHeadless, pollInterval, requestTimeout, visibleConcurrency, headlessConcurrency, downloadDir);
     }
 
     public void validate() {
+        requireText(version, "EDOX_AGENT_VERSION");
         requireText(apiBaseUrl, "EDOX_AGENT_API_BASE");
         requireText(agentId, "EDOX_AGENT_ID");
         try {
@@ -53,6 +66,12 @@ public record AgentConfig(
         if (pollInterval.compareTo(Duration.ofSeconds(1)) < 0) {
             throw new IllegalArgumentException("EDOX_AGENT_POLL_INTERVAL_MS must be at least 1000.");
         }
+        if (requestTimeout.compareTo(Duration.ofSeconds(5)) < 0) {
+            throw new IllegalArgumentException("EDOX_AGENT_REQUEST_TIMEOUT_MS must be at least 5000.");
+        }
+        if (visibleConcurrency < 1 || headlessConcurrency < 1) {
+            throw new IllegalArgumentException("Browser concurrency values must be at least 1.");
+        }
         if (downloadDir == null) {
             throw new IllegalArgumentException("EDOX_AGENT_DOWNLOAD_DIR is required.");
         }
@@ -66,6 +85,38 @@ public record AgentConfig(
             return "********";
         }
         return agentToken.substring(0, 4) + "..." + agentToken.substring(agentToken.length() - 4);
+    }
+
+    public Map<String, Object> machinePayload() {
+        return Map.of(
+                "hostname", machineName(),
+                "os_name", clean(System.getProperty("os.name")),
+                "os_arch", clean(System.getProperty("os.arch")),
+                "java_version", clean(System.getProperty("java.version"))
+        );
+    }
+
+    public Map<String, Object> capabilitiesPayload() {
+        return Map.of(
+                "visible_concurrency", visibleConcurrency,
+                "headless_concurrency", headlessConcurrency,
+                "browser_channel", browserChannel,
+                "default_headless", defaultHeadless,
+                "modules", List.of(
+                        Map.of("key", "gst", "actions", List.of("smoke_open_portal", "open_login")),
+                        Map.of("key", "traces", "actions", List.of("smoke_open_portal", "open_login")),
+                        Map.of("key", "income_tax", "actions", List.of("smoke_open_portal", "open_login"))
+                )
+        );
+    }
+
+    public Map<String, Object> agentPayload() {
+        return Map.of(
+                "agent_id", agentId,
+                "version", version,
+                "machine", machinePayload(),
+                "capabilities", capabilitiesPayload()
+        );
     }
 
     static String normalizeApiBase(String value) {
@@ -95,6 +146,19 @@ public record AgentConfig(
             return Duration.ofMillis(millis);
         } catch (NumberFormatException ex) {
             return DEFAULT_POLL_INTERVAL;
+        }
+    }
+
+    private static int positiveInt(String value, int fallback) {
+        String cleaned = clean(value);
+        if (cleaned.isBlank()) {
+            return fallback;
+        }
+        try {
+            int parsed = Integer.parseInt(cleaned);
+            return parsed < 1 ? fallback : parsed;
+        } catch (NumberFormatException ex) {
+            return fallback;
         }
     }
 

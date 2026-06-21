@@ -6,7 +6,7 @@ This module is intentionally separate from `platform/java-backend`. The Spring B
 
 ## Current Status
 
-Go 2 baseline is in place:
+Go 3 baseline is in place:
 
 - Maven Java project.
 - Java entry point.
@@ -17,8 +17,12 @@ Go 2 baseline is in place:
 - Stable generated agent id.
 - Runtime logs/downloads directory creation.
 - Config validation with nonzero launcher failure for invalid API URLs.
+- Backend HTTP client for `/api/automation-agent/*`.
+- Pair-code start and poll flow.
+- Token persistence after frontend pair completion.
+- Register call when a token exists.
 
-Browser execution, backend pairing, heartbeat, job polling, and packaging come in later goes.
+Browser execution, heartbeat, job polling, and packaging come in later goes.
 
 ## Run
 
@@ -47,6 +51,18 @@ $env:EDOX_AGENT_API_BASE = "https://your-edox-domain.com/api"
 powershell -ExecutionPolicy Bypass -File .\run_agent_java.ps1
 ```
 
+Run local-only bootstrap without contacting the backend:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\run_agent_java.ps1 --bootstrap-only
+```
+
+Wait in the terminal until the frontend completes pairing:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\run_agent_java.ps1 --pair-wait
+```
+
 ## Planned Runtime Boundary
 
 Keep this agent local to the user's workstation. Do not move visible portal browser execution into the central Spring Boot backend process.
@@ -69,11 +85,15 @@ Important files:
 Supported environment overrides:
 
 - `EDOX_AGENT_API_BASE`
+- `EDOX_AGENT_VERSION`
 - `EDOX_AGENT_ID`
 - `EDOX_AGENT_TOKEN`
 - `EDOX_AGENT_BROWSER_CHANNEL`
 - `EDOX_AGENT_VISIBLE_BROWSER`
 - `EDOX_AGENT_DEFAULT_HEADLESS`
 - `EDOX_AGENT_POLL_INTERVAL_MS`
+- `EDOX_AGENT_REQUEST_TIMEOUT_MS`
+- `EDOX_AGENT_VISIBLE_CONCURRENCY`
+- `EDOX_AGENT_HEADLESS_CONCURRENCY`
 - `EDOX_AGENT_WORK_DIR`
 - `EDOX_AGENT_DOWNLOAD_DIR`

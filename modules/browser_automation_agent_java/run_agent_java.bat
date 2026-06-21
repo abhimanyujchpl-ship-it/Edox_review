@@ -12,4 +12,4 @@ if exist "%MAVEN_PATH%" (
 )
 if errorlevel 1 exit /b %errorlevel%
 
-java -cp "target\classes" com.jnb.edox.browseragent.BrowserAutomationAgentApplication
+java -cp "target\classes" com.jnb.edox.browseragent.BrowserAutomationAgentApplication %*
