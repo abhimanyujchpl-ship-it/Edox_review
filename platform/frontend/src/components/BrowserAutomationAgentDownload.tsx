@@ -46,11 +46,11 @@ export default function BrowserAutomationAgentDownload({
       <a
         href={href}
         download
-        title="Download Browser Automation Agent"
+        title="Download Java Browser Automation Agent"
         className="inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50"
       >
         <Download className="h-3.5 w-3.5" aria-hidden="true" />
-        <span>{compact ? "Agent" : "Browser Agent"}</span>
+        <span>{compact ? "Agent" : "Java Agent"}</span>
       </a>
       <input
         value={pairCode}

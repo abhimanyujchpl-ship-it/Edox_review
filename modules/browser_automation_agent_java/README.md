@@ -6,7 +6,7 @@ This module is intentionally separate from `platform/java-backend`. The Spring B
 
 ## Current Status
 
-Go 7 baseline is in place:
+Go 8 baseline is in place:
 
 - Maven Java project.
 - Java entry point.
@@ -34,8 +34,10 @@ Go 7 baseline is in place:
 - Windows `jpackage` app-image build script.
 - Packaged executable verification with visible browser runtime.
 - Packaged executable queue smoke verification against Spring Boot.
+- Spring Boot `/api/automation-agent/download` can serve the generated Java package.
+- Retired Node/C# browser agent source is archived under `dump/browser-automation-agent-node-reference` for reference only.
 
-Credential login/download workflow parity and production download handoff come in later goes.
+Credential login/download workflow parity comes in later goes.
 
 ## Run
 
@@ -133,6 +135,28 @@ Run the packaged app:
 .\target\jpackage\EdoxBrowserAgent\EdoxBrowserAgent.exe --browser-self-test
 .\target\jpackage\EdoxBrowserAgent\EdoxBrowserAgent.exe --once
 ```
+
+## Spring Boot Download Handoff
+
+The frontend download button uses:
+
+```text
+/api/automation-agent/download
+```
+
+Spring Boot serves the Java package from either:
+
+```text
+BROWSER_AGENT_PACKAGE_PATH
+```
+
+or, by default when present in the repository working tree:
+
+```text
+modules\browser_automation_agent_java\target\dist\EdoxBrowserAgent-0.1.0-win-x64.zip
+```
+
+If the package has not been built, the endpoint returns a small text file with the build command instead of failing silently.
 
 ## Planned Runtime Boundary
 

@@ -9,6 +9,9 @@ import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -150,8 +153,8 @@ class WorkstationAgentServiceTest {
     }
 
     @Test
-    void statelessBootstrapAndDownloadsDoNotRequireWorkstationStateTable() {
-        WorkstationAgentService service = new WorkstationAgentService(emptyProvider(), mock(AuthService.class), "change-me-agent-token", "", "");
+    void statelessBootstrapAndDownloadsDoNotRequireWorkstationStateTable() throws Exception {
+        WorkstationAgentService service = new WorkstationAgentService(emptyProvider(), mock(AuthService.class), "change-me-agent-token", "", "", "");
 
         Map<String, Object> bootstrap = map(service.handleSync(null, "GET", "/collector/bootstrap", Map.of(
                 "agent_id", "collector-no-db"
@@ -163,8 +166,39 @@ class WorkstationAgentServiceTest {
         Object collectorDownload = service.handleSync(null, "GET", "/collector/v2/download", Map.of(), Map.of(), null, "http://127.0.0.1:8126/api");
         assertThat(collectorDownload).isInstanceOf(WorkstationAgentService.FileResponse.class);
 
-        Object browserDownload = service.handleAutomation(null, "GET", "/download", Map.of(), Map.of(), null, null, "http://127.0.0.1:8126/api");
-        assertThat(browserDownload).isInstanceOf(WorkstationAgentService.FileResponse.class);
+        Path isolatedWorkDir = Files.createTempDirectory("edox-browser-agent-no-package-");
+        String previousUserDir = System.getProperty("user.dir");
+        try {
+            System.setProperty("user.dir", isolatedWorkDir.toString());
+            Object browserDownload = service.handleAutomation(null, "GET", "/download", Map.of(), Map.of(), null, null, "http://127.0.0.1:8126/api");
+            assertThat(browserDownload).isInstanceOf(WorkstationAgentService.FileResponse.class);
+            WorkstationAgentService.FileResponse browserFile = (WorkstationAgentService.FileResponse) browserDownload;
+            assertThat(browserFile.filename()).isEqualTo("EdoxBrowserAgent-package-not-built.txt");
+            assertThat(new String(browserFile.content(), StandardCharsets.UTF_8)).contains("build_package.ps1");
+        } finally {
+            System.setProperty("user.dir", previousUserDir);
+            Files.deleteIfExists(isolatedWorkDir);
+        }
+    }
+
+    @Test
+    void browserAutomationDownloadServesConfiguredJavaPackage() throws Exception {
+        Path packagePath = Files.createTempFile("EdoxBrowserAgent-test-", ".zip");
+        byte[] packageBytes = "java-browser-agent-package".getBytes(StandardCharsets.UTF_8);
+        Files.write(packagePath, packageBytes);
+        try {
+            WorkstationAgentService service = new WorkstationAgentService(emptyProvider(), mock(AuthService.class), "change-me-agent-token", "", "", packagePath.toString());
+
+            Object browserDownload = service.handleAutomation(null, "GET", "/download", Map.of(), Map.of(), null, null, "http://127.0.0.1:8126/api");
+
+            assertThat(browserDownload).isInstanceOf(WorkstationAgentService.FileResponse.class);
+            WorkstationAgentService.FileResponse browserFile = (WorkstationAgentService.FileResponse) browserDownload;
+            assertThat(browserFile.filename()).isEqualTo(packagePath.getFileName().toString());
+            assertThat(browserFile.contentType()).isEqualTo("application/zip");
+            assertThat(browserFile.content()).isEqualTo(packageBytes);
+        } finally {
+            Files.deleteIfExists(packagePath);
+        }
     }
 
     @Test
@@ -267,7 +301,7 @@ class WorkstationAgentServiceTest {
         when(provider.getIfAvailable()).thenReturn(jdbcTemplate);
         AuthService authService = mock(AuthService.class);
         when(authService.requireAuthenticated(any())).thenReturn(authenticatedUser);
-        return new WorkstationAgentService(provider, authService, "change-me-agent-token", "", "");
+        return new WorkstationAgentService(provider, authService, "change-me-agent-token", "", "", "");
     }
 
     @SuppressWarnings("unchecked")

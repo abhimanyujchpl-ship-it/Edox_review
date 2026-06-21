@@ -9,7 +9,7 @@ The final target is:
 - Java Spring Boot backend owns `/api/automation-agent/*`.
 - A separate Java local desktop agent runs on the user machine.
 - The local agent uses a visible browser for CAPTCHA, OTP, downloads, and portal interaction.
-- The current Node/Playwright worker and C# launcher remain temporary until the Java local agent reaches parity.
+- The retired Node/Playwright worker and C# launcher are archived only for reference after Java local-agent parity.
 
 ## Key Decision
 
@@ -20,16 +20,16 @@ Reason: GST, TRACES, Income Tax, and similar portals need user-machine browser a
 ## Current Status
 
 - Java Spring Boot backend already exposes the automation-agent API contract.
-- Java local browser-agent skeleton exists under `modules/browser_automation_agent_java`.
-- Current browser automation worker is Node/Playwright.
-- Current Windows launcher is C#.
+- Java local browser-agent lives under `modules/browser_automation_agent_java`.
+- Java packaged app is the normal-use browser automation agent path.
+- Retired Node/Playwright worker and C# launcher are archived under `dump/browser-automation-agent-node-reference`.
 - Browser agent default local API URL has been moved to Java backend port `8126`.
 - Legacy Tally Collector has been retired; only Tally Collector V2 remains active.
-- Go 1 through Go 7 are complete. Go 8 is next.
+- Go 1 through Go 8 are complete.
 
 ## Estimated Goes
 
-Estimated cautious path: 8 goes for a working Java local browser agent with smoke workflow parity.
+Estimated cautious path: 8 goes for a working Java local browser agent with smoke workflow parity. This foundation is complete.
 
 Full GST/TRACES/Income Tax production parity may need additional goes depending on selector complexity and portal behavior.
 
@@ -251,10 +251,33 @@ Verification:
 Result:
 - Java local browser agent can now be built as a Windows app image and zip without requiring Node on the user machine.
 - The packaged app starts, opens visible browser runtime, and completes a live backend smoke job.
-- Production download handoff remains in Go 8 so the backend/frontend can serve the generated package intentionally.
+- Production download handoff is completed in Go 8 so the backend/frontend can serve the generated package intentionally.
 
 Next:
 - Go 8: point frontend/backend Browser Agent download handoff to the Java package and retire the old Node/C# normal-use path after final confirmation.
+
+### 2026-06-21 - Go 8 Completed
+
+Completed:
+- Updated Spring Boot `/api/automation-agent/download` to serve the Java browser-agent zip when available.
+- Added explicit backend config key `edox.browser-agent.package-path`, backed by `BROWSER_AGENT_PACKAGE_PATH`.
+- Kept a clear text fallback if the package has not been built yet, including the exact Java package build command.
+- Updated the frontend Browser Agent download label to Java Agent while keeping the same `/api/automation-agent/download` route.
+- Moved the retired Node/Playwright worker and C# launcher from `modules/browser_automation_agent` to `dump/browser-automation-agent-node-reference`.
+- Updated Java agent docs to show the Spring Boot download handoff and the archived legacy reference path.
+
+Verification:
+- Java backend focused tests cover both missing-package fallback and configured-package zip download.
+- Java backend focused workstation-agent test suite passed.
+- Spring Boot package path is configurable and does not require checked-in generated binaries.
+
+Result:
+- Java local browser agent is now the default normal-use path.
+- Node and C# browser automation sources are no longer in active module paths.
+- The old implementation remains available only as a reference copy under `dump`.
+
+Next:
+- Future browser-agent work should start from credential/login/download workflow parity for GST, TRACES, and Income Tax, not from another agent foundation rewrite.
 
 ## Go 1 - Cleanup Commit And Skeleton
 
@@ -349,7 +372,7 @@ Scope:
 Acceptance:
 - Java agent runs smoke jobs from the frontend.
 - Result payload is accepted by Spring Boot backend.
-- Existing Node browser agent can still run in parallel during transition.
+- Retired Node browser agent remains reference-only in `dump` after transition.
 - GST, TRACES, and Income Tax open-login smoke jobs complete through Java with screenshots.
 
 ## Go 7 - Packaging As Windows App
@@ -369,7 +392,7 @@ Acceptance:
 
 ## Go 8 - Cutover And Retirement Plan
 
-Status: Next
+Status: Completed on 2026-06-21
 
 Scope:
 - Point frontend Browser Agent download to Java package.
@@ -387,7 +410,7 @@ Acceptance:
 - Portal selector behavior can change. Keep workflow code modular and test one portal at a time.
 - CAPTCHA/OTP cannot be automated reliably. Keep visible-browser/manual-user path.
 - Playwright Java browser installation and packaging must be tested on Windows.
-- Do not remove current Node/C# browser agent until Java agent passes smoke parity.
+- Keep the archived Node/C# browser agent reference under `dump` only for troubleshooting Java parity gaps.
 - Keep backend API contract stable so frontend does not need major changes.
 
 ## Update Rule

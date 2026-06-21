@@ -14,7 +14,10 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.core.Authentication;
 import org.springframework.stereotype.Service;
 
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.security.SecureRandom;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
@@ -39,6 +42,7 @@ public class WorkstationAgentService {
     private static final String TABLE = "workstation_agent_state";
     private static final int DEFAULT_POLL_INTERVAL_MS = 5000;
     private static final int DEFAULT_SYNC_POLL_INTERVAL_SECONDS = 5;
+    private static final String BROWSER_AGENT_PACKAGE_NAME = "EdoxBrowserAgent-0.1.0-win-x64.zip";
     private static final Set<String> BROWSER_MODULES = Set.of("gst", "traces", "income_tax");
     private static final Set<String> BROWSER_ACTIONS = Set.of("smoke_open_portal", "open_login");
     private static final List<String> STATE_KEYS = List.of(
@@ -60,19 +64,22 @@ public class WorkstationAgentService {
     private final String agentSharedToken;
     private final String collectorPublicApiBaseUrl;
     private final String browserAgentPublicApiBaseUrl;
+    private final String browserAgentPackagePath;
 
     public WorkstationAgentService(
             ObjectProvider<JdbcTemplate> jdbcTemplateProvider,
             AuthService authService,
             @Value("${edox.agent.shared-token:change-me-agent-token}") String agentSharedToken,
             @Value("${edox.collector.public-api-base-url:}") String collectorPublicApiBaseUrl,
-            @Value("${edox.browser-agent.public-api-base-url:}") String browserAgentPublicApiBaseUrl
+            @Value("${edox.browser-agent.public-api-base-url:}") String browserAgentPublicApiBaseUrl,
+            @Value("${edox.browser-agent.package-path:}") String browserAgentPackagePath
     ) {
         this.jdbcTemplateProvider = jdbcTemplateProvider;
         this.authService = authService;
         this.agentSharedToken = firstText(agentSharedToken, "change-me-agent-token");
         this.collectorPublicApiBaseUrl = firstText(collectorPublicApiBaseUrl);
         this.browserAgentPublicApiBaseUrl = firstText(browserAgentPublicApiBaseUrl);
+        this.browserAgentPackagePath = firstText(browserAgentPackagePath);
     }
 
     public record FileResponse(byte[] content, String contentType, String filename) {
@@ -208,12 +215,7 @@ public class WorkstationAgentService {
             return map("status", "ok", "service", "automation-agent", "runtime", "java-spring-boot");
         }
         if ("GET".equalsIgnoreCase(method) && normalized.equals("download")) {
-            return new FileResponse(
-                    ("Browser automation agent remains external. Java exposes only pairing, job, and status APIs.\n")
-                            .getBytes(StandardCharsets.UTF_8),
-                    "text/plain",
-                    "browser-automation-agent-external.txt"
-            );
+            return browserAgentDownload();
         }
 
         Map<String, List<Map<String, Object>>> state = loadState();
@@ -645,6 +647,54 @@ public class WorkstationAgentService {
             return map("ok", true);
         }
         throw new ApiException(HttpStatus.NOT_FOUND, "Not Found");
+    }
+
+    private FileResponse browserAgentDownload() {
+        Path packagePath = resolveBrowserAgentPackagePath();
+        if (packagePath == null) {
+            String message = """
+                    Edox Java Browser Agent package is not available on this backend.
+
+                    Build it from modules/browser_automation_agent_java:
+                    powershell -ExecutionPolicy Bypass -File .\\build_package.ps1
+
+                    Then set edox.browser-agent.package-path to the generated zip, or place the generated package at:
+                    modules/browser_automation_agent_java/target/dist/EdoxBrowserAgent-0.1.0-win-x64.zip
+                    """;
+            return new FileResponse(message.getBytes(StandardCharsets.UTF_8), "text/plain", "EdoxBrowserAgent-package-not-built.txt");
+        }
+        try {
+            return new FileResponse(
+                    Files.readAllBytes(packagePath),
+                    "application/zip",
+                    packagePath.getFileName().toString()
+            );
+        } catch (IOException exc) {
+            throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "Unable to read Java browser agent package: " + exc.getMessage());
+        }
+    }
+
+    private Path resolveBrowserAgentPackagePath() {
+        List<Path> candidates = new ArrayList<>();
+        if (!browserAgentPackagePath.isBlank()) {
+            candidates.add(Path.of(browserAgentPackagePath));
+        }
+
+        Path userDir = Path.of(System.getProperty("user.dir", ".")).toAbsolutePath().normalize();
+        Path relativePackage = Path.of("modules", "browser_automation_agent_java", "target", "dist", BROWSER_AGENT_PACKAGE_NAME);
+        Path current = userDir;
+        for (int i = 0; i < 6 && current != null; i++) {
+            candidates.add(current.resolve(relativePackage));
+            current = current.getParent();
+        }
+
+        for (Path candidate : candidates) {
+            Path normalized = candidate.toAbsolutePath().normalize();
+            if (Files.isRegularFile(normalized)) {
+                return normalized;
+            }
+        }
+        return null;
     }
 
     private Object syncAgentBatch(

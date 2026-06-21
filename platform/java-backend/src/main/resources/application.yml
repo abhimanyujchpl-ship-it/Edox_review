@@ -35,6 +35,7 @@ edox:
     public-api-base-url: ${COLLECTOR_PUBLIC_API_BASE_URL:}
   browser-agent:
     public-api-base-url: ${BROWSER_AGENT_PUBLIC_API_BASE_URL:}
+    package-path: ${BROWSER_AGENT_PACKAGE_PATH:}
   observability:
     slow-request-threshold-ms: ${EDOX_SLOW_REQUEST_THRESHOLD_MS:2000}
   cors:
