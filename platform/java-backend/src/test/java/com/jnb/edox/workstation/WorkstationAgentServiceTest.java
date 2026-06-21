@@ -274,6 +274,18 @@ class WorkstationAgentServiceTest {
                 .containsEntry("status", "queued")
                 .containsEntry("module", "traces")
                 .containsEntry("action", "traces_download_wait");
+
+        Map<String, Object> incomeTaxForm26asQueued = map(service.handleAutomation(authentication, "POST", "/jobs", Map.of(), Map.of(
+                "module", "income_tax",
+                "action", "income_tax_form26as_download_wait",
+                "requires_user", true,
+                "headless", false,
+                "payload", Map.of("session_key", "uat-pan", "pan", "ABCDE1234F", "assessment_year", "2025-26", "view_as", "PDF")
+        ), null, null, "http://127.0.0.1:8126/api"));
+        assertThat(map(incomeTaxForm26asQueued.get("job")))
+                .containsEntry("status", "queued")
+                .containsEntry("module", "income_tax")
+                .containsEntry("action", "income_tax_form26as_download_wait");
     }
 
     @Test

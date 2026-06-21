@@ -6,7 +6,7 @@ This module is intentionally separate from `platform/java-backend`. The Spring B
 
 ## Current Status
 
-Go 13 baseline is in place:
+Go 14 baseline is in place:
 
 - Maven Java project.
 - Java entry point.
@@ -43,14 +43,21 @@ Go 13 baseline is in place:
 - GST post-login actions are wired:
   - `gst_returns_dashboard`
   - `gst_ims_download_wait`
+- TRACES post-login actions are wired:
+  - `traces_requested_downloads`
+  - `traces_download_wait`
+- Income Tax post-login actions are wired:
+  - `income_tax_form26as`
+  - `income_tax_form26as_download_wait`
 - Persistent portal profiles are stored by `session_key`.
 - Login prefill supports GST, TRACES, and Income Tax selectors.
 - Results include redacted prefill metadata, portal state, screenshot path, profile path, and downloaded-file inventory.
 - GST post-login results include returns/IMS navigation attempts and GST auth status.
 - GST IMS download automation can now detect existing `Download File` controls, click `Generate JSON`, and save captured browser downloads into the job download folder.
 - TRACES requested-download automation can fill request number, click search, select a matching row, and save the captured ZIP download.
+- Income Tax Form 26AS automation can open Form 26AS targets, select assessment year/view type, click view/download controls, and save captured PDF downloads.
 
-Full GST/TRACES parser-level parity and direct portal API/download fallback come in later goes.
+Full GST/TRACES/Income Tax parser-level parity and direct portal API/download fallback come in later goes.
 
 ## Run
 
@@ -123,6 +130,13 @@ $env:EDOX_AGENT_DEFAULT_HEADLESS = "true"
 powershell -ExecutionPolicy Bypass -File .\run_agent_java.ps1 --traces-download-self-test
 ```
 
+Run the local Income Tax Form 26AS selector/download self-test without portal credentials:
+
+```powershell
+$env:EDOX_AGENT_DEFAULT_HEADLESS = "true"
+powershell -ExecutionPolicy Bypass -File .\run_agent_java.ps1 --income-tax-26as-self-test
+```
+
 Run one selected module queue without claiming unrelated jobs:
 
 ```powershell
@@ -130,7 +144,7 @@ $env:EDOX_AGENT_MODULES = "traces"
 powershell -ExecutionPolicy Bypass -File .\run_agent_java.ps1 --once
 ```
 
-The Go 10 runtime supports these actions for `gst`, `traces`, and `income_tax`:
+The Go 14 runtime supports these actions for `gst`, `traces`, and `income_tax`:
 
 - `smoke_open_portal`
 - `open_login`
@@ -147,6 +161,11 @@ TRACES additionally supports:
 
 - `traces_requested_downloads`
 - `traces_download_wait`
+
+Income Tax additionally supports:
+
+- `income_tax_form26as`
+- `income_tax_form26as_download_wait`
 
 `prepare_login` and `login_wait` open the visible portal, optionally prefill username/password from the job payload, wait for the user to complete CAPTCHA/OTP/manual submit, then persist the browser profile. `download_wait` opens the same visible portal profile and records files created in the job download directory while the user performs the portal download.
 
@@ -167,6 +186,10 @@ Use `--gst-ims-self-test` to verify this selector/download path locally. It uses
 `traces_requested_downloads` and `traces_download_wait` reuse the same persistent TRACES browser profile. `traces_download_wait` can fill `request_number`, click the TRACES requested-download search control, select the matching row, click the download control, and save a captured ZIP file. CAPTCHA and login remain user actions.
 
 Use `--traces-download-self-test` to verify the TRACES selector/download path locally. It uses fixture HTML and confirms one saved ZIP file. It does not prove live TRACES portal selector parity; that still requires an authenticated TRACES browser session.
+
+`income_tax_form26as` and `income_tax_form26as_download_wait` reuse the same persistent Income Tax browser profile. `income_tax_form26as_download_wait` can select `assessment_year`, select `view_as`, click the Form 26AS view/download control, click the PDF/download control, and save a captured PDF file. CAPTCHA and login remain user actions.
+
+Use `--income-tax-26as-self-test` to verify the Income Tax Form 26AS selector/download path locally. It uses fixture HTML and confirms one saved PDF file. It does not prove live Income Tax or TRACES redirected Form 26AS portal selector parity; that still requires an authenticated Income Tax browser session.
 
 Useful job payload keys:
 
@@ -206,6 +229,21 @@ TRACES requested download payload example:
   "manual_login_wait_ms": 45000,
   "manual_download_wait_ms": 60000,
   "traces_auto_click": true
+}
+```
+
+Income Tax Form 26AS payload example:
+
+```json
+{
+  "session_key": "income-tax-ABCDE1234F",
+  "pan": "ABCDE1234F",
+  "income_tax_password": "income tax portal password",
+  "assessment_year": "2025-26",
+  "view_as": "PDF",
+  "manual_login_wait_ms": 45000,
+  "manual_download_wait_ms": 60000,
+  "income_tax_auto_click": true
 }
 ```
 

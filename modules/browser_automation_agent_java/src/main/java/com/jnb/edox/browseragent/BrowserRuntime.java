@@ -32,7 +32,9 @@ public final class BrowserRuntime {
             "gst_returns_dashboard",
             "gst_ims_download_wait",
             "traces_requested_downloads",
-            "traces_download_wait"
+            "traces_download_wait",
+            "income_tax_form26as",
+            "income_tax_form26as_download_wait"
     );
     private static final Set<String> CREDENTIAL_AWARE_ACTIONS = Set.of(
             "prepare_login",
@@ -41,10 +43,13 @@ public final class BrowserRuntime {
             "gst_returns_dashboard",
             "gst_ims_download_wait",
             "traces_requested_downloads",
-            "traces_download_wait"
+            "traces_download_wait",
+            "income_tax_form26as",
+            "income_tax_form26as_download_wait"
     );
     private static final Set<String> GST_POST_LOGIN_ACTIONS = Set.of("gst_returns_dashboard", "gst_ims_download_wait");
     private static final Set<String> TRACES_POST_LOGIN_ACTIONS = Set.of("traces_requested_downloads", "traces_download_wait");
+    private static final Set<String> INCOME_TAX_POST_LOGIN_ACTIONS = Set.of("income_tax_form26as", "income_tax_form26as_download_wait");
     private static final String GST_SERVICES_DASHBOARD_URL = "https://services.gst.gov.in/services/auth/dashboard";
     private static final String GST_SERVICES_FOWELCOME_URL = "https://services.gst.gov.in/services/auth/fowelcome";
     private static final String GST_RETURNS_DASHBOARD_URL = "https://return.gst.gov.in/returns/auth/dashboard";
@@ -54,6 +59,13 @@ public final class BrowserRuntime {
     private static final String TRACES_DEDUCTOR_DASHBOARD_URL = "https://traces.tdscpc.gov.in/app/ded/dashboard.xhtml";
     private static final String TRACES_DEDUCTOR_REQUESTED_DOWNLOADS_URL = "https://traces.tdscpc.gov.in/app/ded/filedownload.xhtml";
     private static final String TRACES_TAXPAYER_REQUESTED_DOWNLOADS_URL = "https://traces.tdscpc.gov.in/app/tap/tpfiledwnld.xhtml";
+    private static final List<String> INCOME_TAX_FORM26AS_URLS = List.of(
+            "https://eportal.incometax.gov.in/iec/foservices/#/dashboard/e-file/income-tax-returns/view-form-26as",
+            "https://eportal.incometax.gov.in/iec/foservices/#/dashboard/e-file/view-form-26as",
+            "https://eportal.incometax.gov.in/iec/foservices/#/dashboard/viewForm26AS",
+            "https://eportal.incometax.gov.in/iec/foservices/#/dashboard/form26as",
+            "https://traces61services.tdscpc.gov.in/serv/tapn/view26ASThrdPrty.xhtml"
+    );
     private static final List<String> GST_IMS_AVAILABLE_DOWNLOAD_SELECTORS = List.of(
             "a:has-text(\"Click here to download file\")",
             "a:has-text(\"Download File\")",
@@ -74,6 +86,10 @@ public final class BrowserRuntime {
     private static final List<String> TRACES_REQUEST_SEARCH_SELECTORS = List.of("#getListByReqId", "#btnsearch", "input[type=\"button\"][value*=\"Go\" i]", "button:has-text(\"Go\")", "button:has-text(\"Search\")");
     private static final List<String> TRACES_REQUEST_ROW_SELECTORS = List.of("tr.jqgrow", "#reqList tr", "#requestTable tr", "table tbody tr");
     private static final List<String> TRACES_DOWNLOAD_BUTTON_SELECTORS = List.of("#downloadhttp", "input[type=\"button\"][value*=\"Download\" i]", "button:has-text(\"Download\")", "a:has-text(\"Download\")");
+    private static final List<String> FORM26AS_ASSESSMENT_YEAR_SELECTORS = List.of("#AssessmentYearDropDown", "select[name*=\"Assessment\" i]", "select[id*=\"Assessment\" i]");
+    private static final List<String> FORM26AS_VIEW_AS_SELECTORS = List.of("#viewType", "select[name*=\"view\" i]", "select[id*=\"view\" i]");
+    private static final List<String> FORM26AS_VIEW_DOWNLOAD_SELECTORS = List.of("#btnSubmit", "input[value*=\"View / Download\" i]", "button:has-text(\"View / Download\")", "a:has-text(\"View / Download\")");
+    private static final List<String> FORM26AS_DOWNLOAD_SELECTORS = List.of("#pdfBtn", "button:has-text(\"Export as PDF\")", "button:has-text(\"Download\")", "a:has-text(\"Download\")", "input[type=\"button\"][value*=\"Download\" i]");
     private static final Map<String, PortalDefinition> PORTALS = Map.of(
             "gst", new PortalDefinition("gst", "gst-open-login-2026-05-26", WaitUntilState.DOMCONTENTLOADED, List.of(
                     "https://services.gst.gov.in/services/login"
@@ -260,6 +276,68 @@ public final class BrowserRuntime {
         }
     }
 
+    public Map<String, Object> incomeTaxForm26asSelfTest() throws IOException {
+        long started = System.currentTimeMillis();
+        String jobId = "income-tax-26as-self-test-" + System.currentTimeMillis();
+        Path runDir = AgentPaths.runDir(jobId);
+        Path profileDir = runDir.resolve("profile");
+        Path downloadsDir = runDir.resolve("downloads");
+        Path screenshotsDir = runDir.resolve("screenshots");
+        Files.createDirectories(profileDir);
+        Files.createDirectories(downloadsDir);
+        Files.createDirectories(screenshotsDir);
+
+        List<Map<String, Object>> downloadsBefore = listDownloadFiles(downloadsDir);
+        try (Playwright playwright = Playwright.create()) {
+            BrowserType.LaunchPersistentContextOptions launch = new BrowserType.LaunchPersistentContextOptions()
+                    .setHeadless(config.defaultHeadless())
+                    .setAcceptDownloads(true)
+                    .setDownloadsPath(downloadsDir)
+                    .setIgnoreHTTPSErrors(true)
+                    .setViewportSize(1200, 800)
+                    .setArgs(List.of("--disable-dev-shm-usage"));
+            String channel = AgentConfig.clean(config.browserChannel());
+            if (!channel.isBlank() && !"chromium".equalsIgnoreCase(channel)) {
+                launch.setChannel(channel);
+            }
+            try (BrowserContext context = playwright.chromium().launchPersistentContext(profileDir, launch)) {
+                context.setDefaultTimeout(5000);
+                context.setDefaultNavigationTimeout(5000);
+                Page page = activePage(context, null);
+
+                page.setContent(incomeTaxForm26asFixtureHtml());
+                Map<String, Object> downloadResult = triggerIncomeTaxForm26asDownload(page, Map.of(
+                        "assessment_year", "2025-26",
+                        "view_as", "PDF",
+                        "manual_download_wait_ms", 3000,
+                        "income_tax_auto_click", true
+                ), downloadsDir, 5000);
+                Path screenshot = screenshotPath(screenshotsDir, "income-tax-26as-self-test", "form26as-download");
+                page.screenshot(new Page.ScreenshotOptions().setPath(screenshot).setFullPage(true));
+
+                List<Map<String, Object>> downloadsAfter = listDownloadFiles(downloadsDir);
+                List<Map<String, Object>> newDownloads = newDownloadFiles(downloadsBefore, downloadsAfter);
+                Map<String, Object> result = new LinkedHashMap<>();
+                result.put("success", true);
+                result.put("module", "income_tax");
+                result.put("action", "income_tax_26as_self_test");
+                result.put("runtime", "java-playwright");
+                result.put("browser_channel", channel.isBlank() ? "chromium" : channel);
+                result.put("headless", config.defaultHeadless());
+                result.put("duration_ms", System.currentTimeMillis() - started);
+                result.put("run_dir", runDir.toString());
+                result.put("profile_dir", profileDir.toString());
+                result.put("downloads_dir", downloadsDir.toString());
+                result.put("screenshot_path", screenshot.toString());
+                result.put("download_result", downloadResult);
+                result.put("downloaded_files", newDownloads);
+                result.put("download_file_count", newDownloads.size());
+                result.put("self_test_scope", "local_fixture_no_portal_credentials");
+                return result;
+            }
+        }
+    }
+
     private Map<String, Object> openPortal(PortalDefinition portal, String action, Map<String, Object> job) throws IOException {
         Files.createDirectories(AgentPaths.screenshotsDir());
         long started = System.currentTimeMillis();
@@ -306,7 +384,8 @@ public final class BrowserRuntime {
                 long manualWaitMs = 0L;
                 Map<String, Object> gstNavigation = Map.of();
                 Map<String, Object> tracesNavigation = Map.of();
-                if ("prepare_login".equals(action) || "login_wait".equals(action) || GST_POST_LOGIN_ACTIONS.contains(action) || TRACES_POST_LOGIN_ACTIONS.contains(action)) {
+                Map<String, Object> incomeTaxNavigation = Map.of();
+                if ("prepare_login".equals(action) || "login_wait".equals(action) || GST_POST_LOGIN_ACTIONS.contains(action) || TRACES_POST_LOGIN_ACTIONS.contains(action) || INCOME_TAX_POST_LOGIN_ACTIONS.contains(action)) {
                     prefill = prefillCredentials(page, portal, job);
                     long loginWaitMs = loginWaitMillis(job, 45000L);
                     if (shouldWaitForManualLogin(page, portal) && loginWaitMs > 0) {
@@ -324,6 +403,13 @@ public final class BrowserRuntime {
                 } else if (TRACES_POST_LOGIN_ACTIONS.contains(action)) {
                     tracesNavigation = navigateTracesPostLogin(page, action, job, attemptedUrls, timeout, downloadsDir);
                     long downloadWaitMs = "traces_download_wait".equals(action) ? downloadWaitMillis(job, 60000L) : downloadWaitMillis(job, 15000L);
+                    if (downloadWaitMs > 0) {
+                        page.waitForTimeout(downloadWaitMs);
+                        manualWaitMs += downloadWaitMs;
+                    }
+                } else if (INCOME_TAX_POST_LOGIN_ACTIONS.contains(action)) {
+                    incomeTaxNavigation = navigateIncomeTaxPostLogin(page, action, job, attemptedUrls, timeout, downloadsDir);
+                    long downloadWaitMs = "income_tax_form26as_download_wait".equals(action) ? downloadWaitMillis(job, 60000L) : downloadWaitMillis(job, 15000L);
                     if (downloadWaitMs > 0) {
                         page.waitForTimeout(downloadWaitMs);
                         manualWaitMs += downloadWaitMs;
@@ -368,6 +454,9 @@ public final class BrowserRuntime {
                 }
                 if (!tracesNavigation.isEmpty()) {
                     result.put("traces_navigation", tracesNavigation);
+                }
+                if (!incomeTaxNavigation.isEmpty()) {
+                    result.put("income_tax_navigation", incomeTaxNavigation);
                 }
                 if (CREDENTIAL_AWARE_ACTIONS.contains(action)) {
                     result.put("manual_step_required", true);
@@ -630,6 +719,12 @@ public final class BrowserRuntime {
         }
         if ("traces_requested_downloads".equals(action)) {
             return "Complete TRACES login if required; the agent will open the Requested Downloads page using the same visible browser profile.";
+        }
+        if ("income_tax_form26as_download_wait".equals(action)) {
+            return "Complete Income Tax login if required; the agent will open Form 26AS, select assessment year and view type, then wait for the download.";
+        }
+        if ("income_tax_form26as".equals(action)) {
+            return "Complete Income Tax login if required; the agent will open the Form 26AS page using the same visible browser profile.";
         }
         if ("download_wait".equals(action)) {
             return "Use the visible " + module + " browser window to start the required portal download before the wait window ends.";
@@ -1162,6 +1257,217 @@ public final class BrowserRuntime {
         return firstText(value).replace("\\", "\\\\").replace("\"", "\\\"");
     }
 
+    private static Map<String, Object> navigateIncomeTaxPostLogin(Page page, String action, Map<String, Object> job, List<String> attemptedUrls, double timeout, Path downloadsDir) {
+        List<Map<String, Object>> attempts = new ArrayList<>();
+        RuntimeException lastFailure = null;
+        String reachedUrl = "";
+
+        for (String url : INCOME_TAX_FORM26AS_URLS) {
+            attemptedUrls.add(url);
+            Map<String, Object> attempt = new LinkedHashMap<>();
+            attempt.put("url", url);
+            try {
+                page.navigate(url, new Page.NavigateOptions()
+                        .setWaitUntil(WaitUntilState.DOMCONTENTLOADED)
+                        .setTimeout(timeout));
+                waitForBody(page);
+                page.waitForTimeout(1000);
+                reachedUrl = safeUrl(page);
+                attempt.put("success", true);
+                attempt.put("final_url", reachedUrl);
+                attempts.add(attempt);
+                if (!incomeTaxLoginPageLikely(page)) {
+                    break;
+                }
+            } catch (RuntimeException ex) {
+                lastFailure = ex;
+                attempt.put("success", false);
+                attempt.put("error", firstText(ex.getMessage(), ex.toString()));
+                attempts.add(attempt);
+            }
+        }
+
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("action", action);
+        result.put("target", "form26as");
+        result.put("attempts", attempts);
+        result.put("final_url", firstText(reachedUrl, safeUrl(page)));
+        result.put("auth_status", incomeTaxAuthStatus(page));
+        if ("income_tax_form26as_download_wait".equals(action)) {
+            result.put("form26as_download_automation", triggerIncomeTaxForm26asDownload(page, job, downloadsDir, timeout));
+        }
+        if (lastFailure != null && reachedUrl.isBlank()) {
+            result.put("last_error", firstText(lastFailure.getMessage(), lastFailure.toString()));
+        }
+        return result;
+    }
+
+    private static Map<String, Object> triggerIncomeTaxForm26asDownload(Page page, Map<String, Object> job, Path downloadsDir, double timeout) {
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("enabled", incomeTaxAutoClickEnabled(job));
+        result.put("started_url", safeUrl(page));
+        String assessmentYear = firstText(
+                jobValue(job, "assessment_year"),
+                jobValue(job, "assessmentYear"),
+                jobValue(job, "assessment_year_label"),
+                jobValue(job, "assessmentYearLabel")
+        );
+        String viewAs = normalizeForm26asViewAs(firstText(jobValue(job, "view_as"), jobValue(job, "viewAs"), jobValue(job, "view_type"), jobValue(job, "viewType"), "PDF"));
+        result.put("assessment_year", assessmentYear);
+        result.put("view_as", viewAs);
+        if (!incomeTaxAutoClickEnabled(job)) {
+            result.put("status", "skipped_disabled");
+            return result;
+        }
+        if (incomeTaxLoginPageLikely(page)) {
+            result.put("status", "skipped_login_required");
+            return result;
+        }
+
+        Map<String, Object> assessmentSelection = selectFirstMatchingOption(page, FORM26AS_ASSESSMENT_YEAR_SELECTORS, assessmentYear, "assessment_year");
+        result.put("assessment_year_selection", assessmentSelection);
+        Map<String, Object> viewSelection = selectFirstMatchingOption(page, FORM26AS_VIEW_AS_SELECTORS, viewAs, "view_as");
+        result.put("view_as_selection", viewSelection);
+
+        Map<String, Object> viewDownloadClick = clickFirstVisibleNoDownload(page, FORM26AS_VIEW_DOWNLOAD_SELECTORS, "form26as_view_download");
+        result.put("view_download_click", viewDownloadClick);
+        page.waitForTimeout(1200);
+
+        double waitMs = Math.min(timeout, downloadWaitMillis(job, 60000L));
+        Map<String, Object> downloadClick = clickFirstVisibleAndCaptureDownload(page, FORM26AS_DOWNLOAD_SELECTORS, downloadsDir, waitMs, "income_tax_form26as");
+        result.put("download_click", downloadClick);
+        if (asBoolean(downloadClick.get("downloaded"), false)) {
+            result.put("status", "downloaded_form26as_file");
+        } else if (asBoolean(downloadClick.get("clicked"), false)) {
+            result.put("status", "download_clicked_without_download_event");
+        } else if (!asBoolean(viewDownloadClick.get("clicked"), false)) {
+            result.put("status", "view_download_control_not_found");
+        } else {
+            result.put("status", "download_control_not_found");
+        }
+        return result;
+    }
+
+    private static Map<String, Object> selectFirstMatchingOption(Page page, List<String> selectors, String requested, String source) {
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("source", source);
+        result.put("requested", requested);
+        result.put("selected", false);
+        List<Map<String, Object>> attempts = new ArrayList<>();
+        result.put("attempts", attempts);
+        for (String selector : selectors) {
+            try {
+                Locator locator = page.locator(selector);
+                int count = Math.min(locator.count(), 5);
+                for (int index = 0; index < count; index++) {
+                    Locator candidate = locator.nth(index);
+                    if (!candidate.isVisible()) {
+                        continue;
+                    }
+                    Object evaluated = candidate.evaluate("""
+                            (select, requestedValue) => {
+                              const clean = (value) => String(value || '').replace(/^A\\.Y\\.\\s*/i, '').replace(/\\s+/g, ' ').trim();
+                              const compact = (value) => clean(value).toLowerCase();
+                              if (!(select instanceof HTMLSelectElement)) {
+                                return { selected: false, reason: 'not_select' };
+                              }
+                              const requested = compact(requestedValue);
+                              const options = Array.from(select.options || []).filter((option) =>
+                                !option.disabled && clean(option.value || option.textContent || option.label)
+                              );
+                              let option = null;
+                              if (requested) {
+                                option = options.find((candidate) =>
+                                  compact(candidate.value) === requested ||
+                                  compact(candidate.textContent) === requested ||
+                                  compact(candidate.label) === requested
+                                ) || options.find((candidate) =>
+                                  compact(candidate.value).includes(requested) ||
+                                  compact(candidate.textContent).includes(requested) ||
+                                  compact(candidate.label).includes(requested)
+                                );
+                              }
+                              option = option || options[0] || null;
+                              if (!option) return { selected: false, reason: 'no_options' };
+                              select.value = option.value;
+                              select.dispatchEvent(new Event('input', { bubbles: true }));
+                              select.dispatchEvent(new Event('change', { bubbles: true }));
+                              return {
+                                selected: true,
+                                value: String(option.value || ''),
+                                label: clean(option.textContent || option.label || option.value)
+                              };
+                            }
+                            """, requested);
+                    Map<String, Object> attempt = normalizeJsMap(evaluated);
+                    attempt.put("selector", selector);
+                    attempt.put("index", index);
+                    attempts.add(attempt);
+                    if (asBoolean(attempt.get("selected"), false)) {
+                        result.put("selected", true);
+                        result.put("selector", selector);
+                        result.put("index", index);
+                        result.put("value", firstText(attempt.get("value")));
+                        result.put("label", firstText(attempt.get("label")));
+                        return result;
+                    }
+                }
+            } catch (RuntimeException ex) {
+                Map<String, Object> attempt = new LinkedHashMap<>();
+                attempt.put("selector", selector);
+                attempt.put("error", firstText(ex.getMessage(), ex.toString()));
+                attempts.add(attempt);
+            }
+        }
+        return result;
+    }
+
+    private static Map<String, Object> normalizeJsMap(Object value) {
+        Map<String, Object> normalized = new LinkedHashMap<>();
+        if (value instanceof Map<?, ?> map) {
+            for (Map.Entry<?, ?> entry : map.entrySet()) {
+                normalized.put(String.valueOf(entry.getKey()), entry.getValue());
+            }
+        }
+        return normalized;
+    }
+
+    private static String incomeTaxAuthStatus(Page page) {
+        if (incomeTaxLoginPageLikely(page)) {
+            return "login_required";
+        }
+        String url = safeUrl(page).toLowerCase(Locale.ROOT);
+        if (url.contains("dashboard") || url.contains("view26as") || url.contains("view26asthrdprty") || url.contains("tdscpc.gov.in")) {
+            return "authenticated_or_portal_page";
+        }
+        return "unknown";
+    }
+
+    private static boolean incomeTaxLoginPageLikely(Page page) {
+        String url = safeUrl(page).toLowerCase(Locale.ROOT);
+        if (url.contains("/login")) {
+            return true;
+        }
+        try {
+            return page.locator("input[id*='panAdhaarUserId' i], input[name*='userId' i], input[placeholder*='PAN' i], input[type='password']").count() > 0;
+        } catch (RuntimeException ignored) {
+            return false;
+        }
+    }
+
+    private static String normalizeForm26asViewAs(String value) {
+        String normalized = firstText(value, "PDF").toUpperCase(Locale.ROOT);
+        return Set.of("HTML", "TEXT", "PDF").contains(normalized) ? normalized : "PDF";
+    }
+
+    private static boolean incomeTaxAutoClickEnabled(Map<String, Object> job) {
+        String value = firstText(jobValue(job, "income_tax_auto_click"), jobValue(job, "incomeTaxAutoClick"), jobValue(job, "auto_click"), jobValue(job, "autoClick"));
+        if (value.isBlank()) {
+            return true;
+        }
+        return Set.of("1", "true", "yes", "y", "on").contains(value.toLowerCase(Locale.ROOT));
+    }
+
     private static String gstImsAvailableDownloadFixtureHtml() {
         return """
                 <!doctype html>
@@ -1251,6 +1557,46 @@ public final class BrowserRuntime {
                         row.classList.add('selected');
                         row.setAttribute('aria-selected', 'true');
                       });
+                    });
+                  </script>
+                </body>
+                </html>
+                """;
+    }
+
+    private static String incomeTaxForm26asFixtureHtml() {
+        return """
+                <!doctype html>
+                <html>
+                <head>
+                  <title>Income Tax Form 26AS Fixture</title>
+                </head>
+                <body>
+                  <h1>Form 26AS</h1>
+                  <label for="AssessmentYearDropDown">Assessment Year</label>
+                  <select id="AssessmentYearDropDown">
+                    <option value="">--Select--</option>
+                    <option value="2024">A.Y. 2024-25</option>
+                    <option value="2025">A.Y. 2025-26</option>
+                  </select>
+                  <label for="viewType">View As</label>
+                  <select id="viewType">
+                    <option value="HTML">HTML</option>
+                    <option value="TEXT">TEXT</option>
+                    <option value="PDF">PDF</option>
+                  </select>
+                  <button id="btnSubmit" type="button">View / Download</button>
+                  <div id="download-area"></div>
+                  <script>
+                    document.getElementById('btnSubmit').addEventListener('click', function () {
+                      var existing = document.getElementById('pdfBtn');
+                      if (existing) return;
+                      var anchor = document.createElement('a');
+                      anchor.id = 'pdfBtn';
+                      anchor.textContent = 'Export as PDF';
+                      anchor.download = 'form26as-2025-26.pdf';
+                      anchor.href = 'data:application/pdf,%25PDF-1.4%0A%25Edox%20Form26AS%20fixture%0A';
+                      document.getElementById('download-area').appendChild(anchor);
                     });
                   </script>
                 </body>

@@ -25,7 +25,7 @@ Reason: GST, TRACES, Income Tax, and similar portals need user-machine browser a
 - Retired Node/Playwright worker and C# launcher are archived under `dump/browser-automation-agent-node-reference`.
 - Browser agent default local API URL has been moved to Java backend port `8126`.
 - Legacy Tally Collector has been retired; only Tally Collector V2 remains active.
-- Go 1 through Go 13 are complete.
+- Go 1 through Go 14 are complete.
 
 ## Estimated Goes
 
@@ -427,13 +427,46 @@ Result:
 - Final `download_file_count` was `1`.
 - This proves Java TRACES selector/download plumbing, not live TRACES portal selector parity.
 
+Next:
+- Go 14: add Income Tax post-login/Form 26AS foundation unless the user is ready to run a live GST or TRACES browser UAT.
+
+### 2026-06-22 - Go 14 Completed
+
+Completed:
+- Added Java backend action support for:
+  - `income_tax_form26as`
+  - `income_tax_form26as_download_wait`
+- Updated Java local agent capabilities to advertise the new Income Tax actions.
+- Added Java Form 26AS navigation targets for Income Tax and redirected TRACES Form 26AS pages.
+- Added visible-browser Form 26AS automation that can:
+  - select assessment year,
+  - select view type,
+  - click the Form 26AS view/download control,
+  - click the PDF/download control,
+  - save captured browser downloads into the job downloads directory.
+- Added `--income-tax-26as-self-test` CLI command.
+- Added a local Income Tax Form 26AS fixture page for selector/download validation.
+- Updated Java browser-agent README with Income Tax action names, payload example, and self-test command.
+
+Verification:
+- `..\..\.tmp\apache-maven-3.9.9\bin\mvn.cmd -q compile` in `modules/browser_automation_agent_java`.
+- `..\..\.tmp\apache-maven-3.9.9\bin\mvn.cmd -q exec:java "-Dexec.args=--income-tax-26as-self-test"` in `modules/browser_automation_agent_java` with `EDOX_AGENT_DEFAULT_HEADLESS=true`.
+- `..\..\.tmp\apache-maven-3.9.9\bin\mvn.cmd -q -Dtest=WorkstationAgentServiceTest test` in `platform/java-backend`.
+
+Result:
+- Local fixture self-test completed successfully.
+- Assessment year `2025-26` and view type `PDF` were selected.
+- The Form 26AS view/download path was clicked.
+- `form26as-2025-26.pdf` was captured and saved.
+- Final `download_file_count` was `1`.
+- This proves Java Income Tax Form 26AS selector/download plumbing, not live portal selector parity.
+
 Remaining Goes:
-- Go 14: Income Tax post-login / Form 26AS download foundation and local selector self-test.
 - Go 15: final package rebuild, Java browser-agent end-to-end smoke, docs/readiness cleanup.
 - External validation go: live GST/TRACES/Income Tax UAT with user-completed CAPTCHA/OTP when credentials are available.
 
 Next:
-- Go 14: add Income Tax post-login/Form 26AS foundation unless the user is ready to run a live GST or TRACES browser UAT.
+- Go 15: rebuild the Java browser-agent package, run final smoke checks against the Java backend contract, and close readiness documentation.
 
 ## Go 1 - Cleanup Commit And Skeleton
 
@@ -644,6 +677,25 @@ Acceptance:
 - Java agent advertises and compiles with the new TRACES actions.
 - `--traces-download-self-test` runs without backend pairing.
 - Self-test saves exactly one expected ZIP file.
+- Portal CAPTCHA/OTP remains manual.
+
+## Go 14 - Income Tax Form 26AS Foundation
+
+Status: Completed on 2026-06-22
+
+Scope:
+- Add Income Tax Form 26AS-specific browser-agent actions.
+- Open Income Tax Form 26AS target pages after manual login.
+- Select assessment year and view type from visible Form 26AS controls.
+- Click Form 26AS view/download controls.
+- Capture PDF download from the visible browser download event.
+- Add local fixture-based self-test.
+
+Acceptance:
+- Backend can queue `income_tax_form26as` and `income_tax_form26as_download_wait`.
+- Java agent advertises and compiles with the new Income Tax actions.
+- `--income-tax-26as-self-test` runs without backend pairing.
+- Self-test saves exactly one expected PDF file.
 - Portal CAPTCHA/OTP remains manual.
 
 ## Risks And Controls

@@ -53,7 +53,9 @@ public class WorkstationAgentService {
             "gst_returns_dashboard",
             "gst_ims_download_wait",
             "traces_requested_downloads",
-            "traces_download_wait"
+            "traces_download_wait",
+            "income_tax_form26as",
+            "income_tax_form26as_download_wait"
     );
     private static final List<String> STATE_KEYS = List.of(
             "syncRuns",

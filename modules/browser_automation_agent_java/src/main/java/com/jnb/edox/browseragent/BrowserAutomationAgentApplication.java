@@ -45,6 +45,14 @@ public final class BrowserAutomationAgentApplication {
                 System.out.println("result=" + JsonSupport.toJson(result));
                 return;
             }
+            if (hasArg(args, "--income-tax-26as-self-test")) {
+                Map<String, Object> result = new BrowserRuntime(config).incomeTaxForm26asSelfTest();
+                System.out.println("status=income_tax_26as_self_test_ok");
+                System.out.println("download_file_count=" + firstText(result.get("download_file_count")));
+                System.out.println("downloads_dir=" + firstText(result.get("downloads_dir")));
+                System.out.println("result=" + JsonSupport.toJson(result));
+                return;
+            }
 
             AutomationAgentClient client = new AutomationAgentClient(config);
             if (!config.agentToken().isBlank()) {
