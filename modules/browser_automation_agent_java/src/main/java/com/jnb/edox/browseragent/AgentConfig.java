@@ -102,7 +102,7 @@ public record AgentConfig(
     }
 
     public Map<String, Object> capabilitiesPayload() {
-        List<String> actions = List.of("smoke_open_portal", "open_login", "prepare_login", "login_wait", "download_wait");
+        List<String> actions = List.of("smoke_open_portal", "open_login", "prepare_login", "login_wait", "download_wait", "gst_returns_dashboard", "gst_ims_download_wait");
         return Map.of(
                 "visible_concurrency", visibleConcurrency,
                 "headless_concurrency", headlessConcurrency,

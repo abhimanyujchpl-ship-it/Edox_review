@@ -6,7 +6,7 @@ This module is intentionally separate from `platform/java-backend`. The Spring B
 
 ## Current Status
 
-Go 9 baseline is in place:
+Go 10 baseline is in place:
 
 - Maven Java project.
 - Java entry point.
@@ -40,11 +40,15 @@ Go 9 baseline is in place:
   - `prepare_login`
   - `login_wait`
   - `download_wait`
+- GST post-login actions are wired:
+  - `gst_returns_dashboard`
+  - `gst_ims_download_wait`
 - Persistent portal profiles are stored by `session_key`.
 - Login prefill supports GST, TRACES, and Income Tax selectors.
 - Results include redacted prefill metadata, portal state, screenshot path, profile path, and downloaded-file inventory.
+- GST post-login results include returns/IMS navigation attempts and GST auth status.
 
-Portal-specific post-login navigation and fully scripted downloads come in later goes.
+Fully scripted portal download clicks and parsing come in later goes.
 
 ## Run
 
@@ -110,7 +114,7 @@ $env:EDOX_AGENT_MODULES = "traces"
 powershell -ExecutionPolicy Bypass -File .\run_agent_java.ps1 --once
 ```
 
-The Go 9 runtime supports these actions for `gst`, `traces`, and `income_tax`:
+The Go 10 runtime supports these actions for `gst`, `traces`, and `income_tax`:
 
 - `smoke_open_portal`
 - `open_login`
@@ -118,7 +122,14 @@ The Go 9 runtime supports these actions for `gst`, `traces`, and `income_tax`:
 - `login_wait`
 - `download_wait`
 
+GST additionally supports:
+
+- `gst_returns_dashboard`
+- `gst_ims_download_wait`
+
 `prepare_login` and `login_wait` open the visible portal, optionally prefill username/password from the job payload, wait for the user to complete CAPTCHA/OTP/manual submit, then persist the browser profile. `download_wait` opens the same visible portal profile and records files created in the job download directory while the user performs the portal download.
+
+`gst_returns_dashboard` and `gst_ims_download_wait` reuse the same persistent GST browser profile. They can prefill GST credentials, wait for manual CAPTCHA/OTP when the login page is visible, navigate through GST services/returns/IMS URLs, and record files created during the wait window. The user still handles portal CAPTCHA/OTP and any portal-side generate/download click in the visible browser.
 
 Useful job payload keys:
 
@@ -128,6 +139,20 @@ Useful job payload keys:
   "username": "portal user id",
   "password": "portal password",
   "manual_wait_ms": 60000
+}
+```
+
+GST IMS payload example:
+
+```json
+{
+  "session_key": "29ABCDE1234F1Z5",
+  "gstin": "29ABCDE1234F1Z5",
+  "gst_username": "gst portal user",
+  "gst_password": "gst portal password",
+  "manual_login_wait_ms": 45000,
+  "manual_download_wait_ms": 60000,
+  "gst_target": "ims_offline_download"
 }
 ```
 

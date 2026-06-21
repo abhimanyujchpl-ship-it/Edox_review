@@ -25,7 +25,7 @@ Reason: GST, TRACES, Income Tax, and similar portals need user-machine browser a
 - Retired Node/Playwright worker and C# launcher are archived under `dump/browser-automation-agent-node-reference`.
 - Browser agent default local API URL has been moved to Java backend port `8126`.
 - Legacy Tally Collector has been retired; only Tally Collector V2 remains active.
-- Go 1 through Go 9 are complete.
+- Go 1 through Go 10 are complete.
 
 ## Estimated Goes
 
@@ -299,6 +299,8 @@ Completed:
 Verification:
 - `..\..\.tmp\apache-maven-3.9.9\bin\mvn.cmd -q compile` in `modules/browser_automation_agent_java`.
 - `..\..\.tmp\apache-maven-3.9.9\bin\mvn.cmd -q -Dtest=WorkstationAgentServiceTest test` in `platform/java-backend`.
+- `..\..\.tmp\apache-maven-3.9.9\bin\mvn.cmd -q test` in `platform/java-backend`.
+- `..\..\.tmp\apache-maven-3.9.9\bin\mvn.cmd -q exec:java "-Dexec.args=--bootstrap-only"` in `modules/browser_automation_agent_java`.
 
 Result:
 - Java browser agent can now accept credential-aware portal jobs without moving secrets into logs/results.
@@ -307,6 +309,35 @@ Result:
 
 Next:
 - Go 10: add portal-specific post-login navigation/download routines one portal at a time, starting with the highest-priority portal flow.
+
+### 2026-06-21 - Go 10 Completed
+
+Completed:
+- Added Java backend action support for GST post-login browser routines:
+  - `gst_returns_dashboard`
+  - `gst_ims_download_wait`
+- Updated Java local agent capabilities to advertise the new GST actions.
+- Added GST services, returns dashboard, returns profile manager, IMS dashboard, and IMS offline download target URLs.
+- Added GST post-login navigation attempts with result diagnostics.
+- Added GST auth status reporting so results show whether login is still required or an authenticated portal page was reached.
+- Added separate login and download wait controls:
+  - `manual_login_wait_ms`
+  - `manual_download_wait_ms`
+- Kept GST CAPTCHA/OTP and portal-side generate/download clicks as visible user actions.
+- Added backend contract test coverage for the new GST queued job action.
+- Updated Java browser-agent README with GST IMS payload example and runtime boundary.
+
+Verification:
+- `..\..\.tmp\apache-maven-3.9.9\bin\mvn.cmd -q compile` in `modules/browser_automation_agent_java`.
+- `..\..\.tmp\apache-maven-3.9.9\bin\mvn.cmd -q -Dtest=WorkstationAgentServiceTest test` in `platform/java-backend`.
+
+Result:
+- Java browser agent has the first GST-specific post-login workflow foundation.
+- The action can reuse the persistent GST browser profile, wait for login when required, navigate to returns/IMS pages, and inventory downloaded files.
+- Full GST IMS button-click automation and parser-level parity remain future work because portal behavior must be verified against a live GST account.
+
+Next:
+- Go 11: either add GST IMS selector/button automation after live portal verification, or start the next portal-specific routine for TRACES/Income Tax using the same Java local-agent pattern.
 
 ## Go 1 - Cleanup Commit And Skeleton
 
@@ -450,6 +481,23 @@ Acceptance:
 - Java agent advertises and compiles with the new actions.
 - Java runtime does not leak password values in result payloads.
 - Manual CAPTCHA/OTP remains a user action in the visible browser.
+
+## Go 10 - GST Post-Login Download Foundation
+
+Status: Completed on 2026-06-21
+
+Scope:
+- Add GST-specific post-login action names to the Java backend and Java local agent.
+- Reuse credential-aware persistent browser profiles for GST.
+- Navigate GST services, returns, IMS dashboard, and IMS offline download URLs after manual login.
+- Add GST-specific navigation diagnostics and auth status to job results.
+- Inventory files created during the GST IMS wait window.
+
+Acceptance:
+- Backend can queue `gst_returns_dashboard` and `gst_ims_download_wait`.
+- Java agent advertises and compiles with the new GST actions.
+- Java runtime keeps CAPTCHA/OTP and portal generate/download clicks as visible user actions.
+- Results include GST navigation attempts, auth status, screenshot, and downloaded-file inventory.
 
 ## Risks And Controls
 

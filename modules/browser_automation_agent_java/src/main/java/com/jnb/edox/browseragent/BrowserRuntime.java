@@ -22,8 +22,15 @@ import java.util.Set;
 import java.util.stream.Stream;
 
 public final class BrowserRuntime {
-    private static final Set<String> SUPPORTED_ACTIONS = Set.of("smoke_open_portal", "open_login", "prepare_login", "login_wait", "download_wait");
-    private static final Set<String> CREDENTIAL_AWARE_ACTIONS = Set.of("prepare_login", "login_wait", "download_wait");
+    private static final Set<String> SUPPORTED_ACTIONS = Set.of("smoke_open_portal", "open_login", "prepare_login", "login_wait", "download_wait", "gst_returns_dashboard", "gst_ims_download_wait");
+    private static final Set<String> CREDENTIAL_AWARE_ACTIONS = Set.of("prepare_login", "login_wait", "download_wait", "gst_returns_dashboard", "gst_ims_download_wait");
+    private static final Set<String> GST_POST_LOGIN_ACTIONS = Set.of("gst_returns_dashboard", "gst_ims_download_wait");
+    private static final String GST_SERVICES_DASHBOARD_URL = "https://services.gst.gov.in/services/auth/dashboard";
+    private static final String GST_SERVICES_FOWELCOME_URL = "https://services.gst.gov.in/services/auth/fowelcome";
+    private static final String GST_RETURNS_DASHBOARD_URL = "https://return.gst.gov.in/returns/auth/dashboard";
+    private static final String GST_RETURNS_MANAGER_URL = "https://return.gst.gov.in/returns/auth/managertnprofile";
+    private static final String GST_IMS_DASHBOARD_URL = "https://return.gst.gov.in/imsweb/auth/imsDashboard";
+    private static final String GST_IMS_OFFLINE_DOWNLOAD_URL = "https://return.gst.gov.in/imsweb/auth/imsoffline/download";
     private static final Map<String, PortalDefinition> PORTALS = Map.of(
             "gst", new PortalDefinition("gst", "gst-open-login-2026-05-26", WaitUntilState.DOMCONTENTLOADED, List.of(
                     "https://services.gst.gov.in/services/login"
@@ -121,16 +128,27 @@ public final class BrowserRuntime {
 
                 Map<String, Object> prefill = Map.of();
                 long manualWaitMs = 0L;
-                if ("prepare_login".equals(action) || "login_wait".equals(action)) {
+                Map<String, Object> gstNavigation = Map.of();
+                if ("prepare_login".equals(action) || "login_wait".equals(action) || GST_POST_LOGIN_ACTIONS.contains(action)) {
                     prefill = prefillCredentials(page, portal, job);
-                    manualWaitMs = manualWaitMillis(job, 45000L);
-                    if (manualWaitMs > 0) {
-                        page.waitForTimeout(manualWaitMs);
+                    long loginWaitMs = loginWaitMillis(job, 45000L);
+                    if (shouldWaitForManualLogin(page, portal) && loginWaitMs > 0) {
+                        page.waitForTimeout(loginWaitMs);
+                        manualWaitMs += loginWaitMs;
+                    }
+                }
+                if (GST_POST_LOGIN_ACTIONS.contains(action)) {
+                    gstNavigation = navigateGstPostLogin(page, action, job, attemptedUrls, timeout);
+                    long downloadWaitMs = "gst_ims_download_wait".equals(action) ? downloadWaitMillis(job, 60000L) : downloadWaitMillis(job, 15000L);
+                    if (downloadWaitMs > 0) {
+                        page.waitForTimeout(downloadWaitMs);
+                        manualWaitMs += downloadWaitMs;
                     }
                 } else if ("download_wait".equals(action)) {
-                    manualWaitMs = manualWaitMillis(job, 60000L);
-                    if (manualWaitMs > 0) {
-                        page.waitForTimeout(manualWaitMs);
+                    long downloadWaitMs = downloadWaitMillis(job, 60000L);
+                    if (downloadWaitMs > 0) {
+                        page.waitForTimeout(downloadWaitMs);
+                        manualWaitMs += downloadWaitMs;
                     }
                 }
 
@@ -161,6 +179,9 @@ public final class BrowserRuntime {
                 result.put("portal_state", portalState(page, portal));
                 result.put("downloaded_files", newDownloads);
                 result.put("download_file_count", newDownloads.size());
+                if (!gstNavigation.isEmpty()) {
+                    result.put("gst_navigation", gstNavigation);
+                }
                 if (CREDENTIAL_AWARE_ACTIONS.contains(action)) {
                     result.put("manual_step_required", true);
                     result.put("manual_step", manualStep(action, portal.moduleKey()));
@@ -411,22 +432,125 @@ public final class BrowserRuntime {
     }
 
     private static String manualStep(String action, String module) {
+        if ("gst_ims_download_wait".equals(action)) {
+            return "Complete GST login if required, then use the visible GST IMS page to generate or download the selected IMS file before the wait window ends.";
+        }
+        if ("gst_returns_dashboard".equals(action)) {
+            return "Complete GST login if required; the agent will open the GST returns dashboard using the same visible browser profile.";
+        }
         if ("download_wait".equals(action)) {
             return "Use the visible " + module + " browser window to start the required portal download before the wait window ends.";
         }
         return "Use the visible " + module + " browser window to complete CAPTCHA/OTP and submit login before the wait window ends.";
     }
 
-    private static long manualWaitMillis(Map<String, Object> job, long fallback) {
-        Object value = firstText(jobValue(job, "manual_wait_ms"), jobValue(job, "manualWaitMs"));
-        if (firstText(value).isBlank()) {
-            return fallback;
+    private static Map<String, Object> navigateGstPostLogin(Page page, String action, Map<String, Object> job, List<String> attemptedUrls, double timeout) {
+        String requestedTarget = firstText(jobValue(job, "gst_target"), jobValue(job, "gstTarget"), jobValue(job, "target"));
+        List<String> targets = gstTargetUrls(action, requestedTarget);
+        List<Map<String, Object>> attempts = new ArrayList<>();
+        RuntimeException lastFailure = null;
+        String reachedUrl = "";
+
+        for (String url : targets) {
+            attemptedUrls.add(url);
+            Map<String, Object> attempt = new LinkedHashMap<>();
+            attempt.put("url", url);
+            try {
+                page.navigate(url, new Page.NavigateOptions()
+                        .setWaitUntil(WaitUntilState.DOMCONTENTLOADED)
+                        .setTimeout(timeout));
+                waitForBody(page);
+                page.waitForTimeout(1000);
+                reachedUrl = safeUrl(page);
+                attempt.put("success", true);
+                attempt.put("final_url", reachedUrl);
+                attempts.add(attempt);
+                if (!gstLoginPageLikely(page)) {
+                    break;
+                }
+            } catch (RuntimeException ex) {
+                lastFailure = ex;
+                attempt.put("success", false);
+                attempt.put("error", firstText(ex.getMessage(), ex.toString()));
+                attempts.add(attempt);
+            }
+        }
+
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("action", action);
+        result.put("target", firstText(requestedTarget, "gst_ims_download_wait".equals(action) ? "ims_offline_download" : "returns_dashboard"));
+        result.put("attempts", attempts);
+        result.put("final_url", firstText(reachedUrl, safeUrl(page)));
+        result.put("auth_status", gstAuthStatus(page));
+        if (lastFailure != null && reachedUrl.isBlank()) {
+            result.put("last_error", firstText(lastFailure.getMessage(), lastFailure.toString()));
+        }
+        return result;
+    }
+
+    private static List<String> gstTargetUrls(String action, String requestedTarget) {
+        String target = firstText(requestedTarget).toLowerCase(Locale.ROOT).replace("-", "_");
+        if ("gst_ims_download_wait".equals(action) || Set.of("ims", "ims_dashboard", "ims_offline_download", "offline_download").contains(target)) {
+            return List.of(GST_SERVICES_DASHBOARD_URL, GST_RETURNS_DASHBOARD_URL, GST_IMS_DASHBOARD_URL, GST_IMS_OFFLINE_DOWNLOAD_URL);
+        }
+        if (Set.of("services", "services_dashboard", "dashboard").contains(target)) {
+            return List.of(GST_SERVICES_DASHBOARD_URL, GST_SERVICES_FOWELCOME_URL);
+        }
+        return List.of(GST_SERVICES_DASHBOARD_URL, GST_RETURNS_MANAGER_URL, GST_RETURNS_DASHBOARD_URL);
+    }
+
+    private static String gstAuthStatus(Page page) {
+        if (gstLoginPageLikely(page)) {
+            return "login_required";
+        }
+        String url = safeUrl(page).toLowerCase(Locale.ROOT);
+        if (url.contains("/auth/") || url.contains("return.gst.gov.in")) {
+            return "authenticated_or_portal_page";
+        }
+        return "unknown";
+    }
+
+    private static boolean gstLoginPageLikely(Page page) {
+        String url = safeUrl(page).toLowerCase(Locale.ROOT);
+        if (url.contains("/services/login") || url.contains("#/login")) {
+            return true;
         }
         try {
-            return Math.max(0L, Long.parseLong(firstText(value)));
-        } catch (NumberFormatException ex) {
-            return fallback;
+            return page.locator("#username, #user_pass, input[name='username'], input[name='user_pass']").count() > 0;
+        } catch (RuntimeException ignored) {
+            return false;
         }
+    }
+
+    private static boolean shouldWaitForManualLogin(Page page, PortalDefinition portal) {
+        if ("gst".equals(portal.moduleKey()) && gstLoginPageLikely(page)) {
+            return true;
+        }
+        Object loginPageLikely = portalState(page, portal).get("login_page_likely");
+        return loginPageLikely instanceof Boolean bool && bool;
+    }
+
+    private static long loginWaitMillis(Map<String, Object> job, long fallback) {
+        return configuredMillis(job, fallback, "manual_login_wait_ms", "login_wait_ms", "manualWaitMs", "manual_wait_ms");
+    }
+
+    private static long downloadWaitMillis(Map<String, Object> job, long fallback) {
+        return configuredMillis(job, fallback, "manual_download_wait_ms", "download_wait_ms", "manualWaitMs", "manual_wait_ms");
+    }
+
+    private static long configuredMillis(Map<String, Object> job, long fallback, String... keys) {
+        for (String key : keys) {
+            String text = firstText(jobValue(job, key));
+            if (text.isBlank()) {
+                continue;
+            }
+            try {
+                return Math.max(0L, Long.parseLong(text));
+            } catch (NumberFormatException ignored) {
+                return fallback;
+            }
+        }
+        return fallback;
     }
 
     private static NavigationResult navigateWithFallback(BrowserContext context, PageRef pageRef, PortalDefinition portal, List<String> attemptedUrls, double timeout) {

@@ -250,6 +250,18 @@ class WorkstationAgentServiceTest {
                 .containsEntry("status", "queued")
                 .containsEntry("module", "income_tax")
                 .containsEntry("action", "prepare_login");
+
+        Map<String, Object> gstDownloadQueued = map(service.handleAutomation(authentication, "POST", "/jobs", Map.of(), Map.of(
+                "module", "gst",
+                "action", "gst_ims_download_wait",
+                "requires_user", true,
+                "headless", false,
+                "payload", Map.of("session_key", "29ABCDE1234F1Z5", "gstin", "29ABCDE1234F1Z5")
+        ), null, null, "http://127.0.0.1:8126/api"));
+        assertThat(map(gstDownloadQueued.get("job")))
+                .containsEntry("status", "queued")
+                .containsEntry("module", "gst")
+                .containsEntry("action", "gst_ims_download_wait");
     }
 
     @Test
