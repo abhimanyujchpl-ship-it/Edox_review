@@ -59,6 +59,7 @@ test-results/
 .playwright-mcp/
 dump/runtime-data/tmp-root/
 dump/runtime-data/vite-root/
+dump/tmp/
 dump/test-artifacts/playwright-test-results/
 dump/python-backend-reference/local-ignored/
 GSTDownloads/

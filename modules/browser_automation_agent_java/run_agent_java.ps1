@@ -11,7 +11,13 @@ try {
     } else {
         mvn -q compile
     }
+    if ($LASTEXITCODE -ne 0) {
+        exit $LASTEXITCODE
+    }
     java -cp "target\classes" com.jnb.edox.browseragent.BrowserAutomationAgentApplication
+    if ($LASTEXITCODE -ne 0) {
+        exit $LASTEXITCODE
+    }
 } finally {
     Pop-Location
 }

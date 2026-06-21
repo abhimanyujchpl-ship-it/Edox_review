@@ -25,7 +25,7 @@ Reason: GST, TRACES, Income Tax, and similar portals need user-machine browser a
 - Current Windows launcher is C#.
 - Browser agent default local API URL has been moved to Java backend port `8126`.
 - Legacy Tally Collector has been retired; only Tally Collector V2 remains active.
-- Go 1 is complete. Go 2 is next.
+- Go 1 and Go 2 are complete. Go 3 is next.
 
 ## Estimated Goes
 
@@ -60,6 +60,33 @@ Result:
 Next:
 - Go 2: persisted local config/state, validation, and logs directory creation.
 
+### 2026-06-21 - Go 2 Completed
+
+Completed:
+- Added persisted local config/state storage.
+- Added `agent_config.properties` and `agent_state.properties` handling.
+- Added stable generated agent id persistence.
+- Added config, state, logs, and downloads path reporting.
+- Added runtime logs/downloads directory creation.
+- Added API URL validation with clear `status=config_error` output.
+- Updated PowerShell launcher to propagate Maven/Java nonzero exit codes.
+- Updated Java agent README with local file locations and env overrides.
+
+Verification:
+- `..\..\.tmp\apache-maven-3.9.9\bin\mvn.cmd -q compile`
+- `powershell -ExecutionPolicy Bypass -File .\run_agent_java.ps1` with `EDOX_AGENT_WORK_DIR` under `dump\tmp\browser-agent-java-go2`
+- Re-ran the launcher against the same work dir to confirm the generated `agent_id` remained stable.
+- Ran launcher with `EDOX_AGENT_API_BASE=not-a-url` to confirm clear validation failure and nonzero script result.
+
+Result:
+- Agent can start with environment or persisted local settings.
+- Agent creates config/state/logs/download directories.
+- Agent id is stable across runs.
+- Invalid API base URL is rejected before backend work begins.
+
+Next:
+- Go 3: backend pairing/register HTTP client and token persistence.
+
 ## Go 1 - Cleanup Commit And Skeleton
 
 Status: Completed on 2026-06-21
@@ -78,7 +105,7 @@ Acceptance:
 
 ## Go 2 - Agent Configuration And Local State
 
-Status: Next
+Status: Completed on 2026-06-21
 
 Scope:
 - Add local config storage under `%LOCALAPPDATA%\Edox\BrowserAutomationAgentJava`.
@@ -93,7 +120,7 @@ Acceptance:
 
 ## Go 3 - Backend Pairing Contract
 
-Status: Pending
+Status: Next
 
 Scope:
 - Implement HTTP client for Java Spring Boot backend.

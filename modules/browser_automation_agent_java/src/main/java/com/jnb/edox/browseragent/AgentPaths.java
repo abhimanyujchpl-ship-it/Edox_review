@@ -1,5 +1,7 @@
 package com.jnb.edox.browseragent;
 
+import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 
 public final class AgentPaths {
@@ -27,6 +29,24 @@ public final class AgentPaths {
 
     public static Path logsDir() {
         return rootDir().resolve("logs");
+    }
+
+    public static Path downloadsDir() {
+        return rootDir().resolve("downloads");
+    }
+
+    public static Path configPath() {
+        return rootDir().resolve("agent_config.properties");
+    }
+
+    public static Path statePath() {
+        return rootDir().resolve("agent_state.properties");
+    }
+
+    public static void ensureDirectories() throws IOException {
+        Files.createDirectories(rootDir());
+        Files.createDirectories(logsDir());
+        Files.createDirectories(downloadsDir());
     }
 
     private static String clean(String value) {

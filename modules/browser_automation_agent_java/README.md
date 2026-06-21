@@ -6,15 +6,19 @@ This module is intentionally separate from `platform/java-backend`. The Spring B
 
 ## Current Status
 
-Go 1 skeleton is in place:
+Go 2 baseline is in place:
 
 - Maven Java project.
 - Java entry point.
 - Environment-based API base configuration.
 - Local agent root path detection.
 - Development run scripts.
+- Persisted local config/state files.
+- Stable generated agent id.
+- Runtime logs/downloads directory creation.
+- Config validation with nonzero launcher failure for invalid API URLs.
 
-Browser execution, pairing, heartbeat, job polling, and packaging come in later goes.
+Browser execution, backend pairing, heartbeat, job polling, and packaging come in later goes.
 
 ## Run
 
@@ -46,3 +50,30 @@ powershell -ExecutionPolicy Bypass -File .\run_agent_java.ps1
 ## Planned Runtime Boundary
 
 Keep this agent local to the user's workstation. Do not move visible portal browser execution into the central Spring Boot backend process.
+
+## Local Files
+
+By default, Windows local files are under:
+
+```text
+%LOCALAPPDATA%\Edox\BrowserAutomationAgentJava
+```
+
+Important files:
+
+- `agent_config.properties`: editable local settings.
+- `agent_state.properties`: generated agent id and future pairing token state.
+- `logs`: local runtime logs directory.
+- `downloads`: browser download directory.
+
+Supported environment overrides:
+
+- `EDOX_AGENT_API_BASE`
+- `EDOX_AGENT_ID`
+- `EDOX_AGENT_TOKEN`
+- `EDOX_AGENT_BROWSER_CHANNEL`
+- `EDOX_AGENT_VISIBLE_BROWSER`
+- `EDOX_AGENT_DEFAULT_HEADLESS`
+- `EDOX_AGENT_POLL_INTERVAL_MS`
+- `EDOX_AGENT_WORK_DIR`
+- `EDOX_AGENT_DOWNLOAD_DIR`
