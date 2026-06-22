@@ -112,3 +112,16 @@ Initial remaining blockers before approvals:
 - direct Java login passed,
 - frontend-proxy login passed,
 - status remained `blocked` only because production environment preflight pass is not recorded.
+
+2026-06-22 final local rerun after production-preflight pass:
+
+- production-preflight script passed against the updated local `.env`,
+- latest Java backend package passed with `95` tests,
+- packaged Java was restarted on `8126` with Flyway enabled for validation,
+- direct Java health passed,
+- direct Java DB readiness passed with Flyway version `11`, state `SUCCESS`,
+- frontend `/api` proxy to Java passed,
+- frontend Java DB readiness passed with Flyway version `11`, state `SUCCESS`,
+- direct Java login passed,
+- frontend-proxy login passed,
+- status `passed` with `-ProductionEnvPreflightPassed -FailOnBlocker`.

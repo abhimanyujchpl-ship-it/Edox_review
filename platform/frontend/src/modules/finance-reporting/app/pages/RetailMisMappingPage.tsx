@@ -67,6 +67,10 @@ type LedgerCompareRow = {
 const ALLOCABLE_VALUE = "__ALLOCABLE__";
 const LEDGER_FETCH_GROUPS = ["Indirect Expenses", "Direct Expenses", "Other Income", "Sales", "Sales Accounts"] as const;
 
+function isPresent<T>(value: T | null | undefined): value is T {
+  return value != null;
+}
+
 function fmtNumber(value: number): string {
   return new Intl.NumberFormat("en-IN", { maximumFractionDigits: 0 }).format(Number(value || 0));
 }
@@ -98,7 +102,7 @@ function toConnectorRows(items: any[], fetchedAt: string): ConnectorCostCentreRo
         fetchedAt,
       };
     })
-    .filter(Boolean)
+    .filter(isPresent)
     .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
 }
 
@@ -150,7 +154,7 @@ function toConnectorLedgerRows(items: any[], fetchedAt: string): ConnectorLedger
         fetchedAt,
       };
     })
-    .filter(Boolean)
+    .filter(isPresent)
     .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
 }
 
@@ -586,7 +590,7 @@ export default function RetailMisMappingPage() {
         if (currentValue === nextValue) return null;
         return { name, nextValue };
       })
-      .filter(Boolean);
+      .filter(isPresent);
 
     if (changes.length === 0) {
       setError("");
@@ -677,7 +681,7 @@ export default function RetailMisMappingPage() {
         if (currentValue === nextValue) return null;
         return { name, nextValue };
       })
-      .filter(Boolean);
+      .filter(isPresent);
 
     if (changes.length === 0) {
       setError("");

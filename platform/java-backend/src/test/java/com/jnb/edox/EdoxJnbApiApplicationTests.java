@@ -582,6 +582,19 @@ class EdoxJnbApiApplicationTests {
     }
 
     @Test
+    void businessUserAssignmentFlywayMigrationScopesEmailUniquenessToWorkspace() throws Exception {
+        assertThat(new ClassPathResource("db/migration/V11__business_user_assignment_workspace_email_scope.sql").exists()).isTrue();
+        String migration = Files.readString(java.nio.file.Path.of("src/main/resources/db/migration/V11__business_user_assignment_workspace_email_scope.sql"))
+                .toLowerCase();
+
+        assertThat(migration)
+                .contains("drop constraint if exists uq_business_assignment_owner_email")
+                .contains("uq_business_assignment_workspace_email_active")
+                .contains("workspace_id, lower(assigned_email)")
+                .contains("status in ('pending', 'invited', 'active')");
+    }
+
+    @Test
     void payrollOperationsRoutesAreOwnedByJavaController() throws Exception {
         String controller = Files.readString(java.nio.file.Path.of("src/main/java/com/jnb/edox/payroll/PayrollOperationsController.java"));
         String service = Files.readString(java.nio.file.Path.of("src/main/java/com/jnb/edox/payroll/PayrollService.java"));

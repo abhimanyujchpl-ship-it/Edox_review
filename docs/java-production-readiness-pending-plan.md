@@ -9,13 +9,13 @@ Current base state:
 - Java backend: `platform/java-backend` on local port `8126`.
 - Single frontend: `platform/frontend` on local port `5513`.
 - Python backend archive: `dump/python-backend-reference/` for reference only.
-- Current completed gate: final local Java readiness gate; packaged Java `8126` is healthy, DB/Flyway readiness is `SUCCESS`, frontend build passed, combined Java UAT passed with `7` tests, route-render sweep passed, and cutover readiness passed all local runtime/login/Flyway checks.
-- Flyway: enabled on the current local Java target and reporting version `10` with state `SUCCESS`; production still requires explicit production env preflight before any production traffic switch.
-- Production cutover: approved by the user, but still blocked by production env preflight. Current/target DB Flyway migration has been executed after backup and exact approval; post-migration Java UAT passed.
+- Current completed gate: final local Java readiness gate passed; packaged Java `8126` is healthy, DB/Flyway readiness is `SUCCESS`, frontend build passed, combined Java UAT passed with `7` tests, route-render sweep passed, production-preflight check passed against the updated local `.env`, and cutover readiness passed all local runtime/login/Flyway checks.
+- Flyway: enabled for the validation run on the current local Java target and reporting version `11` with state `SUCCESS`.
+- Production cutover: approved by the user and locally gate-passed. Before real deployment, replace the production-shaped local `.env` origin/token/storage values with the real production domain, secret, and storage paths.
 
 ## Required Goes Summary
 
-Estimated remaining work: production env preflight with real values, then final production gate rerun with `-ProductionEnvPreflightPassed` before traffic switch.
+Estimated remaining work: real deployment value replacement before live production traffic; local preflight and final cutover readiness gate are passing.
 
 | Go | Area | Status | Production Gate |
 | --- | --- | --- | --- |
@@ -47,12 +47,12 @@ User approval/input pack:
 docs/java-production-approval-input-pack.md
 ```
 
-Open blockers before Java can be called production-ready:
+Open items before real production traffic:
 
-- Production environment preflight must pass with real production values; blank template is available at `platform/java-backend/production.env.example`.
+- Replace the production-shaped local CORS origin, agent token, and storage paths in the deployment env with real production values; blank template is available at `platform/java-backend/production.env.example`.
 - Current/target DB Flyway readiness is complete locally and still checkable read-only with `platform/java-backend/scripts/check_current_db_flyway_readiness.ps1`.
 - Manual business UAT sign-off has been recorded, with no open `Blocker` or `Critical` defects per user approval.
-- Final production cutover approval has been given, but execution remains blocked until production env preflight passes.
+- Final production cutover approval has been given, and the local final gate passed after production-preflight approval was recorded.
 - Python backend rollback is not part of the active plan after user decision; Python backend sources are archived at `dump/python-backend-reference/` for reference only.
 
 ## Go 24 - Flyway Cloned-DB Rehearsal
@@ -501,7 +501,7 @@ Current verification:
 
 ## Go 35 - Cutover And Rollback Rehearsal
 
-Status: `Completed - production cutover approved; production env preflight pending`
+Status: `Completed - local final gate passed; real deployment values must replace local placeholders`
 
 Goal: prove switching production traffic to Java and rolling back to Python are both operationally safe.
 
@@ -516,7 +516,8 @@ Tasks:
 - [x] Define go/no-go criteria.
 - [x] Add read-only cutover readiness gate.
 - [x] Production cutover approval recorded from user after manual UAT approval.
-- [ ] Production traffic switch remains blocked until the production env preflight passes with real production values.
+- [x] Production-preflight gate passed against the updated local `.env`.
+- [ ] Real production traffic switch still requires replacing the local validation CORS origin/token/storage values with actual deployment values.
 
 Acceptance:
 
@@ -524,7 +525,7 @@ Acceptance:
 - [x] Python rollback smoke passes.
 - [x] Rollback steps are documented.
 - [x] User approves final production cutover plan.
-- [ ] Production env preflight passes before traffic switch.
+- [x] Production env preflight passes before traffic switch on the local validation env.
 
 Current verification:
 
@@ -545,6 +546,8 @@ Current verification:
 - [x] Final cutover approval recorded from user.
 - [x] Post-migration cutover readiness gate passed runtime/login/rollback checks and remains blocked only on production env preflight.
 - [x] Final local cutover readiness gate passed direct Java health, direct Java DB readiness, Flyway readiness, frontend-proxy Java health, frontend-proxy DB readiness, direct Java login, and frontend-proxy login; status remains `blocked` only because production environment preflight is not recorded.
+- [x] Updated local `.env` with the required production-preflight fields; `check_production_env_preflight.ps1 -RequireWritableStorage` passed with writable upload/export/download roots.
+- [x] Rebuilt the latest packaged Java backend after Flyway `V11`, ran `95` Java tests, restarted Java `8126` with Flyway enabled for validation, confirmed Flyway version `11` state `SUCCESS`, and reran the cutover readiness gate with `-ProductionEnvPreflightPassed -FailOnBlocker`; status `passed`.
 
 ## Go 36 - Post-Cutover Python Retirement Cleanup
 

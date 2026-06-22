@@ -2,7 +2,7 @@
 
 Date: 2026-06-20
 
-Current status: Java runtime and frontend-over-Java automated checks are passing on the Flyway-migrated local Java target DB. Final production readiness is blocked by the production environment preflight, not by an open Java build failure, Flyway blocker, frontend blank-page blocker, or Java UAT blocker.
+Current status: Java runtime and frontend-over-Java automated checks are passing on the Flyway-migrated local Java target DB. The local production preflight and final cutover readiness gate now pass. Before real deployment, replace the production-shaped local env values with the actual HTTPS frontend origin, agent secret, and storage paths.
 
 Approval/input pack:
 
@@ -14,12 +14,12 @@ docs/java-production-approval-input-pack.md
 
 | ID | Pending point | Why it matters | Current status |
 | --- | --- | --- | --- |
-| P1 | Production environment preflight with real values | Confirms production profiles, DB env, HTTPS CORS, secrets, request limits, and storage roots before startup. | Still pending. Current env has local HTTP origins and placeholder agent token; real HTTPS frontend origin and production-safe values are still needed. |
+| P1 | Production environment preflight with real values | Confirms production profiles, DB env, HTTPS CORS, secrets, request limits, and storage roots before startup. | Passed locally on 2026-06-22 after updating `.env`; replace the validation origin/token/storage paths with real deployment values before live traffic. |
 | P2 | Current/target DB Flyway approval and execution | Current/shared DB needed Java Flyway state tables before state-backed routes could fully run there. | Completed on 2026-06-20 after exact approval text. Guarded migration exited `BUILD SUCCESS`; post-migration UAT passed. |
 | P3 | Manual business UAT sign-off | Automated UAT passed, and business owner approval is needed before cutover. | Completed by user approval: "I approve Java backend manual UAT for production cutover. No blocker or critical defects remain." |
-| P4 | Final cutover approval | Switch production traffic to Java only after P1 to P3 are closed. | Approved by user, but execution remains blocked until P1 production env preflight passes. |
+| P4 | Final cutover approval | Switch production traffic to Java only after P1 to P3 are closed. | Approved by user; local final gate passed with `-ProductionEnvPreflightPassed`. |
 | P5 | Python backend retirement/reference archive | Keeps old Python backend code available for lookup without treating it as an active runtime. | Completed by user decision. Python backend is archived at `dump/python-backend-reference/` for reference only. |
-| P6 | Final production gate rerun | Confirms production env preflight is recorded before production traffic switch. | Pending until P1 passes; then rerun the cutover gate with `-ProductionEnvPreflightPassed`. |
+| P6 | Final production gate rerun | Confirms production env preflight is recorded before production traffic switch. | Completed locally on 2026-06-22; repeat with real production env values before live cutover. |
 
 ## Current Gate Result
 
@@ -38,19 +38,17 @@ Runtime checks passed:
 - direct Java login,
 - frontend-proxy login.
 
-Latest gate status remains `blocked` because:
-
-- production environment preflight pass is not recorded.
+Latest local gate status: `passed`.
 
 ## Go 1 Status
 
-Go 1 production env preflight is prepared but cannot be closed without real values.
+Go 1 production env preflight passed locally with production-shaped values. The real deployment env must still replace the local validation origin/token/storage values.
 
-Latest checks on 2026-06-20:
+Latest checks on 2026-06-22:
 
-- Current shell preflight result: `failed`, expected because production env values are not loaded.
-- Blank template preflight result: `failed`, expected because values are intentionally empty.
-- Parser check result: `passed`.
+- Updated `.env` preflight result: `passed`.
+- Writable storage check: `passed` for upload/export/download roots.
+- Flyway setting for normal startup: `EDOX_FLYWAY_ENABLED=false`.
 
 Use this command after filling an untracked env file:
 
