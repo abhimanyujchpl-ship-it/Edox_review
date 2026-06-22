@@ -14,7 +14,7 @@ $ErrorActionPreference = "Stop"
 $backendRoot = Split-Path -Parent $PSScriptRoot
 $repoRoot = Split-Path -Parent (Split-Path -Parent $backendRoot)
 if ([string]::IsNullOrWhiteSpace($EnvFile)) {
-    $EnvFile = Join-Path (Split-Path -Parent $backendRoot) "backend\.env"
+    $EnvFile = Join-Path $backendRoot ".env"
 }
 
 function Get-DotEnvMap([string]$Path) {

@@ -15,7 +15,7 @@ $requiredApprovalText = "I_APPROVE_FLYWAY_ON_CURRENT_DB_AFTER_BACKUP"
 $scriptDir = $PSScriptRoot
 $javaBackendRoot = Split-Path -Parent $scriptDir
 if ([string]::IsNullOrWhiteSpace($EnvFile)) {
-    $EnvFile = Join-Path (Split-Path -Parent $javaBackendRoot) "backend\.env"
+    $EnvFile = Join-Path $javaBackendRoot ".env"
 }
 
 $script:Checks = New-Object System.Collections.Generic.List[object]

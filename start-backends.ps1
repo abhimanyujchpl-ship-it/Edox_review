@@ -132,15 +132,10 @@ $platformOutLog = Join-Path $logsDir "java_backend.out.log"
 $platformErrLog = Join-Path $logsDir "java_backend.err.log"
 
 if ([string]::IsNullOrWhiteSpace($EnvFile)) {
-    $javaEnvFile = Join-Path $repoRoot "platform\java-backend\.env"
-    $legacyLocalEnvFile = Join-Path $repoRoot "platform\backend\.env"
-    if (Test-Path $javaEnvFile) {
-        $EnvFile = $javaEnvFile
-    } elseif (Test-Path $legacyLocalEnvFile) {
-        $EnvFile = $legacyLocalEnvFile
-    } else {
-        throw "No Java env file found. Create platform\java-backend\.env or pass -EnvFile."
-    }
+    $EnvFile = Join-Path $repoRoot "platform\java-backend\.env"
+}
+if (-not (Test-Path $EnvFile)) {
+    throw "Java backend env file missing: $EnvFile. Create platform\java-backend\.env or pass -EnvFile."
 }
 
 New-Item -ItemType Directory -Path $runtimeDir -Force | Out-Null

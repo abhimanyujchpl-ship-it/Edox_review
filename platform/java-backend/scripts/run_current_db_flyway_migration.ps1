@@ -18,7 +18,7 @@ $scriptDir = $PSScriptRoot
 $javaBackendRoot = Split-Path -Parent $scriptDir
 $repoRoot = Split-Path -Parent (Split-Path -Parent $javaBackendRoot)
 if ([string]::IsNullOrWhiteSpace($EnvFile)) {
-    $EnvFile = Join-Path (Split-Path -Parent $javaBackendRoot) "backend\.env"
+    $EnvFile = Join-Path $javaBackendRoot ".env"
 }
 
 function Get-DotEnvMap([string]$Path) {
