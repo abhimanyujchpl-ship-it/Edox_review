@@ -481,6 +481,13 @@ Current verification:
 - [x] Build script parser check passed.
 - [x] Maven package verification passed with Java tests.
 - [x] Packaged jar produced: `platform/java-backend/target/edox-java-backend-0.0.1-SNAPSHOT.jar`.
+- [x] Production-style frontend build passed with `npm.cmd run build`.
+- [x] Packaged Java build passed through `scripts/package_java_backend.ps1` with `93` Java tests and produced `edox-java-backend-0.0.1-SNAPSHOT.jar`.
+- [x] Packaged Java jar replaced the dev Java process on `8126`; `/actuator/health` returned `UP`.
+- [x] Direct and frontend-proxied Java DB readiness returned `status=ready`, `database.connected=true`, Flyway `enabled=true`, version `10`, state `SUCCESS`.
+- [x] Frontend single-surface smoke passed against the packaged Java backend with `8 passed`.
+- [x] Full Java frontend UAT passed against the packaged Java backend with `6 passed`.
+- [x] Broad frontend route-render sweep passed against the packaged Java backend with `1 passed` in `3.4m`.
 
 ## Go 35 - Cutover And Rollback Rehearsal
 
@@ -595,3 +602,4 @@ After every future Java production-readiness update:
 | 2026-06-20 | Go 2/3 | Received exact Flyway approval, manual UAT approval, cutover approval, and 7-day rollback-window approval; ran guarded current/target DB Flyway migration successfully, reran Java UAT with `2 passed`, and passed stability probe with `73` requests and `0` failures. |
 | 2026-06-22 | Flyway Baseline | Added schema-only `V1__core_platform_schema.sql`, created fresh local DB `edox_jw_java_flyway`, enabled Flyway in the local Java env, verified frontend/backend readiness with Flyway version `10` state `SUCCESS`, passed single-surface Playwright smoke `5 passed`, and passed Java UAT data-entry smoke `1 passed`; the first boundary/state Playwright run exposed a worker OOM on browser-agent download buffering. |
 | 2026-06-22 | Go 31/30 | Split Java UAT into data-entry, boundary/state, and sync-agent specs; changed browser-agent package download to stream a `FileSystemResource` and validate it through lightweight `HEAD` metadata; full Java UAT passed with `6 passed`, and Java Maven tests passed. |
+| 2026-06-22 | Go 34/31 | Completed production-style packaged verification: frontend build passed, Java packaged build passed with `93` tests, packaged jar ran on `8126` with Flyway version `10` `SUCCESS`, single-surface smoke passed with `8 passed`, full Java UAT passed with `6 passed`, and broad route-render sweep passed with `1 passed`. |
