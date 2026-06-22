@@ -9,6 +9,7 @@ const SIDECAR_PORTS = new Set(["3310", "4105", "5102", "5106", "5201", "5514", "
 export type AuthSession = {
   token: string;
   licenseId: number;
+  businessLicenseId?: number | null;
   workspaceId?: number | null;
 };
 
@@ -120,6 +121,7 @@ export async function getSession(page: Page): Promise<AuthSession> {
     const user = JSON.parse(localStorage.getItem("platform_auth_user") || "null") as {
       active_license_id?: number | null;
       accessible_licenses?: Array<{ id: number }>;
+      license_id?: number | null;
       workspace_id?: number | null;
     } | null;
     const licenseId = Number(
@@ -131,6 +133,7 @@ export async function getSession(page: Page): Promise<AuthSession> {
     return {
       token: localStorage.getItem("platform_auth_token") || "",
       licenseId,
+      businessLicenseId: user?.license_id || null,
       workspaceId: user?.workspace_id || null,
     };
   });

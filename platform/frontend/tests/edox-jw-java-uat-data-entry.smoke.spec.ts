@@ -454,7 +454,7 @@ test("frontend UAT can create and read Java-backed module data", async ({ page, 
   const complianceGst = await apiJson<{ data: { client: { id: number } } }>(page, "post", "/api/compliance/gst/clients", session, {
     name: gstClientName,
     tally_company_name: gstClientName,
-    gstin: gstinFromMarker(marker),
+    gstin: gstinFromMarker(`${marker}7`),
     branch_name: "Main Branch",
     address: "Automated Java frontend UAT.",
   });

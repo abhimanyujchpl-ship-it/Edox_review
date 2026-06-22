@@ -299,11 +299,18 @@ function persistSession(nextUser: AuthUser, nextToken: string) {
 }
 
 function persistSelectedLicense(nextLicenseId: number | null) {
-  if (nextLicenseId && nextLicenseId > 0) {
-    localStorage.setItem(SELECTED_LICENSE_KEY, String(nextLicenseId));
+  const normalized = nextLicenseId && nextLicenseId > 0 ? String(nextLicenseId) : null;
+  const previous = localStorage.getItem(SELECTED_LICENSE_KEY);
+  if (previous === normalized) {
+    return;
+  }
+
+  if (normalized) {
+    localStorage.setItem(SELECTED_LICENSE_KEY, normalized);
   } else {
     localStorage.removeItem(SELECTED_LICENSE_KEY);
   }
+
   window.dispatchEvent(new CustomEvent(SELECTED_LICENSE_EVENT, { detail: { licenseId: nextLicenseId } }));
 }
 

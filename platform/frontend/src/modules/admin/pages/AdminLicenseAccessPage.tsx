@@ -1,11 +1,11 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Plus, RefreshCw, Search, ShieldCheck, Trash2, UserCog, X } from "lucide-react";
 
 import api from "../../../lib/api";
 import { useAuth } from "../../../contexts/AuthContext";
 import { useToast } from "../../../contexts/ToastContext";
 import { isLicenseReadOnly } from "../../../lib/permissions";
-import { SELECTED_LICENSE_EVENT } from "../../../lib/authStorage";
+import { SELECTED_LICENSE_EVENT, SELECTED_LICENSE_KEY } from "../../../lib/authStorage";
 import AdminLicenseAccessLegacyPage from "./AdminLicenseAccessLegacyPage";
 
 type CurrentLicense = {
@@ -372,6 +372,7 @@ function AdminLicenseAssignmentsPage({ onLegacyFallback }: { onLegacyFallback: (
   const [entities, setEntities] = useState<EntityOption[]>([]);
 
   const [showEditor, setShowEditor] = useState(false);
+  const lastHandledLicenseEventRef = useRef<number | null>(null);
   const [editor, setEditor] = useState<EditorState>(emptyEditor());
   const [fieldErrors, setFieldErrors] = useState<FormErrors>({});
   const [groupSearch, setGroupSearch] = useState("");
@@ -519,7 +520,17 @@ function AdminLicenseAssignmentsPage({ onLegacyFallback }: { onLegacyFallback: (
 
   useEffect(() => {
     loadPage();
-    function handleLicenseChange() {
+    function handleLicenseChange(event: Event) {
+      const customEvent = event as CustomEvent<{ licenseId?: number | null }>;
+      const licenseId =
+        typeof customEvent?.detail?.licenseId === "number"
+          ? Number(customEvent.detail.licenseId)
+          : Number(localStorage.getItem(SELECTED_LICENSE_KEY));
+      const nextLicenseId = Number.isFinite(licenseId) && licenseId > 0 ? licenseId : null;
+      if (lastHandledLicenseEventRef.current === nextLicenseId) {
+        return;
+      }
+      lastHandledLicenseEventRef.current = nextLicenseId;
       setShowEditor(false);
       setEditor(emptyEditor());
       loadPage();

@@ -1,4 +1,4 @@
-import { expect, test, type APIResponse, type Page } from "@playwright/test";
+import { expect, test, type APIResponse, type BrowserContext, type Page } from "@playwright/test";
 
 import {
   apiJson,
@@ -13,6 +13,7 @@ import {
   type AuthSession,
   type CompanyRow,
 } from "./support/java-uat-boundary-helpers";
+import { AUTH_TOKEN_KEY, AUTH_USER_KEY, SELECTED_LICENSE_KEY } from "../src/lib/authStorage";
 
 const LOGIN_USERNAME = process.env.PLAYWRIGHT_USERNAME;
 const LOGIN_PASSWORD = process.env.PLAYWRIGHT_PASSWORD;
@@ -30,6 +31,19 @@ type AssignableAccess = {
 
 type AssignmentResponse = {
   id: number;
+};
+
+type AssignmentListResponse = {
+  assignments?: Array<{
+    id?: number;
+    email?: string | null;
+    name?: string | null;
+  }>;
+};
+
+type CreatedLicenseResponse = {
+  id: number;
+  business_license_id?: number | null;
 };
 
 type AuthResponse = {
@@ -90,6 +104,37 @@ async function parseApiResponse<T>(response: APIResponse, label: string): Promis
   return JSON.parse(body) as T;
 }
 
+async function createIsolatedUatLicense(page: Page, marker: string) {
+  const loginResponse = await page.request.post("/api/auth/master-admin/login", {
+    data: {
+      email: LOGIN_USERNAME,
+      password: LOGIN_PASSWORD,
+    },
+    failOnStatusCode: false,
+  });
+  const masterSession = await parseApiResponse<AuthResponse>(loginResponse, "POST /api/auth/master-admin/login");
+  const licenseResponse = await page.request.post("/api/master-admin/licenses", {
+    headers: {
+      Authorization: `Bearer ${masterSession.access_token}`,
+    },
+    data: {
+      license_name: `${marker} License`,
+      owner_username: LOGIN_USERNAME,
+      plan_name: "UAT",
+      plan_type: "uat",
+      max_collaborators: 25,
+      license_days: 30,
+      is_active: true,
+    },
+    failOnStatusCode: false,
+  });
+  const created = await parseApiResponse<CreatedLicenseResponse>(licenseResponse, "POST /api/master-admin/licenses");
+  return {
+    workspaceId: Number(created.id),
+    businessLicenseId: Number(created.business_license_id || 0),
+  };
+}
+
 async function createCompany(page: Page, session: AuthSession, marker: string, index: number) {
   const code = `${marker}-${index}`.replace(/[^A-Z0-9-]/gi, "").slice(0, 24);
   return apiJson<CompanyRow>(page, "post", "/api/companies", session, {
@@ -128,14 +173,15 @@ async function registerAssignedUser(page: Page, username: string, email: string,
 
 function sessionFromAuthResponse(response: AuthResponse): AuthSession {
   const user = response.user;
-  const licenseId = Number(user.active_license_id || user.license_id || user.accessible_licenses?.[0]?.id || 0);
-  if (!response.access_token || !licenseId) {
+  const workspaceId = Number(user.workspace_id || user.active_license_id || user.accessible_licenses?.[0]?.id || 0);
+  if (!response.access_token || !workspaceId) {
     throw new Error("Assigned-user registration did not return a usable Java session.");
   }
   return {
     token: response.access_token,
-    licenseId,
-    workspaceId: user.workspace_id || licenseId,
+    licenseId: workspaceId,
+    businessLicenseId: user.license_id || null,
+    workspaceId,
   };
 }
 
@@ -160,17 +206,53 @@ async function seedPayrollUser(
   });
 }
 
-async function loginAsAssignedUser(page: Page, username: string, password: string) {
-  await page.goto("/login");
-  await page.evaluate(() => localStorage.clear());
-  await page.reload();
-  await page.getByPlaceholder("Enter Username").fill(username);
-  await page.getByPlaceholder("Enter Password").fill(password);
-  await Promise.all([
-    page.waitForURL((url) => url.pathname !== "/login"),
-    page.getByRole("button", { name: "Login" }).click(),
-  ]);
-  await expect(page).not.toHaveURL(/\/login$/);
+async function cleanupStaleAccessScopeAssignments(page: Page, session: AuthSession) {
+  const response = await apiJson<AssignmentListResponse>(page, "get", "/api/admin/assignments", session);
+  const staleRows = (response.assignments || []).filter((item) => {
+    const email = String(item.email || "").toLowerCase();
+    const name = String(item.name || "");
+    return email.startsWith("uat.scope.") || name.startsWith("UAT-SCOPE-");
+  });
+
+  for (const row of staleRows) {
+    if (!row.id) continue;
+    await page.request.delete(`/api/admin/assignments/${row.id}`, {
+      headers: authHeaders(session),
+      failOnStatusCode: false,
+      timeout: 15_000,
+    });
+  }
+}
+
+async function openAssignedUserPage(page: Page, baseURL: string | undefined, registered: AuthResponse) {
+  const browser = page.context().browser();
+  if (!browser) {
+    throw new Error("Access-scope UAT requires a browser-backed Playwright context.");
+  }
+  const assignedSession = sessionFromAuthResponse(registered);
+  const assignedContext = await browser.newContext({
+    baseURL: baseURL || "http://127.0.0.1:5513",
+  });
+  await assignedContext.addInitScript(
+    ({ tokenKey, userKey, licenseKey, token, user, licenseId }) => {
+      localStorage.setItem(tokenKey, token);
+      localStorage.setItem(userKey, JSON.stringify(user));
+      localStorage.setItem(licenseKey, String(licenseId));
+    },
+    {
+      tokenKey: AUTH_TOKEN_KEY,
+      userKey: AUTH_USER_KEY,
+      licenseKey: SELECTED_LICENSE_KEY,
+      token: registered.access_token,
+      user: registered.user,
+      licenseId: assignedSession.licenseId,
+    },
+  );
+  return {
+    assignedContext,
+    assignedPage: await assignedContext.newPage(),
+    assignedSession,
+  };
 }
 
 async function setPayrollEntity(page: Page, entity: CompanyRow) {
@@ -212,7 +294,7 @@ async function expectDeniedAssignedRoute(page: Page, route: string, expectedOrig
 }
 
 test("assigned user access is scoped across Admin, Payroll, Team, and Compliance", async ({ page, baseURL }) => {
-  test.setTimeout(180_000);
+  test.setTimeout(300_000);
   requireCredentials();
 
   const runtime = monitorRuntime(page);
@@ -227,11 +309,27 @@ test("assigned user access is scoped across Admin, Payroll, Team, and Compliance
   };
   let assignmentId: number | null = null;
   let adminSession: AuthSession | null = null;
+  let assignedContext: BrowserContext | null = null;
 
   try {
+    runtime.setStep("Master Admin create isolated UAT license");
+    const isolatedLicense = await createIsolatedUatLicense(page, marker);
+
     runtime.setStep("Admin login and seed scoped entities");
     await loginAsPlatformUser(page);
-    adminSession = await getSession(page);
+    await page.evaluate(
+      ({ key, workspaceId }) => {
+        localStorage.setItem(key, String(workspaceId));
+      },
+      { key: SELECTED_LICENSE_KEY, workspaceId: isolatedLicense.workspaceId },
+    );
+    adminSession = {
+      ...(await getSession(page)),
+      licenseId: isolatedLicense.workspaceId,
+      workspaceId: isolatedLicense.workspaceId,
+      businessLicenseId: isolatedLicense.businessLicenseId,
+    };
+    await cleanupStaleAccessScopeAssignments(page, adminSession);
     const companies = await ensureTwoCompanies(page, adminSession, marker);
     const allowedEntity = companies[0];
     const blockedEntity = companies.find((item) => Number(item.id) !== Number(allowedEntity.id));
@@ -252,7 +350,7 @@ test("assigned user access is scoped across Admin, Payroll, Team, and Compliance
     const payrollEntities = moduleEntities(assignable, "payroll", ["dashboard"]);
     assignmentId = (await apiJson<AssignmentResponse>(page, "post", "/api/admin/assignments", adminSession, {
       workspace_id: adminSession.workspaceId || adminSession.licenseId,
-      license_id: adminSession.licenseId,
+      license_id: adminSession.businessLicenseId || adminSession.licenseId,
       email: assigned.email,
       name: assigned.name,
       role: "admin",
@@ -269,7 +367,6 @@ test("assigned user access is scoped across Admin, Payroll, Team, and Compliance
 
     runtime.setStep("Assigned user registration and effective-access contract");
     const registered = await registerAssignedUser(page, assigned.username, assigned.email, assigned.password, assigned.name);
-    const assignedSession = sessionFromAuthResponse(registered);
     const effectiveModules = stringList(registered.user.effective_access?.modules);
     const effectiveTeamEntities = stringList(registered.user.effective_access?.entities?.team);
     expect((registered.user.role || "").toUpperCase(), "assigned user must not become Master Admin").not.toBe("MASTER_ADMIN");
@@ -278,6 +375,11 @@ test("assigned user access is scoped across Admin, Payroll, Team, and Compliance
     expect(effectiveModules, "assigned user does not have Compliance module").not.toContain("compliance");
     expect(effectiveTeamEntities, "assigned user has Team projects entity").toContain("projects");
     expect((registered.user.assigned_entity_ids || []).map(Number), "assigned user entity scope").toContain(Number(allowedEntity.id));
+    const assignedRuntimeContext = await openAssignedUserPage(page, baseURL, registered);
+    assignedContext = assignedRuntimeContext.assignedContext;
+    const assignedPage = assignedRuntimeContext.assignedPage;
+    const assignedSession = assignedRuntimeContext.assignedSession;
+    const assignedRuntime = monitorRuntime(assignedPage);
 
     runtime.setStep("Assigned user payroll entity API filtering");
     const payrollEntitiesForUser = await apiJson<PayrollEntity[]>(page, "get", "/api/payroll/entities", assignedSession);
@@ -292,19 +394,23 @@ test("assigned user access is scoped across Admin, Payroll, Team, and Compliance
     expect(blockedAccessResponse.status(), "unassigned payroll entity is blocked by Java API").toBe(403);
 
     runtime.setStep("Assigned user frontend route access");
-    await loginAsAssignedUser(page, assigned.username, assigned.password);
-    await setSelectedCompany(page, allowedEntity);
-    await setPayrollEntity(page, allowedEntity);
-    await expectUsableAssignedRoute(page, "/team/projects", expectedOrigin);
-    await expectUsableAssignedRoute(page, `/module/payroll/dashboard?entityId=${allowedEntity.id}`, expectedOrigin);
-    await expectDeniedAssignedRoute(page, "/module/compliance/tds/landing", expectedOrigin);
+    assignedRuntime.setStep("Assigned user frontend route access");
+    await assignedPage.goto("/", { waitUntil: "domcontentloaded" });
+    await setSelectedCompany(assignedPage, allowedEntity);
+    await setPayrollEntity(assignedPage, allowedEntity);
+    await expectUsableAssignedRoute(assignedPage, "/team/projects", expectedOrigin);
+    await expectUsableAssignedRoute(assignedPage, `/module/payroll/dashboard?entityId=${allowedEntity.id}`, expectedOrigin);
+    await expectDeniedAssignedRoute(assignedPage, "/module/compliance/tds/landing", expectedOrigin);
 
     runtime.assertClean();
+    assignedRuntime.assertClean();
   } finally {
+    await assignedContext?.close();
     if (adminSession && assignmentId) {
       await page.request.delete(`/api/admin/assignments/${assignmentId}`, {
         headers: authHeaders(adminSession),
         failOnStatusCode: false,
+        timeout: 15_000,
       });
     }
   }
