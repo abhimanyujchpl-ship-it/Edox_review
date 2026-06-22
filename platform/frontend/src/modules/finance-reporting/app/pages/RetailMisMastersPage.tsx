@@ -1,4 +1,3 @@
-// @ts-nocheck
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Building2, ChevronDown, Download, Pencil, Plus, Save, Trash2, Upload, X } from "lucide-react";

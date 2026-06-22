@@ -3,6 +3,7 @@ import { CalendarRange, Plus, RefreshCw, Trash2 } from "lucide-react";
 
 import api from "../../../lib/api";
 import { useToast } from "../../../contexts/ToastContext";
+import { SELECTED_LICENSE_EVENT } from "../../../lib/authStorage";
 
 type FinancialYear = {
   id: number;
@@ -52,6 +53,11 @@ export default function AdminFinancialYearsPage() {
 
   useEffect(() => {
     loadFinancialYears();
+    function handleLicenseChange() {
+      loadFinancialYears();
+    }
+    window.addEventListener(SELECTED_LICENSE_EVENT, handleLicenseChange);
+    return () => window.removeEventListener(SELECTED_LICENSE_EVENT, handleLicenseChange);
   }, []);
 
   async function createFinancialYear() {

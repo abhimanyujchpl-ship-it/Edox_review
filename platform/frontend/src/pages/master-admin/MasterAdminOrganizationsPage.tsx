@@ -10,6 +10,11 @@ type OrganizationItem = {
   is_active: boolean;
 };
 
+function toApiError(error: unknown, fallback: string) {
+  const detail = (error as { response?: { data?: { detail?: string } } })?.response?.data?.detail;
+  return detail || fallback;
+}
+
 export default function MasterAdminOrganizationsPage() {
   const [items, setItems] = useState<OrganizationItem[]>([]);
   const [name, setName] = useState("");
@@ -21,8 +26,10 @@ export default function MasterAdminOrganizationsPage() {
     try {
       const response = await masterAdminApi.get<{ items: OrganizationItem[] }>("/master-admin/organizations");
       setItems(response.data.items);
-    } catch {
+      setError("");
+    } catch (err: unknown) {
       setItems([]);
+      setError(toApiError(err, "Could not load organizations."));
     }
   }
 
@@ -45,8 +52,7 @@ export default function MasterAdminOrganizationsPage() {
       setDisplayName("");
       await loadOrganizations();
     } catch (err: unknown) {
-      const e = err as { response?: { data?: { detail?: string } } };
-      setError(e?.response?.data?.detail || "Could not create organization.");
+      setError(toApiError(err, "Could not create organization."));
     }
   }
 
@@ -61,8 +67,7 @@ export default function MasterAdminOrganizationsPage() {
       await masterAdminApi.post(`/master-admin/organizations/${orgId}/assign-license`, { workspace_id: workspaceId });
       await loadOrganizations();
     } catch (err: unknown) {
-      const e = err as { response?: { data?: { detail?: string } } };
-      setError(e?.response?.data?.detail || "Could not assign license.");
+      setError(toApiError(err, "Could not assign license."));
     }
   }
 
@@ -71,7 +76,7 @@ export default function MasterAdminOrganizationsPage() {
       <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
         <div>
           <h3 className="text-base font-semibold text-slate-900">Organizations</h3>
-          <p className="mt-1 text-sm text-slate-500">View organizations and scaffold add, assign-users, and assign-license flows.</p>
+          <p className="mt-1 text-sm text-slate-500">View organizations and assign licenses.</p>
         </div>
         <div className="flex w-full flex-col gap-2 md:w-auto md:flex-row">
           <input
@@ -93,10 +98,7 @@ export default function MasterAdminOrganizationsPage() {
       </div>
       {error ? <p className="mt-3 text-sm text-rose-700">{error}</p> : null}
 
-      <div className="mt-4 rounded-2xl border border-dashed border-slate-200 bg-slate-50 p-4 text-sm text-slate-600">
-        Organization actions are structured here for adding organizations plus assigning users and licenses. No fabricated production data is used.
-      </div>
-      <div className="mt-3 flex max-w-xs items-center gap-2">
+      <div className="mt-4 flex max-w-xs items-center gap-2">
         <input
           value={licenseId}
           onChange={(event) => setLicenseId(event.target.value)}

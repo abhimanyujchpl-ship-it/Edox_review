@@ -16,14 +16,14 @@ The script checks:
 - direct Java DB readiness,
 - frontend `/api` proxy reaches Java,
 - optional Flyway readiness,
-- optional Python rollback reachability,
+- optional Python rollback reachability when rollback is still part of the operating plan,
 - optional login smoke when credentials are supplied,
 - remaining decision gates: manual UAT sign-off, current/target DB Flyway approval, and production env preflight pass.
 
 ## Local Runtime Check
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File "platform/java-backend/scripts/check_cutover_readiness_gate.ps1" -RequireFlywayReady -RequirePythonRollback
+powershell -NoProfile -ExecutionPolicy Bypass -File "platform/java-backend/scripts/check_cutover_readiness_gate.ps1" -RequireFlywayReady
 ```
 
 Expected status before final approvals:
@@ -39,7 +39,7 @@ That is correct until the remaining decision gates are explicitly closed.
 Only after manual UAT, production env preflight, and current/target DB migration approval are complete:
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File "platform/java-backend/scripts/check_cutover_readiness_gate.ps1" -RequireFlywayReady -RequirePythonRollback -ManualUatSignedOff -CurrentDbFlywayApproved -ProductionEnvPreflightPassed -FailOnBlocker
+powershell -NoProfile -ExecutionPolicy Bypass -File "platform/java-backend/scripts/check_cutover_readiness_gate.ps1" -RequireFlywayReady -ManualUatSignedOff -CurrentDbFlywayApproved -ProductionEnvPreflightPassed -FailOnBlocker
 ```
 
 Supplying `-Username` and `-Password` adds direct Java and frontend-proxy login smoke checks. Login may create a normal auth session row, but it does not create business data.
@@ -98,6 +98,17 @@ Initial remaining blockers before approvals:
 - direct Java DB readiness passed,
 - frontend `/api` proxy to Java passed,
 - Python rollback reachability passed,
+- direct Java login passed,
+- frontend-proxy login passed,
+- status remained `blocked` only because production environment preflight pass is not recorded.
+
+2026-06-22 final local rerun after Python backend retirement decision:
+
+- command used `-RequireFlywayReady -ManualUatSignedOff -CurrentDbFlywayApproved -Username sai -Password "<password>"`,
+- direct Java health passed,
+- direct Java DB readiness passed with Flyway version `10`, state `SUCCESS`,
+- frontend `/api` proxy to Java passed,
+- frontend Java DB readiness passed with Flyway version `10`, state `SUCCESS`,
 - direct Java login passed,
 - frontend-proxy login passed,
 - status remained `blocked` only because production environment preflight pass is not recorded.

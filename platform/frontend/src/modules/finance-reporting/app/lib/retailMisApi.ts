@@ -1,4 +1,3 @@
-// @ts-nocheck
 import api from "../lib/api";
 
 export async function getRetailMisMasters(companyId: number) {

@@ -5,6 +5,8 @@ import com.jnb.edox.api.ApiException;
 import com.jnb.edox.api.ApiFallbackController;
 import com.jnb.edox.api.GlobalApiExceptionHandler;
 import com.jnb.edox.accounting.AccountingService;
+import com.jnb.edox.accounting.RetailMisController;
+import com.jnb.edox.accounting.RetailMisService;
 import com.jnb.edox.auth.AuthService;
 import com.jnb.edox.auth.AuthController;
 import com.jnb.edox.auth.AuthenticatedUser;
@@ -101,6 +103,12 @@ class EdoxJnbApiApplicationTests {
 
     @Autowired
     private AccountingService accountingService;
+
+    @Autowired
+    private RetailMisController retailMisController;
+
+    @Autowired
+    private RetailMisService retailMisService;
 
     @Autowired
     private PayrollService payrollService;
@@ -1003,6 +1011,36 @@ class EdoxJnbApiApplicationTests {
     }
 
     @Test
+    void retailMisJavaRoutesAreRegisteredAndFailSafelyWithoutDatabase() {
+        assertThat(retailMisController).isNotNull();
+        assertThat(retailMisService).isNotNull();
+
+        if (Boolean.TRUE.equals(databaseReadinessController.dbReadiness().getBody().get("configured"))) {
+            return;
+        }
+
+        AuthenticatedUser user = new AuthenticatedUser(
+                12L,
+                "retail_mis_user",
+                "retail_mis_user@example.test",
+                "Retail MIS User",
+                "ADMIN",
+                true,
+                101,
+                101,
+                List.of(),
+                List.of("finance_reporting"),
+                Map.of()
+        );
+        UsernamePasswordAuthenticationToken authentication = new UsernamePasswordAuthenticationToken(user, null);
+
+        assertThatThrownBy(() -> retailMisService.listMasters(authentication, 1L))
+                .isInstanceOf(ApiException.class)
+                .extracting("status")
+                .isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
+    }
+
+    @Test
     void accountingCompatibilityShellsExposeStablePayloads() {
         assertThat(accountingService.debtorsHealth())
                 .containsEntry("status", "ok")
@@ -1221,12 +1259,19 @@ class EdoxJnbApiApplicationTests {
         }
 
         String suffix = Long.toString(System.nanoTime());
-        Map<String, Object> license = masterAdminService.createLicense(Map.of(
-                "license_name", "Java MA Smoke " + suffix,
-                "owner_username", "owner_" + suffix,
-                "is_active", true
-        ));
-        long licenseId = ((Number) license.get("id")).longValue();
+        AuthenticatedUser masterAdmin = new AuthenticatedUser(
+                0L,
+                "ma_smoke_master",
+                "ma_smoke_master@local.test",
+                "Master Admin Smoke",
+                "MASTER_ADMIN",
+                true,
+                null,
+                null,
+                List.of(),
+                List.of("admin"),
+                Map.of("modules", List.of("admin"), "entities", Map.of())
+        );
 
         Map<String, Object> user = masterAdminService.createUser(Map.of(
                 "username", "ma_user_" + suffix,
@@ -1238,6 +1283,13 @@ class EdoxJnbApiApplicationTests {
                 "permissions", List.of("admin.view")
         ));
         long userId = ((Number) user.get("id")).longValue();
+
+        Map<String, Object> license = masterAdminService.createLicense(Map.of(
+                "license_name", "Java MA Smoke " + suffix,
+                "owner_username", "ma_user_" + suffix,
+                "is_active", true
+        ), masterAdmin);
+        long licenseId = ((Number) license.get("id")).longValue();
 
         Map<String, Object> userDetails = masterAdminService.getUser(userId);
         @SuppressWarnings("unchecked")
@@ -1251,8 +1303,8 @@ class EdoxJnbApiApplicationTests {
         List<String> updatedPermissions = (List<String>) permissionUpdate.get("permissions");
         assertThat(updatedPermissions).contains("team.view", "team.open");
 
-        masterAdminService.setUserRole(userId, Map.of("role", "ADMIN"));
-        masterAdminService.setUserStatus(userId, Map.of("is_active", false));
+        masterAdminService.setUserRole(userId, Map.of("role", "ADMIN"), masterAdmin);
+        masterAdminService.setUserStatus(userId, Map.of("is_active", false), masterAdmin);
         assertThat(masterAdminService.getUser(userId))
                 .containsEntry("role", "ADMIN")
                 .containsEntry("is_active", false);

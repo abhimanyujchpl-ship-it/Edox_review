@@ -10,14 +10,26 @@ type DashboardMetrics = {
   empty_state: boolean;
 };
 
+function toApiError(error: unknown, fallback: string) {
+  const detail = (error as { response?: { data?: { detail?: string } } })?.response?.data?.detail;
+  return detail || fallback;
+}
+
 export default function MasterAdminDashboardPage() {
   const [data, setData] = useState<DashboardMetrics | null>(null);
+  const [error, setError] = useState("");
 
   useEffect(() => {
     masterAdminApi
       .get<DashboardMetrics>("/master-admin/dashboard")
-      .then((response) => setData(response.data))
-      .catch(() => setData(null));
+      .then((response) => {
+        setData(response.data);
+        setError("");
+      })
+      .catch((err: unknown) => {
+        setData(null);
+        setError(toApiError(err, "Could not load dashboard metrics."));
+      });
   }, []);
 
   const cards = [
@@ -29,6 +41,8 @@ export default function MasterAdminDashboardPage() {
 
   return (
     <div className="space-y-5">
+      {error ? <div className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700">{error}</div> : null}
+
       <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4">
         {cards.map((card) => (
           <div key={card.label} className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">

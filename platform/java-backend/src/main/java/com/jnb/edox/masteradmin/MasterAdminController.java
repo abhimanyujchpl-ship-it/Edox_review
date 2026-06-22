@@ -48,8 +48,8 @@ public class MasterAdminController {
             Authentication authentication,
             @RequestBody Map<String, Object> payload
     ) {
-        masterAdminService.requireMasterAdmin(authentication);
-        return ResponseEntity.status(HttpStatus.CREATED).body(masterAdminService.createLicense(payload));
+        AuthenticatedUser user = masterAdminService.requireMasterAdmin(authentication);
+        return ResponseEntity.status(HttpStatus.CREATED).body(masterAdminService.createLicense(payload, user));
     }
 
     @PatchMapping("/licenses/{licenseId}")
@@ -97,8 +97,8 @@ public class MasterAdminController {
             @PathVariable long userId,
             @RequestBody Map<String, Object> payload
     ) {
-        masterAdminService.requireMasterAdmin(authentication);
-        return ResponseEntity.ok(masterAdminService.updateUser(userId, payload));
+        AuthenticatedUser user = masterAdminService.requireMasterAdmin(authentication);
+        return ResponseEntity.ok(masterAdminService.updateUser(userId, payload, user));
     }
 
     @PostMapping("/users/{userId}/role")
@@ -107,8 +107,8 @@ public class MasterAdminController {
             @PathVariable long userId,
             @RequestBody Map<String, Object> payload
     ) {
-        masterAdminService.requireMasterAdmin(authentication);
-        return ResponseEntity.ok(masterAdminService.setUserRole(userId, payload));
+        AuthenticatedUser user = masterAdminService.requireMasterAdmin(authentication);
+        return ResponseEntity.ok(masterAdminService.setUserRole(userId, payload, user));
     }
 
     @PostMapping("/users/{userId}/status")
@@ -117,8 +117,8 @@ public class MasterAdminController {
             @PathVariable long userId,
             @RequestBody Map<String, Object> payload
     ) {
-        masterAdminService.requireMasterAdmin(authentication);
-        return ResponseEntity.ok(masterAdminService.setUserStatus(userId, payload));
+        AuthenticatedUser user = masterAdminService.requireMasterAdmin(authentication);
+        return ResponseEntity.ok(masterAdminService.setUserStatus(userId, payload, user));
     }
 
     @DeleteMapping("/users/{userId}")

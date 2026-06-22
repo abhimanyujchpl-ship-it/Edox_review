@@ -7,20 +7,33 @@ type SettingsData = {
   tenant_group_count: number;
 };
 
+function toApiError(error: unknown, fallback: string) {
+  const detail = (error as { response?: { data?: { detail?: string } } })?.response?.data?.detail;
+  return detail || fallback;
+}
+
 export default function MasterAdminSettingsPage() {
   const [data, setData] = useState<SettingsData | null>(null);
+  const [error, setError] = useState("");
 
   useEffect(() => {
     masterAdminApi
       .get<SettingsData>("/master-admin/settings")
-      .then((response) => setData(response.data))
-      .catch(() => setData(null));
+      .then((response) => {
+        setData(response.data);
+        setError("");
+      })
+      .catch((err: unknown) => {
+        setData(null);
+        setError(toApiError(err, "Could not load settings."));
+      });
   }, []);
 
   return (
     <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
       <h3 className="text-base font-semibold text-slate-900">Settings</h3>
       <p className="mt-1 text-sm text-slate-500">Permission scope and platform-level operational placeholders for Master Admin.</p>
+      {error ? <p className="mt-3 text-sm text-rose-700">{error}</p> : null}
 
       <div className="mt-5 grid gap-3 md:grid-cols-2">
         {(data?.permissions || []).map((permission) => (

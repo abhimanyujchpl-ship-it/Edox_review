@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState, type Dispatch, type SetStateAction } from "react";
 
+import { useMasterAdminAuth } from "../../contexts/MasterAdminAuthContext";
 import masterAdminApi from "../../lib/masterAdminApi";
 
 type UserItem = {
@@ -62,6 +63,7 @@ function toApiError(error: unknown, fallback: string) {
 }
 
 export default function MasterAdminUsersPage() {
+  const { user: currentUser } = useMasterAdminAuth();
   const [users, setUsers] = useState<UserItem[]>([]);
   const [catalog, setCatalog] = useState<PermissionItem[]>([]);
   const [search, setSearch] = useState("");
@@ -93,6 +95,7 @@ export default function MasterAdminUsersPage() {
   const [saving, setSaving] = useState(false);
 
   const selectedUser = useMemo(() => users.find((u) => u.id === selectedUserId) || null, [users, selectedUserId]);
+  const isEditingSelf = Boolean(currentUser && selectedUserId === currentUser.id);
 
   const moduleMap = useMemo(() => {
     const map = new Map<string, Set<string>>();
@@ -213,8 +216,8 @@ export default function MasterAdminUsersPage() {
         email: editableUser.email,
         full_name: editableUser.full_name,
         phone: editableUser.phone || null,
-        role: editableUser.role,
-        is_active: editableUser.is_active,
+        role: isEditingSelf ? "MASTER_ADMIN" : editableUser.role,
+        is_active: isEditingSelf ? true : editableUser.is_active,
       };
       if (editableUser.password.trim()) {
         payload.password = editableUser.password.trim();
@@ -248,6 +251,10 @@ export default function MasterAdminUsersPage() {
   }
 
   async function toggleStatus(user: UserItem) {
+    if (currentUser?.id === user.id && user.is_active) {
+      setError("You cannot disable your own Master Admin account.");
+      return;
+    }
     try {
       await masterAdminApi.post(`/master-admin/users/${user.id}/status`, { is_active: !user.is_active });
       await loadUsers();
@@ -261,6 +268,10 @@ export default function MasterAdminUsersPage() {
   }
 
   async function deleteUser(user: UserItem) {
+    if (currentUser?.id === user.id) {
+      setError("You cannot delete your own Master Admin account.");
+      return;
+    }
     if (!window.confirm(`Delete user ${user.email}? This deactivates account access.`)) return;
     try {
       await masterAdminApi.delete(`/master-admin/users/${user.id}`);
@@ -347,8 +358,20 @@ export default function MasterAdminUsersPage() {
                   <td className="py-2">
                     <div className="flex flex-wrap gap-3 text-sm">
                       <button onClick={() => setSelectedUserId(user.id)} className="text-blue-700">View/Edit</button>
-                      <button onClick={() => toggleStatus(user)} className="text-slate-700">{user.is_active ? "Disable" : "Enable"}</button>
-                      <button onClick={() => deleteUser(user)} className="text-rose-700">Delete</button>
+                      <button
+                        onClick={() => toggleStatus(user)}
+                        disabled={currentUser?.id === user.id && user.is_active}
+                        className="text-slate-700 disabled:cursor-not-allowed disabled:text-slate-400"
+                      >
+                        {user.is_active ? "Disable" : "Enable"}
+                      </button>
+                      <button
+                        onClick={() => deleteUser(user)}
+                        disabled={currentUser?.id === user.id}
+                        className="text-rose-700 disabled:cursor-not-allowed disabled:text-slate-400"
+                      >
+                        Delete
+                      </button>
                     </div>
                   </td>
                 </tr>
@@ -392,7 +415,8 @@ export default function MasterAdminUsersPage() {
             <select
               value={editableUser.role}
               onChange={(e) => setEditableUser((prev) => ({ ...prev, role: e.target.value }))}
-              className="h-10 rounded-xl border border-slate-200 px-3 text-sm"
+              disabled={isEditingSelf}
+              className="h-10 rounded-xl border border-slate-200 px-3 text-sm disabled:bg-slate-50 disabled:text-slate-500"
             >
               <option value="USER">USER</option>
               <option value="ADMIN">ADMIN</option>
@@ -412,6 +436,7 @@ export default function MasterAdminUsersPage() {
               <input
                 type="checkbox"
                 checked={editableUser.is_active}
+                disabled={isEditingSelf}
                 onChange={(e) => setEditableUser((prev) => ({ ...prev, is_active: e.target.checked }))}
               />
               Active

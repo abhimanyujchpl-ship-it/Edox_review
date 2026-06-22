@@ -5,6 +5,7 @@ import api from "../../../lib/api";
 import { useAuth } from "../../../contexts/AuthContext";
 import { useToast } from "../../../contexts/ToastContext";
 import { isLicenseReadOnly } from "../../../lib/permissions";
+import { SELECTED_LICENSE_EVENT } from "../../../lib/authStorage";
 import AdminLicenseAccessLegacyPage from "./AdminLicenseAccessLegacyPage";
 
 type CurrentLicense = {
@@ -518,6 +519,13 @@ function AdminLicenseAssignmentsPage({ onLegacyFallback }: { onLegacyFallback: (
 
   useEffect(() => {
     loadPage();
+    function handleLicenseChange() {
+      setShowEditor(false);
+      setEditor(emptyEditor());
+      loadPage();
+    }
+    window.addEventListener(SELECTED_LICENSE_EVENT, handleLicenseChange);
+    return () => window.removeEventListener(SELECTED_LICENSE_EVENT, handleLicenseChange);
   }, []);
 
   useEffect(() => {

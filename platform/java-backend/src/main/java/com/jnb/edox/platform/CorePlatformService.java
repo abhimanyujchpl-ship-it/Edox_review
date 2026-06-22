@@ -47,6 +47,10 @@ public class CorePlatformService {
             "books",
             "debtors_followup"
     );
+    private static final Set<String> ASSIGNMENT_SEAT_STATUSES = Set.of("pending", "active", "invited");
+    private static final Set<String> ASSIGNMENT_STATUSES = Set.of("pending", "active", "invited", "disabled", "removed");
+    private static final String LICENSE_LIMIT_REACHED_MESSAGE =
+            "Your license user limit has been reached. Please extend your license or upgrade your plan to add more users.";
     private static final List<String> VOUCHER_CATEGORIES = List.of(
             "Sales",
             "Purchase",
@@ -879,9 +883,12 @@ public class CorePlatformService {
     public Map<String, Object> createAssignment(Authentication authentication, Map<String, Object> payload) {
         AuthenticatedUser user = requireWorkspaceAdmin(authentication, asLong(payload.get("workspace_id")));
         Workspace workspace = resolveWorkspace(user, asLong(payload.get("workspace_id")));
-        long licenseId = asLong(payload.get("license_id")) != null ? asLong(payload.get("license_id")) : activeBusinessLicenseId(workspace.id());
+        long licenseId = resolveBusinessLicenseId(workspace.id(), asLong(payload.get("license_id")));
         String email = requireText(payload.get("email"), "Email is required.", 3).toLowerCase(Locale.ROOT);
         String role = textOr(payload.get("role"), "viewer").toLowerCase(Locale.ROOT);
+        AssignmentAccess access = validatedAssignmentAccess(licenseId, workspace.id(), payload);
+        ensureAssignmentUnique(workspace.id(), email, null);
+        ensureAssignmentSeatAvailable(licenseId, workspace.id());
         Long assignedUserId = userIdByEmail(email);
         String status = assignedUserId == null ? "pending" : "active";
         Long id = jdbc().queryForObject(
@@ -902,8 +909,8 @@ public class CorePlatformService {
                 assignedUserId,
                 status,
                 role,
-                json(payload.get("module_keys")),
-                json(payload.get("module_entities")),
+                json(access.moduleKeys()),
+                json(access.moduleEntities()),
                 json(payload.get("group_ids")),
                 json(payload.get("entity_ids")),
                 json(payload.get("permissions")),
@@ -919,7 +926,14 @@ public class CorePlatformService {
     public Map<String, Object> updateAssignment(Authentication authentication, Long assignmentId, Map<String, Object> payload) {
         AuthenticatedUser user = requireWorkspaceAdmin(authentication, null);
         Workspace workspace = resolveWorkspace(user, null);
-        assignmentRow(assignmentId, workspace.id());
+        Map<String, Object> existing = assignmentRow(assignmentId, workspace.id());
+        AssignmentAccess access = null;
+        if (payload.containsKey("module_keys") || payload.containsKey("module_entities")) {
+            Map<String, Object> accessPayload = new LinkedHashMap<>();
+            accessPayload.put("module_keys", payload.containsKey("module_keys") ? payload.get("module_keys") : existing.get("module_keys"));
+            accessPayload.put("module_entities", payload.containsKey("module_entities") ? payload.get("module_entities") : existing.get("module_entities"));
+            access = validatedAssignmentAccess(asLong(existing.get("license_id")), workspace.id(), accessPayload);
+        }
         List<Object> params = new ArrayList<>();
         StringBuilder sql = new StringBuilder("UPDATE business_user_assignments SET updated_at = now()");
         if (payload.containsKey("name")) {
@@ -930,15 +944,26 @@ public class CorePlatformService {
             sql.append(", workspace_role = ?");
             params.add(textOr(payload.get("role"), "viewer").toLowerCase(Locale.ROOT));
         }
-        for (String field : List.of("module_keys", "module_entities", "group_ids", "entity_ids", "permissions")) {
+        if (access != null) {
+            sql.append(", module_keys = CAST(? AS json), module_entities = CAST(? AS json)");
+            params.add(json(access.moduleKeys()));
+            params.add(json(access.moduleEntities()));
+        }
+        for (String field : List.of("group_ids", "entity_ids", "permissions")) {
             if (payload.containsKey(field)) {
                 sql.append(", ").append(field).append(" = CAST(? AS json)");
                 params.add(json(payload.get(field)));
             }
         }
         if (payload.containsKey("status")) {
-            sql.append(", status = ?");
-            params.add(textOr(payload.get("status"), "pending").toLowerCase(Locale.ROOT));
+            String status = normalizeAssignmentStatus(payload.get("status"), textOr(existing.get("status"), "pending"));
+            if (consumesAssignmentSeat(status) && !consumesAssignmentSeat(textOr(existing.get("status"), "pending"))) {
+                ensureAssignmentSeatAvailable(asLong(existing.get("license_id")), workspace.id());
+            }
+            sql.append(", status = ?, activated_at = CASE WHEN ? = 'active' THEN COALESCE(activated_at, now()) ELSE activated_at END, disabled_at = CASE WHEN ? = 'disabled' THEN now() ELSE disabled_at END");
+            params.add(status);
+            params.add(status);
+            params.add(status);
         }
         params.add(assignmentId);
         params.add(workspace.id());
@@ -949,8 +974,11 @@ public class CorePlatformService {
     public Map<String, Object> updateAssignmentStatus(Authentication authentication, Long assignmentId, Map<String, Object> payload) {
         AuthenticatedUser user = requireWorkspaceAdmin(authentication, null);
         Workspace workspace = resolveWorkspace(user, null);
-        assignmentRow(assignmentId, workspace.id());
-        String status = requireText(payload.get("status"), "status is required", 1).toLowerCase(Locale.ROOT);
+        Map<String, Object> existing = assignmentRow(assignmentId, workspace.id());
+        String status = normalizeAssignmentStatus(payload.get("status"), null);
+        if (consumesAssignmentSeat(status) && !consumesAssignmentSeat(textOr(existing.get("status"), "pending"))) {
+            ensureAssignmentSeatAvailable(asLong(existing.get("license_id")), workspace.id());
+        }
         jdbc().update(
                 """
                 UPDATE business_user_assignments
@@ -1928,6 +1956,126 @@ public class CorePlatformService {
         return rows.get(0);
     }
 
+    private long resolveBusinessLicenseId(long workspaceId, Long requestedLicenseId) {
+        long licenseId = requestedLicenseId == null ? activeBusinessLicenseId(workspaceId) : requestedLicenseId;
+        businessLicenseRow(licenseId, workspaceId);
+        return licenseId;
+    }
+
+    private Map<String, Object> businessLicenseRow(Long licenseId, long workspaceId) {
+        if (licenseId == null) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "License is required.");
+        }
+        List<Map<String, Object>> rows = jdbc().queryForList(
+                """
+                SELECT l.id AS license_id, l.workspace_id, l.max_collaborators, l.allowed_features, la.allowed_access
+                FROM licenses l
+                LEFT JOIN license_allowed_access la ON la.license_id = l.id
+                WHERE l.id = ? AND l.workspace_id = ?
+                LIMIT 1
+                """,
+                licenseId,
+                workspaceId
+        );
+        if (rows.isEmpty()) {
+            throw new ApiException(HttpStatus.NOT_FOUND, "Business license not found for this workspace.");
+        }
+        return rows.get(0);
+    }
+
+    private AssignmentAccess validatedAssignmentAccess(long licenseId, long workspaceId, Map<String, Object> payload) {
+        Map<String, Object> row = businessLicenseRow(licenseId, workspaceId);
+        Map<String, Object> licenseAccess = normalizeAccess(row.get("allowed_access"), featureKeys(row.get("allowed_features")));
+        List<String> licensedModules = normalizedStringList(licenseAccess.get("modules"));
+        Map<String, List<String>> licensedEntities = normalizedAccessEntities(licenseAccess.get("entities"));
+        LinkedHashSet<String> licensedModuleSet = new LinkedHashSet<>(licensedModules);
+        licensedModuleSet.addAll(licensedEntities.keySet());
+
+        List<String> requestedModules = normalizedStringList(payload.get("module_keys"));
+        Map<String, List<String>> requestedEntities = normalizedAccessEntities(payload.get("module_entities"));
+        LinkedHashSet<String> requestedModuleSet = new LinkedHashSet<>(requestedModules);
+        requestedModuleSet.addAll(requestedEntities.keySet());
+        if (requestedModuleSet.isEmpty()) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "At least one licensed module is required.");
+        }
+        if (licensedModuleSet.isEmpty()) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "No licensed features are available for this license.");
+        }
+
+        List<String> blockedModules = requestedModuleSet.stream()
+                .filter(moduleKey -> !licensedModuleSet.contains(moduleKey))
+                .toList();
+        if (!blockedModules.isEmpty()) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "Assignment includes modules outside the license scope: " + String.join(", ", blockedModules));
+        }
+
+        Map<String, List<String>> scopedEntities = new LinkedHashMap<>();
+        for (Map.Entry<String, List<String>> entry : requestedEntities.entrySet()) {
+            String moduleKey = entry.getKey();
+            List<String> requested = entry.getValue();
+            List<String> allowed = licensedEntities.getOrDefault(moduleKey, List.of());
+            if (!allowed.isEmpty()) {
+                Set<String> allowedSet = new LinkedHashSet<>(allowed);
+                List<String> blocked = requested.stream().filter(entityKey -> !allowedSet.contains(entityKey)).toList();
+                if (!blocked.isEmpty()) {
+                    throw new ApiException(HttpStatus.BAD_REQUEST, "Assignment includes entities outside the license scope for " + moduleKey + ": " + String.join(", ", blocked));
+                }
+            }
+            if (!requested.isEmpty()) {
+                scopedEntities.put(moduleKey, requested);
+            }
+        }
+
+        return new AssignmentAccess(List.copyOf(requestedModuleSet), scopedEntities);
+    }
+
+    private void ensureAssignmentSeatAvailable(Long licenseId, long workspaceId) {
+        Map<String, Object> row = businessLicenseRow(licenseId, workspaceId);
+        int totalAllowed = Math.max(asInteger(row.get("max_collaborators"), 1), 1);
+        int assigned = countActiveAssignments(licenseId);
+        int activeUsers = activeWorkspaceUserCount(workspaceId);
+        int available = Math.max(Math.min(totalAllowed - activeUsers, totalAllowed - 1 - assigned), 0);
+        if (available <= 0) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, LICENSE_LIMIT_REACHED_MESSAGE);
+        }
+    }
+
+    private void ensureAssignmentUnique(long workspaceId, String email, Long excludeAssignmentId) {
+        List<Object> params = new ArrayList<>(List.of(workspaceId, email));
+        String sql = """
+                SELECT 1
+                FROM business_user_assignments
+                WHERE workspace_id = ?
+                  AND lower(assigned_email) = lower(?)
+                  AND removed_at IS NULL
+                  AND status IN ('pending', 'invited', 'active')
+                """;
+        if (excludeAssignmentId != null) {
+            sql += " AND id <> ?";
+            params.add(excludeAssignmentId);
+        }
+        sql += " LIMIT 1";
+        if (!jdbc().queryForList(sql, params.toArray()).isEmpty()) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "This user already has active access for the selected license.");
+        }
+    }
+
+    private String normalizeAssignmentStatus(Object raw, String fallback) {
+        String status = raw == null ? trim(fallback) : trim(raw);
+        if (status.isBlank()) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "status is required");
+        }
+        status = status.toLowerCase(Locale.ROOT);
+        if (!ASSIGNMENT_STATUSES.contains(status)) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "Invalid assignment status.");
+        }
+        return status;
+    }
+
+    private boolean consumesAssignmentSeat(String status) {
+        return ASSIGNMENT_SEAT_STATUSES.contains(trim(status).toLowerCase(Locale.ROOT));
+    }
+
     private Map<String, Object> assignmentPayload(Map<String, Object> row) {
         return map(
                 "id", asLong(row.get("id")),
@@ -2216,6 +2364,59 @@ public class CorePlatformService {
             modules = fallbackModules;
         }
         return map("modules", modules, "entities", accessMap(access.get("entities")));
+    }
+
+    private Map<String, List<String>> normalizedAccessEntities(Object raw) {
+        Map<String, Object> rawEntities = accessMap(raw);
+        Map<String, List<String>> result = new LinkedHashMap<>();
+        for (Map.Entry<String, Object> entry : rawEntities.entrySet()) {
+            String moduleKey = normalizeAccessKey(entry.getKey());
+            if (moduleKey.isBlank()) {
+                continue;
+            }
+            List<String> entities = normalizedStringList(entry.getValue());
+            if (!entities.isEmpty()) {
+                result.put(moduleKey, entities);
+            }
+        }
+        return result;
+    }
+
+    private List<String> normalizedStringList(Object raw) {
+        Object parsed = parseJson(raw);
+        List<String> values = new ArrayList<>();
+        if (parsed instanceof Collection<?> collection) {
+            for (Object item : collection) {
+                String value = normalizeAccessKey(item);
+                if (!value.isBlank()) {
+                    values.add(value);
+                }
+            }
+        } else if (parsed instanceof Map<?, ?> map) {
+            for (Map.Entry<?, ?> entry : map.entrySet()) {
+                if (Boolean.TRUE.equals(entry.getValue())) {
+                    String value = normalizeAccessKey(entry.getKey());
+                    if (!value.isBlank()) {
+                        values.add(value);
+                    }
+                }
+            }
+        } else {
+            String text = trim(parsed);
+            if (!text.isBlank()) {
+                for (String item : text.split(",")) {
+                    String value = normalizeAccessKey(item);
+                    if (!value.isBlank()) {
+                        values.add(value);
+                    }
+                }
+            }
+        }
+        return List.copyOf(new LinkedHashSet<>(values));
+    }
+
+    private String normalizeAccessKey(Object raw) {
+        return trim(raw).toLowerCase(Locale.ROOT).replace("-", "_");
     }
 
     private List<String> featureKeys(Object raw) {
@@ -2570,6 +2771,9 @@ public class CorePlatformService {
             return date.toString();
         }
         return String.valueOf(raw);
+    }
+
+    private record AssignmentAccess(List<String> moduleKeys, Map<String, List<String>> moduleEntities) {
     }
 
     private record Workspace(long id, Map<String, Object> row) {

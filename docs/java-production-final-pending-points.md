@@ -2,7 +2,7 @@
 
 Date: 2026-06-20
 
-Current status: Java runtime and frontend-over-Java automated checks are passing on the Flyway-migrated current/target DB. Final production readiness is blocked by the production environment preflight, not by an open Java build failure or DB migration blocker.
+Current status: Java runtime and frontend-over-Java automated checks are passing on the Flyway-migrated local Java target DB. Final production readiness is blocked by the production environment preflight, not by an open Java build failure, Flyway blocker, frontend blank-page blocker, or Java UAT blocker.
 
 Approval/input pack:
 
@@ -18,15 +18,15 @@ docs/java-production-approval-input-pack.md
 | P2 | Current/target DB Flyway approval and execution | Current/shared DB needed Java Flyway state tables before state-backed routes could fully run there. | Completed on 2026-06-20 after exact approval text. Guarded migration exited `BUILD SUCCESS`; post-migration UAT passed. |
 | P3 | Manual business UAT sign-off | Automated UAT passed, and business owner approval is needed before cutover. | Completed by user approval: "I approve Java backend manual UAT for production cutover. No blocker or critical defects remain." |
 | P4 | Final cutover approval | Switch production traffic to Java only after P1 to P3 are closed. | Approved by user, but execution remains blocked until P1 production env preflight passes. |
-| P5 | Post-cutover stabilization window | Python rollback should stay available until Java is accepted in production for the agreed period. | Approved: keep Python rollback for 7 days after Java cutover. |
-| P6 | Optional Python retirement cleanup | Remove/archive Python backend only after rollback is no longer required. | Optional pending; do not start before P5 closes. |
+| P5 | Python backend retirement/reference archive | Keeps old Python backend code available for lookup without treating it as an active runtime. | Completed by user decision. Python backend is archived at `dump/python-backend-reference/` for reference only. |
+| P6 | Final production gate rerun | Confirms production env preflight is recorded before production traffic switch. | Pending until P1 passes; then rerun the cutover gate with `-ProductionEnvPreflightPassed`. |
 
 ## Current Gate Result
 
-2026-06-20 post-migration credentialed gate command:
+2026-06-22 final local gate command:
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File "platform/java-backend/scripts/check_cutover_readiness_gate.ps1" -RequirePythonRollback -ManualUatSignedOff -CurrentDbFlywayApproved -Username sai -Password "<password>"
+powershell -NoProfile -ExecutionPolicy Bypass -File "platform/java-backend/scripts/check_cutover_readiness_gate.ps1" -JavaBaseUrl http://127.0.0.1:8126 -FrontendBaseUrl http://127.0.0.1:5513 -RequireFlywayReady -ManualUatSignedOff -CurrentDbFlywayApproved -Username sai -Password "<password>"
 ```
 
 Runtime checks passed:
@@ -35,7 +35,6 @@ Runtime checks passed:
 - direct Java DB readiness on the migrated current/target DB,
 - frontend `/api` proxy to Java,
 - frontend Java DB readiness,
-- Python rollback reachability,
 - direct Java login,
 - frontend-proxy login.
 
@@ -90,10 +89,9 @@ Values still required to close Go 1:
 ## Required Close Order
 
 1. Supply final production env values and run `check_production_env_preflight.ps1`.
-2. Rerun the cutover readiness gate after the env preflight passes.
+2. Rerun the cutover readiness gate after the env preflight passes, adding `-ProductionEnvPreflightPassed -FailOnBlocker`.
 3. Switch production traffic to Java under the already approved cutover plan.
-4. Keep Python rollback available for 7 days after cutover.
-5. Start optional Python cleanup only after the stabilization window closes and the user approves retirement.
+4. Keep `dump/python-backend-reference/` available for source reference only if Java behavior needs comparison.
 
 ## Go 2 Status
 

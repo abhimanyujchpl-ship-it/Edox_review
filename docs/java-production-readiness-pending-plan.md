@@ -9,13 +9,13 @@ Current base state:
 - Java backend: `platform/java-backend` on local port `8126`.
 - Single frontend: `platform/frontend` on local port `5513`.
 - Python backend archive: `dump/python-backend-reference/` for reference only.
-- Current completed gate: Go35 cutover and rollback rehearsal; Go31 automated frontend data-entry, boundary/state, sync-agent, route-render, and assigned-user access-scope slices passed against Java `8126` and frontend `5513`; Go33 authenticated stability probe passed on the same Java process.
+- Current completed gate: final local Java readiness gate; packaged Java `8126` is healthy, DB/Flyway readiness is `SUCCESS`, frontend build passed, combined Java UAT passed with `7` tests, route-render sweep passed, and cutover readiness passed all local runtime/login/Flyway checks.
 - Flyway: enabled on the current local Java target and reporting version `10` with state `SUCCESS`; production still requires explicit production env preflight before any production traffic switch.
 - Production cutover: approved by the user, but still blocked by production env preflight. Current/target DB Flyway migration has been executed after backup and exact approval; post-migration Java UAT passed.
 
 ## Required Goes Summary
 
-Estimated remaining work: production env preflight with real values, final readiness gate pass, then optional post-cutover cleanup after stabilization.
+Estimated remaining work: production env preflight with real values, then final production gate rerun with `-ProductionEnvPreflightPassed` before traffic switch.
 
 | Go | Area | Status | Production Gate |
 | --- | --- | --- | --- |
@@ -50,10 +50,10 @@ docs/java-production-approval-input-pack.md
 Open blockers before Java can be called production-ready:
 
 - Production environment preflight must pass with real production values; blank template is available at `platform/java-backend/production.env.example`.
-- Current/target DB Flyway readiness can be checked read-only with `platform/java-backend/scripts/check_current_db_flyway_readiness.ps1`.
+- Current/target DB Flyway readiness is complete locally and still checkable read-only with `platform/java-backend/scripts/check_current_db_flyway_readiness.ps1`.
 - Manual business UAT sign-off has been recorded, with no open `Blocker` or `Critical` defects per user approval.
 - Final production cutover approval has been given, but execution remains blocked until production env preflight passes.
-- Python rollback must remain available through the agreed stabilization window.
+- Python backend rollback is not part of the active plan after user decision; Python backend sources are archived at `dump/python-backend-reference/` for reference only.
 
 ## Go 24 - Flyway Cloned-DB Rehearsal
 
@@ -492,6 +492,7 @@ Current verification:
 - [x] Packaged jar produced: `platform/java-backend/target/edox-java-backend-0.0.1-SNAPSHOT.jar`.
 - [x] Production-style frontend build passed with `npm.cmd run build`.
 - [x] Packaged Java build passed through `scripts/package_java_backend.ps1` with `93` Java tests and produced `edox-java-backend-0.0.1-SNAPSHOT.jar`.
+- [x] Final packaged Java build passed after Retail MIS route registration with `94` Java tests and produced `edox-java-backend-0.0.1-SNAPSHOT.jar`.
 - [x] Packaged Java jar replaced the dev Java process on `8126`; `/actuator/health` returned `UP`.
 - [x] Direct and frontend-proxied Java DB readiness returned `status=ready`, `database.connected=true`, Flyway `enabled=true`, version `10`, state `SUCCESS`.
 - [x] Frontend single-surface smoke passed against the packaged Java backend with `8 passed`.
@@ -543,26 +544,27 @@ Current verification:
 - [x] Credentialed cutover readiness gate passed direct Java login and frontend-proxy login; status remains `blocked` only on approval/sign-off gates.
 - [x] Final cutover approval recorded from user.
 - [x] Post-migration cutover readiness gate passed runtime/login/rollback checks and remains blocked only on production env preflight.
+- [x] Final local cutover readiness gate passed direct Java health, direct Java DB readiness, Flyway readiness, frontend-proxy Java health, frontend-proxy DB readiness, direct Java login, and frontend-proxy login; status remains `blocked` only because production environment preflight is not recorded.
 
 ## Go 36 - Post-Cutover Python Retirement Cleanup
 
-Status: `Optional pending`
+Status: `Completed - Python backend archived as reference by user decision`
 
-Goal: remove or archive Python backend only after Java has been accepted in production.
+Goal: remove or archive Python backend after the user confirms Java is the only active backend target for this repository.
 
 Tasks:
 
-- [ ] Keep Python rollback for the agreed stabilization window.
-- [ ] Archive Python-only reference docs.
-- [ ] Remove duplicate launch scripts only after rollback is no longer required.
-- [ ] Remove retired sidecar references from operational docs.
-- [ ] Keep Collector Agent exe boundary intact if still Python-based.
+- [x] Supersede Python rollback for this repository by user decision.
+- [x] Archive Python backend sources under `dump/python-backend-reference/`.
+- [x] Archive Python-only reference docs under `dump/docs/03-java-history/`.
+- [x] Keep Java launchers and frontend defaults pointed at Java `8126`.
+- [x] Keep Collector Agent/browser automation executable boundary intact outside the Spring Boot backend.
 
 Acceptance:
 
-- [ ] Production has run successfully on Java for the agreed period.
-- [ ] User approves Python retirement.
-- [ ] Rollback requirement is formally closed.
+- [x] User approves Python backend retirement for this repository before production use.
+- [x] Python backend remains available only as reference material in `dump`.
+- [x] Active backend target is Java Spring Boot.
 
 ## Update Rules For This File
 
@@ -615,3 +617,4 @@ After every future Java production-readiness update:
 | 2026-06-22 | Go 33 | Ran packaged Java stability soak with `703` authenticated requests, `0` failures, average `27.85 ms`, maximum `520 ms`; post-soak Java UAT passed with `6 passed`, and post-soak single-surface smoke passed with `8 passed`. |
 | 2026-06-22 | Go 31 | Added and passed focused assigned-user access-scope UAT with `1 passed`; reran broad route-render sweep with `1 passed` in `3.8m`, covering Master Admin and Compliance TDS nonblank rendering through the Java backend; implementation commit `08dc066`. |
 | 2026-06-22 | Go 31 | Added assigned-user access-scope spec to the combined Java UAT runner and npm script so future full Java UAT runs include data-entry, boundary/state, sync-agent, and access-scope coverage together; npm runner passed with `7 passed` in `24.2s`, and PowerShell runner with `-RequireFlywayReady` passed with `7 passed` in `18.9s`. |
+| 2026-06-22 | Final Local Gate | Added the missing Java Retail MIS service backing the active controller, verified packaged Java with `94` tests, restarted packaged Java on `8126`, confirmed health and Flyway version `10` `SUCCESS`, passed frontend build, passed combined Java UAT with `7 passed`, passed broad route-render sweep with `1 passed`, and reran the cutover readiness gate. Only production environment preflight remains pending. |

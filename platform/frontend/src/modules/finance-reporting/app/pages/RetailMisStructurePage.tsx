@@ -1,4 +1,3 @@
-// @ts-nocheck
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import { Calculator, FolderTree, Lock, Pencil, Plus, RotateCcw, Save, Trash2, Unlock, X } from "lucide-react";
@@ -18,7 +17,7 @@ import {
   updateRetailMisStructure,
 } from "../lib/retailMisApi";
 
-type StatementType = "profit_loss";
+type StatementType = "profit_loss" | "balance_sheet";
 type MisStructureTab = "category_list" | "added_identifiers";
 type CategoryListTab = "main_category" | "sub_category";
 type LibraryModalMode = "main_category" | "sub_category";
@@ -66,6 +65,10 @@ const CATEGORY_LIST_TABS: { key: CategoryListTab; label: string }[] = [
   { key: "main_category", label: "Main Category" },
   { key: "sub_category", label: "Sub Category" },
 ];
+
+function statementLabel(value: StatementType) {
+  return value === "profit_loss" ? "P&L" : "Balance Sheet";
+}
 
 function normalizeText(value: any): string {
   return String(value || "").trim();
@@ -147,7 +150,7 @@ function extractApiErrorMessage(err: any, fallback: string): string {
 export default function RetailMisStructurePage() {
   const { selectedCompanyId, selectedCompany } = useCompany();
 
-  const statementType: StatementType = "profit_loss";
+  const [statementType, setStatementType] = useState<StatementType>("profit_loss");
   const [activeTab, setActiveTab] = useState<MisStructureTab>("category_list");
   const [categoryListTab, setCategoryListTab] = useState<CategoryListTab>("main_category");
   const [rows, setRows] = useState<any[]>([]);
@@ -217,6 +220,25 @@ export default function RetailMisStructurePage() {
       setLoading(false);
     }
   }, [selectedCompanyId, statementType]);
+
+  function handleStatementTypeChange(nextType: StatementType) {
+    if (nextType === statementType) return;
+    if (
+      mainCategoryOrderDirty &&
+      typeof window !== "undefined" &&
+      !window.confirm("Unsaved order changes will be lost. Switch statement without saving?")
+    ) {
+      return;
+    }
+    setStatementType(nextType);
+    setSearch("");
+    setIdentifierTypeFilter("all");
+    setLibraryCurrentPage(1);
+    setIdentifierCurrentPage(1);
+    setSelectedLibraryRowIds([]);
+    setMessage("");
+    setError("");
+  }
 
   useEffect(() => {
     setIsModalOpen(false);
@@ -470,15 +492,15 @@ export default function RetailMisStructurePage() {
 
   useEffect(() => {
     setLibraryCurrentPage(1);
-  }, [showInactiveLibrary, categoryListTab, libraryPageSize, selectedCompanyId]);
+  }, [showInactiveLibrary, categoryListTab, libraryPageSize, selectedCompanyId, statementType]);
 
   useEffect(() => {
     setSelectedLibraryRowIds([]);
-  }, [categoryListTab, selectedCompanyId, showInactiveLibrary]);
+  }, [categoryListTab, selectedCompanyId, showInactiveLibrary, statementType]);
 
   useEffect(() => {
     setIdentifierCurrentPage(1);
-  }, [search, identifierTypeFilter, identifierPageSize, selectedCompanyId]);
+  }, [search, identifierTypeFilter, identifierPageSize, selectedCompanyId, statementType]);
 
   const categoryListStats = useMemo(() => {
     const baseRows = categoryListTab === "main_category" ? orderedMainCategoryRows : subCategoryRows;
@@ -1009,11 +1031,20 @@ export default function RetailMisStructurePage() {
           <div>
             <h1 className="text-lg font-bold text-slate-800">Retail MIS - MIS Structure</h1>
             <p className="text-xs text-slate-500 mt-1">
-              Define Main/Sub/Sub-Sub categories for Profit &amp; Loss account. System creates identifier per row.
+              Define Main/Sub/Sub-Sub categories for {statementLabel(statementType)}. System creates identifier per row.
             </p>
             <p className="text-[11px] text-slate-400 mt-1">Company: {selectedCompany?.display_name || selectedCompanyId}</p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <select
+              value={statementType}
+              onChange={(event) => handleStatementTypeChange(event.target.value as StatementType)}
+              className="h-8 rounded-lg border border-slate-200 bg-white px-3 text-xs text-slate-700"
+              aria-label="Statement type"
+            >
+              <option value="profit_loss">P&amp;L</option>
+              <option value="balance_sheet">Balance Sheet</option>
+            </select>
             <button
               type="button"
               onClick={() => openAddLibraryModal(categoryListTab)}
@@ -1056,7 +1087,7 @@ export default function RetailMisStructurePage() {
           <div className="px-4 py-3 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-col gap-2">
               <div className="flex items-center gap-2">
-                <span className="text-xs font-semibold text-slate-700">Profit &amp; Loss Account</span>
+                <span className="text-xs font-semibold text-slate-700">{statementLabel(statementType)}</span>
                 <span className="h-4 w-px bg-slate-200" />
                 {MIS_STRUCTURE_TABS.map((tab) => (
                   <button

@@ -77,7 +77,11 @@ export default function MasterAdminLoginPage() {
           <div>
             <div className="flex items-center justify-between mb-1.5">
               <label className="text-xs font-medium text-slate-600">Password</label>
-              <button type="button" className="text-xs text-slate-500 hover:text-blue-700 transition">
+              <button
+                type="button"
+                onClick={() => setError("Ask another Master Admin to reset your password from Users.")}
+                className="text-xs text-slate-500 hover:text-blue-700 transition"
+              >
                 Forgot password
               </button>
             </div>

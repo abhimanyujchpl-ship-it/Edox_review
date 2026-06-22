@@ -1,5 +1,7 @@
 package com.jnb.edox.masteradmin;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.jnb.edox.api.ApiException;
 import com.jnb.edox.auth.AuthenticatedUser;
 import org.springframework.beans.factory.ObjectProvider;
@@ -14,6 +16,7 @@ import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.LinkedHashMap;
@@ -58,9 +61,12 @@ public class MasterAdminService {
             Map.entry("books", "Books"),
             Map.entry("debtors_followup", "Debtors Follow-up")
     );
+    private static final int DEFAULT_LICENSE_DAYS = 365;
+    private static final int DEFAULT_COLLABORATORS = 5;
 
     private final ObjectProvider<JdbcTemplate> jdbcTemplateProvider;
     private final BCryptPasswordEncoder bcrypt = new BCryptPasswordEncoder();
+    private final ObjectMapper objectMapper = new ObjectMapper();
 
     public MasterAdminService(ObjectProvider<JdbcTemplate> jdbcTemplateProvider) {
         this.jdbcTemplateProvider = jdbcTemplateProvider;
@@ -78,12 +84,15 @@ public class MasterAdminService {
 
     public Map<String, Object> dashboard() {
         try {
+            long totalLicenses = count("workspace_licenses", null, List.of());
+            long activeUsers = count("global_users", "is_active IS TRUE", List.of());
+            long organizations = count("companies", null, List.of());
             Map<String, Object> payload = new LinkedHashMap<>();
-            payload.put("total_licenses", count("workspace_licenses", null, List.of()));
-            payload.put("active_users", count("global_users", "is_active IS TRUE", List.of()));
-            payload.put("organizations", count("companies", null, List.of()));
-            payload.put("expiring_licenses", 0);
-            payload.put("empty_state", true);
+            payload.put("total_licenses", totalLicenses);
+            payload.put("active_users", activeUsers);
+            payload.put("organizations", organizations);
+            payload.put("expiring_licenses", count("licenses", "is_active IS TRUE AND expires_at BETWEEN now() AND now() + interval '30 days'", List.of()));
+            payload.put("empty_state", totalLicenses == 0 && activeUsers == 0 && organizations == 0);
             return payload;
         } catch (DataAccessException exc) {
             throw databaseUnavailable(exc);
@@ -96,9 +105,17 @@ public class MasterAdminService {
             long total = count("workspace_licenses", null, List.of());
             List<Map<String, Object>> rows = jdbc().queryForList(
                     """
-                    SELECT id, license_name, owner_username, is_active, created_at, updated_at
-                    FROM workspace_licenses
-                    ORDER BY created_at DESC NULLS LAST, id DESC
+                    SELECT wl.id, wl.license_name, wl.owner_username, wl.is_active, wl.created_at, wl.updated_at,
+                           l.id AS business_license_id, l.status AS license_status, l.plan_name, l.max_collaborators, l.expires_at
+                    FROM workspace_licenses wl
+                    LEFT JOIN LATERAL (
+                        SELECT id, status, plan_name, max_collaborators, expires_at
+                        FROM licenses
+                        WHERE workspace_id = wl.id
+                        ORDER BY CASE WHEN is_active THEN 1 ELSE 0 END DESC, id DESC
+                        LIMIT 1
+                    ) l ON TRUE
+                    ORDER BY wl.created_at DESC NULLS LAST, wl.id DESC
                     LIMIT ? OFFSET ?
                     """,
                     paging.pageSize(),
@@ -106,10 +123,14 @@ public class MasterAdminService {
             );
             List<Map<String, Object>> items = rows.stream().map(row -> orderedMap(
                     "id", asLong(row.get("id")),
+                    "business_license_id", asLong(row.get("business_license_id")),
                     "license_name", row.get("license_name"),
                     "owner_username", row.get("owner_username"),
                     "is_active", asBoolean(row.get("is_active"), true),
-                    "expiry_date", null,
+                    "license_status", row.get("license_status"),
+                    "plan_name", row.get("plan_name"),
+                    "max_collaborators", asInteger(row.get("max_collaborators"), 0),
+                    "expiry_date", iso(row.get("expires_at")),
                     "created_at", iso(row.get("created_at")),
                     "updated_at", iso(row.get("updated_at"))
             )).toList();
@@ -119,14 +140,22 @@ public class MasterAdminService {
         }
     }
 
-    public Map<String, Object> createLicense(Map<String, Object> payload) {
+    public Map<String, Object> createLicense(Map<String, Object> payload, AuthenticatedUser currentUser) {
         String licenseName = requireText(payload.get("license_name"), "License name is required.", 2);
-        String ownerUsername = trimToNull(payload.get("owner_username"));
+        String ownerUsername = requireText(payload.get("owner_username"), "Owner username is required.", 2);
         boolean active = asBoolean(payload.get("is_active"), true);
+        String planName = fallback(trimToNull(payload.get("plan_name")), "Standard");
+        String planType = fallback(trimToNull(payload.get("plan_type")), "standard");
+        int maxCollaborators = Math.max(asInteger(payload.get("max_collaborators"), DEFAULT_COLLABORATORS), 1);
+        int licenseDays = Math.max(asInteger(payload.get("license_days"), DEFAULT_LICENSE_DAYS), 1);
 
         try {
             if (exists("SELECT 1 FROM workspace_licenses WHERE lower(license_name) = lower(?) LIMIT 1", licenseName)) {
                 throw new ApiException(HttpStatus.BAD_REQUEST, "License name already exists.");
+            }
+            Long ownerUserId = userIdByUsernameOrEmail(ownerUsername);
+            if (ownerUserId == null) {
+                throw new ApiException(HttpStatus.BAD_REQUEST, "Owner user not found.");
             }
             Long id = jdbc().queryForObject(
                     """
@@ -139,7 +168,57 @@ public class MasterAdminService {
                     ownerUsername,
                     active
             );
-            return orderedMap("id", id, "message", "License created.");
+            Instant now = Instant.now();
+            Timestamp issuedAt = Timestamp.from(now);
+            Timestamp expiresAt = Timestamp.from(now.plus(licenseDays, ChronoUnit.DAYS));
+            Long businessLicenseId = jdbc().queryForObject(
+                    """
+                    INSERT INTO licenses (
+                        license_key, user_id, workspace_id, status, max_collaborators, allowed_features,
+                        issued_at, expires_at, created_by, initial_password_changed, is_active,
+                        license_name, plan_name, plan_type, owner_role, start_date, renewal_date, created_at, updated_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, CAST(? AS json), ?, ?, ?, TRUE, ?, ?, ?, ?, 'business_owner', ?, ?, now(), now())
+                    RETURNING id
+                    """,
+                    Long.class,
+                    generateLicenseKey(id),
+                    ownerUserId,
+                    id,
+                    active ? "active" : "inactive",
+                    maxCollaborators,
+                    json(MODULE_KEYS),
+                    issuedAt,
+                    expiresAt,
+                    createdBy(currentUser),
+                    active,
+                    licenseName,
+                    planName,
+                    planType,
+                    issuedAt,
+                    expiresAt
+            );
+            jdbc().update(
+                    """
+                    INSERT INTO license_allowed_access (license_id, allowed_access, created_at, updated_at)
+                    VALUES (?, CAST(? AS json), now(), now())
+                    ON CONFLICT (license_id)
+                    DO UPDATE SET allowed_access = EXCLUDED.allowed_access, updated_at = now()
+                    """,
+                    businessLicenseId,
+                    json(orderedMap("modules", MODULE_KEYS, "entities", Map.of()))
+            );
+            ensureWorkspaceUserAccess(ownerUserId, id);
+            jdbc().update(
+                    """
+                    INSERT INTO license_user_links (license_id, user_id, role, created_at)
+                    VALUES (?, ?, 'owner', now())
+                    ON CONFLICT (license_id, user_id) DO UPDATE SET role = EXCLUDED.role
+                    """,
+                    businessLicenseId,
+                    ownerUserId
+            );
+            return orderedMap("id", id, "business_license_id", businessLicenseId, "message", "License created.");
         } catch (ApiException exc) {
             throw exc;
         } catch (DataAccessException exc) {
@@ -151,7 +230,9 @@ public class MasterAdminService {
         try {
             ensureLicense(licenseId);
             if (payload.containsKey("is_active")) {
-                jdbc().update("UPDATE workspace_licenses SET is_active = ?, updated_at = now() WHERE id = ?", asBoolean(payload.get("is_active"), true), licenseId);
+                boolean active = asBoolean(payload.get("is_active"), true);
+                jdbc().update("UPDATE workspace_licenses SET is_active = ?, updated_at = now() WHERE id = ?", active, licenseId);
+                jdbc().update("UPDATE licenses SET is_active = ?, status = ?, updated_at = now() WHERE workspace_id = ?", active, active ? "active" : "inactive", licenseId);
             }
             if (payload.containsKey("owner_username")) {
                 jdbc().update("UPDATE workspace_licenses SET owner_username = ?, updated_at = now() WHERE id = ?", trimToNull(payload.get("owner_username")), licenseId);
@@ -262,9 +343,10 @@ public class MasterAdminService {
         }
     }
 
-    public Map<String, Object> updateUser(long userId, Map<String, Object> payload) {
+    public Map<String, Object> updateUser(long userId, Map<String, Object> payload, AuthenticatedUser currentUser) {
         try {
             ensureUser(userId);
+            preventSelfLockout(userId, payload, currentUser);
             if (payload.containsKey("username")) {
                 String username = requireText(payload.get("username"), "Username is required.", 3);
                 if (exists("SELECT 1 FROM global_users WHERE lower(username) = lower(?) AND id <> ? LIMIT 1", username, userId)) {
@@ -311,13 +393,14 @@ public class MasterAdminService {
         }
     }
 
-    public Map<String, Object> setUserRole(long userId, Map<String, Object> payload) {
+    public Map<String, Object> setUserRole(long userId, Map<String, Object> payload, AuthenticatedUser currentUser) {
         String role = normalizeRole(String.valueOf(payload.getOrDefault("role", "")));
         if (!VALID_ROLES.contains(role)) {
             throw new ApiException(HttpStatus.BAD_REQUEST, "Invalid role.");
         }
         try {
             ensureUser(userId);
+            preventSelfRoleRemoval(userId, role, currentUser);
             jdbc().update("UPDATE global_users SET role = ?, updated_at = now() WHERE id = ?", role, userId);
             syncUserRoleLinks(userId, role);
             return Map.of("message", "User role updated.");
@@ -328,10 +411,12 @@ public class MasterAdminService {
         }
     }
 
-    public Map<String, Object> setUserStatus(long userId, Map<String, Object> payload) {
+    public Map<String, Object> setUserStatus(long userId, Map<String, Object> payload, AuthenticatedUser currentUser) {
         try {
             ensureUser(userId);
-            jdbc().update("UPDATE global_users SET is_active = ?, updated_at = now() WHERE id = ?", asBoolean(payload.get("is_active"), true), userId);
+            boolean active = asBoolean(payload.get("is_active"), true);
+            preventSelfDisable(userId, active, currentUser);
+            jdbc().update("UPDATE global_users SET is_active = ?, updated_at = now() WHERE id = ?", active, userId);
             return Map.of("message", "User status updated.");
         } catch (ApiException exc) {
             throw exc;
@@ -617,6 +702,30 @@ public class MasterAdminService {
         }
     }
 
+    private void preventSelfLockout(long targetUserId, Map<String, Object> payload, AuthenticatedUser currentUser) {
+        if (currentUser == null || currentUser.id() != targetUserId) {
+            return;
+        }
+        if (payload.containsKey("is_active")) {
+            preventSelfDisable(targetUserId, asBoolean(payload.get("is_active"), true), currentUser);
+        }
+        if (payload.containsKey("role") && payload.get("role") != null) {
+            preventSelfRoleRemoval(targetUserId, normalizeRole(String.valueOf(payload.get("role"))), currentUser);
+        }
+    }
+
+    private void preventSelfRoleRemoval(long targetUserId, String role, AuthenticatedUser currentUser) {
+        if (currentUser != null && currentUser.id() == targetUserId && !"MASTER_ADMIN".equals(role)) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "Master Admin cannot remove own Master Admin role.");
+        }
+    }
+
+    private void preventSelfDisable(long targetUserId, boolean active, AuthenticatedUser currentUser) {
+        if (currentUser != null && currentUser.id() == targetUserId && !active) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "Master Admin cannot disable own account.");
+        }
+    }
+
     private void ensureLicense(long licenseId) {
         if (!exists("SELECT 1 FROM workspace_licenses WHERE id = ? LIMIT 1", licenseId)) {
             throw new ApiException(HttpStatus.NOT_FOUND, "License not found.");
@@ -720,6 +829,52 @@ public class MasterAdminService {
                 roleCode
         );
         return rows.isEmpty() ? null : rows.get(0);
+    }
+
+    private Long userIdByUsernameOrEmail(String identifier) {
+        List<Long> rows = jdbc().queryForList(
+                """
+                SELECT id
+                FROM global_users
+                WHERE lower(username) = lower(?) OR lower(email) = lower(?)
+                LIMIT 1
+                """,
+                Long.class,
+                identifier,
+                identifier
+        );
+        return rows.isEmpty() ? null : rows.get(0);
+    }
+
+    private void ensureWorkspaceUserAccess(long userId, long workspaceId) {
+        if (exists("SELECT 1 FROM workspace_user_access WHERE user_id = ? AND workspace_id = ? LIMIT 1", userId, workspaceId)) {
+            jdbc().update("UPDATE workspace_user_access SET is_active = TRUE, updated_at = now() WHERE user_id = ? AND workspace_id = ?", userId, workspaceId);
+            return;
+        }
+        jdbc().update(
+                "INSERT INTO workspace_user_access (user_id, workspace_id, is_active, created_at, updated_at) VALUES (?, ?, TRUE, now(), now())",
+                userId,
+                workspaceId
+        );
+    }
+
+    private String generateLicenseKey(long workspaceId) {
+        return ("EDOX-" + workspaceId + "-" + Long.toString(System.currentTimeMillis(), 36)).toUpperCase(Locale.ROOT);
+    }
+
+    private String createdBy(AuthenticatedUser currentUser) {
+        if (currentUser == null) {
+            return "master-admin";
+        }
+        return fallback(trimToNull(currentUser.username()), fallback(trimToNull(currentUser.email()), "master-admin"));
+    }
+
+    private String json(Object value) {
+        try {
+            return objectMapper.writeValueAsString(value == null ? List.of() : value);
+        } catch (JsonProcessingException exc) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "Invalid JSON payload.");
+        }
     }
 
     private Set<String> desiredPermissions(Map<String, Object> payload) {
@@ -856,6 +1011,11 @@ public class MasterAdminService {
         }
     }
 
+    private static int asInteger(Object raw, int fallback) {
+        Long value = asLong(raw);
+        return value == null ? fallback : value.intValue();
+    }
+
     private static boolean asBoolean(Object raw, boolean fallback) {
         if (raw instanceof Boolean bool) {
             return bool;
@@ -876,6 +1036,10 @@ public class MasterAdminService {
             instant = value.toInstant();
         }
         return instant == null ? null : OffsetDateTime.ofInstant(instant, ZoneOffset.UTC).toString();
+    }
+
+    private static String fallback(String value, String fallback) {
+        return value == null || value.isBlank() ? fallback : value;
     }
 
     private static Map<String, Object> orderedMap(Object... values) {
