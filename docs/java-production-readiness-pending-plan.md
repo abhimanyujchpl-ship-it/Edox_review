@@ -9,8 +9,8 @@ Current base state:
 - Java backend: `platform/java-backend` on local port `8126`.
 - Single frontend: `platform/frontend` on local port `5513`.
 - Python backend archive: `dump/python-backend-reference/` for reference only.
-- Current completed gate: Go35 cutover and rollback rehearsal; Go31 automated frontend data-entry and boundary/state slices passed on two Flyway-migrated local full-data clones, including fresh local target rehearsal clone `edox_local_target_rehearsal_clone_20260620_v1`; Go33 authenticated stability probe passed on the same clone-backed Java process.
-- Flyway: configured but disabled by default against the shared/current database.
+- Current completed gate: Go35 cutover and rollback rehearsal; Go31 automated frontend data-entry, boundary/state, sync-agent, route-render, and assigned-user access-scope slices passed against Java `8126` and frontend `5513`; Go33 authenticated stability probe passed on the same Java process.
+- Flyway: enabled on the current local Java target and reporting version `10` with state `SUCCESS`; production still requires explicit production env preflight before any production traffic switch.
 - Production cutover: approved by the user, but still blocked by production env preflight. Current/target DB Flyway migration has been executed after backup and exact approval; post-migration Java UAT passed.
 
 ## Required Goes Summary
@@ -362,6 +362,9 @@ Current verification:
 - [x] Fixed browser-agent download handoff to stream the configured Java package instead of buffering the entire zip in Spring/Playwright memory.
 - [x] Full Java frontend UAT passed with `6 passed` against frontend `5513` and Java `8126`: data-entry, GST Portal, Compliance TDS, External Connectors, KYC/routes, Sync, and Automation Agent.
 - [x] Java backend Maven test suite passed after the streaming package download change.
+- [x] Added focused assigned-user access-scope UAT spec `platform/frontend/tests/edox-jw-java-access-scope.smoke.spec.ts`.
+- [x] Assigned-user access-scope UAT passed with `1 passed` against Java `8126` and frontend `5513`: Admin assignment create/cleanup, pending assignment activation on registration, Team + Payroll effective access, Payroll User mapping, Payroll entity filtering, blocked Payroll entity API denial, Team/Payroll frontend allow checks, and Compliance TDS frontend denial check.
+- [x] Broad route-render sweep rerun passed with `1 passed` in `3.8m` against Java `8126` and frontend `5513`, including Master Admin Dashboard/Licenses/Users/Organizations/Settings and Compliance TDS Landing/Accounted/Section Mapping/Challan/Approval.
 
 ## Go 32 - Production Security And Config Hardening
 
@@ -607,3 +610,4 @@ After every future Java production-readiness update:
 | 2026-06-22 | Go 31/30 | Split Java UAT into data-entry, boundary/state, and sync-agent specs; changed browser-agent package download to stream a `FileSystemResource` and validate it through lightweight `HEAD` metadata; full Java UAT passed with `6 passed`, and Java Maven tests passed. |
 | 2026-06-22 | Go 34/31 | Completed production-style packaged verification: frontend build passed, Java packaged build passed with `93` tests, packaged jar ran on `8126` with Flyway version `10` `SUCCESS`, single-surface smoke passed with `8 passed`, full Java UAT passed with `6 passed`, and broad route-render sweep passed with `1 passed`. |
 | 2026-06-22 | Go 33 | Ran packaged Java stability soak with `703` authenticated requests, `0` failures, average `27.85 ms`, maximum `520 ms`; post-soak Java UAT passed with `6 passed`, and post-soak single-surface smoke passed with `8 passed`. |
+| 2026-06-22 | Go 31 | Added and passed focused assigned-user access-scope UAT with `1 passed`; reran broad route-render sweep with `1 passed` in `3.8m`, covering Master Admin and Compliance TDS nonblank rendering through the Java backend. |
