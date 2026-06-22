@@ -210,6 +210,13 @@ function restrictAccessToLicensedScope(
   const scopedModules = uniqueKeys(
     [...moduleKeysRaw, ...Object.keys(normalizedModuleEntities)].map((item) => normalizeKey(item)).filter((moduleKey) => licensedModuleSet.has(moduleKey))
   );
+  for (const moduleKey of scopedModules) {
+    if (scopedEntities[moduleKey]?.length) continue;
+    const allowedEntities = uniqueKeys(licenseEntitiesByModule[moduleKey] || []);
+    if (allowedEntities.length) {
+      scopedEntities[moduleKey] = allowedEntities;
+    }
+  }
   return {
     module_keys: uniqueKeys([...scopedModules, ...Object.keys(scopedEntities)]),
     module_entities: scopedEntities,
@@ -641,9 +648,15 @@ function AdminLicenseAssignmentsPage({ onLegacyFallback }: { onLegacyFallback: (
           module_entities: nextModuleEntities,
         };
       }
+      const allowedEntities = uniqueKeys(licenseEntitiesByModule[moduleKey] || []);
+      const nextModuleEntities = { ...prev.module_entities };
+      if (allowedEntities.length) {
+        nextModuleEntities[moduleKey] = allowedEntities;
+      }
       return {
         ...prev,
         module_keys: uniqueKeys([...prev.module_keys, moduleKey]),
+        module_entities: nextModuleEntities,
       };
     });
   }
