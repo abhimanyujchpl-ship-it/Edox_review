@@ -76,7 +76,9 @@ function Set-JavaDatabaseEnvironment {
 Import-DotEnv $EnvFile
 Set-JavaDatabaseEnvironment
 
-if ($EnableFlyway) {
+$flywayRequested = $EnableFlyway -or ([string]$env:EDOX_FLYWAY_ENABLED).ToLowerInvariant() -eq "true"
+
+if ($flywayRequested) {
     $approvedClone = $ConfirmFlywayClone -or $env:EDOX_FLYWAY_APPROVED_CLONE -eq "true"
     if (-not $approvedClone) {
         throw "Flyway is guarded for shared/current DB safety. Use scripts\run_flyway_clone_rehearsal.ps1 with EDOX_FLYWAY_REHEARSAL_DATABASE_URL, or pass -ConfirmFlywayClone only after verifying this DB is an approved clone."
@@ -87,7 +89,7 @@ $env:SPRING_PROFILES_ACTIVE = "db"
 $env:SERVER_PORT = [string]$Port
 $env:EDOX_DB_MAX_POOL_SIZE = if ([string]::IsNullOrWhiteSpace($env:EDOX_DB_MAX_POOL_SIZE)) { "5" } else { $env:EDOX_DB_MAX_POOL_SIZE }
 $env:EDOX_DB_MIN_IDLE = if ([string]::IsNullOrWhiteSpace($env:EDOX_DB_MIN_IDLE)) { "1" } else { $env:EDOX_DB_MIN_IDLE }
-$env:EDOX_FLYWAY_ENABLED = if ($EnableFlyway) { "true" } else { "false" }
+$env:EDOX_FLYWAY_ENABLED = if ($flywayRequested) { "true" } else { "false" }
 
 foreach ($listenerPid in Get-ListenerPids -ListenPort $Port) {
     if ($listenerPid -gt 0) {
@@ -111,7 +113,7 @@ if (Test-Path $workspaceMaven) {
     $maven = $mavenCommand.Source
 }
 
-$flywayText = if ($EnableFlyway) { "enabled" } else { "disabled" }
+$flywayText = if ($flywayRequested) { "enabled" } else { "disabled" }
 Write-Host "Starting Java backend on http://127.0.0.1:$Port with db profile and Flyway $flywayText..."
 Push-Location $root
 try {

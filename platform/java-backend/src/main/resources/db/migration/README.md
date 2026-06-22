@@ -6,6 +6,7 @@ Current baseline decision:
 
 - Existing Edox databases use `baselineOnMigrate=true`.
 - Baseline version is `1`.
+- `V1__core_platform_schema.sql` is the Java/Flyway-owned baseline generated from the currently working Edox schema. It is schema-only: no live business data, user passwords, or Flyway history rows are included.
 - The starter repository `V1__init_schema.sql` is not copied because it creates a conflicting starter schema.
 - Validated Python-side drafts were archived with the retired Python backend under `dump/python-backend-reference/platform-backend/db/migration`; Java-owned migrations live in this directory.
 - Tracker moved in Go 9, so the validated `V2__tracker_tables.sql` draft is now copied into this Java migration folder.
@@ -16,6 +17,7 @@ Current baseline decision:
 - GST Portal moved as `V8__gst_portal_state.sql`.
 - External Connectors and Compliance TDS state moved as `V9__external_connectors_and_tds_state.sql`.
 - Workstation agent, sync, and collector state moved as `V10__workstation_agent_state.sql`.
+- Local fresh DB verification on `2026-06-22` built a new `edox_jw_java_flyway` database from `V1` through `V10`; `/api/java-backend/db-readiness` reported Flyway `enabled=true`, version `10`, state `SUCCESS`.
 
 Expected later Java migrations:
 

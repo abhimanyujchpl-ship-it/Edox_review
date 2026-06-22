@@ -96,7 +96,9 @@ if (-not (Test-Path $JarPath)) {
     throw "Jar not found: $JarPath"
 }
 
-if ($EnableFlyway) {
+$flywayRequested = $EnableFlyway -or ([string]$env:EDOX_FLYWAY_ENABLED).ToLowerInvariant() -eq "true"
+
+if ($flywayRequested) {
     $approvedClone = $ConfirmFlywayClone -or $env:EDOX_FLYWAY_APPROVED_CLONE -eq "true"
     if (-not $approvedClone) {
         throw "Flyway is guarded for shared/current DB safety. Enable Flyway only on an approved clone, or during cutover after backup and explicit approval."
@@ -121,7 +123,7 @@ if (-not $javaCommand) {
 $env:SPRING_PROFILES_ACTIVE = if ($ProductionMode) { "db,prod" } else { "db" }
 $env:SERVER_PORT = [string]$Port
 $env:EDOX_PRODUCTION_MODE = if ($ProductionMode) { "true" } else { $env:EDOX_PRODUCTION_MODE }
-$env:EDOX_FLYWAY_ENABLED = if ($EnableFlyway) { "true" } else { "false" }
+$env:EDOX_FLYWAY_ENABLED = if ($flywayRequested) { "true" } else { "false" }
 
 Write-Host "Starting packaged Java backend on http://127.0.0.1:$Port"
 Write-Host "Jar: $JarPath"

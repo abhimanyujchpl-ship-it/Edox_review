@@ -10,6 +10,7 @@ This runbook is preparation only until the approval checkpoint is completed. Do 
 
 The following rehearsal evidence already exists:
 
+- Fresh local Java-owned DB `edox_jw_java_flyway` built from committed Flyway migrations `V1` through `V10` on 2026-06-22.
 - Full-data local clone `edox_full_data_clone_20260620_uat_v2` migrated through Flyway version `10`.
 - Fresh local target rehearsal clone `edox_local_target_rehearsal_clone_20260620_v1` migrated through Flyway version `10`.
 - Both automated frontend UAT slices passed on clone-backed Java `8126`.
@@ -22,12 +23,13 @@ The first current/target DB Flyway run uses:
 
 - `baselineOnMigrate=true`
 - baseline version `1`
-- baseline description `Existing Edox Python schema`
+- Java schema-only baseline `V1__core_platform_schema.sql` for fresh Java-owned databases
 - Java migration versions `2`, `3`, `6`, `7`, `8`, `9`, and `10`
 
 Expected new current/target DB state after migration:
 
 - Flyway history table exists.
+- Fresh Java-owned DBs can be created from version `1` through `10`.
 - Java-owned state tables exist:
   - `compliance_26as_state`
   - `compliance_tds_state`
