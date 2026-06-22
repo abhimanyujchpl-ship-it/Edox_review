@@ -445,6 +445,9 @@ Current verification:
 - [x] Authenticated stability/observability probe passed after fresh local target rehearsal clone frontend UAT with `143` requests, `0` failures, average `35.62 ms`, maximum `464 ms`.
 - [x] Authenticated stability/observability probe passed after pre-Flyway backup clone frontend UAT with `143` requests, `0` failures, average `59.49 ms`, maximum `489 ms`.
 - [x] Authenticated stability/observability probe passed after combined frontend UAT runner with `73` requests, `0` failures, average `42.64 ms`, maximum `418 ms`.
+- [x] Packaged Java backend stability probe passed with `703` authenticated requests, `0` failures, average `27.85 ms`, maximum `520 ms`.
+- [x] Post-soak frontend Java UAT passed with `6 passed` against the packaged Java backend.
+- [x] Post-soak single-surface smoke passed with `8 passed` against the packaged Java backend.
 
 ## Go 34 - Deployment Packaging And Runbook
 
@@ -603,3 +606,4 @@ After every future Java production-readiness update:
 | 2026-06-22 | Flyway Baseline | Added schema-only `V1__core_platform_schema.sql`, created fresh local DB `edox_jw_java_flyway`, enabled Flyway in the local Java env, verified frontend/backend readiness with Flyway version `10` state `SUCCESS`, passed single-surface Playwright smoke `5 passed`, and passed Java UAT data-entry smoke `1 passed`; the first boundary/state Playwright run exposed a worker OOM on browser-agent download buffering. |
 | 2026-06-22 | Go 31/30 | Split Java UAT into data-entry, boundary/state, and sync-agent specs; changed browser-agent package download to stream a `FileSystemResource` and validate it through lightweight `HEAD` metadata; full Java UAT passed with `6 passed`, and Java Maven tests passed. |
 | 2026-06-22 | Go 34/31 | Completed production-style packaged verification: frontend build passed, Java packaged build passed with `93` tests, packaged jar ran on `8126` with Flyway version `10` `SUCCESS`, single-surface smoke passed with `8 passed`, full Java UAT passed with `6 passed`, and broad route-render sweep passed with `1 passed`. |
+| 2026-06-22 | Go 33 | Ran packaged Java stability soak with `703` authenticated requests, `0` failures, average `27.85 ms`, maximum `520 ms`; post-soak Java UAT passed with `6 passed`, and post-soak single-surface smoke passed with `8 passed`. |
