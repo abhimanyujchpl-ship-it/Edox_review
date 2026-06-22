@@ -218,13 +218,31 @@ async function visitRoute(page: Page, route: RouteCandidate, expectedOrigin: str
   await page.goto(route.path);
   await page.waitForLoadState("domcontentloaded");
   await expect(page.locator("#root")).toBeVisible();
-  await page.waitForTimeout(900);
 
   const currentUrl = new URL(page.url());
   expect(currentUrl.origin, `${route.label} stayed on the single frontend origin`).toBe(expectedOrigin);
   expect(currentUrl.pathname, `${route.label} should not redirect to login`).not.toMatch(/\/login$/);
   expect(currentUrl.pathname, `${route.label} should not redirect to no-license`).not.toBe("/no-license");
   expect(await visibleAccessBlocker(page), `${route.label} rendered an access denied blocker`).toBe(false);
+
+  await expect
+    .poll(
+      async () => {
+        const rootState = await readRootRenderState(page);
+        return (
+          rootState.childElementCount > 0 &&
+          rootState.height > 80 &&
+          rootState.text.length > 20 &&
+          !isPlatformNotFoundPage(rootState.text)
+        );
+      },
+      {
+        message: `${route.label} should finish rendering meaningful content at ${route.path}`,
+        timeout: 7_000,
+        intervals: [250, 500, 1_000],
+      },
+    )
+    .toBe(true);
 
   const rootState = await readRootRenderState(page);
   expect(rootState.childElementCount, `${route.label} rendered no root children at ${route.path}`).toBeGreaterThan(0);
