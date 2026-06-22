@@ -232,7 +232,7 @@ export default function ApprovalFinalizationPage() {
                     <td className="px-2 py-2">{row.approval_level || "-"}</td>
                     <td className="px-2 py-2">
                       <StatusPill
-                        label={row.approval_status.replace(/_/g, " ")}
+                        label={String(row.approval_status || (row.approved ? "approved" : row.is_override ? "overridden" : "pending")).replace(/_/g, " ")}
                         tone={row.locked ? "slate" : row.approved ? "emerald" : row.is_override ? "amber" : "rose"}
                       />
                     </td>

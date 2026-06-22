@@ -243,8 +243,9 @@ export default function SectionMappingPage() {
               {(data?.rows || []).map((row) => {
                 const tags = validationByTx[row.transaction_key] || [];
                 const currentValue = inlineSection[row.transaction_key] || row.selected_section || "";
-                const canPickFromRules = row.applicable_sections.length > 0;
-                const options = canPickFromRules ? row.applicable_sections : [currentValue || ""].filter(Boolean);
+                const applicableSections = Array.isArray(row.applicable_sections) ? row.applicable_sections : [];
+                const canPickFromRules = applicableSections.length > 0;
+                const options = canPickFromRules ? applicableSections : [currentValue || ""].filter(Boolean);
                 return (
                   <tr key={row.transaction_key} className={`border-t border-slate-100 transition-all duration-200 hover:bg-slate-50 ${row.is_unmapped ? "bg-rose-50/50" : ""}`}>
                     <td className="px-2 py-2">
@@ -273,12 +274,12 @@ export default function SectionMappingPage() {
                     </td>
                     <td className="px-2 py-2">
                       <StatusPill
-                        label={row.mapping_status.replace(/_/g, " ")}
+                        label={String(row.mapping_status || (row.is_unmapped ? "unmapped" : row.is_multi_section ? "multi_section" : "mapped")).replace(/_/g, " ")}
                         tone={row.is_unmapped ? "rose" : row.is_multi_section ? "amber" : "emerald"}
                       />
                     </td>
                     <td className="px-2 py-2">
-                      <StatusPill label={row.override_status.replace(/_/g, " ")} tone={row.is_override ? "amber" : "slate"} />
+                      <StatusPill label={String(row.override_status || (row.is_override ? "manual_override" : "system")).replace(/_/g, " ")} tone={row.is_override ? "amber" : "slate"} />
                     </td>
                     <td className="px-2 py-2">{row.vendor || "-"}</td>
                     <td className="px-2 py-2">{row.pan || "-"}</td>

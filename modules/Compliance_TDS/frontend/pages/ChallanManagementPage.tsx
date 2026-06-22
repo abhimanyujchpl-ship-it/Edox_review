@@ -565,7 +565,7 @@ export default function ChallanManagementPage() {
                     <td className="px-2 py-2">{formatInr(row.amount_utilized)}</td>
                     <td className="px-2 py-2">{formatInr(row.balance_amount)}</td>
                     <td className="px-2 py-2">{row.source}</td>
-                    <td className="px-2 py-2"><StatusPill label={row.status.replace(/_/g, " ")} tone={row.is_duplicate || row.excess_utilization ? "rose" : row.zero_utilization ? "amber" : "emerald"} /></td>
+                    <td className="px-2 py-2"><StatusPill label={String(row.status || "pending").replace(/_/g, " ")} tone={row.is_duplicate || row.excess_utilization ? "rose" : row.zero_utilization ? "amber" : "emerald"} /></td>
                   </tr>
                 ))}
               </tbody>
