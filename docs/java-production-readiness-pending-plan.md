@@ -358,6 +358,10 @@ Current verification:
 - [x] Post-migration frontend UAT runner passed both Java UAT specs with `2 passed` in `33.5s`.
 - [x] Post-migration authenticated stability probe passed with `73` requests, `0` failures, average `374.22 ms`, maximum `813 ms`.
 - [x] Full manual business UAT sign-off recorded from user.
+- [x] Fresh local Flyway DB `edox_jw_java_flyway` passed Java frontend UAT after splitting the previous large boundary/state spec into focused data-entry, boundary/state, and sync-agent slices.
+- [x] Fixed browser-agent download handoff to stream the configured Java package instead of buffering the entire zip in Spring/Playwright memory.
+- [x] Full Java frontend UAT passed with `6 passed` against frontend `5513` and Java `8126`: data-entry, GST Portal, Compliance TDS, External Connectors, KYC/routes, Sync, and Automation Agent.
+- [x] Java backend Maven test suite passed after the streaming package download change.
 
 ## Go 32 - Production Security And Config Hardening
 
@@ -589,4 +593,5 @@ After every future Java production-readiness update:
 | 2026-06-22 | Browser Agent Live UAT Prep | Added live portal UAT runbook for GST IMS, TRACES requested-download, and Income Tax Form 26AS with action sequence, payload examples, pass criteria, stop conditions, and evidence table. |
 | 2026-06-20 | Pending | Added production approval/input pack listing exact env, Flyway approval, manual UAT sign-off, cutover approval, and stabilization-window inputs needed from the user. |
 | 2026-06-20 | Go 2/3 | Received exact Flyway approval, manual UAT approval, cutover approval, and 7-day rollback-window approval; ran guarded current/target DB Flyway migration successfully, reran Java UAT with `2 passed`, and passed stability probe with `73` requests and `0` failures. |
-| 2026-06-22 | Flyway Baseline | Added schema-only `V1__core_platform_schema.sql`, created fresh local DB `edox_jw_java_flyway`, enabled Flyway in the local Java env, verified frontend/backend readiness with Flyway version `10` state `SUCCESS`, passed single-surface Playwright smoke `5 passed`, and passed Java UAT data-entry smoke `1 passed`; boundary/state Playwright run is blocked by Node worker OOM before assertions. |
+| 2026-06-22 | Flyway Baseline | Added schema-only `V1__core_platform_schema.sql`, created fresh local DB `edox_jw_java_flyway`, enabled Flyway in the local Java env, verified frontend/backend readiness with Flyway version `10` state `SUCCESS`, passed single-surface Playwright smoke `5 passed`, and passed Java UAT data-entry smoke `1 passed`; the first boundary/state Playwright run exposed a worker OOM on browser-agent download buffering. |
+| 2026-06-22 | Go 31/30 | Split Java UAT into data-entry, boundary/state, and sync-agent specs; changed browser-agent package download to stream a `FileSystemResource` and validate it through lightweight `HEAD` metadata; full Java UAT passed with `6 passed`, and Java Maven tests passed. |

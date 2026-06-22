@@ -64,6 +64,7 @@ public class AutomationAgentController {
                     .cacheControl(CacheControl.noStore())
                     .header(HttpHeaders.PRAGMA, "no-cache")
                     .header(HttpHeaders.EXPIRES, "0")
+                    .header(HttpHeaders.CONTENT_LENGTH, String.valueOf(file.contentLength()))
                     .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.attachment()
                             .filename(file.filename(), StandardCharsets.UTF_8)
                             .build()

@@ -8,6 +8,7 @@ import com.jnb.edox.auth.AuthService;
 import com.jnb.edox.auth.AuthenticatedUser;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.core.io.FileSystemResource;
 import org.springframework.dao.DataAccessException;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -94,7 +95,10 @@ public class WorkstationAgentService {
         this.browserAgentPackagePath = firstText(browserAgentPackagePath);
     }
 
-    public record FileResponse(byte[] content, String contentType, String filename) {
+    public record FileResponse(Object content, long contentLength, String contentType, String filename) {
+        public FileResponse(byte[] content, String contentType, String filename) {
+            this(content, content.length, contentType, filename);
+        }
     }
 
     public Object handleSync(
@@ -677,7 +681,8 @@ public class WorkstationAgentService {
         }
         try {
             return new FileResponse(
-                    Files.readAllBytes(packagePath),
+                    new FileSystemResource(packagePath),
+                    Files.size(packagePath),
                     "application/zip",
                     packagePath.getFileName().toString()
             );

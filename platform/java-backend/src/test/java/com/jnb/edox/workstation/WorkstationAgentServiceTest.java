@@ -6,6 +6,7 @@ import com.jnb.edox.auth.AuthService;
 import com.jnb.edox.auth.AuthenticatedUser;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.core.io.FileSystemResource;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 
@@ -174,7 +175,8 @@ class WorkstationAgentServiceTest {
             assertThat(browserDownload).isInstanceOf(WorkstationAgentService.FileResponse.class);
             WorkstationAgentService.FileResponse browserFile = (WorkstationAgentService.FileResponse) browserDownload;
             assertThat(browserFile.filename()).isEqualTo("EdoxBrowserAgent-package-not-built.txt");
-            assertThat(new String(browserFile.content(), StandardCharsets.UTF_8)).contains("build_package.ps1");
+            assertThat(new String((byte[]) browserFile.content(), StandardCharsets.UTF_8)).contains("build_package.ps1");
+            assertThat(browserFile.contentLength()).isGreaterThan(0);
         } finally {
             System.setProperty("user.dir", previousUserDir);
             Files.deleteIfExists(isolatedWorkDir);
@@ -195,13 +197,17 @@ class WorkstationAgentServiceTest {
             WorkstationAgentService.FileResponse browserFile = (WorkstationAgentService.FileResponse) browserDownload;
             assertThat(browserFile.filename()).isEqualTo(packagePath.getFileName().toString());
             assertThat(browserFile.contentType()).isEqualTo("application/zip");
-            assertThat(browserFile.content()).isEqualTo(packageBytes);
+            assertThat(browserFile.contentLength()).isEqualTo(packageBytes.length);
+            assertThat(browserFile.content()).isInstanceOf(FileSystemResource.class);
+            assertThat(((FileSystemResource) browserFile.content()).getFile().toPath()).isEqualTo(packagePath);
 
             Object browserHead = service.handleAutomation(null, "HEAD", "/download", Map.of(), Map.of(), null, null, "http://127.0.0.1:8126/api");
             assertThat(browserHead).isInstanceOf(WorkstationAgentService.FileResponse.class);
             WorkstationAgentService.FileResponse browserHeadFile = (WorkstationAgentService.FileResponse) browserHead;
             assertThat(browserHeadFile.filename()).isEqualTo(packagePath.getFileName().toString());
             assertThat(browserHeadFile.contentType()).isEqualTo("application/zip");
+            assertThat(browserHeadFile.contentLength()).isEqualTo(packageBytes.length);
+            assertThat(browserHeadFile.content()).isInstanceOf(FileSystemResource.class);
         } finally {
             Files.deleteIfExists(packagePath);
         }
