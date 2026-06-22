@@ -379,7 +379,7 @@ class EdoxJnbApiApplicationTests {
     @Test
     void corePlatformWorkspaceHintPrefersExplicitValue() {
         assertThat(CorePlatformService.workspaceHint(10L, 20L, 30L)).isEqualTo(10L);
-        assertThat(CorePlatformService.workspaceHint(null, 20L, 30L)).isEqualTo(20L);
+        assertThat(CorePlatformService.workspaceHint(null, 20L, 30L)).isEqualTo(30L);
         assertThat(CorePlatformService.workspaceHint(null, null, 30L)).isEqualTo(30L);
         assertThat(CorePlatformService.workspaceHint(null, -1L, 0L)).isNull();
     }

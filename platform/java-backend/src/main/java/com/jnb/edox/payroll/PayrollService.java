@@ -177,19 +177,17 @@ public class PayrollService {
                     WHERE workspace_id = ?
                     ORDER BY lower(display_name), id
                     """, workspaceId);
-            List<Map<String, Object>> payrollUsers = activePayrollUserRows(user.email());
-            if (payrollUsers.isEmpty()) {
-                return List.of();
-            }
-            Set<Long> allowed = allowedEntityIds(payrollUsers);
-            Set<Long> assignedEntities = assignedBusinessEntityIds(user, workspaceId);
-            boolean allowAll = allowed.isEmpty();
+            boolean unrestrictedPayrollAdmin = user.isMasterAdmin() || "ADMIN".equalsIgnoreCase(user.role());
+            List<Map<String, Object>> payrollUsers = unrestrictedPayrollAdmin ? List.of() : activePayrollUserRows(user.email());
+            Set<Long> allowed = unrestrictedPayrollAdmin ? Set.of() : allowedEntityIds(payrollUsers);
+            BusinessAssignmentScope assignmentScope = businessAssignmentScope(user, workspaceId);
+            boolean allowAll = unrestrictedPayrollAdmin || payrollUsers.isEmpty() || allowed.isEmpty();
             return rowPayloads(companies.stream()
                     .filter(row -> {
                         Long companyId = asLong(row.get("id"));
                         return companyId != null
                                 && (allowAll || allowed.contains(companyId))
-                                && (assignedEntities.isEmpty() || assignedEntities.contains(companyId));
+                                && businessAssignmentAllowsCompany(assignmentScope, row);
                     })
                     .toList());
         } catch (DataAccessException exc) {
@@ -3778,9 +3776,8 @@ public class PayrollService {
         if (email.isBlank() || !hasEffectivePayrollModule(user)) {
             return map("tracked", false, "role_category", "unmapped", "permissions", permissions("user"));
         }
-        Long workspaceId = entityWorkspaceId(entityId);
-        Set<Long> assignedEntities = workspaceId == null ? Set.of() : assignedBusinessEntityIds(user, workspaceId);
-        if (!assignedEntities.isEmpty() && !assignedEntities.contains(entityId)) {
+        boolean platformAdmin = user.isMasterAdmin() || "ADMIN".equalsIgnoreCase(user.role());
+        if (!businessAssignmentAllowsEntity(user, entityId)) {
             return map("tracked", false, "email", email, "username", user.username(), "role_category", "unmapped", "permissions", permissions("user"));
         }
         List<Map<String, Object>> rows = activePayrollUserRows(email);
@@ -3791,7 +3788,7 @@ public class PayrollService {
                 continue;
             }
             String role = clean(first(payload, "payroll_role", "role", "role_name"));
-            String category = isAdminRole(role) ? "admin" : isApproverRole(role) ? "approver" : "user";
+            String category = platformAdmin ? "admin" : isAdminRole(role) ? "admin" : isApproverRole(role) ? "approver" : "user";
             return map(
                     "tracked", true,
                     "email", email,
@@ -3802,7 +3799,14 @@ public class PayrollService {
                     "permissions", permissions(category)
             );
         }
-        return map("tracked", false, "email", email, "username", user.username(), "role_category", "unmapped", "permissions", permissions("user"));
+        String category = "admin";
+        return map(
+                "tracked", true,
+                "email", email,
+                "username", user.username(),
+                "role_category", category,
+                "permissions", permissions(category)
+        );
     }
 
     private Map<String, Object> serializeAccessContext(Map<String, Object> context) {
@@ -3898,6 +3902,72 @@ public class PayrollService {
             }
         }
         return ids;
+    }
+
+    private BusinessAssignmentScope businessAssignmentScope(AuthenticatedUser user, long workspaceId) {
+        if (user.isMasterAdmin() || "ADMIN".equalsIgnoreCase(user.role())) {
+            return BusinessAssignmentScope.unrestricted();
+        }
+        String email = clean(user.email());
+        List<Map<String, Object>> rows = jdbc().queryForList("""
+                SELECT entity_ids, group_ids
+                FROM business_user_assignments
+                WHERE workspace_id = ?
+                  AND status = 'active'
+                  AND removed_at IS NULL
+                  AND (assigned_user_id = ? OR lower(assigned_email) = lower(?))
+                """, workspaceId, user.id(), email);
+        if (rows.isEmpty()) {
+            return BusinessAssignmentScope.unrestricted();
+        }
+        java.util.LinkedHashSet<Long> entityIds = new java.util.LinkedHashSet<>();
+        java.util.LinkedHashSet<Long> groupIds = new java.util.LinkedHashSet<>();
+        for (Map<String, Object> row : rows) {
+            for (Object item : listValue(normalizeValue(row.get("entity_ids")))) {
+                Long id = asLong(item);
+                if (id != null) {
+                    entityIds.add(id);
+                }
+            }
+            for (Object item : listValue(normalizeValue(row.get("group_ids")))) {
+                Long id = asLong(item);
+                if (id != null) {
+                    groupIds.add(id);
+                }
+            }
+        }
+        return new BusinessAssignmentScope(entityIds, groupIds);
+    }
+
+    private boolean businessAssignmentAllowsEntity(AuthenticatedUser user, long entityId) {
+        if (user.isMasterAdmin() || "ADMIN".equalsIgnoreCase(user.role())) {
+            return true;
+        }
+        Long workspaceId = entityWorkspaceId(entityId);
+        if (workspaceId == null) {
+            return false;
+        }
+        BusinessAssignmentScope scope = businessAssignmentScope(user, workspaceId);
+        if (scope.isUnrestricted()) {
+            return true;
+        }
+        List<Map<String, Object>> rows = jdbc().queryForList("""
+                SELECT id, group_id
+                FROM companies
+                WHERE id = ?
+                LIMIT 1
+                """, entityId);
+        return !rows.isEmpty() && businessAssignmentAllowsCompany(scope, rows.get(0));
+    }
+
+    private boolean businessAssignmentAllowsCompany(BusinessAssignmentScope scope, Map<String, Object> row) {
+        if (scope.isUnrestricted()) {
+            return true;
+        }
+        Long entityId = asLong(row.get("id"));
+        Long groupId = asLong(row.get("group_id"));
+        return entityId != null && scope.entityIds().contains(entityId)
+                || groupId != null && scope.groupIds().contains(groupId);
     }
 
     private Map<String, Object> saveSingleton(Authentication authentication, String table, List<String> fields, Map<String, Object> payload, Long recordId, long entityId, String message) {
@@ -4326,31 +4396,74 @@ public class PayrollService {
         return false;
     }
 
-    private Set<Long> assignedBusinessEntityIds(AuthenticatedUser user, long workspaceId) {
+    private ModuleEntityScope moduleEntityScope(AuthenticatedUser user, String moduleKey) {
         if (user.isMasterAdmin() || "ADMIN".equalsIgnoreCase(user.role())) {
-            return Set.of();
+            return ModuleEntityScope.unrestricted();
+        }
+        Map<String, Object> entitiesByModule = mapValue(mapValue(user.effectiveAccess()).get("entities"));
+        String normalizedModuleKey = accessKey(moduleKey);
+        for (Map.Entry<String, Object> entry : entitiesByModule.entrySet()) {
+            if (!normalizedModuleKey.equals(accessKey(entry.getKey()))) {
+                continue;
+            }
+            java.util.LinkedHashSet<String> keys = new java.util.LinkedHashSet<>();
+            for (Object item : listValue(normalizeValue(entry.getValue()))) {
+                String key = accessKey(item);
+                if (!key.isBlank()) {
+                    keys.add(key);
+                }
+            }
+            return keys.isEmpty() ? ModuleEntityScope.unrestricted() : new ModuleEntityScope(keys);
+        }
+        return ModuleEntityScope.unrestricted();
+    }
+
+    private boolean moduleScopeAllowsEntity(ModuleEntityScope scope, long entityId) {
+        if (scope.isUnrestricted()) {
+            return true;
         }
         List<Map<String, Object>> rows = jdbc().queryForList("""
-                SELECT entity_ids
-                FROM business_user_assignments
-                WHERE workspace_id = ?
-                  AND status = 'active'
-                  AND removed_at IS NULL
-                  AND (assigned_user_id = ? OR lower(assigned_email) = lower(?))
-                ORDER BY updated_at DESC NULLS LAST, id DESC
+                SELECT id, entity_code, display_name, tally_company_name
+                FROM companies
+                WHERE id = ?
                 LIMIT 1
-                """, workspaceId, user.id(), clean(user.email()).toLowerCase(Locale.ROOT));
-        if (rows.isEmpty()) {
-            return Set.of();
+                """, entityId);
+        return !rows.isEmpty() && moduleScopeAllowsCompany(scope, rows.get(0));
+    }
+
+    private boolean moduleScopeAllowsCompany(ModuleEntityScope scope, Map<String, Object> row) {
+        if (scope.isUnrestricted()) {
+            return true;
         }
-        java.util.LinkedHashSet<Long> ids = new java.util.LinkedHashSet<>();
-        for (Object item : listValue(normalizeValue(rows.get(0).get("entity_ids")))) {
-            Long id = asLong(item);
-            if (id != null) {
-                ids.add(id);
-            }
+        Set<String> keys = scope.entityKeys();
+        Long id = asLong(row.get("id"));
+        if (id != null && (keys.contains(accessKey(id)) || keys.contains("entity_" + id) || keys.contains("company_" + id))) {
+            return true;
         }
-        return ids;
+        return keys.contains(accessKey(row.get("entity_code")))
+                || keys.contains(accessKey(row.get("display_name")))
+                || keys.contains(accessKey(row.get("name")))
+                || keys.contains(accessKey(row.get("tally_company_name")));
+    }
+
+    private record ModuleEntityScope(Set<String> entityKeys) {
+        private static ModuleEntityScope unrestricted() {
+            return new ModuleEntityScope(Set.of());
+        }
+
+        private boolean isUnrestricted() {
+            return entityKeys.isEmpty();
+        }
+    }
+
+    private record BusinessAssignmentScope(Set<Long> entityIds, Set<Long> groupIds) {
+        private static BusinessAssignmentScope unrestricted() {
+            return new BusinessAssignmentScope(Set.of(), Set.of());
+        }
+
+        private boolean isUnrestricted() {
+            return entityIds.isEmpty() && groupIds.isEmpty();
+        }
     }
 
     private String accessKey(Object raw) {

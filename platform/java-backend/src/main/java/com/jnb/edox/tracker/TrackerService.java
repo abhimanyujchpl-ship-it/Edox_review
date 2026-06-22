@@ -80,18 +80,27 @@ public class TrackerService {
     }
 
     public List<Map<String, Object>> listEntities(Authentication authentication, Long workspaceHint, String statusFilter) {
+        AuthenticatedUser user = corePlatformService.requireAuthenticated(authentication);
+        if (!hasEffectiveTrackerModule(user)) {
+            return List.of();
+        }
         long licenseId = licenseId(authentication, workspaceHint);
+        ensureTrackerEntitiesForCompanies(licenseId, user.id());
+        ModuleEntityScope entityScope = moduleEntityScope(user, "tracker");
         String normalizedStatus = clean(statusFilter).toLowerCase(Locale.ROOT);
         try {
             List<Map<String, Object>> rows;
             if (!normalizedStatus.isBlank() && !"all".equals(normalizedStatus)) {
                 rows = jdbc().queryForList(
                         """
-                        SELECT id, license_id, entity_name, entity_code, financial_year, status, created_by, created_at, updated_at
-                        FROM tracker_entities
-                        WHERE license_id = ?
-                          AND lower(trim(coalesce(status, ''))) = ?
-                        ORDER BY entity_name ASC
+                        SELECT te.id, te.license_id, te.platform_company_id, c.group_id AS platform_group_id,
+                               te.entity_name, te.entity_code, te.financial_year, te.status,
+                               te.created_by, te.created_at, te.updated_at
+                        FROM tracker_entities te
+                        LEFT JOIN companies c ON c.id = te.platform_company_id
+                        WHERE te.license_id = ?
+                          AND lower(trim(coalesce(te.status, ''))) = ?
+                        ORDER BY te.entity_name ASC
                         """,
                         licenseId,
                         normalizedStatus
@@ -99,15 +108,21 @@ public class TrackerService {
             } else {
                 rows = jdbc().queryForList(
                         """
-                        SELECT id, license_id, entity_name, entity_code, financial_year, status, created_by, created_at, updated_at
-                        FROM tracker_entities
-                        WHERE license_id = ?
-                        ORDER BY entity_name ASC
+                        SELECT te.id, te.license_id, te.platform_company_id, c.group_id AS platform_group_id,
+                               te.entity_name, te.entity_code, te.financial_year, te.status,
+                               te.created_by, te.created_at, te.updated_at
+                        FROM tracker_entities te
+                        LEFT JOIN companies c ON c.id = te.platform_company_id
+                        WHERE te.license_id = ?
+                        ORDER BY te.entity_name ASC
                         """,
                         licenseId
                 );
             }
-            return rows.stream().map(this::entityPayload).toList();
+            return rows.stream()
+                    .filter(row -> moduleScopeAllowsTrackerEntity(entityScope, row))
+                    .map(this::entityPayload)
+                    .toList();
         } catch (DataAccessException exc) {
             throw databaseUnavailable(exc);
         }
@@ -1036,9 +1051,16 @@ public class TrackerService {
     }
 
     private String requireTrackerEntityAccess(Authentication authentication, Long workspaceHint, String entityId) {
+        AuthenticatedUser user = corePlatformService.requireAuthenticated(authentication);
+        if (!hasEffectiveTrackerModule(user)) {
+            throw new ApiException(HttpStatus.FORBIDDEN, "You do not have access to this module.");
+        }
         long licenseId = licenseId(authentication, workspaceHint);
         String normalized = requireUuid(entityId, "entity_id");
-        entityRow(licenseId, normalized);
+        Map<String, Object> row = entityRow(licenseId, normalized);
+        if (!moduleScopeAllowsTrackerEntity(moduleEntityScope(user, "tracker"), row)) {
+            throw new ApiException(HttpStatus.FORBIDDEN, "You do not have permission to access this tracker entity.");
+        }
         return normalized;
     }
 
@@ -1046,10 +1068,11 @@ public class TrackerService {
         try {
             List<Map<String, Object>> rows = jdbc().queryForList(
                     """
-                    SELECT *
-                    FROM tracker_entities
-                    WHERE id = CAST(? AS uuid)
-                      AND license_id = ?
+                    SELECT te.*, c.group_id AS platform_group_id
+                    FROM tracker_entities te
+                    LEFT JOIN companies c ON c.id = te.platform_company_id
+                    WHERE te.id = CAST(? AS uuid)
+                      AND te.license_id = ?
                     LIMIT 1
                     """,
                     entityId,
@@ -1162,6 +1185,7 @@ public class TrackerService {
         return ordered(
                 "id", text(row.get("id")),
                 "license_id", intValue(row.get("license_id")),
+                "platform_company_id", asLong(row.get("platform_company_id")),
                 "entity_name", row.get("entity_name"),
                 "entity_code", defaultString(row.get("entity_code")),
                 "financial_year", defaultString(row.get("financial_year")),
@@ -1546,6 +1570,101 @@ public class TrackerService {
         }
     }
 
+    private void ensureTrackerEntitiesForCompanies(long licenseId, long createdBy) {
+        try {
+            List<Map<String, Object>> companies = jdbc().queryForList(
+                    """
+                    SELECT c.id, c.display_name, c.entity_code
+                    FROM companies c
+                    WHERE c.workspace_id = ?
+                      AND COALESCE(c.is_active, TRUE) IS TRUE
+                      AND NOT EXISTS (
+                          SELECT 1
+                          FROM tracker_entities te
+                          WHERE te.license_id = ?
+                            AND te.platform_company_id = c.id
+                      )
+                    ORDER BY c.id ASC
+                    """,
+                    licenseId,
+                    licenseId
+            );
+            for (Map<String, Object> company : companies) {
+                jdbc().update(
+                        """
+                        INSERT INTO tracker_entities (
+                            id, license_id, platform_company_id, entity_name, entity_code,
+                            financial_year, status, created_by, created_at, updated_at
+                        )
+                        VALUES (CAST(? AS uuid), ?, ?, ?, ?, '', 'active', ?, NOW(), NOW())
+                        """,
+                        UUID.randomUUID().toString(),
+                        licenseId,
+                        asLong(company.get("id")),
+                        clean(company.get("display_name")),
+                        clean(company.get("entity_code")),
+                        createdBy
+                );
+            }
+        } catch (DataAccessException exc) {
+            throw databaseUnavailable(exc);
+        }
+    }
+
+    private boolean hasEffectiveTrackerModule(AuthenticatedUser user) {
+        if (user.isMasterAdmin() || "ADMIN".equalsIgnoreCase(user.role())) {
+            return true;
+        }
+        for (String moduleKey : user.effectiveFeatures()) {
+            if ("tracker".equals(accessKey(moduleKey))) {
+                return true;
+            }
+        }
+        Map<String, Object> effectiveAccess = jsonMap(user.effectiveAccess());
+        for (Object moduleKey : jsonList(effectiveAccess.get("modules"))) {
+            if ("tracker".equals(accessKey(moduleKey))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private ModuleEntityScope moduleEntityScope(AuthenticatedUser user, String moduleKey) {
+        if (user.isMasterAdmin() || "ADMIN".equalsIgnoreCase(user.role())) {
+            return ModuleEntityScope.unrestricted();
+        }
+        Map<String, Object> entitiesByModule = jsonMap(jsonMap(user.effectiveAccess()).get("entities"));
+        String normalizedModuleKey = accessKey(moduleKey);
+        for (Map.Entry<String, Object> entry : entitiesByModule.entrySet()) {
+            if (!normalizedModuleKey.equals(accessKey(entry.getKey()))) {
+                continue;
+            }
+            java.util.LinkedHashSet<String> keys = new java.util.LinkedHashSet<>();
+            for (Object item : jsonList(entry.getValue())) {
+                String key = accessKey(item);
+                if (!key.isBlank()) {
+                    keys.add(key);
+                }
+            }
+            return keys.isEmpty() ? ModuleEntityScope.unrestricted() : new ModuleEntityScope(keys);
+        }
+        return ModuleEntityScope.unrestricted();
+    }
+
+    private boolean moduleScopeAllowsTrackerEntity(ModuleEntityScope scope, Map<String, Object> row) {
+        if (scope.isUnrestricted()) {
+            return true;
+        }
+        Set<String> keys = scope.entityKeys();
+        Long platformCompanyId = asLong(row.get("platform_company_id"));
+        if (platformCompanyId != null && (keys.contains(accessKey(platformCompanyId)) || keys.contains("entity_" + platformCompanyId) || keys.contains("company_" + platformCompanyId))) {
+            return true;
+        }
+        return keys.contains(accessKey(row.get("id")))
+                || keys.contains(accessKey(row.get("entity_code")))
+                || keys.contains(accessKey(row.get("entity_name")));
+    }
+
     private JdbcTemplate jdbc() {
         JdbcTemplate jdbcTemplate = jdbcTemplateProvider.getIfAvailable();
         if (jdbcTemplate == null) {
@@ -1623,6 +1742,10 @@ public class TrackerService {
         return value == null ? "" : String.valueOf(value).trim();
     }
 
+    private String accessKey(Object value) {
+        return clean(value).toLowerCase(Locale.ROOT).replace('-', '_');
+    }
+
     private double number(Object value) {
         if (value instanceof Number number) {
             return number.doubleValue();
@@ -1649,6 +1772,20 @@ public class TrackerService {
         return Math.round(number(value));
     }
 
+    private Long asLong(Object value) {
+        if (value == null || clean(value).isBlank()) {
+            return null;
+        }
+        if (value instanceof Number number) {
+            return number.longValue();
+        }
+        try {
+            return Long.parseLong(clean(value));
+        } catch (NumberFormatException exc) {
+            return null;
+        }
+    }
+
     private boolean booleanValue(Object value) {
         if (value instanceof Boolean bool) {
             return bool;
@@ -1658,5 +1795,15 @@ public class TrackerService {
     }
 
     private record TrackerModule(String key, String summaryKey, String label) {
+    }
+
+    private record ModuleEntityScope(Set<String> entityKeys) {
+        private static ModuleEntityScope unrestricted() {
+            return new ModuleEntityScope(Set.of());
+        }
+
+        private boolean isUnrestricted() {
+            return entityKeys.isEmpty();
+        }
     }
 }

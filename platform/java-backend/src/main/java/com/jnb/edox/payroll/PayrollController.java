@@ -49,7 +49,7 @@ public class PayrollController {
             @RequestHeader(name = "X-License-Id", required = false) Long licenseHeader,
             @RequestHeader(name = "X-Workspace-Id", required = false) Long workspaceHeader
     ) {
-        Long hint = workspaceId != null && workspaceId > 0 ? workspaceId : licenseHeader != null && licenseHeader > 0 ? licenseHeader : workspaceHeader;
+        Long hint = workspaceId != null && workspaceId > 0 ? workspaceId : workspaceHeader != null && workspaceHeader > 0 ? workspaceHeader : licenseHeader;
         return payrollService.entities(authentication, hint);
     }
 

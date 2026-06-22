@@ -1572,11 +1572,11 @@ public class CorePlatformService {
         if (workspaceId != null && workspaceId > 0) {
             return workspaceId;
         }
-        if (licenseHeader != null && licenseHeader > 0) {
-            return licenseHeader;
-        }
         if (workspaceHeader != null && workspaceHeader > 0) {
             return workspaceHeader;
+        }
+        if (licenseHeader != null && licenseHeader > 0) {
+            return licenseHeader;
         }
         return null;
     }
