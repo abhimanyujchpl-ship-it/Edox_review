@@ -10,4 +10,5 @@ This folder keeps older or reference-only markdown out of the active documentati
 4. `03-java-history` - completed Java migration go-by-go evidence and historical runbooks.
 5. `04-team-history` - legacy Team module QA, handover, and permission documentation.
 
-Active Java readiness and production-cutover docs remain in `docs/`.
+Root-level Java readiness, production-cutover, single-surface, and JS-to-TS planning docs were moved to
+`03-java-history/root-planning-docs` after the Java backend and cleanup milestones were completed.
