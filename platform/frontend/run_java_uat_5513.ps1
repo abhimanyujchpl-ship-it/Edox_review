@@ -71,7 +71,9 @@ $specs = @(
 )
 if (-not $SkipBoundaryState) {
   $specs += "tests/edox-jw-java-uat-boundary-state.smoke.spec.ts"
+  $specs += "tests/edox-jw-java-uat-sync-agent.smoke.spec.ts"
 }
+$specs += "tests/edox-jw-java-access-scope.smoke.spec.ts"
 
 $npx = Join-Path $PSScriptRoot "node_modules\.bin\playwright.cmd"
 if (-not (Test-Path -LiteralPath $npx)) {

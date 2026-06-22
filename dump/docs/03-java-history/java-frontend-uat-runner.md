@@ -14,6 +14,8 @@ The runner uses the existing Playwright UAT specs:
 
 - `tests/edox-jw-java-uat-data-entry.smoke.spec.ts`
 - `tests/edox-jw-java-uat-boundary-state.smoke.spec.ts`
+- `tests/edox-jw-java-uat-sync-agent.smoke.spec.ts`
+- `tests/edox-jw-java-access-scope.smoke.spec.ts`
 
 It first checks:
 
@@ -46,6 +48,7 @@ The UAT intentionally creates new records using timestamp markers, including:
 - External connector logs and cached file state.
 - Sync/Collector pairing and queued automation-agent job.
 - KYC registration, party, and contact.
+- Assigned-user Admin access assignment, Payroll User mapping, Payroll entity scoping, and Team/Payroll/Compliance access checks.
 
 Run this only on an approved UAT clone or after production cutover approval. Do not run it on a live production DB unless the user wants test records created there.
 
@@ -67,3 +70,10 @@ docs/java-current-db-flyway-migration-runbook.md
 - `GET /api/java-backend/db-readiness` reported Flyway enabled, version `10`, state `SUCCESS`.
 - Runner command completed with `2 passed` in `19.3s`.
 - Post-run Java stability probe passed with `73` requests, `0` failures, average `42.64 ms`, maximum `418 ms`.
+
+2026-06-22:
+
+- Runner spec list was expanded to include the sync-agent slice and assigned-user access-scope slice.
+- The matching npm script `test:e2e:java-uat` now runs data-entry, boundary/state, sync-agent, and access-scope specs together.
+- Combined npm runner passed against frontend `5513` and Java `8126` with `7 passed` in `24.2s`.
+- PowerShell runner with `-RequireFlywayReady` passed against frontend `5513` and Java `8126` with `7 passed` in `18.9s`.

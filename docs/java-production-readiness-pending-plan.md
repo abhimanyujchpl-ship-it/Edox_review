@@ -351,7 +351,7 @@ Current verification:
 - [x] Pre-Flyway backup clone passed data-entry UAT with `1 passed`.
 - [x] Pre-Flyway backup clone passed boundary/state UAT with `1 passed`.
 - [x] Added `platform/frontend/run_java_uat_5513.ps1` and `dump/docs/03-java-history/java-frontend-uat-runner.md`.
-- [x] Added npm script `test:e2e:java-uat` for both Java frontend UAT specs.
+- [x] Added npm script `test:e2e:java-uat` for the combined Java frontend UAT specs.
 - [x] Combined frontend UAT runner passed both Java UAT specs with `2 passed` in `19.3s` against local clone `edox_pre_flyway_backup_clone_20260620_v1`.
 - [x] Current/target DB Flyway migration executed after exact approval text; migration-only run exited with `BUILD SUCCESS`.
 - [x] Current/target DB Java `8126` restarted after migration and direct/frontend readiness returned `status=ready`, `database.connected=true`.
@@ -365,6 +365,9 @@ Current verification:
 - [x] Added focused assigned-user access-scope UAT spec `platform/frontend/tests/edox-jw-java-access-scope.smoke.spec.ts`.
 - [x] Assigned-user access-scope UAT passed with `1 passed` against Java `8126` and frontend `5513`: Admin assignment create/cleanup, pending assignment activation on registration, Team + Payroll effective access, Payroll User mapping, Payroll entity filtering, blocked Payroll entity API denial, Team/Payroll frontend allow checks, and Compliance TDS frontend denial check.
 - [x] Broad route-render sweep rerun passed with `1 passed` in `3.8m` against Java `8126` and frontend `5513`, including Master Admin Dashboard/Licenses/Users/Organizations/Settings and Compliance TDS Landing/Accounted/Section Mapping/Challan/Approval.
+- [x] Combined Java frontend UAT runner now includes data-entry, boundary/state, sync-agent, and assigned-user access-scope specs.
+- [x] Combined Java frontend UAT runner passed with `7 passed` in `24.2s` against Java `8126` and frontend `5513`.
+- [x] PowerShell Java frontend UAT runner `platform/frontend/run_java_uat_5513.ps1 -RequireFlywayReady` passed with `7 passed` in `18.9s`, confirming the script prechecks and spec list.
 
 ## Go 32 - Production Security And Config Hardening
 
@@ -611,3 +614,4 @@ After every future Java production-readiness update:
 | 2026-06-22 | Go 34/31 | Completed production-style packaged verification: frontend build passed, Java packaged build passed with `93` tests, packaged jar ran on `8126` with Flyway version `10` `SUCCESS`, single-surface smoke passed with `8 passed`, full Java UAT passed with `6 passed`, and broad route-render sweep passed with `1 passed`. |
 | 2026-06-22 | Go 33 | Ran packaged Java stability soak with `703` authenticated requests, `0` failures, average `27.85 ms`, maximum `520 ms`; post-soak Java UAT passed with `6 passed`, and post-soak single-surface smoke passed with `8 passed`. |
 | 2026-06-22 | Go 31 | Added and passed focused assigned-user access-scope UAT with `1 passed`; reran broad route-render sweep with `1 passed` in `3.8m`, covering Master Admin and Compliance TDS nonblank rendering through the Java backend; implementation commit `08dc066`. |
+| 2026-06-22 | Go 31 | Added assigned-user access-scope spec to the combined Java UAT runner and npm script so future full Java UAT runs include data-entry, boundary/state, sync-agent, and access-scope coverage together; npm runner passed with `7 passed` in `24.2s`, and PowerShell runner with `-RequireFlywayReady` passed with `7 passed` in `18.9s`. |
