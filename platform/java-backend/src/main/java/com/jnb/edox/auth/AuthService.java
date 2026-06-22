@@ -147,6 +147,7 @@ public class AuthService {
                 ));
             }
 
+            activateAssignmentsForUser(userId, email);
             SessionToken sessionToken = createSession(userId);
             return loginResponse(sessionToken, serializeUser(userId, null));
         } catch (ApiException exc) {
@@ -511,20 +512,37 @@ public class AuthService {
         if (licenseAccess.get("modules") instanceof Collection<?> modules && modules.isEmpty() && !licenseFeatures.isEmpty()) {
             licenseAccess = Map.of("modules", licenseFeatures, "entities", Map.of());
         }
-        Map<String, Object> effectiveAccess = accessMap(userOverride.get("effective_access"));
-        boolean hasUserOverride = !accessModules(effectiveAccess).isEmpty();
-        if (!hasUserOverride) {
-            effectiveAccess = licenseAccess;
-        }
-        List<String> effectiveFeatures = accessModules(effectiveAccess);
-        if (effectiveFeatures.isEmpty()) {
-            effectiveFeatures = licenseFeatures;
-        }
         boolean isBusinessOwner = Objects.equals(asLong(row.get("business_owner_user_id")), user.id());
         String workspaceRole = trimToNull((String) row.get("workspace_role"));
         if (workspaceRole == null) {
             workspaceRole = isBusinessOwner ? "owner" : "viewer";
         }
+        Integer assignmentId = asInteger(row.get("assignment_id"));
+        boolean hasAssignmentRow = assignmentId != null;
+        Map<String, Object> assignmentAccess = assignmentAccess(row, licenseAccess);
+        boolean hasAssignmentAccess = hasAssignmentRow && !accessModules(assignmentAccess).isEmpty();
+        Map<String, Object> overrideEffectiveAccess = accessMap(userOverride.get("effective_access"));
+        Map<String, Object> overrideAllowedAccess = accessMap(userOverride.get("allowed_access"));
+        boolean hasUserOverride = !accessModules(overrideEffectiveAccess).isEmpty();
+        boolean globalAdmin = "ADMIN".equalsIgnoreCase(user.role()) || "MASTER_ADMIN".equalsIgnoreCase(user.role());
+
+        Map<String, Object> allowedAccess;
+        Map<String, Object> effectiveAccess;
+        if (isBusinessOwner || globalAdmin) {
+            allowedAccess = licenseAccess;
+            effectiveAccess = licenseAccess;
+        } else if (hasAssignmentAccess) {
+            allowedAccess = assignmentAccess;
+            effectiveAccess = assignmentAccess;
+        } else if (hasUserOverride) {
+            allowedAccess = accessModules(overrideAllowedAccess).isEmpty() ? overrideEffectiveAccess : overrideAllowedAccess;
+            effectiveAccess = overrideEffectiveAccess;
+        } else {
+            allowedAccess = EMPTY_ACCESS;
+            effectiveAccess = EMPTY_ACCESS;
+        }
+        List<String> allowedFeatures = accessModules(allowedAccess);
+        List<String> effectiveFeatures = accessModules(effectiveAccess);
 
         boolean activeFlag = asBoolean(row.get("is_active"), true);
         String status = normalizeIdentifier(String.valueOf(row.getOrDefault("status", "active")));
@@ -547,13 +565,20 @@ public class AuthService {
         defaults.put("license_is_expired", expired);
         defaults.put("license_is_read_only", readOnly);
         defaults.put("workspace_role", workspaceRole);
-        defaults.put("has_user_access_override", hasUserOverride);
-        defaults.put("allowed_features", hasUserOverride ? accessModules(userOverride.get("allowed_access")) : licenseFeatures);
-        defaults.put("allowed_access", hasUserOverride ? accessMap(userOverride.get("allowed_access")) : licenseAccess);
+        defaults.put("has_user_access_override", hasAssignmentRow || hasUserOverride);
+        defaults.put("allowed_features", allowedFeatures);
+        defaults.put("allowed_access", allowedAccess);
         defaults.put("effective_features", effectiveFeatures);
         defaults.put("effective_access", effectiveAccess);
         defaults.put("assignable_features", workspaceRole.equals("owner") || workspaceRole.equals("admin") ? effectiveFeatures : List.of());
         defaults.put("assignable_access", workspaceRole.equals("owner") || workspaceRole.equals("admin") ? effectiveAccess : EMPTY_ACCESS);
+        defaults.put("is_assigned_user", hasAssignmentRow);
+        defaults.put("assignment_id", assignmentId);
+        defaults.put("assignment_status", trimToNull((String) row.get("assignment_status")));
+        defaults.put("assigned_group_ids", longList(row.get("assignment_group_ids")));
+        defaults.put("assigned_entity_ids", longList(row.get("assignment_entity_ids")));
+        defaults.put("assignment_permissions", objectMap(row.get("assignment_permissions")));
+        defaults.put("assignment_updated_at", iso(asInstant(row.get("assignment_updated_at"))));
         defaults.put("permission_version", asInteger(row.get("permission_version")));
         defaults.put("updated_at", iso(asInstant(row.get("license_updated_at"))));
         int maxCollaborators = asInteger(row.get("max_collaborators"), 0);
@@ -617,17 +642,79 @@ public class AuthService {
                 """
                 SELECT l.id AS license_id, l.workspace_id, l.user_id AS business_owner_user_id, l.status,
                        l.expires_at, l.max_collaborators, l.permission_version, l.updated_at AS license_updated_at,
-                       l.allowed_features, la.allowed_access, l.is_active, wul.role AS workspace_role
+                       l.allowed_features, la.allowed_access, l.is_active, wul.role AS workspace_role,
+                       bua.id AS assignment_id, bua.status AS assignment_status, bua.module_keys AS assignment_module_keys,
+                       bua.module_entities AS assignment_module_entities, bua.group_ids AS assignment_group_ids,
+                       bua.entity_ids AS assignment_entity_ids, bua.permissions AS assignment_permissions,
+                       bua.updated_at AS assignment_updated_at
                 FROM workspace_user_access wua
+                JOIN global_users gu ON gu.id = wua.user_id
                 JOIN licenses l ON l.workspace_id = wua.workspace_id
                 LEFT JOIN license_allowed_access la ON la.license_id = l.id
                 LEFT JOIN workspace_user_links wul ON wul.workspace_id = wua.workspace_id AND wul.user_id = wua.user_id
+                LEFT JOIN LATERAL (
+                    SELECT id, status, module_keys, module_entities, group_ids, entity_ids, permissions, updated_at
+                    FROM business_user_assignments
+                    WHERE workspace_id = wua.workspace_id
+                      AND status = 'active'
+                      AND removed_at IS NULL
+                      AND (assigned_user_id = wua.user_id OR lower(assigned_email) = lower(gu.email))
+                    ORDER BY updated_at DESC NULLS LAST, id DESC
+                    LIMIT 1
+                ) bua ON TRUE
                 WHERE wua.user_id = ?
                   AND wua.is_active = TRUE
                 """ + workspaceFilter + " ORDER BY CASE WHEN l.is_active THEN 1 ELSE 0 END DESC, l.id DESC LIMIT 1",
                 params.toArray()
         ), List.of());
         return rows.stream().findFirst();
+    }
+
+    private void activateAssignmentsForUser(long userId, String email) {
+        String normalizedEmail = normalizeIdentifier(email);
+        if (normalizedEmail.isBlank()) {
+            return;
+        }
+        jdbc().update(
+                """
+                UPDATE business_user_assignments
+                SET assigned_user_id = ?, status = CASE WHEN status IN ('pending', 'invited') THEN 'active' ELSE status END,
+                    activated_at = COALESCE(activated_at, now()), updated_at = now()
+                WHERE lower(assigned_email) = lower(?)
+                  AND (assigned_user_id IS NULL OR assigned_user_id = ?)
+                  AND status IN ('pending', 'invited', 'active')
+                  AND removed_at IS NULL
+                """,
+                userId,
+                normalizedEmail,
+                userId
+        );
+        List<Long> workspaceIds = jdbc().queryForList(
+                """
+                SELECT DISTINCT workspace_id
+                FROM business_user_assignments
+                WHERE assigned_user_id = ?
+                  AND status = 'active'
+                  AND removed_at IS NULL
+                """,
+                Long.class,
+                userId
+        );
+        for (Long workspaceId : workspaceIds) {
+            if (workspaceId == null) {
+                continue;
+            }
+            jdbc().update(
+                    """
+                    INSERT INTO workspace_user_access (user_id, workspace_id, is_active, created_at, updated_at)
+                    VALUES (?, ?, TRUE, now(), now())
+                    ON CONFLICT (user_id, workspace_id)
+                    DO UPDATE SET is_active = TRUE, updated_at = now()
+                    """,
+                    userId,
+                    workspaceId
+            );
+        }
     }
 
     private List<String> loadUserAllowedFeatures(long userId) {
@@ -651,6 +738,40 @@ public class AuthService {
                 "allowed_access", accessMap(row.get("allowed_access")),
                 "effective_access", accessMap(row.get("effective_access"))
         );
+    }
+
+    private Map<String, Object> assignmentAccess(Map<String, Object> row, Map<String, Object> licenseAccess) {
+        List<String> licenseModules = accessModules(licenseAccess).stream()
+                .map(moduleKey -> moduleKey.replace("-", "_"))
+                .distinct()
+                .toList();
+        Set<String> licensedModuleSet = new LinkedHashSet<>(licenseModules);
+        List<String> modules = featureKeys(row.get("assignment_module_keys")).stream()
+                .filter(moduleKey -> licensedModuleSet.isEmpty() || licensedModuleSet.contains(moduleKey))
+                .toList();
+        Map<String, Object> rawEntities = moduleEntitiesMap(row.get("assignment_module_entities"));
+        Map<String, Object> licensedEntitiesByModule = moduleEntitiesMap(licenseAccess.get("entities"));
+        Map<String, Object> scopedEntities = new LinkedHashMap<>();
+
+        for (Map.Entry<String, Object> entry : rawEntities.entrySet()) {
+            String moduleKey = normalizeIdentifier(entry.getKey()).replace("-", "_");
+            if (moduleKey.isBlank() || (!licensedModuleSet.isEmpty() && !licensedModuleSet.contains(moduleKey))) {
+                continue;
+            }
+            List<String> selectedEntities = featureKeys(entry.getValue());
+            List<String> licensedEntities = featureKeys(licensedEntitiesByModule.get(moduleKey));
+            if (!licensedEntities.isEmpty()) {
+                Set<String> allowedEntitySet = new LinkedHashSet<>(licensedEntities);
+                selectedEntities = selectedEntities.stream().filter(allowedEntitySet::contains).toList();
+            }
+            if (!selectedEntities.isEmpty()) {
+                scopedEntities.put(moduleKey, selectedEntities);
+            }
+        }
+
+        LinkedHashSet<String> moduleSet = new LinkedHashSet<>(modules);
+        moduleSet.addAll(scopedEntities.keySet());
+        return Map.of("modules", List.copyOf(moduleSet), "entities", scopedEntities);
     }
 
     private int countAssignments(Integer licenseId) {
@@ -916,6 +1037,29 @@ public class AuthService {
         return result;
     }
 
+    private Map<String, Object> moduleEntitiesMap(Object raw) {
+        Object parsed = parseJson(raw);
+        if (parsed instanceof Map<?, ?> map) {
+            return normalizeStringMap(map);
+        }
+        return Map.of();
+    }
+
+    private Map<String, Object> objectMap(Object raw) {
+        Object parsed = parseJson(raw);
+        if (!(parsed instanceof Map<?, ?> map)) {
+            return Map.of();
+        }
+        Map<String, Object> result = new LinkedHashMap<>();
+        for (Map.Entry<?, ?> entry : map.entrySet()) {
+            String key = normalizeIdentifier(String.valueOf(entry.getKey())).replace("-", "_");
+            if (!key.isBlank()) {
+                result.put(key, entry.getValue());
+            }
+        }
+        return result;
+    }
+
     private List<String> accessModules(Object raw) {
         return stringList(accessMap(raw).get("modules"));
     }
@@ -954,6 +1098,25 @@ public class AuthService {
                     .map(String::valueOf)
                     .map(AuthService::normalizeIdentifier)
                     .filter(value -> !value.isBlank())
+                    .distinct()
+                    .toList();
+        }
+        return List.of();
+    }
+
+    private List<Long> longList(Object raw) {
+        Object parsed = parseJson(raw);
+        if (parsed instanceof Collection<?> collection) {
+            return collection.stream()
+                    .map(AuthService::asLong)
+                    .filter(Objects::nonNull)
+                    .distinct()
+                    .toList();
+        }
+        if (parsed instanceof String text && !text.isBlank()) {
+            return java.util.Arrays.stream(text.split(","))
+                    .map(AuthService::asLong)
+                    .filter(Objects::nonNull)
                     .distinct()
                     .toList();
         }

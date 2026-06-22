@@ -167,6 +167,9 @@ public class PayrollService {
     public List<Map<String, Object>> entities(Authentication authentication, Long workspaceHint) {
         AuthenticatedUser user = corePlatformService.requireAuthenticated(authentication);
         long workspaceId = workspaceId(authentication, workspaceHint);
+        if (!hasEffectivePayrollModule(user)) {
+            return List.of();
+        }
         try {
             List<Map<String, Object>> companies = jdbc().queryForList("""
                     SELECT id, display_name, tally_company_name, is_active, workspace_id, group_id, entity_code
@@ -179,9 +182,15 @@ public class PayrollService {
                 return List.of();
             }
             Set<Long> allowed = allowedEntityIds(payrollUsers);
+            Set<Long> assignedEntities = assignedBusinessEntityIds(user, workspaceId);
             boolean allowAll = allowed.isEmpty();
             return rowPayloads(companies.stream()
-                    .filter(row -> allowAll || allowed.contains(asLong(row.get("id"))))
+                    .filter(row -> {
+                        Long companyId = asLong(row.get("id"));
+                        return companyId != null
+                                && (allowAll || allowed.contains(companyId))
+                                && (assignedEntities.isEmpty() || assignedEntities.contains(companyId));
+                    })
                     .toList());
         } catch (DataAccessException exc) {
             throw databaseUnavailable(exc);
@@ -3766,8 +3775,13 @@ public class PayrollService {
 
     private Map<String, Object> payrollAccessContext(AuthenticatedUser user, long entityId) {
         String email = clean(user.email()).toLowerCase(Locale.ROOT);
-        if (email.isBlank()) {
+        if (email.isBlank() || !hasEffectivePayrollModule(user)) {
             return map("tracked", false, "role_category", "unmapped", "permissions", permissions("user"));
+        }
+        Long workspaceId = entityWorkspaceId(entityId);
+        Set<Long> assignedEntities = workspaceId == null ? Set.of() : assignedBusinessEntityIds(user, workspaceId);
+        if (!assignedEntities.isEmpty() && !assignedEntities.contains(entityId)) {
+            return map("tracked", false, "email", email, "username", user.username(), "role_category", "unmapped", "permissions", permissions("user"));
         }
         List<Map<String, Object>> rows = activePayrollUserRows(email);
         for (Map<String, Object> row : rows) {
@@ -4287,6 +4301,60 @@ public class PayrollService {
         if (!exists("SELECT 1 FROM companies WHERE id = ? LIMIT 1", entityId)) {
             throw new ApiException(HttpStatus.BAD_REQUEST, "Selected entity does not exist.");
         }
+    }
+
+    private Long entityWorkspaceId(long entityId) {
+        List<Long> rows = jdbc().queryForList("SELECT workspace_id FROM companies WHERE id = ? LIMIT 1", Long.class, entityId);
+        return rows.isEmpty() ? null : rows.get(0);
+    }
+
+    private boolean hasEffectivePayrollModule(AuthenticatedUser user) {
+        if (user.isMasterAdmin() || "ADMIN".equalsIgnoreCase(user.role())) {
+            return true;
+        }
+        for (String moduleKey : user.effectiveFeatures()) {
+            if ("payroll".equals(accessKey(moduleKey))) {
+                return true;
+            }
+        }
+        Map<String, Object> effectiveAccess = mapValue(user.effectiveAccess());
+        for (Object moduleKey : listValue(effectiveAccess.get("modules"))) {
+            if ("payroll".equals(accessKey(moduleKey))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private Set<Long> assignedBusinessEntityIds(AuthenticatedUser user, long workspaceId) {
+        if (user.isMasterAdmin() || "ADMIN".equalsIgnoreCase(user.role())) {
+            return Set.of();
+        }
+        List<Map<String, Object>> rows = jdbc().queryForList("""
+                SELECT entity_ids
+                FROM business_user_assignments
+                WHERE workspace_id = ?
+                  AND status = 'active'
+                  AND removed_at IS NULL
+                  AND (assigned_user_id = ? OR lower(assigned_email) = lower(?))
+                ORDER BY updated_at DESC NULLS LAST, id DESC
+                LIMIT 1
+                """, workspaceId, user.id(), clean(user.email()).toLowerCase(Locale.ROOT));
+        if (rows.isEmpty()) {
+            return Set.of();
+        }
+        java.util.LinkedHashSet<Long> ids = new java.util.LinkedHashSet<>();
+        for (Object item : listValue(normalizeValue(rows.get(0).get("entity_ids")))) {
+            Long id = asLong(item);
+            if (id != null) {
+                ids.add(id);
+            }
+        }
+        return ids;
+    }
+
+    private String accessKey(Object raw) {
+        return clean(raw).toLowerCase(Locale.ROOT).replace('-', '_');
     }
 
     private boolean isAdminRole(String raw) {
