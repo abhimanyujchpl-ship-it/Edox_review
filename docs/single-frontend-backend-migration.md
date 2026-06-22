@@ -13,12 +13,12 @@
 | Area | Current state | Target |
 | --- | --- | --- |
 | Platform app | Main React shell | Keep as only browser entry point |
-| Master Admin | Available at `/master-admin/*` in platform frontend; standalone `master_admin/frontend` is legacy-only | Canonical URL is `5513/master-admin/login` |
+| Master Admin | Available at `/master-admin/*` in platform frontend; standalone app is archived under `dump/javascript-legacy-reference/master-admin-standalone` | Canonical URL is `5513/master-admin/login` |
 | Tracker | Platform frontend re-exports the legacy Tracker source during migration | Keep inside platform route tree and route API calls through `/api/tracker` |
 | GST Portal | Platform frontend re-exports the legacy GST Portal source during migration | Keep inside platform route tree and route API calls through `/api/gst-portal`; Compliance GST calls remain separate under `/api/compliance/gst` |
 | 26AS | Platform frontend bridges the legacy 26AS source through `TaxLens26ASBridgePage` | Keep inside platform route tree and route API calls through `/api/compliance_26as` |
 | Payroll | UI source is mounted under `platform/frontend/src/modules/PayRoll/*` | Keep inside platform frontend |
-| GST Finance Tool client | Separate legacy Vite app under `modules/compliance_gst/Finance Tool/client` | Migrate screens or retire after parity check |
+| GST Finance Tool client | Separate legacy Vite app archived under `dump/javascript-legacy-reference/compliance-gst-finance-tool/client` | Reference only after Java/platform parity |
 
 ## Backend Consolidation Status
 
@@ -42,9 +42,9 @@ These folders are retained for reference or bridge parity while the app is conso
 
 | Folder | Legacy surface | Canonical replacement |
 | --- | --- | --- |
-| `master_admin/frontend` | Standalone Master Admin UI on `5514` | `platform/frontend` route `/master-admin/*` |
-| `master_admin/backend` | Standalone Master Admin API on `8117` | `platform/backend` routes under `/api/master-admin/*` and `/api/auth/master-admin/login` |
-| `modules/compliance_gst/Finance Tool/client` | Standalone Compliance GST Vite app on `5574` | `platform/frontend` route `/module/compliance/gst/*` |
+| `dump/javascript-legacy-reference/master-admin-standalone/frontend` | Archived standalone Master Admin UI formerly on `5514` | `platform/frontend` route `/master-admin/*` |
+| `dump/javascript-legacy-reference/master-admin-standalone/backend` | Archived standalone Master Admin API formerly on `8117` | `platform/backend` routes under `/api/master-admin/*` and `/api/auth/master-admin/login` |
+| `dump/javascript-legacy-reference/compliance-gst-finance-tool/client` | Archived standalone Compliance GST Vite app formerly on `5574` | `platform/frontend` route `/module/compliance/gst/*` |
 | `modules/tracker/frontend` | Legacy Tracker source app | Re-exported through `platform/frontend/src/modules/tracker/*` |
 | `module/compliance_26AS/frontend` | Legacy 26AS source app | Bridged through `platform/frontend/src/modules/compliance/pages/TaxLens26ASBridgePage.tsx` |
 
@@ -61,7 +61,7 @@ These folders are retained for reference or bridge parity while the app is conso
 - Master Admin canonical URL moved to the platform frontend route `5513/master-admin/login`.
 - Tracker frontend defaults now call platform backend `/api/tracker/*`; Vite no longer proxies `/tracker-api` directly to `5201`.
 - Embedded 26AS frontend defaults now stay on platform backend `/api/compliance_26as`; direct browser fallback to `3310` was removed.
-- Legacy GST Finance Tool client now falls back to `/api/compliance/gst` when embedded under the platform module routes.
+- Legacy GST Finance Tool client was archived after platform/Java parity; current Compliance GST traffic stays under `/api/compliance/gst`.
 - Added a Playwright single-surface smoke test to catch direct browser calls to sidecar ports.
 - Platform Master Admin API helper now normalizes local standalone `8117` configuration back to the platform backend `/api`.
 - Added a static Playwright guard for canonical frontend source trees to prevent hardcoded sidecar ports and legacy `/tracker-api` usage from coming back.
@@ -73,7 +73,7 @@ These folders are retained for reference or bridge parity while the app is conso
 - Java readiness cleanup Go 1 added TRACES `4105` to the canonical frontend single-surface guards and recorded the 9-go cleanup plan in `dump/docs/03-java-history/java-spring-boot-readiness-cleanup.md`.
 - Java readiness cleanup Go 2 audited External Connectors/TRACES in `dump/docs/01-consolidation-history/external-connectors-traces-audit.md`; live TRACES browser actions should move to an explicit automation-agent boundary before Java, while DB/cache/history contracts stay in the backend.
 - Java readiness cleanup Go 3 made the TRACES `4105` local adapter explicit with `TRACES_LOCAL_AUTOMATION_ENABLED`, `TRACES_LOCAL_AUTOMATION_AUTO_START`, and `TRACES_LOCAL_AUTOMATION_URL`; Spring Boot should not auto-start Node/Playwright.
-- Java readiness cleanup Go 4 locked the platform Master Admin API contract in `platform/backend/tests/test_master_admin_contract.py`, documented the parity decision in `dump/docs/01-consolidation-history/master-admin-parity-audit.md`, and marked standalone `master_admin` as reference-only for Java planning.
+- Java readiness cleanup Go 4 locked the platform Master Admin API contract in `platform/backend/tests/test_master_admin_contract.py`, documented the parity decision in `dump/docs/01-consolidation-history/master-admin-parity-audit.md`, and marked standalone Master Admin as reference-only for Java planning.
 - Java readiness cleanup Go 5 documented Flyway schema ownership in `dump/docs/02-flyway-database-history/flyway-schema-ownership-inventory.md` and added a static backend guard for current Flyway drafts and runtime-DDL source files.
 - Java readiness cleanup Go 6 documented runtime-DDL cleanup sequencing in `dump/docs/02-flyway-database-history/runtime-ddl-cleanup-plan.md` and added a guard that fails if new platform runtime-DDL source files appear without being planned.
 - Java readiness cleanup Go 7 documented the Payroll data cleanup gate in `dump/docs/02-flyway-database-history/payroll-data-cleanup-before-constraints.md`; hard Payroll company FKs remain blocked until the read-only audit exits cleanly after business-approved remap/delete.

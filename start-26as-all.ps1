@@ -66,7 +66,7 @@ if ($StopExisting) {
 }
 
 # 26AS is now served by the Java backend. This wrapper is kept for the old
-# workflow name, but it no longer starts module/compliance_26AS/backend.
+# workflow name and starts only the active consolidated services.
 powershell -ExecutionPolicy Bypass -File (Join-Path $root 'start-backends.ps1')
 
 # Start platform frontend in current terminal (keeps terminal attached)

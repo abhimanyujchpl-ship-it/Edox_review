@@ -8,11 +8,12 @@ Scope:
 
 ## Folder map
 - `frontend`: React screens for all required module pages
-- `backend`: Express API for all required workflows
+- Java backend routes: `platform/java-backend` owns `/api/compliance_26as/*`
+- Archived Express backend reference: `dump/javascript-legacy-reference/compliance-26as-node-backend/backend`
 - `shared`: entity definitions
 - `docs`: requirements, user flow, portal sync flow, API docs
 - `sample-data`: sample 26AS and books data
-- `tests`: validation and reconciliation tests
+- Archived validation/reconciliation tests: `dump/javascript-legacy-reference/compliance-26as-node-backend/tests`
 
 ## New Data Dock 26AS ZIP flow
 - UI: `Data Dock Upload` screen now supports full ZIP upload -> password prompt -> extraction -> parser preview -> save.
@@ -26,20 +27,8 @@ Scope:
 - Detailed parser notes: `docs/parser-26as-zip-flow.md`
 - Sample caret file: `sample-data/sample-26as-caret-format.txt`
 
-## Run backend
-```bash
-cd module/compliance_26AS/backend
-npm install
-npm run dev
-```
-
-### Backend persistence
-- 26AS backend now persists data in PostgreSQL/Supabase (table: `compliance_26as_state` by default).
-- Configure one of:
-  - `COMPLIANCE_26AS_DATABASE_URL`
-  - `DATABASE_URL`
-- It checks `module/compliance_26AS/backend/.env` first, then falls back to `platform/backend/.env`.
-- Local JSON persistence file `backend/storage/db.json` is no longer used.
+## Backend
+Run the Java backend from `platform/java-backend`. The retired Express backend is archived for parity reference only and is not part of the active application.
 
 ## Run frontend
 ```bash
@@ -48,5 +37,5 @@ npm install
 npm run dev
 ```
 
-Backend base URL: `http://localhost:3210/api/compliance_26as`
+Backend base URL: `http://localhost:8126/api/compliance_26as`
 Frontend URL: `http://localhost:4210`

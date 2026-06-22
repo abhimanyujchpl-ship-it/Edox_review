@@ -4,13 +4,15 @@ import path from "node:path";
 
 const REPO_ROOT = path.resolve(process.cwd(), "../..");
 const CANONICAL_PLATFORM_SOURCE_ROOT = path.join(REPO_ROOT, "platform/frontend/src");
-const STANDALONE_MASTER_ADMIN_ROOT = path.join(REPO_ROOT, "master_admin");
+const STANDALONE_MASTER_ADMIN_ROOT = path.join(
+  REPO_ROOT,
+  "dump/javascript-legacy-reference/master-admin-standalone",
+);
 const SOURCE_ROOTS = [
   "platform/frontend/src",
   "modules/tracker/frontend/src",
   "module/compliance_26AS/frontend/src",
   "modules/gst portal/frontend/src",
-  "modules/compliance_gst/Finance Tool/client/src",
 ].map((relativePath) => path.join(REPO_ROOT, relativePath));
 
 const SCANNED_EXTENSIONS = new Set([".ts", ".tsx", ".js", ".jsx"]);

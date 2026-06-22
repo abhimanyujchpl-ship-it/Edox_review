@@ -51,7 +51,7 @@ Expected adjustment rule:
 - Keep license-specific `Admin` separate from platform-level `Master Admin`.
 - Keep top-level GST Portal separate from Compliance GST.
 - Do not restore direct browser calls to legacy sidecar ports.
-- Do not bring standalone `master_admin/backend` into Java as a separate service.
+- Do not bring archived standalone Master Admin (`dump/javascript-legacy-reference/master-admin-standalone`) into Java as a separate service.
 - Do not auto-start Node/Playwright from Spring Boot.
 - Do not move CAPTCHA, OTP, visible browser automation, or Tally desktop access into Spring Boot.
 - Do not commit `.env`, local secrets, generated test artifacts, or machine-specific config.
