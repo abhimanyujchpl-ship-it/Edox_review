@@ -30,6 +30,8 @@ module/compliance_26AS/backend/storage/db.json
 modules/compliance_tds/.npm-cache/
 
 # General local caches and logs
+.vscode/
+**/.idea/
 .vite/
 .npm-cache/
 .runtime-logs/
@@ -59,6 +61,7 @@ test-results/
 .playwright-mcp/
 dump/runtime-data/tmp-root/
 dump/runtime-data/vite-root/
+dump/local-ignored/
 dump/tmp/
 dump/test-artifacts/playwright-test-results/
 dump/python-backend-reference/local-ignored/
