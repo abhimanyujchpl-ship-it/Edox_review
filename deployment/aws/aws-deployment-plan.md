@@ -68,6 +68,17 @@ These should be filled before implementation starts.
 | GitHub Actions deployment approval | Whether CI/CD should deploy automatically or manually | Pending |
 | Browser automation hosting | EC2/Windows worker or local/manual worker | Pending |
 
+## AWS Account Bootstrap Status
+
+| Step | Status | Notes |
+| --- | --- | --- |
+| AWS account created | Done | User confirmed account is created. Do not commit account credentials or root details. |
+| AWS authentication created | Done | User confirmed authentication is available. Next step is to verify CLI/profile access locally without storing secrets in the repo. |
+| Root user MFA / protected root access | Pending confirmation | AWS recommends MFA and protecting root credentials. Use root only for account-level tasks. |
+| Billing budget/alert | Pending | Recommended before creating RDS/ECS resources. |
+| AWS CLI local profile | Pending | Needed so Codex can verify account/region and later run deployment commands if user approves. |
+| IAM Identity Center or deployment role | Pending | Recommended for temporary credentials and least-privilege access. |
+
 ## Deployment Principles
 
 1. Deploy staging first unless the user explicitly approves direct production.
@@ -322,11 +333,13 @@ Use this section to record each implementation pass.
 | Date | Go | Updated by | What changed | Verification | Next action |
 | --- | --- | --- | --- | --- | --- |
 | 2026-06-23 | Planning | Codex | Created AWS deployment plan and selected recommended architecture | Plan document created | Confirm AWS account, region, domain, staging/production choice |
+| 2026-06-23 | Account bootstrap | User/Codex | User confirmed AWS account and authentication are created | Document updated only; no credentials stored | Confirm region, staging-first choice, CLI/profile access, domain, and budget alert |
 
 ## Pending Confirmations Before Go 1
 
 | Question | Recommended answer | Final answer |
 | --- | --- | --- |
+| AWS account and authentication created? | Yes | Done |
 | Which AWS region? | `ap-south-1` Mumbai | Pending |
 | Deploy staging first? | Yes | Pending |
 | Do you have a domain? | Yes, provide domain or use temporary AWS URLs first | Pending |
@@ -341,4 +354,3 @@ Use this section to record each implementation pass.
 - Amazon S3 static website hosting: https://docs.aws.amazon.com/AmazonS3/latest/userguide/WebsiteHosting.html
 - Amazon CloudFront: https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/Introduction.html
 - AWS App Runner note: https://docs.aws.amazon.com/apprunner/latest/dg/what-is-apprunner.html
-
