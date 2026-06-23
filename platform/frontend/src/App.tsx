@@ -106,12 +106,14 @@ const BooksClosureModuleLayout = lazy(() => import("./modules/books-closure/layo
 const BooksClosurePage = lazy(() => import("./modules/books-closure/pages/BooksClosurePage"));
 const BooksOverviewPage = lazyNamed(() => import("./modules/books/pages/BooksPages"), "BooksOverviewPage");
 const BooksMastersPage = lazyNamed(() => import("./modules/books/pages/BooksPages"), "BooksMastersPage");
+const BooksSalesOrderPage = lazyNamed(() => import("./modules/books/pages/BooksPages"), "BooksSalesOrderPage");
 const BooksSalesPage = lazyNamed(() => import("./modules/books/pages/BooksPages"), "BooksSalesPage");
+const BooksPurchaseOrderPage = lazyNamed(() => import("./modules/books/pages/BooksPages"), "BooksPurchaseOrderPage");
 const BooksPurchasePage = lazyNamed(() => import("./modules/books/pages/BooksPages"), "BooksPurchasePage");
 const BooksExpensesPage = lazyNamed(() => import("./modules/books/pages/BooksPages"), "BooksExpensesPage");
 const BooksPaymentsPage = lazyNamed(() => import("./modules/books/pages/BooksPages"), "BooksPaymentsPage");
 const BooksReceiptsPage = lazyNamed(() => import("./modules/books/pages/BooksPages"), "BooksReceiptsPage");
-const BooksProfitLossPage = lazyNamed(() => import("./modules/books/pages/BooksPages"), "BooksProfitLossPage");
+const BooksJournalsPage = lazyNamed(() => import("./modules/books/pages/BooksPages"), "BooksJournalsPage");
 const BooksBalanceSheetPage = lazyNamed(() => import("./modules/books/pages/BooksPages"), "BooksBalanceSheetPage");
 const DebtorsFollowupModuleLayout = lazy(() => import("./modules/debtors-followup/layout/DebtorsFollowupModuleLayout"));
 const DebtorsDashboardPage = lazy(() => import("./modules/debtors-followup/pages/DebtorsDashboardPage"));
@@ -955,13 +957,16 @@ function AppRoutes() {
         <Route path="overview" element={<BooksOverviewPage />} />
         <Route path="masters" element={<BooksMastersPage />} />
         <Route path="masters/:masterTab" element={<BooksMastersPage />} />
+        <Route path="sales-order" element={<BooksSalesOrderPage />} />
         <Route path="sales" element={<BooksSalesPage />} />
+        <Route path="purchase-order" element={<BooksPurchaseOrderPage />} />
         <Route path="purchase" element={<BooksPurchasePage />} />
         <Route path="expenses" element={<BooksExpensesPage />} />
         <Route path="payments" element={<BooksPaymentsPage />} />
         <Route path="receipts" element={<BooksReceiptsPage />} />
+        <Route path="journals" element={<BooksJournalsPage />} />
         <Route path="ledger" element={<Navigate to="/module/books/receipts" replace />} />
-        <Route path="profit-loss" element={<BooksProfitLossPage />} />
+        <Route path="journal" element={<Navigate to="/module/books/journals" replace />} />
         <Route path="balance-sheet" element={<BooksBalanceSheetPage />} />
       </Route>
 

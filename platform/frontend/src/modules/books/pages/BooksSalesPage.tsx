@@ -429,6 +429,9 @@ const fallbackDispatchFromOptions: DispatchFromOption[] = [
   },
 ];
 
+const invoiceUnitOptions = ["Nos", "Kg", "Ltr", "Mtr", "Box", "Hours"];
+const invoiceGstRateOptions = ["0", "3", "5", "12", "18", "28"];
+
 const manualInvoiceSeriesOption: InvoiceSeriesOption = {
   id: "manual",
   label: "Manual Series",
@@ -526,15 +529,27 @@ const reports: SalesReportConfig[] = [
 ];
 
 function formatCurrency(value: number): string {
-  return `Rs. ${value.toLocaleString("en-IN", { maximumFractionDigits: 0 })}`;
+  return `Rs. ${value.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
+
+function cleanNumberInput(value: unknown): string {
+  return String(value ?? "").replace(/Rs\./gi, "").replace(/[,%\s]/g, "");
 }
 
 function toNumber(value: string): number {
+  {
+    const parsed = Number(cleanNumberInput(value));
+    return Number.isFinite(parsed) ? parsed : 0;
+  }
   const parsed = Number(String(value || "").replace(/[,%₹\s]/g, ""));
   return Number.isFinite(parsed) ? parsed : 0;
 }
 
 function toApiNumber(value: unknown): number {
+  {
+    const parsed = Number(cleanNumberInput(value));
+    return Number.isFinite(parsed) ? parsed : 0;
+  }
   const parsed = Number(String(value ?? "").replace(/[,%₹\s]/g, ""));
   return Number.isFinite(parsed) ? parsed : 0;
 }
@@ -786,21 +801,33 @@ function getItemTaxableValue(item: InvoiceItem): number {
   return Math.max(0, getItemGrossValue(item) - getItemDiscountValue(item));
 }
 
-function getItemTaxParts(item: InvoiceItem) {
+function normalizeGstStateCode(value: string): string {
+  const match = String(value || "").trim().match(/^\d{2}/);
+  return match?.[0] || "";
+}
+
+function isInterStateInvoice(form: InvoiceFormState): boolean {
+  const dispatchStateCode = normalizeGstStateCode(form.dispatchFromStateCode) || normalizeGstStateCode(form.dispatchFromGstin);
+  const customerStateCode = normalizeGstStateCode(form.customerGstin);
+  if (dispatchStateCode && customerStateCode) return dispatchStateCode !== customerStateCode;
+  return toNumber(form.igst) > 0 && toNumber(form.cgst) <= 0 && toNumber(form.sgst) <= 0;
+}
+
+function getItemTaxParts(item: InvoiceItem, interState = false) {
   const taxableValue = getItemTaxableValue(item);
   const gstRate = toNumber(item.gstRate);
   const totalGst = taxableValue * gstRate / 100;
   return {
     taxableValue,
-    cgst: totalGst / 2,
-    sgst: totalGst / 2,
-    igst: 0,
+    cgst: interState ? 0 : totalGst / 2,
+    sgst: interState ? 0 : totalGst / 2,
+    igst: interState ? totalGst : 0,
     totalAmount: taxableValue + totalGst,
   };
 }
 
-function invoiceLineFromItem(item: InvoiceItem): SalesInvoiceLine {
-  const tax = getItemTaxParts(item);
+function invoiceLineFromItem(item: InvoiceItem, interState = false): SalesInvoiceLine {
+  const tax = getItemTaxParts(item, interState);
   return {
     id: item.id,
     itemName: item.itemName.trim(),
@@ -820,6 +847,7 @@ function invoiceLineFromItem(item: InvoiceItem): SalesInvoiceLine {
 }
 
 function calculateInvoice(form: InvoiceFormState): InvoiceCalculations {
+  const interState = isInterStateInvoice(form);
   const itemRows = form.items.filter((item) => item.itemName.trim() || item.description.trim() || toNumber(item.rate) > 0);
   const itemSubtotal = itemRows.reduce((sum, item) => sum + getItemGrossValue(item), 0);
   const itemDiscount = itemRows.reduce((sum, item) => sum + getItemDiscountValue(item), 0);
@@ -828,7 +856,7 @@ function calculateInvoice(form: InvoiceFormState): InvoiceCalculations {
   const subtotal = itemSubtotal > 0 ? itemSubtotal : toNumber(form.subtotal) || legacyTaxable;
   const itemTax = itemRows.reduce(
     (acc, item) => {
-      const tax = getItemTaxParts(item);
+      const tax = getItemTaxParts(item, interState);
       acc.cgst += tax.cgst;
       acc.sgst += tax.sgst;
       acc.igst += tax.igst;
@@ -2121,11 +2149,13 @@ function InvoiceSection({
 
 function InvoiceItemsTable({
   items,
+  interState,
   onChange,
   onAdd,
   onRemove,
 }: {
   items: InvoiceItem[];
+  interState: boolean;
   onChange: (id: string, key: keyof InvoiceItem, value: string) => void;
   onAdd: () => void;
   onRemove: (id: string) => void;
@@ -2154,36 +2184,94 @@ function InvoiceItemsTable({
           </thead>
           <tbody>
             {items.map((item) => {
-              const tax = getItemTaxParts(item);
+              const tax = getItemTaxParts(item, interState);
+              const rowIndex = items.indexOf(item) + 1;
               return (
                 <tr key={item.id} className="border-t border-slate-100 align-top">
-                  {([
-                    ["itemName", "Item / Service Name"],
-                    ["description", "Description"],
-                    ["hsnSac", "HSN/SAC"],
-                    ["quantity", "Quantity"],
-                    ["unit", "Unit"],
-                    ["rate", "Rate"],
-                    ["discount", "Discount"],
-                    ["gstRate", "GST Rate"],
-                  ] as [keyof InvoiceItem, string][]).map(([key, label]) => (
-                    <td key={key} className="px-2 py-2">
-                      <input
-                        aria-label={`${label} ${items.indexOf(item) + 1}`}
-                        value={item[key]}
-                        onChange={(event) => onChange(item.id, key, event.target.value)}
-                        className="h-8 w-full rounded-lg border border-slate-200 bg-slate-50 px-2 text-xs text-slate-700 outline-none transition focus:border-slate-300 focus:bg-white focus:ring-2 focus:ring-slate-200"
-                      />
-                    </td>
-                  )).slice(0, 7)}
-                  <td className="px-2 py-2 font-semibold text-slate-900">{formatCurrency(tax.taxableValue)}</td>
                   <td className="px-2 py-2">
                     <input
-                      aria-label={`Item tax percentage ${items.indexOf(item) + 1}`}
+                      aria-label={`Item / Service Name ${rowIndex}`}
+                      value={item.itemName}
+                      onChange={(event) => onChange(item.id, "itemName", event.target.value)}
+                      className="h-8 w-44 rounded-lg border border-slate-200 bg-white px-2 text-xs text-slate-700 outline-none transition focus:border-slate-300 focus:ring-2 focus:ring-slate-200"
+                    />
+                  </td>
+                  <td className="px-2 py-2">
+                    <input
+                      aria-label={`Description ${rowIndex}`}
+                      value={item.description}
+                      onChange={(event) => onChange(item.id, "description", event.target.value)}
+                      className="h-8 w-full rounded-lg border border-slate-200 bg-white px-2 text-xs text-slate-700 outline-none transition focus:border-slate-300 focus:ring-2 focus:ring-slate-200"
+                    />
+                  </td>
+                  <td className="px-2 py-2">
+                    <input
+                      aria-label={`HSN/SAC ${rowIndex}`}
+                      value={item.hsnSac}
+                      onChange={(event) => onChange(item.id, "hsnSac", event.target.value)}
+                      className="h-8 w-24 rounded-lg border border-slate-200 bg-white px-2 text-xs text-slate-700 outline-none transition focus:border-slate-300 focus:ring-2 focus:ring-slate-200"
+                    />
+                  </td>
+                  <td className="px-2 py-2">
+                    <input
+                      aria-label={`Quantity ${rowIndex}`}
+                      type="number"
+                      min="0"
+                      value={item.quantity}
+                      onChange={(event) => onChange(item.id, "quantity", event.target.value)}
+                      className="h-8 w-20 rounded-lg border border-slate-200 bg-white px-2 text-xs text-slate-700 outline-none transition focus:border-slate-300 focus:ring-2 focus:ring-slate-200"
+                    />
+                  </td>
+                  <td className="px-2 py-2">
+                    <select
+                      aria-label={`Unit ${rowIndex}`}
+                      value={item.unit}
+                      onChange={(event) => onChange(item.id, "unit", event.target.value)}
+                      className="h-8 w-24 rounded-lg border border-slate-200 bg-white px-2 text-xs text-slate-700 outline-none transition focus:border-slate-300 focus:ring-2 focus:ring-slate-200"
+                    >
+                      {invoiceUnitOptions.includes(item.unit) ? null : <option value={item.unit}>{item.unit}</option>}
+                      {invoiceUnitOptions.map((unit) => (
+                        <option key={unit} value={unit}>
+                          {unit}
+                        </option>
+                      ))}
+                    </select>
+                  </td>
+                  <td className="px-2 py-2">
+                    <input
+                      aria-label={`Rate ${rowIndex}`}
+                      type="number"
+                      min="0"
+                      value={item.rate}
+                      onChange={(event) => onChange(item.id, "rate", event.target.value)}
+                      className="h-8 w-24 rounded-lg border border-slate-200 bg-white px-2 text-xs text-slate-700 outline-none transition focus:border-slate-300 focus:ring-2 focus:ring-slate-200"
+                    />
+                  </td>
+                  <td className="px-2 py-2">
+                    <input
+                      aria-label={`Discount ${rowIndex}`}
+                      type="number"
+                      min="0"
+                      value={item.discount}
+                      onChange={(event) => onChange(item.id, "discount", event.target.value)}
+                      className="h-8 w-24 rounded-lg border border-slate-200 bg-white px-2 text-xs text-slate-700 outline-none transition focus:border-slate-300 focus:ring-2 focus:ring-slate-200"
+                    />
+                  </td>
+                  <td className="px-2 py-2 font-semibold text-slate-900">{formatCurrency(tax.taxableValue)}</td>
+                  <td className="px-2 py-2">
+                    <select
+                      aria-label={`GST Rate ${rowIndex}`}
                       value={item.gstRate}
                       onChange={(event) => onChange(item.id, "gstRate", event.target.value)}
-                      className="h-8 w-full rounded-lg border border-slate-200 bg-slate-50 px-2 text-xs text-slate-700 outline-none transition focus:border-slate-300 focus:bg-white focus:ring-2 focus:ring-slate-200"
-                    />
+                      className="h-8 w-24 rounded-lg border border-slate-200 bg-white px-2 text-xs text-slate-700 outline-none transition focus:border-slate-300 focus:ring-2 focus:ring-slate-200"
+                    >
+                      {invoiceGstRateOptions.includes(item.gstRate) ? null : <option value={item.gstRate}>{item.gstRate}%</option>}
+                      {invoiceGstRateOptions.map((rate) => (
+                        <option key={rate} value={rate}>
+                          {rate}%
+                        </option>
+                      ))}
+                    </select>
                   </td>
                   <td className="px-2 py-2">{formatCurrency(tax.cgst)}</td>
                   <td className="px-2 py-2">{formatCurrency(tax.sgst)}</td>
@@ -2194,7 +2282,7 @@ function InvoiceItemsTable({
                       type="button"
                       onClick={() => onRemove(item.id)}
                       className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 text-slate-600 transition hover:bg-rose-50 hover:text-rose-700"
-                      aria-label={`Remove Item ${items.indexOf(item) + 1}`}
+                      aria-label={`Remove Item ${rowIndex}`}
                       title="Remove Item"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
@@ -3405,7 +3493,7 @@ export default function BooksSalesPage() {
         balanceReceivable: calculation.balanceReceivable,
         dueDate: invoiceForm.dueDate,
         creditPeriod: toNumber(invoiceForm.creditPeriod),
-        invoiceItems: meaningfulItems.length ? meaningfulItems.map(invoiceLineFromItem) : undefined,
+        invoiceItems: meaningfulItems.length ? meaningfulItems.map((item) => invoiceLineFromItem(item, isInterStateInvoice(invoiceForm))) : undefined,
       };
       setInvoiceRows((current) =>
         editingInvoiceId
@@ -3520,15 +3608,15 @@ export default function BooksSalesPage() {
       key: "actions",
       header: "Actions",
       render: (row) => (
-        <div className="flex gap-1.5">
+        <div className="flex justify-end gap-1.5">
           <button
             type="button"
             onClick={() => openViewInvoice(row)}
-            className="rounded-md p-1.5 text-slate-500 transition hover:bg-slate-100 hover:text-slate-900 cursor-pointer"
+            className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 shadow-sm transition hover:bg-slate-50 hover:text-slate-950 cursor-pointer"
             aria-label={`View invoice ${row.invoiceNumber}`}
             title="View"
           >
-            <Eye className="h-3.5 w-3.5" />
+            <Eye className="h-4 w-4" />
           </button>
           <button
             type="button"
@@ -3543,20 +3631,20 @@ export default function BooksSalesPage() {
               ], [[row.invoiceNumber, row.invoiceDate, row.customerName, row.customerGstin, String(row.totalInvoiceValue), row.paymentStatus]]);
               toast.success(`${row.invoiceNumber} downloaded.`);
             }}
-            className="rounded-md p-1.5 text-slate-500 transition hover:bg-slate-100 hover:text-slate-900 cursor-pointer"
+            className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 shadow-sm transition hover:bg-slate-50 hover:text-slate-950 cursor-pointer"
             aria-label={`Download invoice ${row.invoiceNumber}`}
             title="Download"
           >
-            <Download className="h-3.5 w-3.5" />
+            <Download className="h-4 w-4" />
           </button>
           <button
             type="button"
             onClick={() => openEditInvoice(row)}
-            className="rounded-md p-1.5 text-slate-500 transition hover:bg-slate-100 hover:text-slate-900 cursor-pointer"
+            className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 shadow-sm transition hover:bg-slate-50 hover:text-slate-950 cursor-pointer"
             aria-label={`Edit invoice ${row.invoiceNumber}`}
             title="Edit"
           >
-            <Edit3 className="h-3.5 w-3.5" />
+            <Edit3 className="h-4 w-4" />
           </button>
         </div>
       ),
@@ -3967,6 +4055,7 @@ export default function BooksSalesPage() {
             <InvoiceSection title="Invoice Items" icon={Table2}>
               <InvoiceItemsTable
                 items={invoiceForm.items}
+                interState={isInterStateInvoice(invoiceForm)}
                 onChange={updateInvoiceItem}
                 onAdd={addInvoiceItem}
                 onRemove={removeInvoiceItem}

@@ -1,12 +1,12 @@
 import {
   BookOpen,
   CreditCard,
+  FileText,
   LayoutDashboard,
   MapPinned,
   ReceiptText,
   Scale,
   ShoppingCart,
-  TrendingUp,
   WalletCards,
 } from "lucide-react";
 
@@ -20,12 +20,14 @@ const PRIMARY_ITEMS: PrimaryNavItem[] = [
     icon: LayoutDashboard,
     items: [
       { to: "/module/books/overview", label: "Overview", icon: LayoutDashboard },
+      { to: "/module/books/sales-order", label: "Sales Order", icon: FileText },
       { to: "/module/books/sales", label: "Sales", icon: ReceiptText },
+      { to: "/module/books/purchase-order", label: "Purchase Order", icon: FileText },
       { to: "/module/books/purchase", label: "Purchase", icon: ShoppingCart },
       { to: "/module/books/expenses", label: "Expenses", icon: WalletCards },
       { to: "/module/books/payments", label: "Payments", icon: CreditCard },
       { to: "/module/books/receipts", label: "Receipts", icon: BookOpen },
-      { to: "/module/books/profit-loss", label: "Profit & Loss", icon: TrendingUp },
+      { to: "/module/books/journals", label: "Journals", icon: BookOpen },
       { to: "/module/books/balance-sheet", label: "Balance Sheet", icon: Scale },
     ],
   },

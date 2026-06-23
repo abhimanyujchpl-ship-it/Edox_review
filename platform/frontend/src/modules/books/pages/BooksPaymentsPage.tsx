@@ -241,6 +241,7 @@ type PaymentCalculation = {
   gstAmount: number;
   bankCharges: number;
   totalAmountPaid: number;
+  vendorPayableReduction: number;
   vendorBalancePayable: number;
   vendorPaymentStatus: PaymentStatus;
   advanceUnadjusted: number;
@@ -730,7 +731,8 @@ function normalizePaymentVoucher(value: unknown, index: number): PaymentVoucher 
   const totalAmountPaid = readNumberField(row, ["totalAmountPaid", "total_amount_paid"]) || paymentAmount + gstAmount + bankCharges;
   const vendorOutstanding = readNumberField(vendorRow, ["outstandingPayable", "outstanding_payable"]);
   const currentPaymentAmount = readNumberField(vendorRow, ["currentPaymentAmount", "current_payment_amount"]);
-  const vendorBalancePayable = Math.max(0, vendorOutstanding - currentPaymentAmount);
+  const vendorPayableReduction = paymentType === "Vendor Payment" ? currentPaymentAmount + tdsAmount : currentPaymentAmount;
+  const vendorBalancePayable = Math.max(0, vendorOutstanding - vendorPayableReduction);
   return {
     id: String(row.id || createClientId(`payment-voucher-${index}`)),
     voucherNumber: voucherNumber || `EDOX-PAY-${String(index + 1).padStart(4, "0")}`,
@@ -768,7 +770,7 @@ function normalizePaymentVoucher(value: unknown, index: number): PaymentVoucher 
       outstandingPayable: vendorOutstanding,
       currentPaymentAmount,
       balancePayable: readNumberField(vendorRow, ["balancePayable", "balance_payable"]) || vendorBalancePayable,
-      paymentStatus: (["Paid", "Partly Paid", "Unpaid", "Overdue"].includes(String(vendorRow.paymentStatus)) ? vendorRow.paymentStatus : ageingStatus(readStringField(vendorRow, ["dueDate", "due_date"]), vendorBalancePayable, currentPaymentAmount)) as PaymentStatus,
+      paymentStatus: (["Paid", "Partly Paid", "Unpaid", "Overdue"].includes(String(vendorRow.paymentStatus)) ? vendorRow.paymentStatus : ageingStatus(readStringField(vendorRow, ["dueDate", "due_date"]), vendorBalancePayable, vendorPayableReduction)) as PaymentStatus,
       source: vendorRow.source === "Expense" ? "Expense" : vendorRow.source === "Purchase" ? "Purchase" : "",
     },
     statutory: {
@@ -938,11 +940,12 @@ function derivePayableBills(baseBills: PayableBill[], vouchers: PaymentVoucher[]
   return baseBills.map((bill) => {
     const voucherPaidAmount = vouchers
       .filter((voucher) => voucher.id !== excludeVoucherId)
+      .filter((voucher) => voucher.paymentType === "Vendor Payment")
       .filter((voucher) => {
         const sourceMatches = !voucher.vendorPayment.source || voucher.vendorPayment.source === bill.source;
         return sourceMatches && voucher.referenceBillNumber === bill.billNumber && voucher.partyName === bill.partyName;
       })
-      .reduce((sum, voucher) => sum + voucher.vendorPayment.currentPaymentAmount, 0);
+      .reduce((sum, voucher) => sum + voucher.vendorPayment.currentPaymentAmount + voucher.tdsAmount, 0);
     const paidAmount = bill.storedPaidAmount + voucherPaidAmount;
     const outstandingPayable = Math.max(0, bill.billAmount - paidAmount);
     return {
@@ -1164,8 +1167,9 @@ function calculatePayment(form: PaymentFormState): PaymentCalculation {
   const totalAmountPaid = paymentAmount + bankCharges;
   const vendorOutstanding = Math.max(0, toNumber(form.vendorPayment.outstandingPayable));
   const currentPayment = form.paymentType === "Vendor Payment" ? Math.max(0, toNumber(form.vendorPayment.currentPaymentAmount) || paymentAmount) : 0;
-  const vendorBalancePayable = Math.max(0, vendorOutstanding - currentPayment);
-  const vendorPaymentStatus = ageingStatus(form.vendorPayment.dueDate, vendorBalancePayable, currentPayment);
+  const vendorPayableReduction = form.paymentType === "Vendor Payment" ? currentPayment + tdsAmount : 0;
+  const vendorBalancePayable = Math.max(0, vendorOutstanding - vendorPayableReduction);
+  const vendorPaymentStatus = ageingStatus(form.vendorPayment.dueDate, vendorBalancePayable, vendorPayableReduction);
   const advanceAmount = Math.max(0, toNumber(form.advance.advanceAmount));
   const adjustedAmount = Math.max(0, toNumber(form.advance.adjustedAmount));
   const advanceUnadjusted = Math.max(0, advanceAmount - adjustedAmount);
@@ -1194,6 +1198,7 @@ function calculatePayment(form: PaymentFormState): PaymentCalculation {
     gstAmount,
     bankCharges,
     totalAmountPaid,
+    vendorPayableReduction,
     vendorBalancePayable,
     vendorPaymentStatus,
     advanceUnadjusted,
@@ -2340,8 +2345,8 @@ export default function BooksPaymentsPage() {
     if (!paymentForm.paidFromAccount) errors.push("Paid From Account is mandatory.");
     if (!paymentForm.paymentMode) errors.push("Payment Mode is mandatory.");
     if (!paymentForm.paymentDate) errors.push("Payment Date is mandatory.");
-    if (paymentForm.paymentType === "Vendor Payment" && paymentForm.paymentAgainst !== "Advance" && toNumber(paymentForm.vendorPayment.currentPaymentAmount) > toNumber(paymentForm.vendorPayment.outstandingPayable)) {
-      errors.push("Current Payment Amount cannot exceed Outstanding Payable unless marked as advance.");
+    if (paymentForm.paymentType === "Vendor Payment" && paymentForm.paymentAgainst !== "Advance" && calculation.vendorPayableReduction > toNumber(paymentForm.vendorPayment.outstandingPayable)) {
+      errors.push("Current Payment Amount plus TDS cannot exceed Outstanding Payable unless marked as advance.");
     }
     if (paymentForm.paymentMode === "Cheque" && !paymentForm.chequeNumber.trim()) errors.push("Cheque Number is mandatory if payment mode is Cheque.");
     if (transactionReferenceRequiredModes.includes(paymentForm.paymentMode as PaymentMode) && !paymentForm.transactionReference.trim()) errors.push("Transaction Reference Number is mandatory for NEFT / RTGS / UPI / Bank Transfer.");

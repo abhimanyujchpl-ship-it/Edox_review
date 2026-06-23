@@ -236,12 +236,14 @@ export const EDOX_ROUTE_METADATA: EdoxRouteMetadata[] = [
   { moduleKey: "team", path: "/team/settings", label: "Settings" },
   { moduleKey: "books", path: "/module/books/overview", label: "Overview" },
   { moduleKey: "books", path: "/module/books/masters", label: "Masters", matchChildren: true },
+  { moduleKey: "books", path: "/module/books/sales-order", label: "Sales Order" },
   { moduleKey: "books", path: "/module/books/sales", label: "Sales" },
+  { moduleKey: "books", path: "/module/books/purchase-order", label: "Purchase Order" },
   { moduleKey: "books", path: "/module/books/purchase", label: "Purchase" },
   { moduleKey: "books", path: "/module/books/expenses", label: "Expenses" },
   { moduleKey: "books", path: "/module/books/payments", label: "Payments" },
   { moduleKey: "books", path: "/module/books/receipts", label: "Receipts" },
-  { moduleKey: "books", path: "/module/books/profit-loss", label: "Profit & Loss" },
+  { moduleKey: "books", path: "/module/books/journals", label: "Journals" },
   { moduleKey: "books", path: "/module/books/balance-sheet", label: "Balance Sheet" },
 ];
 

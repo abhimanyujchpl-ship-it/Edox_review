@@ -1,10 +1,14 @@
 import ModuleComingSoonPage from "../../../pages/module/ModuleComingSoonPage";
 import BooksExpensesPageContent from "./BooksExpensesPage";
+import BooksBalanceSheetPageContent from "./BooksBalanceSheetPage";
+import BooksJournalsPageContent from "./BooksJournalsPage";
 import BooksMastersPageContent from "./BooksMastersPage";
 import BooksPaymentsPageContent from "./BooksPaymentsPage";
+import BooksPurchaseOrderPageContent from "./BooksPurchaseOrderPage";
 import BooksPurchasePageContent from "./BooksPurchasePage";
 import BooksReceiptsPageContent from "./BooksReceiptsPage";
 import BooksSalesPageContent from "./BooksSalesPage";
+import BooksSalesOrderPageContent from "./BooksSalesOrderPage";
 
 export function BooksOverviewPage() {
   return <ModuleComingSoonPage moduleLabel="Books" />;
@@ -18,8 +22,16 @@ export function BooksSalesPage() {
   return <BooksSalesPageContent />;
 }
 
+export function BooksSalesOrderPage() {
+  return <BooksSalesOrderPageContent />;
+}
+
 export function BooksPurchasePage() {
   return <BooksPurchasePageContent />;
+}
+
+export function BooksPurchaseOrderPage() {
+  return <BooksPurchaseOrderPageContent />;
 }
 
 export function BooksExpensesPage() {
@@ -38,10 +50,10 @@ export function BooksLedgerPage() {
   return <BooksReceiptsPageContent />;
 }
 
-export function BooksProfitLossPage() {
-  return <ModuleComingSoonPage moduleLabel="Profit & Loss" />;
+export function BooksJournalsPage() {
+  return <BooksJournalsPageContent />;
 }
 
 export function BooksBalanceSheetPage() {
-  return <ModuleComingSoonPage moduleLabel="Balance Sheet" />;
+  return <BooksBalanceSheetPageContent />;
 }

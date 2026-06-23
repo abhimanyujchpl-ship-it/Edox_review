@@ -1,8 +1,10 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import {
+  BookOpen,
   Building2,
   CheckCircle2,
+  ClipboardList,
   Edit3,
   Hash,
   MapPin,
@@ -101,7 +103,70 @@ type SupplierMaster = {
 
 type SupplierForm = Omit<SupplierMaster, "id" | "companyId" | "entityBookId" | "updatedAt">;
 
-type MasterTab = "dispatch" | "sales-person" | "invoice-series" | "suppliers";
+type LedgerMaster = {
+  id: string;
+  companyId: number | null;
+  entityBookId: number | null;
+  ledgerName: string;
+  ledgerGroup: string;
+  ledgerCategory: string;
+  openingBalance: number;
+  isActive: boolean;
+  updatedAt: string;
+};
+
+type LedgerForm = {
+  ledgerName: string;
+  ledgerGroup: string;
+  ledgerCategory: string;
+  openingBalance: string;
+  isActive: boolean;
+};
+
+type VoucherSeriesMaster = {
+  id: string;
+  companyId: number | null;
+  entityBookId: number | null;
+  voucherType: string;
+  seriesName: string;
+  prefix: string;
+  suffix: string;
+  nextNumber: number;
+  paddingDigits: number;
+  editableNumber: boolean;
+  isDefault: boolean;
+  isActive: boolean;
+  updatedAt: string;
+};
+
+type VoucherSeriesForm = {
+  voucherType: string;
+  seriesName: string;
+  prefix: string;
+  suffix: string;
+  nextNumber: string;
+  paddingDigits: string;
+  editableNumber: boolean;
+  isDefault: boolean;
+  isActive: boolean;
+};
+
+type JournalMaster = {
+  id: string;
+  companyId: number | null;
+  entityBookId: number | null;
+  journalType: string;
+  voucherSeries: string;
+  approvalLevel: string;
+  approvalUser: string;
+  isDefault: boolean;
+  isActive: boolean;
+  updatedAt: string;
+};
+
+type JournalForm = Omit<JournalMaster, "id" | "companyId" | "entityBookId" | "updatedAt">;
+
+type MasterTab = "dispatch" | "sales-person" | "invoice-series" | "suppliers" | "voucher-series" | "ledger" | "journal";
 
 const SELECTED_COMPANY_KEY = "selected_company_id";
 const SELECTED_COMPANY_NAME_KEY = "selected_company_name";
@@ -112,6 +177,9 @@ const STORAGE_PREFIX = "books_dispatch_from_addresses";
 const SALES_PERSON_STORAGE_PREFIX = "books_sales_persons";
 const INVOICE_SERIES_STORAGE_PREFIX = "books_invoice_series";
 const SUPPLIER_STORAGE_PREFIX = "books_suppliers";
+const VOUCHER_SERIES_STORAGE_PREFIX = "books_voucher_series";
+const LEDGER_STORAGE_PREFIX = "books_ledgers";
+const JOURNAL_STORAGE_PREFIX = "books_journal_masters";
 
 const emptyForm: DispatchAddressForm = {
   addressCode: "",
@@ -150,6 +218,18 @@ const emptyInvoiceSeriesForm: InvoiceSeriesForm = {
   isActive: true,
 };
 
+const emptyVoucherSeriesForm: VoucherSeriesForm = {
+  voucherType: "",
+  seriesName: "",
+  prefix: "",
+  suffix: "",
+  nextNumber: "1",
+  paddingDigits: "4",
+  editableNumber: false,
+  isDefault: false,
+  isActive: true,
+};
+
 const emptySupplierForm: SupplierForm = {
   supplierName: "",
   supplierInvoiceNumber: "",
@@ -160,6 +240,23 @@ const emptySupplierForm: SupplierForm = {
   contactNumber: "",
   email: "",
   supplierAddress: "",
+  isActive: true,
+};
+
+const emptyLedgerForm: LedgerForm = {
+  ledgerName: "",
+  ledgerGroup: "",
+  ledgerCategory: "",
+  openingBalance: "0",
+  isActive: true,
+};
+
+const emptyJournalForm: JournalForm = {
+  journalType: "",
+  voucherSeries: "",
+  approvalLevel: "",
+  approvalUser: "",
+  isDefault: false,
   isActive: true,
 };
 
@@ -186,6 +283,55 @@ const gstRegistrationTypeOptions = [
   "Overseas",
   "Casual Taxable Person",
 ];
+
+const voucherTypeOptions = [
+  "Sales Voucher",
+  "Purchase Voucher",
+  "Expense Voucher",
+  "Payment Voucher",
+  "Receipt Voucher",
+  "Journal Voucher",
+  "Debit Note",
+  "Credit Note",
+  "Opening Balance Voucher",
+  "Closing Voucher",
+];
+
+const ledgerGroupOptions = [
+  "Sales",
+  "Purchases",
+  "Expenses",
+  "Bank",
+  "Fixed assets",
+  "Loans",
+  "Share capital",
+  "Loans (liability)",
+  "Loans & advance (asset)",
+  "Duties & taxes payables",
+  "Other current assets",
+  "Other current Liabilities",
+  "Customers (Trade receivables)",
+  "vendors (Trade payables)",
+];
+
+const ledgerCategoryOptions = ["Asset", "Liability", "Capital", "Income", "Expense", "Tax", "Other"];
+
+const journalTypeOptions = [
+  "Adjustment Entry",
+  "Depreciation Entry",
+  "Provision Entry",
+  "Prepaid Expense Entry",
+  "Accrued Income Entry",
+  "Accrued Expense Entry",
+  "Correction Entry",
+  "Transfer Entry",
+  "GST Adjustment",
+  "TDS Adjustment",
+  "Opening Balance Entry",
+  "Closing Entry",
+];
+
+const approvalLevelOptions = ["No Approval", "Level 1", "Level 2", "Level 3"];
 
 function parseStoredPositiveInt(raw: string | null): number | null {
   if (!raw) return null;
@@ -227,6 +373,18 @@ function invoiceSeriesStorageKey(companyId: number | null, entityBookId: number 
 
 function supplierStorageKey(companyId: number | null, entityBookId: number | null) {
   return `${SUPPLIER_STORAGE_PREFIX}:v1:${companyId || "workspace"}:${entityBookId || "all-books"}`;
+}
+
+function voucherSeriesStorageKey(companyId: number | null, entityBookId: number | null) {
+  return `${VOUCHER_SERIES_STORAGE_PREFIX}:v1:${companyId || "workspace"}:${entityBookId || "all-books"}`;
+}
+
+function ledgerStorageKey(companyId: number | null, entityBookId: number | null) {
+  return `${LEDGER_STORAGE_PREFIX}:v1:${companyId || "workspace"}:${entityBookId || "all-books"}`;
+}
+
+function journalStorageKey(companyId: number | null, entityBookId: number | null) {
+  return `${JOURNAL_STORAGE_PREFIX}:v1:${companyId || "workspace"}:${entityBookId || "all-books"}`;
 }
 
 function readRows(companyId: number | null, entityBookId: number | null): DispatchAddress[] {
@@ -281,9 +439,51 @@ function writeSupplierRows(companyId: number | null, entityBookId: number | null
   localStorage.setItem(supplierStorageKey(companyId, entityBookId), JSON.stringify(rows));
 }
 
+function readVoucherSeriesRows(companyId: number | null, entityBookId: number | null): VoucherSeriesMaster[] {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(voucherSeriesStorageKey(companyId, entityBookId)) || "[]");
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeVoucherSeriesRows(companyId: number | null, entityBookId: number | null, rows: VoucherSeriesMaster[]) {
+  localStorage.setItem(voucherSeriesStorageKey(companyId, entityBookId), JSON.stringify(rows));
+}
+
+function readLedgerRows(companyId: number | null, entityBookId: number | null): LedgerMaster[] {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(ledgerStorageKey(companyId, entityBookId)) || "[]");
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeLedgerRows(companyId: number | null, entityBookId: number | null, rows: LedgerMaster[]) {
+  localStorage.setItem(ledgerStorageKey(companyId, entityBookId), JSON.stringify(rows));
+}
+
+function readJournalRows(companyId: number | null, entityBookId: number | null): JournalMaster[] {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(journalStorageKey(companyId, entityBookId)) || "[]");
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeJournalRows(companyId: number | null, entityBookId: number | null, rows: JournalMaster[]) {
+  localStorage.setItem(journalStorageKey(companyId, entityBookId), JSON.stringify(rows));
+}
+
 function tabFromRoute(value: string | undefined): MasterTab {
   if (value === "invoice-series") return "invoice-series";
   if (value === "suppliers") return "suppliers";
+  if (value === "voucher-series") return "voucher-series";
+  if (value === "ledger") return "ledger";
+  if (value === "journal") return "journal";
   return value === "sales-person" ? "sales-person" : "dispatch";
 }
 
@@ -296,6 +496,21 @@ function previewSeriesNumber(form: InvoiceSeriesForm | InvoiceSeriesMaster): str
   const nextNumber = "nextNumber" in form && typeof form.nextNumber === "number" ? form.nextNumber : toPositiveInt(String(form.nextNumber), 1);
   const paddingDigits = "paddingDigits" in form && typeof form.paddingDigits === "number" ? form.paddingDigits : toPositiveInt(String(form.paddingDigits), 3);
   return `${form.prefix || ""}${String(nextNumber).padStart(paddingDigits, "0")}${form.suffix || ""}`;
+}
+
+function previewVoucherSeriesNumber(form: VoucherSeriesForm | VoucherSeriesMaster): string {
+  const nextNumber = "nextNumber" in form && typeof form.nextNumber === "number" ? form.nextNumber : toPositiveInt(String(form.nextNumber), 1);
+  const paddingDigits = "paddingDigits" in form && typeof form.paddingDigits === "number" ? form.paddingDigits : toPositiveInt(String(form.paddingDigits), 4);
+  return `${form.prefix || ""}${String(nextNumber).padStart(paddingDigits, "0")}${form.suffix || ""}`;
+}
+
+function toAmount(value: string): number {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function formatAmount(value: number): string {
+  return new Intl.NumberFormat("en-IN", { maximumFractionDigits: 2 }).format(Number.isFinite(value) ? value : 0);
 }
 
 function Field({
@@ -337,19 +552,25 @@ function SelectField({
   onChange,
   options,
   placeholder = "Select",
+  required = false,
 }: {
   label: string;
   value: string;
   onChange: (value: string) => void;
   options: string[];
   placeholder?: string;
+  required?: boolean;
 }) {
   return (
     <label className="block">
-      <span className="text-[11px] font-semibold text-slate-500">{label}</span>
+      <span className="text-[11px] font-semibold text-slate-500">
+        {label}
+        {required ? " *" : ""}
+      </span>
       <select
         value={value}
         onChange={(event) => onChange(event.target.value)}
+        required={required}
         className="mt-1 h-9 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 text-xs text-slate-700 outline-none transition focus:border-slate-300 focus:bg-white focus:ring-2 focus:ring-slate-200"
       >
         <option value="">{placeholder}</option>
@@ -407,18 +628,30 @@ export default function BooksMastersPage() {
   const [salesPersonRows, setSalesPersonRows] = useState<SalesPersonMaster[]>(() => readSalesPersonRows(scope.companyId, scope.entityBookId));
   const [invoiceSeriesRows, setInvoiceSeriesRows] = useState<InvoiceSeriesMaster[]>(() => readInvoiceSeriesRows(scope.companyId, scope.entityBookId));
   const [supplierRows, setSupplierRows] = useState<SupplierMaster[]>(() => readSupplierRows(scope.companyId, scope.entityBookId));
+  const [voucherSeriesRows, setVoucherSeriesRows] = useState<VoucherSeriesMaster[]>(() => readVoucherSeriesRows(scope.companyId, scope.entityBookId));
+  const [ledgerRows, setLedgerRows] = useState<LedgerMaster[]>(() => readLedgerRows(scope.companyId, scope.entityBookId));
+  const [journalRows, setJournalRows] = useState<JournalMaster[]>(() => readJournalRows(scope.companyId, scope.entityBookId));
   const [form, setForm] = useState<DispatchAddressForm>(emptyForm);
   const [salesPersonForm, setSalesPersonForm] = useState<SalesPersonForm>(emptySalesPersonForm);
   const [invoiceSeriesForm, setInvoiceSeriesForm] = useState<InvoiceSeriesForm>(emptyInvoiceSeriesForm);
   const [supplierForm, setSupplierForm] = useState<SupplierForm>(emptySupplierForm);
+  const [voucherSeriesForm, setVoucherSeriesForm] = useState<VoucherSeriesForm>(emptyVoucherSeriesForm);
+  const [ledgerForm, setLedgerForm] = useState<LedgerForm>(emptyLedgerForm);
+  const [journalForm, setJournalForm] = useState<JournalForm>(emptyJournalForm);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingSalesPersonId, setEditingSalesPersonId] = useState<string | null>(null);
   const [editingInvoiceSeriesId, setEditingInvoiceSeriesId] = useState<string | null>(null);
   const [editingSupplierId, setEditingSupplierId] = useState<string | null>(null);
+  const [editingVoucherSeriesId, setEditingVoucherSeriesId] = useState<string | null>(null);
+  const [editingLedgerId, setEditingLedgerId] = useState<string | null>(null);
+  const [editingJournalId, setEditingJournalId] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [salesPersonQuery, setSalesPersonQuery] = useState("");
   const [invoiceSeriesQuery, setInvoiceSeriesQuery] = useState("");
   const [supplierQuery, setSupplierQuery] = useState("");
+  const [voucherSeriesQuery, setVoucherSeriesQuery] = useState("");
+  const [ledgerQuery, setLedgerQuery] = useState("");
+  const [journalQuery, setJournalQuery] = useState("");
   const [message, setMessage] = useState<string | null>(null);
 
   const filteredRows = useMemo(() => {
@@ -447,6 +680,24 @@ export default function BooksMastersPage() {
     return supplierRows.filter((row) => Object.values(row).join(" ").toLowerCase().includes(normalized));
   }, [supplierQuery, supplierRows]);
 
+  const filteredVoucherSeriesRows = useMemo(() => {
+    const normalized = voucherSeriesQuery.trim().toLowerCase();
+    if (!normalized) return voucherSeriesRows;
+    return voucherSeriesRows.filter((row) => Object.values(row).join(" ").toLowerCase().includes(normalized));
+  }, [voucherSeriesQuery, voucherSeriesRows]);
+
+  const filteredLedgerRows = useMemo(() => {
+    const normalized = ledgerQuery.trim().toLowerCase();
+    if (!normalized) return ledgerRows;
+    return ledgerRows.filter((row) => Object.values(row).join(" ").toLowerCase().includes(normalized));
+  }, [ledgerQuery, ledgerRows]);
+
+  const filteredJournalRows = useMemo(() => {
+    const normalized = journalQuery.trim().toLowerCase();
+    if (!normalized) return journalRows;
+    return journalRows.filter((row) => Object.values(row).join(" ").toLowerCase().includes(normalized));
+  }, [journalQuery, journalRows]);
+
   useEffect(() => {
     setActiveTab(tabFromRoute(masterTab));
   }, [masterTab]);
@@ -459,14 +710,23 @@ export default function BooksMastersPage() {
       setSalesPersonRows(readSalesPersonRows(nextScope.companyId, nextScope.entityBookId));
       setInvoiceSeriesRows(readInvoiceSeriesRows(nextScope.companyId, nextScope.entityBookId));
       setSupplierRows(readSupplierRows(nextScope.companyId, nextScope.entityBookId));
+      setVoucherSeriesRows(readVoucherSeriesRows(nextScope.companyId, nextScope.entityBookId));
+      setLedgerRows(readLedgerRows(nextScope.companyId, nextScope.entityBookId));
+      setJournalRows(readJournalRows(nextScope.companyId, nextScope.entityBookId));
       setEditingId(null);
       setEditingSalesPersonId(null);
       setEditingInvoiceSeriesId(null);
       setEditingSupplierId(null);
+      setEditingVoucherSeriesId(null);
+      setEditingLedgerId(null);
+      setEditingJournalId(null);
       setForm(emptyForm);
       setSalesPersonForm(emptySalesPersonForm);
       setInvoiceSeriesForm(emptyInvoiceSeriesForm);
       setSupplierForm(emptySupplierForm);
+      setVoucherSeriesForm(emptyVoucherSeriesForm);
+      setLedgerForm(emptyLedgerForm);
+      setJournalForm(emptyJournalForm);
       setMessage(null);
     }
     window.addEventListener(SELECTED_COMPANY_EVENT, syncScope);
@@ -497,15 +757,33 @@ export default function BooksMastersPage() {
     setSupplierForm((current) => ({ ...current, [key]: value }));
   }
 
+  function updateVoucherSeriesForm<K extends keyof VoucherSeriesForm>(key: K, value: VoucherSeriesForm[K]) {
+    setVoucherSeriesForm((current) => ({ ...current, [key]: value }));
+  }
+
+  function updateLedgerForm<K extends keyof LedgerForm>(key: K, value: LedgerForm[K]) {
+    setLedgerForm((current) => ({ ...current, [key]: value }));
+  }
+
+  function updateJournalForm<K extends keyof JournalForm>(key: K, value: JournalForm[K]) {
+    setJournalForm((current) => ({ ...current, [key]: value }));
+  }
+
   function resetForm() {
     setEditingId(null);
     setEditingSalesPersonId(null);
     setEditingInvoiceSeriesId(null);
     setEditingSupplierId(null);
+    setEditingVoucherSeriesId(null);
+    setEditingLedgerId(null);
+    setEditingJournalId(null);
     setForm(emptyForm);
     setSalesPersonForm(emptySalesPersonForm);
     setInvoiceSeriesForm(emptyInvoiceSeriesForm);
     setSupplierForm(emptySupplierForm);
+    setVoucherSeriesForm(emptyVoucherSeriesForm);
+    setLedgerForm(emptyLedgerForm);
+    setJournalForm(emptyJournalForm);
     setMessage(null);
   }
 
@@ -530,6 +808,24 @@ export default function BooksMastersPage() {
   function persistSuppliers(nextRows: SupplierMaster[], nextMessage: string) {
     setSupplierRows(nextRows);
     writeSupplierRows(scope.companyId, scope.entityBookId, nextRows);
+    setMessage(nextMessage);
+  }
+
+  function persistVoucherSeries(nextRows: VoucherSeriesMaster[], nextMessage: string) {
+    setVoucherSeriesRows(nextRows);
+    writeVoucherSeriesRows(scope.companyId, scope.entityBookId, nextRows);
+    setMessage(nextMessage);
+  }
+
+  function persistLedgers(nextRows: LedgerMaster[], nextMessage: string) {
+    setLedgerRows(nextRows);
+    writeLedgerRows(scope.companyId, scope.entityBookId, nextRows);
+    setMessage(nextMessage);
+  }
+
+  function persistJournals(nextRows: JournalMaster[], nextMessage: string) {
+    setJournalRows(nextRows);
+    writeJournalRows(scope.companyId, scope.entityBookId, nextRows);
     setMessage(nextMessage);
   }
 
@@ -877,6 +1173,258 @@ export default function BooksMastersPage() {
     }
   }
 
+  function submitVoucherSeriesForm(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+
+    const cleaned = {
+      voucherType: normalizeText(voucherSeriesForm.voucherType),
+      seriesName: normalizeText(voucherSeriesForm.seriesName),
+      prefix: normalizeText(voucherSeriesForm.prefix, true),
+      suffix: normalizeText(voucherSeriesForm.suffix, true),
+      nextNumber: toPositiveInt(voucherSeriesForm.nextNumber, 1),
+      paddingDigits: toPositiveInt(voucherSeriesForm.paddingDigits, 4),
+      editableNumber: voucherSeriesForm.editableNumber,
+      isDefault: voucherSeriesForm.isDefault,
+      isActive: voucherSeriesForm.isActive,
+    };
+
+    if (!cleaned.voucherType || !cleaned.seriesName || !cleaned.prefix) {
+      setMessage("Voucher type, series name, and prefix are required.");
+      return;
+    }
+
+    const duplicate = voucherSeriesRows.some(
+      (row) =>
+        row.id !== editingVoucherSeriesId &&
+        row.voucherType.trim().toLowerCase() === cleaned.voucherType.toLowerCase() &&
+        row.seriesName.trim().toLowerCase() === cleaned.seriesName.toLowerCase()
+    );
+    if (duplicate) {
+      setMessage("Voucher series already exists.");
+      return;
+    }
+
+    const updatedAt = new Date().toISOString();
+    const nextRows = voucherSeriesRows.map((row) => (cleaned.isDefault && row.voucherType === cleaned.voucherType ? { ...row, isDefault: false } : row));
+
+    if (editingVoucherSeriesId) {
+      persistVoucherSeries(
+        nextRows.map((row) =>
+          row.id === editingVoucherSeriesId
+            ? {
+                ...row,
+                ...cleaned,
+                updatedAt,
+              }
+            : row
+        ),
+        "Voucher series updated."
+      );
+    } else {
+      persistVoucherSeries(
+        [
+          {
+            id: createId(),
+            companyId: scope.companyId,
+            entityBookId: scope.entityBookId,
+            ...cleaned,
+            updatedAt,
+          },
+          ...nextRows,
+        ],
+        "Voucher series saved."
+      );
+    }
+
+    setEditingVoucherSeriesId(null);
+    setVoucherSeriesForm(emptyVoucherSeriesForm);
+  }
+
+  function editVoucherSeries(row: VoucherSeriesMaster) {
+    setEditingVoucherSeriesId(row.id);
+    setVoucherSeriesForm({
+      voucherType: row.voucherType,
+      seriesName: row.seriesName,
+      prefix: row.prefix,
+      suffix: row.suffix,
+      nextNumber: String(row.nextNumber),
+      paddingDigits: String(row.paddingDigits),
+      editableNumber: row.editableNumber,
+      isDefault: row.isDefault,
+      isActive: row.isActive,
+    });
+    setMessage(null);
+  }
+
+  function removeVoucherSeries(rowId: string) {
+    persistVoucherSeries(voucherSeriesRows.filter((row) => row.id !== rowId), "Voucher series removed.");
+    if (editingVoucherSeriesId === rowId) {
+      resetForm();
+    }
+  }
+
+  function submitLedgerForm(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+
+    const cleaned: LedgerForm = {
+      ledgerName: normalizeText(ledgerForm.ledgerName),
+      ledgerGroup: normalizeText(ledgerForm.ledgerGroup),
+      ledgerCategory: normalizeText(ledgerForm.ledgerCategory),
+      openingBalance: String(toAmount(ledgerForm.openingBalance)),
+      isActive: ledgerForm.isActive,
+    };
+
+    if (!cleaned.ledgerName || !cleaned.ledgerGroup || !cleaned.ledgerCategory || !ledgerForm.openingBalance.trim()) {
+      setMessage("Ledger name, group, category, and opening balance are required.");
+      return;
+    }
+
+    const duplicate = ledgerRows.some((row) => row.id !== editingLedgerId && row.ledgerName.trim().toLowerCase() === cleaned.ledgerName.toLowerCase());
+    if (duplicate) {
+      setMessage("Ledger already exists.");
+      return;
+    }
+
+    const updatedAt = new Date().toISOString();
+    if (editingLedgerId) {
+      persistLedgers(
+        ledgerRows.map((row) =>
+          row.id === editingLedgerId
+            ? {
+                ...row,
+                ledgerName: cleaned.ledgerName,
+                ledgerGroup: cleaned.ledgerGroup,
+                ledgerCategory: cleaned.ledgerCategory,
+                openingBalance: toAmount(cleaned.openingBalance),
+                isActive: cleaned.isActive,
+                updatedAt,
+              }
+            : row
+        ),
+        "Ledger updated."
+      );
+    } else {
+      persistLedgers(
+        [
+          {
+            id: createId(),
+            companyId: scope.companyId,
+            entityBookId: scope.entityBookId,
+            ledgerName: cleaned.ledgerName,
+            ledgerGroup: cleaned.ledgerGroup,
+            ledgerCategory: cleaned.ledgerCategory,
+            openingBalance: toAmount(cleaned.openingBalance),
+            isActive: cleaned.isActive,
+            updatedAt,
+          },
+          ...ledgerRows,
+        ],
+        "Ledger saved."
+      );
+    }
+
+    setEditingLedgerId(null);
+    setLedgerForm(emptyLedgerForm);
+  }
+
+  function editLedger(row: LedgerMaster) {
+    setEditingLedgerId(row.id);
+    setLedgerForm({
+      ledgerName: row.ledgerName,
+      ledgerGroup: row.ledgerGroup,
+      ledgerCategory: row.ledgerCategory,
+      openingBalance: String(row.openingBalance),
+      isActive: row.isActive,
+    });
+    setMessage(null);
+  }
+
+  function removeLedger(rowId: string) {
+    persistLedgers(ledgerRows.filter((row) => row.id !== rowId), "Ledger removed.");
+    if (editingLedgerId === rowId) {
+      resetForm();
+    }
+  }
+
+  function submitJournalForm(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+
+    const cleaned: JournalForm = {
+      journalType: normalizeText(journalForm.journalType),
+      voucherSeries: normalizeText(journalForm.voucherSeries, true),
+      approvalLevel: normalizeText(journalForm.approvalLevel),
+      approvalUser: normalizeText(journalForm.approvalUser),
+      isDefault: journalForm.isDefault,
+      isActive: journalForm.isActive,
+    };
+
+    if (!cleaned.journalType || !cleaned.voucherSeries) {
+      setMessage("Journal type and voucher series are required.");
+      return;
+    }
+
+    const duplicate = journalRows.some((row) => row.id !== editingJournalId && row.journalType.trim().toLowerCase() === cleaned.journalType.toLowerCase());
+    if (duplicate) {
+      setMessage("Journal configuration already exists.");
+      return;
+    }
+
+    const updatedAt = new Date().toISOString();
+    const nextRows = journalRows.map((row) => (cleaned.isDefault ? { ...row, isDefault: false } : row));
+
+    if (editingJournalId) {
+      persistJournals(
+        nextRows.map((row) =>
+          row.id === editingJournalId
+            ? {
+                ...row,
+                ...cleaned,
+                updatedAt,
+              }
+            : row
+        ),
+        "Journal master updated."
+      );
+    } else {
+      persistJournals(
+        [
+          {
+            id: createId(),
+            companyId: scope.companyId,
+            entityBookId: scope.entityBookId,
+            ...cleaned,
+            updatedAt,
+          },
+          ...nextRows,
+        ],
+        "Journal master saved."
+      );
+    }
+
+    setEditingJournalId(null);
+    setJournalForm(emptyJournalForm);
+  }
+
+  function editJournal(row: JournalMaster) {
+    setEditingJournalId(row.id);
+    setJournalForm({
+      journalType: row.journalType,
+      voucherSeries: row.voucherSeries,
+      approvalLevel: row.approvalLevel,
+      approvalUser: row.approvalUser,
+      isDefault: row.isDefault,
+      isActive: row.isActive,
+    });
+    setMessage(null);
+  }
+
+  function removeJournal(rowId: string) {
+    persistJournals(journalRows.filter((row) => row.id !== rowId), "Journal master removed.");
+    if (editingJournalId === rowId) {
+      resetForm();
+    }
+  }
+
   return (
     <div className="h-full overflow-auto bg-slate-100 p-4">
       <div className="mx-auto flex max-w-7xl flex-col gap-4">
@@ -897,7 +1445,13 @@ export default function BooksMastersPage() {
                 ? "Add Sales Person"
                 : activeTab === "invoice-series"
                   ? "Add Invoice Series"
-                  : "Add Supplier"}
+                  : activeTab === "suppliers"
+                    ? "Add Supplier"
+                    : activeTab === "voucher-series"
+                      ? "Add Voucher Series"
+                      : activeTab === "ledger"
+                        ? "Add Ledger"
+                        : "Add Journal"}
           </button>
         </div>
 
@@ -957,6 +1511,48 @@ export default function BooksMastersPage() {
           >
             <ShoppingCart className="h-3.5 w-3.5" />
             Suppliers
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              resetForm();
+              navigate("/module/books/masters/voucher-series");
+            }}
+            className={cn(
+              "inline-flex h-9 items-center gap-2 rounded-lg px-3 text-xs font-semibold transition",
+              activeTab === "voucher-series" ? "bg-slate-900 text-white" : "text-slate-600 hover:bg-slate-50"
+            )}
+          >
+            <Hash className="h-3.5 w-3.5" />
+            Voucher Series
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              resetForm();
+              navigate("/module/books/masters/ledger");
+            }}
+            className={cn(
+              "inline-flex h-9 items-center gap-2 rounded-lg px-3 text-xs font-semibold transition",
+              activeTab === "ledger" ? "bg-slate-900 text-white" : "text-slate-600 hover:bg-slate-50"
+            )}
+          >
+            <BookOpen className="h-3.5 w-3.5" />
+            Ledger
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              resetForm();
+              navigate("/module/books/masters/journal");
+            }}
+            className={cn(
+              "inline-flex h-9 items-center gap-2 rounded-lg px-3 text-xs font-semibold transition",
+              activeTab === "journal" ? "bg-slate-900 text-white" : "text-slate-600 hover:bg-slate-50"
+            )}
+          >
+            <ClipboardList className="h-3.5 w-3.5" />
+            Journal
           </button>
         </div>
 
@@ -1423,7 +2019,7 @@ export default function BooksMastersPage() {
               )}
             </div>
           </div>
-        ) : (
+        ) : activeTab === "suppliers" ? (
           <div className="grid gap-4 xl:grid-cols-[420px_minmax(0,1fr)]">
             <form onSubmit={submitSupplierForm} className="overflow-hidden rounded-lg border border-slate-200 bg-white">
               <div className="flex items-start gap-3 border-b border-slate-100 px-4 py-3">
@@ -1574,6 +2170,444 @@ export default function BooksMastersPage() {
                                 onClick={() => removeSupplier(row.id)}
                                 className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 text-slate-600 transition hover:bg-rose-50 hover:text-rose-700"
                                 aria-label={`Delete ${row.supplierName}`}
+                                title="Delete"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          </div>
+        ) : activeTab === "voucher-series" ? (
+          <div className="grid gap-4 xl:grid-cols-[420px_minmax(0,1fr)]">
+            <form onSubmit={submitVoucherSeriesForm} className="overflow-hidden rounded-lg border border-slate-200 bg-white">
+              <div className="flex items-start gap-3 border-b border-slate-100 px-4 py-3">
+                <div className="flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-lg bg-slate-900 text-white">
+                  <Hash className="h-4 w-4" />
+                </div>
+                <div className="min-w-0">
+                  <h2 className="text-sm font-bold text-slate-900">Voucher Series</h2>
+                  <p className="mt-1 text-xs text-slate-500">
+                    {scope.companyName || (scope.companyId ? `Entity ${scope.companyId}` : "No entity selected")}
+                  </p>
+                </div>
+              </div>
+
+              <div className="grid gap-3 p-4 sm:grid-cols-2">
+                <SelectField label="Voucher Type" value={voucherSeriesForm.voucherType} onChange={(value) => updateVoucherSeriesForm("voucherType", value)} options={voucherTypeOptions} required />
+                <Field
+                  label="Series Name"
+                  value={voucherSeriesForm.seriesName}
+                  onChange={(value) => updateVoucherSeriesForm("seriesName", value)}
+                  required
+                  placeholder="Journal Voucher"
+                />
+                <Field label="Prefix" value={voucherSeriesForm.prefix} onChange={(value) => updateVoucherSeriesForm("prefix", value)} required placeholder="JV-" />
+                <Field label="Suffix" value={voucherSeriesForm.suffix} onChange={(value) => updateVoucherSeriesForm("suffix", value)} placeholder="/26" />
+                <Field label="Next Number" type="number" value={voucherSeriesForm.nextNumber} onChange={(value) => updateVoucherSeriesForm("nextNumber", value)} required />
+                <Field label="Padding Digits" type="number" value={voucherSeriesForm.paddingDigits} onChange={(value) => updateVoucherSeriesForm("paddingDigits", value)} required />
+                <ToggleField label="Editable voucher number" checked={voucherSeriesForm.editableNumber} onChange={(value) => updateVoucherSeriesForm("editableNumber", value)} />
+                <ToggleField label="Default for voucher type" checked={voucherSeriesForm.isDefault} onChange={(value) => updateVoucherSeriesForm("isDefault", value)} />
+                <ToggleField label="Active" checked={voucherSeriesForm.isActive} onChange={(value) => updateVoucherSeriesForm("isActive", value)} />
+                <div className="sm:col-span-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600">
+                  <span className="font-semibold text-slate-800">Preview:</span> {previewVoucherSeriesNumber(voucherSeriesForm)}
+                </div>
+              </div>
+
+              <div className="flex flex-col gap-2 border-t border-slate-100 px-4 py-3 sm:flex-row sm:items-center">
+                {message ? <p className="text-xs font-medium text-slate-600">{message}</p> : <span className="hidden sm:block" />}
+                <div className="flex gap-2 sm:ml-auto">
+                  <button
+                    type="button"
+                    onClick={resetForm}
+                    className="inline-flex h-9 items-center justify-center gap-2 rounded-lg border border-slate-200 px-3 text-xs font-semibold text-slate-600 transition hover:bg-slate-50"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    Reset
+                  </button>
+                  <button
+                    type="submit"
+                    className="inline-flex h-9 items-center justify-center gap-2 rounded-lg bg-slate-900 px-3 text-xs font-semibold text-white transition hover:bg-slate-800"
+                  >
+                    <Save className="h-3.5 w-3.5" />
+                    {editingVoucherSeriesId ? "Update Voucher Series" : "Save Voucher Series"}
+                  </button>
+                </div>
+              </div>
+            </form>
+
+            <div className="overflow-hidden rounded-lg border border-slate-200 bg-white">
+              <div className="flex flex-col gap-3 border-b border-slate-100 px-4 py-3 md:flex-row md:items-center md:justify-between">
+                <div className="flex min-w-0 items-start gap-3">
+                  <div className="flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-lg bg-slate-100 text-slate-700">
+                    <Hash className="h-4 w-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <h2 className="text-sm font-bold text-slate-900">Voucher Series List</h2>
+                    <p className="mt-1 text-xs text-slate-500">
+                      {voucherSeriesRows.length} saved voucher series
+                    </p>
+                  </div>
+                </div>
+                <div className="relative md:w-72">
+                  <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                  <input
+                    value={voucherSeriesQuery}
+                    onChange={(event) => setVoucherSeriesQuery(event.target.value)}
+                    placeholder="Search voucher series"
+                    className="h-9 w-full rounded-lg border border-slate-200 bg-slate-50 pl-9 pr-3 text-xs text-slate-700 outline-none transition focus:border-slate-300 focus:bg-white focus:ring-2 focus:ring-slate-200"
+                  />
+                </div>
+              </div>
+
+              {filteredVoucherSeriesRows.length === 0 ? (
+                <div className="flex min-h-[260px] flex-col items-center justify-center p-6 text-center">
+                  <div className="flex h-11 w-11 items-center justify-center rounded-lg bg-slate-100 text-slate-500">
+                    <Hash className="h-5 w-5" />
+                  </div>
+                  <p className="mt-3 text-sm font-semibold text-slate-700">No voucher series</p>
+                  <p className="mt-1 max-w-sm text-xs text-slate-500">Saved voucher number series for books vouchers will appear here.</p>
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="min-w-[940px] w-full text-xs">
+                    <thead>
+                      <tr className="bg-slate-50 text-left text-[11px] font-semibold uppercase text-slate-500">
+                        <th className="px-3 py-2.5">Voucher Type</th>
+                        <th className="px-3 py-2.5">Series Name</th>
+                        <th className="px-3 py-2.5">Preview Number</th>
+                        <th className="px-3 py-2.5">Next Number</th>
+                        <th className="px-3 py-2.5">Status</th>
+                        <th className="px-3 py-2.5 text-right">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {filteredVoucherSeriesRows.map((row) => (
+                        <tr key={row.id} className="border-t border-slate-100 text-slate-700 transition hover:bg-slate-50">
+                          <td className="px-3 py-3 align-top font-semibold text-slate-900">{row.voucherType}</td>
+                          <td className="px-3 py-3 align-top">
+                            <p className="font-semibold text-slate-900">{row.seriesName}</p>
+                            <p className="mt-0.5 font-mono text-[11px] text-slate-500">
+                              {row.prefix || "-"} {row.suffix ? `...${row.suffix}` : ""}
+                            </p>
+                          </td>
+                          <td className="px-3 py-3 align-top font-mono text-[11px] text-slate-900">{previewVoucherSeriesNumber(row)}</td>
+                          <td className="px-3 py-3 align-top">{row.nextNumber}</td>
+                          <td className="px-3 py-3 align-top">
+                            <div className="flex flex-wrap gap-1.5">
+                              <StatusBadge active={row.isActive} />
+                              {row.isDefault ? (
+                                <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-amber-700">
+                                  <CheckCircle2 className="h-3 w-3" />
+                                  Default
+                                </span>
+                              ) : null}
+                              {row.editableNumber ? (
+                                <span className="inline-flex rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-600">
+                                  Editable
+                                </span>
+                              ) : null}
+                            </div>
+                          </td>
+                          <td className="px-3 py-3 align-top">
+                            <div className="flex justify-end gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => editVoucherSeries(row)}
+                                className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 text-slate-600 transition hover:bg-slate-50 hover:text-slate-900"
+                                aria-label={`Edit ${row.seriesName}`}
+                                title="Edit"
+                              >
+                                <Edit3 className="h-3.5 w-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => removeVoucherSeries(row.id)}
+                                className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 text-slate-600 transition hover:bg-rose-50 hover:text-rose-700"
+                                aria-label={`Delete ${row.seriesName}`}
+                                title="Delete"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          </div>
+        ) : activeTab === "ledger" ? (
+          <div className="grid gap-4 xl:grid-cols-[420px_minmax(0,1fr)]">
+            <form onSubmit={submitLedgerForm} className="overflow-hidden rounded-lg border border-slate-200 bg-white">
+              <div className="flex items-start gap-3 border-b border-slate-100 px-4 py-3">
+                <div className="flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-lg bg-slate-900 text-white">
+                  <BookOpen className="h-4 w-4" />
+                </div>
+                <div className="min-w-0">
+                  <h2 className="text-sm font-bold text-slate-900">Ledger</h2>
+                  <p className="mt-1 text-xs text-slate-500">
+                    {scope.companyName || (scope.companyId ? `Entity ${scope.companyId}` : "No entity selected")}
+                  </p>
+                </div>
+              </div>
+
+              <div className="grid gap-3 p-4 sm:grid-cols-2">
+                <div className="sm:col-span-2">
+                  <Field
+                    label="Ledger Name"
+                    value={ledgerForm.ledgerName}
+                    onChange={(value) => updateLedgerForm("ledgerName", value)}
+                    required
+                    placeholder="Salary Expense A/c"
+                  />
+                </div>
+                <SelectField label="Ledger Group" value={ledgerForm.ledgerGroup} onChange={(value) => updateLedgerForm("ledgerGroup", value)} options={ledgerGroupOptions} required />
+                <SelectField label="Ledger Category" value={ledgerForm.ledgerCategory} onChange={(value) => updateLedgerForm("ledgerCategory", value)} options={ledgerCategoryOptions} required />
+                <Field label="Opening Balance" value={ledgerForm.openingBalance} onChange={(value) => updateLedgerForm("openingBalance", value)} type="number" required />
+                <ToggleField label="Active" checked={ledgerForm.isActive} onChange={(value) => updateLedgerForm("isActive", value)} />
+              </div>
+
+              <div className="flex flex-col gap-2 border-t border-slate-100 px-4 py-3 sm:flex-row sm:items-center">
+                {message ? <p className="text-xs font-medium text-slate-600">{message}</p> : <span className="hidden sm:block" />}
+                <div className="flex gap-2 sm:ml-auto">
+                  <button
+                    type="button"
+                    onClick={resetForm}
+                    className="inline-flex h-9 items-center justify-center gap-2 rounded-lg border border-slate-200 px-3 text-xs font-semibold text-slate-600 transition hover:bg-slate-50"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    Reset
+                  </button>
+                  <button
+                    type="submit"
+                    className="inline-flex h-9 items-center justify-center gap-2 rounded-lg bg-slate-900 px-3 text-xs font-semibold text-white transition hover:bg-slate-800"
+                  >
+                    <Save className="h-3.5 w-3.5" />
+                    {editingLedgerId ? "Update Ledger" : "Save Ledger"}
+                  </button>
+                </div>
+              </div>
+            </form>
+
+            <div className="overflow-hidden rounded-lg border border-slate-200 bg-white">
+              <div className="flex flex-col gap-3 border-b border-slate-100 px-4 py-3 md:flex-row md:items-center md:justify-between">
+                <div className="flex min-w-0 items-start gap-3">
+                  <div className="flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-lg bg-slate-100 text-slate-700">
+                    <BookOpen className="h-4 w-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <h2 className="text-sm font-bold text-slate-900">Ledger List</h2>
+                    <p className="mt-1 text-xs text-slate-500">
+                      {ledgerRows.length} saved ledger{ledgerRows.length === 1 ? "" : "s"}
+                    </p>
+                  </div>
+                </div>
+                <div className="relative md:w-72">
+                  <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                  <input
+                    value={ledgerQuery}
+                    onChange={(event) => setLedgerQuery(event.target.value)}
+                    placeholder="Search ledgers"
+                    className="h-9 w-full rounded-lg border border-slate-200 bg-slate-50 pl-9 pr-3 text-xs text-slate-700 outline-none transition focus:border-slate-300 focus:bg-white focus:ring-2 focus:ring-slate-200"
+                  />
+                </div>
+              </div>
+
+              {filteredLedgerRows.length === 0 ? (
+                <div className="flex min-h-[260px] flex-col items-center justify-center p-6 text-center">
+                  <div className="flex h-11 w-11 items-center justify-center rounded-lg bg-slate-100 text-slate-500">
+                    <BookOpen className="h-5 w-5" />
+                  </div>
+                  <p className="mt-3 text-sm font-semibold text-slate-700">No ledgers</p>
+                  <p className="mt-1 max-w-sm text-xs text-slate-500">Saved ledger masters for journal entries will appear here.</p>
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="min-w-[840px] w-full text-xs">
+                    <thead>
+                      <tr className="bg-slate-50 text-left text-[11px] font-semibold uppercase text-slate-500">
+                        <th className="px-3 py-2.5">Ledger</th>
+                        <th className="px-3 py-2.5">Group</th>
+                        <th className="px-3 py-2.5">Category</th>
+                        <th className="px-3 py-2.5 text-right">Opening Balance</th>
+                        <th className="px-3 py-2.5">Status</th>
+                        <th className="px-3 py-2.5 text-right">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {filteredLedgerRows.map((row) => (
+                        <tr key={row.id} className="border-t border-slate-100 text-slate-700 transition hover:bg-slate-50">
+                          <td className="px-3 py-3 align-top font-semibold text-slate-900">{row.ledgerName}</td>
+                          <td className="px-3 py-3 align-top">{row.ledgerGroup || "-"}</td>
+                          <td className="px-3 py-3 align-top">{row.ledgerCategory || "-"}</td>
+                          <td className="px-3 py-3 align-top text-right font-mono text-[11px] text-slate-700">{formatAmount(row.openingBalance)}</td>
+                          <td className="px-3 py-3 align-top">
+                            <StatusBadge active={row.isActive} />
+                          </td>
+                          <td className="px-3 py-3 align-top">
+                            <div className="flex justify-end gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => editLedger(row)}
+                                className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 text-slate-600 transition hover:bg-slate-50 hover:text-slate-900"
+                                aria-label={`Edit ${row.ledgerName}`}
+                                title="Edit"
+                              >
+                                <Edit3 className="h-3.5 w-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => removeLedger(row.id)}
+                                className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 text-slate-600 transition hover:bg-rose-50 hover:text-rose-700"
+                                aria-label={`Delete ${row.ledgerName}`}
+                                title="Delete"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          </div>
+        ) : (
+          <div className="grid gap-4 xl:grid-cols-[420px_minmax(0,1fr)]">
+            <form onSubmit={submitJournalForm} className="overflow-hidden rounded-lg border border-slate-200 bg-white">
+              <div className="flex items-start gap-3 border-b border-slate-100 px-4 py-3">
+                <div className="flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-lg bg-slate-900 text-white">
+                  <ClipboardList className="h-4 w-4" />
+                </div>
+                <div className="min-w-0">
+                  <h2 className="text-sm font-bold text-slate-900">Journal</h2>
+                  <p className="mt-1 text-xs text-slate-500">
+                    {scope.companyName || (scope.companyId ? `Entity ${scope.companyId}` : "No entity selected")}
+                  </p>
+                </div>
+              </div>
+
+              <div className="grid gap-3 p-4 sm:grid-cols-2">
+                <SelectField label="Journal Type" value={journalForm.journalType} onChange={(value) => updateJournalForm("journalType", value)} options={journalTypeOptions} />
+                <Field label="Voucher Series" value={journalForm.voucherSeries} onChange={(value) => updateJournalForm("voucherSeries", value)} required placeholder="JV-2026" />
+                <SelectField label="Approval Level" value={journalForm.approvalLevel} onChange={(value) => updateJournalForm("approvalLevel", value)} options={approvalLevelOptions} />
+                <Field label="Approval User" value={journalForm.approvalUser} onChange={(value) => updateJournalForm("approvalUser", value)} placeholder="Approver name" />
+                <ToggleField label="Default journal setup" checked={journalForm.isDefault} onChange={(value) => updateJournalForm("isDefault", value)} />
+                <ToggleField label="Active" checked={journalForm.isActive} onChange={(value) => updateJournalForm("isActive", value)} />
+              </div>
+
+              <div className="flex flex-col gap-2 border-t border-slate-100 px-4 py-3 sm:flex-row sm:items-center">
+                {message ? <p className="text-xs font-medium text-slate-600">{message}</p> : <span className="hidden sm:block" />}
+                <div className="flex gap-2 sm:ml-auto">
+                  <button
+                    type="button"
+                    onClick={resetForm}
+                    className="inline-flex h-9 items-center justify-center gap-2 rounded-lg border border-slate-200 px-3 text-xs font-semibold text-slate-600 transition hover:bg-slate-50"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    Reset
+                  </button>
+                  <button
+                    type="submit"
+                    className="inline-flex h-9 items-center justify-center gap-2 rounded-lg bg-slate-900 px-3 text-xs font-semibold text-white transition hover:bg-slate-800"
+                  >
+                    <Save className="h-3.5 w-3.5" />
+                    {editingJournalId ? "Update Journal" : "Save Journal"}
+                  </button>
+                </div>
+              </div>
+            </form>
+
+            <div className="overflow-hidden rounded-lg border border-slate-200 bg-white">
+              <div className="flex flex-col gap-3 border-b border-slate-100 px-4 py-3 md:flex-row md:items-center md:justify-between">
+                <div className="flex min-w-0 items-start gap-3">
+                  <div className="flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-lg bg-slate-100 text-slate-700">
+                    <ClipboardList className="h-4 w-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <h2 className="text-sm font-bold text-slate-900">Journal List</h2>
+                    <p className="mt-1 text-xs text-slate-500">
+                      {journalRows.length} saved journal setup{journalRows.length === 1 ? "" : "s"}
+                    </p>
+                  </div>
+                </div>
+                <div className="relative md:w-72">
+                  <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                  <input
+                    value={journalQuery}
+                    onChange={(event) => setJournalQuery(event.target.value)}
+                    placeholder="Search journals"
+                    className="h-9 w-full rounded-lg border border-slate-200 bg-slate-50 pl-9 pr-3 text-xs text-slate-700 outline-none transition focus:border-slate-300 focus:bg-white focus:ring-2 focus:ring-slate-200"
+                  />
+                </div>
+              </div>
+
+              {filteredJournalRows.length === 0 ? (
+                <div className="flex min-h-[260px] flex-col items-center justify-center p-6 text-center">
+                  <div className="flex h-11 w-11 items-center justify-center rounded-lg bg-slate-100 text-slate-500">
+                    <ClipboardList className="h-5 w-5" />
+                  </div>
+                  <p className="mt-3 text-sm font-semibold text-slate-700">No journal masters</p>
+                  <p className="mt-1 max-w-sm text-xs text-slate-500">Saved journal entry type and voucher series setup will appear here.</p>
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="min-w-[900px] w-full text-xs">
+                    <thead>
+                      <tr className="bg-slate-50 text-left text-[11px] font-semibold uppercase text-slate-500">
+                        <th className="px-3 py-2.5">Journal Type</th>
+                        <th className="px-3 py-2.5">Voucher Series</th>
+                        <th className="px-3 py-2.5">Approval Level</th>
+                        <th className="px-3 py-2.5">Approval User</th>
+                        <th className="px-3 py-2.5">Status</th>
+                        <th className="px-3 py-2.5 text-right">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {filteredJournalRows.map((row) => (
+                        <tr key={row.id} className="border-t border-slate-100 text-slate-700 transition hover:bg-slate-50">
+                          <td className="px-3 py-3 align-top font-semibold text-slate-900">{row.journalType}</td>
+                          <td className="px-3 py-3 align-top font-mono text-[11px] text-slate-700">{row.voucherSeries}</td>
+                          <td className="px-3 py-3 align-top">{row.approvalLevel || "-"}</td>
+                          <td className="px-3 py-3 align-top">{row.approvalUser || "-"}</td>
+                          <td className="px-3 py-3 align-top">
+                            <div className="flex flex-wrap gap-1.5">
+                              <StatusBadge active={row.isActive} />
+                              {row.isDefault ? (
+                                <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-amber-700">
+                                  <CheckCircle2 className="h-3 w-3" />
+                                  Default
+                                </span>
+                              ) : null}
+                            </div>
+                          </td>
+                          <td className="px-3 py-3 align-top">
+                            <div className="flex justify-end gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => editJournal(row)}
+                                className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 text-slate-600 transition hover:bg-slate-50 hover:text-slate-900"
+                                aria-label={`Edit ${row.journalType}`}
+                                title="Edit"
+                              >
+                                <Edit3 className="h-3.5 w-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => removeJournal(row.id)}
+                                className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 text-slate-600 transition hover:bg-rose-50 hover:text-rose-700"
+                                aria-label={`Delete ${row.journalType}`}
                                 title="Delete"
                               >
                                 <Trash2 className="h-3.5 w-3.5" />
